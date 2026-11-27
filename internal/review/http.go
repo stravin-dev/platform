@@ -1,0 +1,372 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/tenant"
+)
+
+// Handler exposes stravin-review HTTP API endpoints with mandatory tenant middleware and OTel instrumentation.
+type Handler struct {
+	svc        *Service
+	reqCounter metric.Int64Counter
+}
+
+// NewHandler creates an HTTP handler wired to svc.
+func NewHandler(svc *Service) http.Handler {
+	meter := otel.Meter("stravin-review")
+	counter, _ := meter.Int64Counter(
+		"stravin.review.http.requests",
+		metric.WithDescription("Total HTTP requests handled by stravin-review"),
+	)
+	h := &Handler{
+		svc:        svc,
+		reqCounter: counter,
+	}
+
+	api := http.NewServeMux()
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls", h.handleOpenPR)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls", h.handleListPRs)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}", h.handleGetPR)
+	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}", h.handleUpdatePR)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/close", h.handleClosePR)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reopen", h.handleReopenPR)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/merge", h.handleMergePR)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/stack", h.handleGetStack)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/diff", h.handleGetPRDiff)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleSubmitReview)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleListReviews)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.handleCreateInlineComment)
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.handleListInlineComments)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.handleResolveThread(true))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.handleResolveThread(false))
+	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.handleGetBlob)
+	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.handleListTree)
+	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.handleVerifySignature)
+	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.handleGetSignature)
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ready"))
+	})
+	root.Handle("/v1/", h.otelMiddleware(tenant.HTTPMiddleware(api)))
+	return root
+}
+
+func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
+	tracer := otel.Tracer("stravin-review")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(ctx, r.Method+" "+r.URL.Path)
+		defer span.End()
+
+		if h.reqCounter != nil {
+			h.reqCounter.Add(ctx, 1, metric.WithAttributes(
+				attribute.String("http.method", r.Method),
+			))
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (h *Handler) handleOpenPR(w http.ResponseWriter, r *http.Request) {
+	var in OpenPRInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.RepoID = r.PathValue("repo_id")
+	pr, err := h.svc.OpenPR(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, pr)
+}
+
+func (h *Handler) handleListPRs(w http.ResponseWriter, r *http.Request) {
+	filter := ListPRFilter{
+		RepoID: r.PathValue("repo_id"),
+		State:  PRState(strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("state")))),
+	}
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		if n, err := strconv.Atoi(limitStr); err == nil && n > 0 {
+			filter.Limit = n
+		}
+	}
+	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
+		if n, err := strconv.Atoi(offsetStr); err == nil && n >= 0 {
+			filter.Offset = n
+		}
+	}
+	prs, err := h.svc.ListPRs(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pull_requests": prs})
+}
+
+func (h *Handler) handleGetPR(w http.ResponseWriter, r *http.Request) {
+	prID := r.PathValue("pr_id")
+	pr, err := h.svc.GetPR(r.Context(), prID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	stack, err := h.svc.GetStack(r.Context(), prID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pull_request":  pr,
+		"stack_members": stack,
+	})
+}
+
+func (h *Handler) handleUpdatePR(w http.ResponseWriter, r *http.Request) {
+	var in UpdatePRInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	pr, err := h.svc.UpdatePR(r.Context(), r.PathValue("pr_id"), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pr)
+}
+
+func (h *Handler) handleClosePR(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ActorID string `json:"actor_id"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	pr, err := h.svc.ClosePR(r.Context(), r.PathValue("pr_id"), body.ActorID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pr)
+}
+
+func (h *Handler) handleReopenPR(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ActorID string `json:"actor_id"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	pr, err := h.svc.ReopenPR(r.Context(), r.PathValue("pr_id"), body.ActorID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pr)
+}
+
+func (h *Handler) handleMergePR(w http.ResponseWriter, r *http.Request) {
+	var in MergePRInput
+	_ = decodeOptionalJSON(r, &in)
+	res, err := h.svc.MergePR(r.Context(), r.PathValue("pr_id"), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleGetStack(w http.ResponseWriter, r *http.Request) {
+	stack, err := h.svc.GetStack(r.Context(), r.PathValue("pr_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stack_members": stack})
+}
+
+func (h *Handler) handleGetPRDiff(w http.ResponseWriter, r *http.Request) {
+	diff, err := h.svc.GetPRDiff(r.Context(), r.PathValue("pr_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (h *Handler) handleGetBlob(w http.ResponseWriter, r *http.Request) {
+	var maxBytes uint64 = 10 << 20 // 10 MiB default bound
+	if raw := r.URL.Query().Get("max_bytes"); raw != "" {
+		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil && parsed > 0 {
+			maxBytes = parsed
+		}
+	}
+	data, err := h.svc.GetBlob(r.Context(), r.PathValue("repo_id"), r.PathValue("blob_oid"), maxBytes)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data) //nolint:gosec // raw git blob served as application/octet-stream with nosniff + strict CSP
+}
+
+func (h *Handler) handleListTree(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := h.svc.ListTree(r.Context(), &ListTreeRequest{
+		RepoID:    r.PathValue("repo_id"),
+		CommitOID: q.Get("commit_oid"),
+		TreeOID:   q.Get("tree_oid"),
+		Path:      q.Get("path"),
+		Recursive: q.Get("recursive") == "true",
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
+	var in SubmitReviewInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = r.PathValue("pr_id")
+	rev, err := h.svc.SubmitReview(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rev)
+}
+
+func (h *Handler) handleListReviews(w http.ResponseWriter, r *http.Request) {
+	reviews, err := h.svc.ListReviews(r.Context(), r.PathValue("pr_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
+}
+
+func (h *Handler) handleCreateInlineComment(w http.ResponseWriter, r *http.Request) {
+	var in CreateInlineCommentInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = r.PathValue("pr_id")
+	comment, err := h.svc.CreateInlineComment(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, comment)
+}
+
+func (h *Handler) handleListInlineComments(w http.ResponseWriter, r *http.Request) {
+	comments, err := h.svc.ListInlineComments(r.Context(), r.PathValue("pr_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (h *Handler) handleResolveThread(resolved bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		updated, err := h.svc.SetThreadResolved(r.Context(), r.PathValue("pr_id"), r.PathValue("thread_id"), resolved)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"thread_id": r.PathValue("thread_id"),
+			"resolved":  resolved,
+			"updated":   updated,
+		})
+	}
+}
+
+func (h *Handler) handleVerifySignature(w http.ResponseWriter, r *http.Request) {
+	var in CommitVerificationInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.RepoID = r.PathValue("repo_id")
+	in.CommitOID = r.PathValue("commit_oid")
+	sig, err := h.svc.VerifyCommitSignature(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sig)
+}
+
+func (h *Handler) handleGetSignature(w http.ResponseWriter, r *http.Request) {
+	sig, err := h.svc.GetCommitSignature(r.Context(), r.PathValue("repo_id"), r.PathValue("commit_oid"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sig)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer func() { _ = r.Body.Close() }()
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		return errors.Join(ErrInvalidArgument, err)
+	}
+	return nil
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	defer func() { _ = r.Body.Close() }()
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, ErrNotFound):
+		code = http.StatusNotFound
+	case errors.Is(err, ErrInvalidArgument), errors.Is(err, tenant.ErrMissingTenant):
+		code = http.StatusBadRequest
+	case errors.Is(err, ErrTenantMismatch):
+		code = http.StatusForbidden
+	case errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase):
+		code = http.StatusConflict
+	}
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
