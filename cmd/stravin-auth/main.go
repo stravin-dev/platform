@@ -7,9 +7,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"stravin.dev/platform/internal/auth"
+	"stravin.dev/platform/pkg/db"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -33,24 +37,70 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	addr := envOr("STRAVIN_AUTH_ADDR", ":8081")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", writeOK("ok"))
-	mux.HandleFunc("GET /readyz", writeOK("ready"))
-	mux.HandleFunc("GET /.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"keys":[]}`))
-	})
+	var store auth.Store = auth.NewMemoryStore()
+	if dsn := strings.TrimSpace(os.Getenv("DATABASE_URL")); dsn != "" {
+		pool, err := db.NewPool(ctx, db.Config{DSN: dsn, SearchPath: "auth"})
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		store = auth.NewPostgresStore(pool)
+		tp.Logger.Info("connected to postgres store")
+	}
 
+	var revocations auth.RevocationStore = auth.NewMemoryRevocationStore(nil)
+	if valkeyAddr := strings.TrimSpace(os.Getenv("VALKEY_ADDR")); valkeyAddr != "" {
+		vs, err := auth.NewValkeyRevocationStore(auth.ValkeyRevocationConfig{Addr: valkeyAddr})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = vs.Close() }()
+		revocations = vs
+		tp.Logger.Info("configured valkey revocation store", "addr", valkeyAddr)
+	}
+
+	var pub events.Publisher
+	if natsURL := strings.TrimSpace(os.Getenv("NATS_URL")); natsURL != "" {
+		nc, jsPub, err := events.Connect(natsURL)
+		if err != nil {
+			tp.Logger.Warn("nats connection failed; continuing without event publishing", "url", natsURL, "err", err)
+		} else {
+			defer nc.Close()
+			pub = jsPub
+			tp.Logger.Info("connected to nats jetstream", "url", natsURL)
+		}
+	}
+
+	jwksMgr, err := auth.NewJWKSManager(envOr("STRAVIN_AUTH_ISSUER", auth.DefaultIssuer), 3, nil)
+	if err != nil {
+		return err
+	}
+
+	svc, err := auth.NewService(auth.ServiceConfig{
+		Store: store,
+		WebAuthn: auth.NewWebAuthnVerifier(auth.WebAuthnConfig{
+			RPID:     envOr("STRAVIN_AUTH_RP_ID", "localhost"),
+			RPOrigin: envOr("STRAVIN_AUTH_RP_ORIGIN", "http://localhost:8080"),
+		}),
+		JWKS:        jwksMgr,
+		Revocations: revocations,
+		Events:      pub,
+	})
+	if err != nil {
+		return err
+	}
+
+	addr := envOr("STRAVIN_AUTH_ADDR", ":8081")
+	secureCookies := strings.EqualFold(os.Getenv("STRAVIN_AUTH_SECURE_COOKIES"), "true")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           auth.NewHTTPHandler(svc, secureCookies),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		tp.Logger.Info("starting stravin-auth", "addr", addr)
+		tp.Logger.Info("starting stravin-auth", "addr", addr, "kid", jwksMgr.ActiveKeyID())
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -64,14 +114,6 @@ func run() error {
 			return err
 		}
 		return nil
-	}
-}
-
-func writeOK(body string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
 	}
 }
 
