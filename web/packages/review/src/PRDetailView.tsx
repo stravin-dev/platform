@@ -24,6 +24,7 @@ import {
   type StackMergeMode,
 } from "@stravin/ui";
 import { StackStrip } from "./StackStrip";
+import { MergeQueueBox } from "@stravin/gate";
 import {
   defaultDiffRendererRegistry,
   toDiffFileDescriptor,
@@ -324,6 +325,21 @@ export function PRDetailView({
           )}
         </div>
       </Panel>
+
+      <MergeQueueBox
+        repoId={repoId}
+        pullRequestId={pr.id}
+        prNumber={pr.number}
+        targetBranch={pr.target_branch}
+        headCommitOid={pr.head_commit_oid}
+        approvals={approvals}
+        isOpenLike={isOpenLike}
+        isStacked={isStacked}
+        stackId={pr.stack_id}
+        stackCount={stackMembers.length}
+        mergeMode={mergeMode}
+        needsRebase={pr.needs_rebase}
+      />
 
       <Panel title="Merge Box">
         <div className="space-y-2">

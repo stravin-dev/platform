@@ -158,10 +158,16 @@ services:
         condition: service_healthy
       stravin-review:
         condition: service_healthy
+      stravin-run:
+        condition: service_healthy
+      stravin-gate:
+        condition: service_healthy
     environment:
       STRAVIN_WEB_ADDR: ":8080"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
+      STRAVIN_RUN_URL: "http://stravin-run:8083"
+      STRAVIN_GATE_URL: "http://stravin-gate:8084"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"

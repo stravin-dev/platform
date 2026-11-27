@@ -83,6 +83,21 @@ function makeClient() {
       );
     }
 
+    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
+      return new Response(JSON.stringify({ policies: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "PUT") {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
     return new Response(JSON.stringify({ keys: [] }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -134,5 +149,31 @@ describe("SettingsPage", () => {
         "strv_pat_abcdef_secret_once_value",
       );
     });
+  });
+
+  it("configures Branch Protection & Gate rules with app_id-bound checks", async () => {
+    const client = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SettingsPage repoId="core" />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getAllByText("Branches & Gate")[0]!);
+
+    expect(await screen.findByText("Active · Tier 1 Wasm Hook")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Check name"), {
+      target: { value: "integration-floci" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add check" }));
+    expect(screen.getByText("integration-floci")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Require signed commits"));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText('Saved branch protection policy for "main".'),
+    ).toBeInTheDocument();
   });
 });

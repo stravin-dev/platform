@@ -1,9 +1,11 @@
 package web_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -663,5 +665,229 @@ func TestEndToEndReviewProxyIntegration(t *testing.T) {
 	}
 	if meta.Title != "Wave 2 BFF" || meta.Number != pr.Number {
 		t.Fatalf("unexpected PR metadata: %+v", meta)
+	}
+}
+
+func TestRunAndGateProxiesAuthCSRFAndTenantPropagation(t *testing.T) {
+	var runPath string
+	var runHeaders http.Header
+	spyRun := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		runPath = r.URL.Path
+		runHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"runs":[]}`)
+	}))
+	t.Cleanup(spyRun.Close)
+
+	var gatePath string
+	var gateHeaders http.Header
+	spyGate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gatePath = r.URL.Path
+		gateHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"entries":[]}`)
+	}))
+	t.Cleanup(spyGate.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		RunUpstreamURL:    spyRun.URL,
+		GateUpstreamURL:   spyGate.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+		MaxProxyBodyBytes: 1024,
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	cookies, csrfToken, userID := env.createUserAndLogin(t, "acme", "grace", "strong-passphrase-999")
+
+	// Unauthenticated GET rejected with 401
+	for _, path := range []string{"/api/v1/run/runs", "/api/v1/gate/repos/core/queues/main"} {
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s unauthenticated: got %d, want 401", path, rec.Code)
+		}
+	}
+
+	// Missing CSRF on POST rejected with 403
+	for _, path := range []string{"/api/v1/run/runs", "/api/v1/gate/queues/entries"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://localhost:8080")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s missing CSRF: got %d, want 403", path, rec.Code)
+		}
+	}
+
+	// Authenticated POST to /api/v1/run/runs strips spoofed headers and propagates verified identity
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/run/runs", strings.NewReader(`{"repo_id":"core"}`))
+	runReq.Header.Set("Origin", "http://localhost:8080")
+	runReq.Header.Set(web.CSRFHeaderName, csrfToken)
+	runReq.Header.Set(tenant.HeaderName, "spoofed-tenant")
+	runReq.Header.Set(web.ActorHeaderName, "spoofed-actor")
+	for _, c := range cookies {
+		runReq.AddCookie(c)
+	}
+	runRec := httptest.NewRecorder()
+	bff.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("run proxy: got %d: %s", runRec.Code, runRec.Body.String())
+	}
+	if runPath != "/v1/runs" {
+		t.Fatalf("run proxy path: got %q, want /v1/runs", runPath)
+	}
+	if runHeaders.Get(tenant.HeaderName) != "acme" || runHeaders.Get(web.ActorHeaderName) != userID {
+		t.Fatalf("run proxy headers: tenant=%q actor=%q", runHeaders.Get(tenant.HeaderName), runHeaders.Get(web.ActorHeaderName))
+	}
+
+	// Authenticated GET to /api/v1/gate/repos/core/queues/main
+	gateReq := httptest.NewRequest(http.MethodGet, "/api/v1/gate/repos/core/queues/main", nil)
+	gateReq.Header.Set(tenant.HeaderName, "spoofed-tenant")
+	gateReq.Header.Set(web.ActorHeaderName, "spoofed-actor")
+	for _, c := range cookies {
+		gateReq.AddCookie(c)
+	}
+	gateRec := httptest.NewRecorder()
+	bff.ServeHTTP(gateRec, gateReq)
+	if gateRec.Code != http.StatusOK {
+		t.Fatalf("gate proxy: got %d: %s", gateRec.Code, gateRec.Body.String())
+	}
+	if gatePath != "/v1/repos/core/queues/main" {
+		t.Fatalf("gate proxy path: got %q, want /v1/repos/core/queues/main", gatePath)
+	}
+	if gateHeaders.Get(tenant.HeaderName) != "acme" || gateHeaders.Get(web.ActorHeaderName) != userID {
+		t.Fatalf("gate proxy headers: tenant=%q actor=%q", gateHeaders.Get(tenant.HeaderName), gateHeaders.Get(web.ActorHeaderName))
+	}
+}
+
+func TestRunLogStreamSSEProxyFlushAndDisconnectCancel(t *testing.T) {
+	upstreamCanceled := make(chan struct{}, 1)
+	var gotTenant, gotActor, gotPath string
+
+	sseUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotTenant = r.Header.Get(tenant.HeaderName)
+		gotActor = r.Header.Get(web.ActorHeaderName)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+
+		_, _ = fmt.Fprintf(w, "id: 1\nevent: log\ndata: {\"sequence\":1,\"step_id\":\"test\",\"data\":\"hello\"}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+
+		// Hold stream open until client cancels context
+		<-r.Context().Done()
+		select {
+		case upstreamCanceled <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(sseUpstream.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL: authSrv.URL,
+		RunUpstreamURL:  sseUpstream.URL,
+		AllowedOrigins:  []string{"http://localhost:8080"},
+		DefaultTenantID: "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	bffSrv := httptest.NewServer(bff)
+	t.Cleanup(bffSrv.Close)
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	cookies, _, userID := env.createUserAndLogin(t, "acme", "heidi", "strong-passphrase-777")
+
+	// Unauthenticated SSE rejected with 401
+	unauthResp, err := http.Get(bffSrv.URL + "/api/v1/run/jobs/job-123/logs/stream")
+	if err != nil {
+		t.Fatalf("unauth SSE get: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth SSE: got %d, want 401", unauthResp.StatusCode)
+	}
+
+	// Authenticated live SSE stream
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bffSrv.URL+"/api/v1/run/jobs/job-123/logs/stream", nil)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE request: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status: got %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("SSE Content-Type: got %q", ct)
+	}
+	if resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("SSE Cache-Control: got %q, want no-cache", resp.Header.Get("Cache-Control"))
+	}
+	if resp.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("SSE X-Accel-Buffering: got %q, want no", resp.Header.Get("X-Accel-Buffering"))
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	var lines []string
+	for range 3 {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("reading SSE line: %v", readErr)
+		}
+		lines = append(lines, strings.TrimSpace(line))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "event: log") || !strings.Contains(joined, `"hello"`) {
+		t.Fatalf("unexpected SSE chunk: %s", joined)
+	}
+	if gotPath != "/v1/run/jobs/job-123/logs/stream" || gotTenant != "acme" || gotActor != userID {
+		t.Fatalf("upstream SSE metadata mismatch: path=%q tenant=%q actor=%q", gotPath, gotTenant, gotActor)
+	}
+
+	// Disconnect client and verify upstream context cancels promptly
+	cancel()
+	_ = resp.Body.Close()
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected upstream SSE context to cancel on client disconnect")
 	}
 }

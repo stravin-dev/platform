@@ -9,14 +9,19 @@ import {
 } from "@stravin/ui";
 
 const PullsPage = lazy(() => import("@stravin/review"));
+const ActionsPage = lazy(() => import("@stravin/run"));
+const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
 
-type RoutePath = "/pulls" | "/settings";
+type RoutePath = "/pulls" | "/actions" | "/queue" | "/settings";
 
 const DEFAULT_REPOS = ["platform", "core", "architecture"];
 
 function resolveRoute(pathname: string): RoutePath {
-  return pathname.startsWith("/settings") ? "/settings" : "/pulls";
+  if (pathname.startsWith("/actions")) return "/actions";
+  if (pathname.startsWith("/queue")) return "/queue";
+  if (pathname.startsWith("/settings")) return "/settings";
+  return "/pulls";
 }
 
 function ShellLayout() {
@@ -151,6 +156,30 @@ function ShellLayout() {
           </button>
           <button
             type="button"
+            onClick={() => navigate("/actions")}
+            aria-current={route === "/actions" ? "page" : undefined}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              route === "/actions"
+                ? "border-accent-run text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Actions
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/queue")}
+            aria-current={route === "/queue" ? "page" : undefined}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              route === "/queue"
+                ? "border-accent-gate text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Merge Queue
+          </button>
+          <button
+            type="button"
             onClick={() => navigate("/settings")}
             aria-current={route === "/settings" ? "page" : undefined}
             className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
@@ -196,6 +225,20 @@ function ShellLayout() {
               Pull Requests
             </Button>
             <Button
+              variant={route === "/actions" ? "secondary" : "ghost"}
+              onClick={() => navigate("/actions")}
+              className="justify-start"
+            >
+              Actions
+            </Button>
+            <Button
+              variant={route === "/queue" ? "secondary" : "ghost"}
+              onClick={() => navigate("/queue")}
+              className="justify-start"
+            >
+              Merge Queue
+            </Button>
+            <Button
               variant={route === "/settings" ? "secondary" : "ghost"}
               onClick={() => navigate("/settings")}
               className="justify-start"
@@ -214,7 +257,15 @@ function ShellLayout() {
             </div>
           }
         >
-          {route === "/pulls" ? <PullsPage repoId={repoId} /> : <SettingsPage />}
+          {route === "/pulls" ? (
+            <PullsPage repoId={repoId} />
+          ) : route === "/actions" ? (
+            <ActionsPage repoId={repoId} />
+          ) : route === "/queue" ? (
+            <MergeQueuePage repoId={repoId} />
+          ) : (
+            <SettingsPage repoId={repoId} />
+          )}
         </Suspense>
       </main>
     </div>

@@ -50,6 +50,8 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.ba
 COPY web/apps/shell/package.json ./apps/shell/
 COPY web/packages/ui/package.json ./packages/ui/
 COPY web/packages/review/package.json ./packages/review/
+COPY web/packages/run/package.json ./packages/run/
+COPY web/packages/gate/package.json ./packages/gate/
 COPY web/packages/settings/package.json ./packages/settings/
 RUN pnpm install --frozen-lockfile
 COPY web/ ./

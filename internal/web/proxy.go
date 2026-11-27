@@ -189,7 +189,19 @@ func (h *Handler) handleAuthProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleReviewProxy(w http.ResponseWriter, r *http.Request) {
-	if h.reviewProxy == nil {
+	h.serveAuthenticatedProxy(w, r, h.reviewProxy)
+}
+
+func (h *Handler) handleRunProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveAuthenticatedProxy(w, r, h.runProxy)
+}
+
+func (h *Handler) handleGateProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveAuthenticatedProxy(w, r, h.gateProxy)
+}
+
+func (h *Handler) serveAuthenticatedProxy(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
+	if proxy == nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
 		return
 	}
@@ -199,7 +211,102 @@ func (h *Handler) handleReviewProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
-	h.reviewProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+	proxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+}
+
+func (h *Handler) handleRunLogStream(w http.ResponseWriter, r *http.Request) {
+	if h.runUpstream == nil || h.sseClient == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+
+	jobID := strings.TrimSpace(r.PathValue("job_id"))
+	if jobID == "" || strings.Contains(jobID, "/") || strings.Contains(jobID, "..") {
+		writeJSONError(w, http.StatusBadRequest, "invalid job_id")
+		return
+	}
+
+	target := *h.runUpstream
+	target.Path = strings.TrimRight(target.Path, "/") + "/v1/run/jobs/" + url.PathEscape(jobID) + "/logs/stream"
+	target.RawQuery = r.URL.RawQuery
+
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	upReq.Header.Set("Accept", "text/event-stream")
+	upReq.Header.Set(tenant.HeaderName, sess.TenantID)
+	upReq.Header.Set(ActorHeaderName, sess.UserID)
+	if sess.Role != "" {
+		upReq.Header.Set(RoleHeaderName, sess.Role)
+	}
+	if lastEventID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastEventID != "" {
+		upReq.Header.Set("Last-Event-ID", lastEventID)
+	}
+	otel.GetTextMapPropagator().Inject(r.Context(), propagation.HeaderCarrier(upReq.Header))
+
+	resp, err := h.sseClient.Do(upReq) //nolint:gosec // target URL is validated server-side from configured RunUpstreamURL
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(body) //nolint:gosec // upstream error body forwarded with nosniff
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
+	}
+
+	buf := make([]byte, 4096)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if readErr != nil {
+			return
+		}
+	}
+}
+
+func rewritePrefixedV1Path(inPath, prefix string) string {
+	trimmed := strings.TrimPrefix(inPath, prefix)
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	return "/v1" + trimmed
 }
 
 func isPublicAuthProxyRoute(method, path string) bool {

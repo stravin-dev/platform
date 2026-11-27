@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@pierre/diffs": "^1.7.2",
+    "@stravin/gate": "workspace:*",
     "@stravin/ui": "workspace:*"
   }
 }

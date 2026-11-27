@@ -55,6 +55,8 @@ func run() error {
 	handler, err := web.NewHandler(web.Config{
 		AuthUpstreamURL:   envOr("STRAVIN_AUTH_URL", "http://127.0.0.1:8081"),
 		ReviewUpstreamURL: envOr("STRAVIN_REVIEW_URL", "http://127.0.0.1:8082"),
+		RunUpstreamURL:    envOr("STRAVIN_RUN_URL", "http://stravin-run:8083"),
+		GateUpstreamURL:   envOr("STRAVIN_GATE_URL", "http://stravin-gate:8084"),
 		AllowedOrigins:    parseCSVEnv("STRAVIN_WEB_ALLOWED_ORIGINS"),
 		SecureCookies:     strings.EqualFold(os.Getenv("STRAVIN_WEB_SECURE_COOKIES"), "true"),
 		DefaultTenantID:   envOr("STRAVIN_WEB_DEFAULT_TENANT", web.DefaultTenantID),
