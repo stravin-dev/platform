@@ -1,0 +1,259 @@
+package gate
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/tenant"
+)
+
+// Handler exposes stravin-gate HTTP API endpoints with mandatory tenant.HTTPMiddleware and OTel tracing.
+type Handler struct {
+	svc        *Service
+	reqCounter metric.Int64Counter
+}
+
+// NewHandler creates an HTTP handler wired to svc.
+func NewHandler(svc *Service) http.Handler {
+	meter := otel.Meter("stravin-gate")
+	counter, _ := meter.Int64Counter(
+		"stravin.gate.http.requests",
+		metric.WithDescription("Total HTTP requests handled by stravin-gate"),
+	)
+	h := &Handler{
+		svc:        svc,
+		reqCounter: counter,
+	}
+
+	api := http.NewServeMux()
+	api.HandleFunc("PUT /v1/repos/{repo_id}/policies", h.handleSetBranchPolicy)
+	api.HandleFunc("GET /v1/repos/{repo_id}/policies", h.handleListBranchPolicies)
+	api.HandleFunc("GET /v1/repos/{repo_id}/policies/{branch_pattern}", h.handleGetBranchPolicy)
+	api.HandleFunc("POST /v1/policies/evaluate", h.handleEvaluatePolicy)
+
+	api.HandleFunc("POST /v1/queues/entries", h.handleEnqueuePR)
+	api.HandleFunc("GET /v1/repos/{repo_id}/queues/{target_branch}", h.handleGetQueue)
+	api.HandleFunc("POST /v1/repos/{repo_id}/queues/{target_branch}/resume", h.handleResumeQueue)
+	api.HandleFunc("GET /v1/queues/entries/{queue_entry_id}", h.handleGetQueueEntry)
+	api.HandleFunc("DELETE /v1/queues/entries/{queue_entry_id}", h.handleEvictEntry)
+
+	api.HandleFunc("GET /v1/batches/{batch_id}", h.handleGetSpeculativeBatch)
+	api.HandleFunc("POST /v1/verdicts", h.handleRecordVerdict)
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"service": "stravin-gate",
+		})
+	})
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "ready",
+			"service": "stravin-gate",
+		})
+	})
+	root.Handle("/v1/", h.otelMiddleware(tenant.HTTPMiddleware(api)))
+	return root
+}
+
+func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
+	tracer := otel.Tracer("stravin-gate")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(ctx, r.Method+" "+r.URL.Path)
+		defer span.End()
+
+		if h.reqCounter != nil {
+			h.reqCounter.Add(ctx, 1, metric.WithAttributes(
+				attribute.String("http.method", r.Method),
+			))
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (h *Handler) handleSetBranchPolicy(w http.ResponseWriter, r *http.Request) {
+	var in SetBranchPolicyInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.RepoID = r.PathValue("repo_id")
+	policy, err := h.svc.SetBranchPolicy(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, policy)
+}
+
+func (h *Handler) handleListBranchPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := h.svc.ListBranchPolicies(r.Context(), r.PathValue("repo_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policies": policies})
+}
+
+func (h *Handler) handleGetBranchPolicy(w http.ResponseWriter, r *http.Request) {
+	policy, err := h.svc.GetBranchPolicy(r.Context(), r.PathValue("repo_id"), r.PathValue("branch_pattern"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, policy)
+}
+
+func (h *Handler) handleEvaluatePolicy(w http.ResponseWriter, r *http.Request) {
+	var in EvaluatePolicyInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.EvaluatePolicy(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	code := http.StatusOK
+	if !res.Eligible {
+		code = http.StatusUnprocessableEntity
+	}
+	writeJSON(w, code, res)
+}
+
+func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
+	var in EnqueuePRInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	entry, err := h.svc.EnqueuePR(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, entry)
+}
+
+func (h *Handler) handleGetQueue(w http.ResponseWriter, r *http.Request) {
+	status, err := h.svc.GetQueue(r.Context(), r.PathValue("repo_id"), r.PathValue("target_branch"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (h *Handler) handleResumeQueue(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.ResumeQueue(r.Context(), r.PathValue("repo_id"), r.PathValue("target_branch")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "resumed"})
+}
+
+func (h *Handler) handleGetQueueEntry(w http.ResponseWriter, r *http.Request) {
+	entry, err := h.svc.GetQueueEntry(r.Context(), r.PathValue("queue_entry_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
+}
+
+func (h *Handler) handleEvictEntry(w http.ResponseWriter, r *http.Request) {
+	var in EvictEntryInput
+	_ = decodeOptionalJSON(r, &in)
+	in.QueueEntryID = r.PathValue("queue_entry_id")
+	entry, err := h.svc.EvictEntry(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
+}
+
+func (h *Handler) handleGetSpeculativeBatch(w http.ResponseWriter, r *http.Request) {
+	batch, verdicts, err := h.svc.GetSpeculativeBatch(r.Context(), r.PathValue("batch_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batch":    batch,
+		"verdicts": verdicts,
+	})
+}
+
+func (h *Handler) handleRecordVerdict(w http.ResponseWriter, r *http.Request) {
+	var in RecordVerdictInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.RecordVerdict(r.Context(), in)
+	if err != nil {
+		if res != nil {
+			code := errorHTTPStatus(err)
+			writeJSON(w, code, res)
+			return
+		}
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer func() { _ = r.Body.Close() }()
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		return errors.Join(ErrInvalidArgument, err)
+	}
+	return nil
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	defer func() { _ = r.Body.Close() }()
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func errorHTTPStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrInvalidArgument), errors.Is(err, tenant.ErrMissingTenant):
+		return http.StatusBadRequest
+	case errors.Is(err, ErrTenantMismatch):
+		return http.StatusForbidden
+	case errors.Is(err, ErrPolicyIneligible), errors.Is(err, ErrVerdictRejected):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, ErrAlreadyQueued), errors.Is(err, ErrInvalidState),
+		errors.Is(err, ErrMergeConflict), errors.Is(err, ErrRefConflict),
+		errors.Is(err, ErrEpochConflict), errors.Is(err, ErrQueuePaused):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	writeJSON(w, errorHTTPStatus(err), map[string]string{"error": err.Error()})
+}

@@ -1,0 +1,181 @@
+package gate
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+const (
+	StreamGate = "STRAVIN_GATE"
+	StreamRun  = "STRAVIN_RUN"
+
+	RunVerdictConsumerName = "gate-run-verdicts"
+	RunVerdictFilterSubj   = "stravin.run.*.*.gate_check.completed"
+
+	EventEntryEnqueued = "gate.entry.enqueued"
+	EventBatchUpdated  = "gate.batch.updated"
+	EventEntryMerged   = "gate.entry.merged"
+	EventEntryEvicted  = "gate.entry.evicted"
+)
+
+// GateEventPublisher publishes STRAVIN_GATE domain events via pkg/events.Publisher
+// with deterministic Nats-Msg-Id deduplication and W3C traceparent propagation.
+type GateEventPublisher struct {
+	pub events.Publisher
+}
+
+// NewGateEventPublisher wraps pub for STRAVIN_GATE subjects.
+func NewGateEventPublisher(pub events.Publisher) *GateEventPublisher {
+	return &GateEventPublisher{pub: pub}
+}
+
+// Publish emits an envelope on stravin.gate.<tenant_id>.<repo_id>.<suffix>.
+func (p *GateEventPublisher) Publish(ctx context.Context, eventType, eventID, tenantID, repoID, actorID string, payload any) error {
+	if p == nil || p.pub == nil {
+		return nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal %s payload: %w", eventType, err)
+	}
+	suffix := strings.TrimPrefix(eventType, "gate.")
+	subject := fmt.Sprintf("stravin.gate.%s.%s.%s", tenantID, repoID, suffix)
+	env := events.Envelope{
+		EventID:    eventID,
+		EventType:  eventType,
+		TenantID:   tenantID,
+		RepoID:     repoID,
+		ActorID:    actorID,
+		OccurredAt: time.Now().UTC(),
+		Payload:    raw,
+	}
+	return p.pub.Publish(ctx, subject, env)
+}
+
+// RunVerdictEnvelope matches the STRAVIN_RUN verdict event contract (run-gate.md §5.1).
+type RunVerdictEnvelope struct {
+	EventID     string         `json:"event_id"`
+	EventType   string         `json:"event_type"`
+	TenantID    string         `json:"tenant_id"`
+	RepoID      string         `json:"repo_id"`
+	Traceparent string         `json:"traceparent,omitempty"`
+	OccurredAt  time.Time      `json:"occurred_at"`
+	Data        RunVerdictData `json:"data"`
+}
+
+// RunVerdictData carries a check verdict emitted by stravin-run.
+type RunVerdictData struct {
+	QueueEntryID      string            `json:"queue_entry_id"`
+	BatchRunID        string            `json:"batch_run_id"`
+	CommitOID         string            `json:"commit_oid"`
+	TreeOID           string            `json:"tree_oid"`
+	PolicyVersion     string            `json:"policy_version"`
+	AppID             string            `json:"app_id"`
+	Source            string            `json:"source"`
+	RunnerPool        string            `json:"runner_pool"`
+	CheckName         string            `json:"check_name"`
+	Conclusion        VerdictConclusion `json:"conclusion"`
+	ReusedFromTreeOID bool              `json:"reused_from_tree_oid"`
+}
+
+// RunVerdictConsumer processes STRAVIN_RUN verdict events into stravin-gate.
+type RunVerdictConsumer struct {
+	svc    *Service
+	logger *slog.Logger
+}
+
+// NewRunVerdictConsumer creates a consumer backed by svc.
+func NewRunVerdictConsumer(svc *Service, logger *slog.Logger) *RunVerdictConsumer {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &RunVerdictConsumer{svc: svc, logger: logger}
+}
+
+// HandleMessage validates subject-vs-envelope tenant_id in constant time and records the verdict.
+func (c *RunVerdictConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
+	var env RunVerdictEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("unmarshal run verdict: %w", err)
+	}
+	if env.TenantID == "" || env.RepoID == "" || env.Data.QueueEntryID == "" {
+		return fmt.Errorf("%w: missing required verdict envelope fields", ErrInvalidArgument)
+	}
+	if subjTenant, ok := parseRunSubjectTenant(subject); ok {
+		if !tenant.Match(subjTenant, env.TenantID) {
+			return fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
+		}
+	}
+	if env.Traceparent != "" {
+		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
+		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+	ctx = tenant.WithTenant(ctx, env.TenantID)
+
+	source := env.Data.Source
+	if source == "" {
+		source = RunSourceID
+	}
+	_, err := c.svc.RecordVerdict(ctx, RecordVerdictInput{
+		RepoID:            env.RepoID,
+		QueueEntryID:      env.Data.QueueEntryID,
+		BatchRunID:        env.Data.BatchRunID,
+		CommitOID:         env.Data.CommitOID,
+		TreeOID:           env.Data.TreeOID,
+		PolicyVersion:     env.Data.PolicyVersion,
+		AppID:             env.Data.AppID,
+		Source:            source,
+		RunnerPool:        env.Data.RunnerPool,
+		CheckName:         env.Data.CheckName,
+		Conclusion:        env.Data.Conclusion,
+		ReusedFromTreeOID: env.Data.ReusedFromTreeOID,
+	})
+	return err
+}
+
+func parseRunSubjectTenant(subject string) (string, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) >= 4 && parts[0] == "stravin" && parts[1] == "run" {
+		return parts[2], true
+	}
+	return "", false
+}
+
+// StartJetStream binds the durable gate-run-verdicts consumer on STRAVIN_RUN until ctx cancels.
+func (c *RunVerdictConsumer) StartJetStream(ctx context.Context, js jetstream.JetStream) error {
+	cons, err := js.CreateOrUpdateConsumer(ctx, StreamRun, jetstream.ConsumerConfig{
+		Durable:       RunVerdictConsumerName,
+		FilterSubject: RunVerdictFilterSubj,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+	})
+	if err != nil {
+		return fmt.Errorf("bind consumer %s: %w", RunVerdictConsumerName, err)
+	}
+
+	cc, err := cons.Consume(func(msg jetstream.Msg) {
+		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+			c.logger.Error("failed to process run verdict event", "subject", msg.Subject(), "err", handleErr)
+			_ = msg.Nak()
+			return
+		}
+		_ = msg.Ack()
+	})
+	if err != nil {
+		return fmt.Errorf("consume %s: %w", RunVerdictConsumerName, err)
+	}
+	defer cc.Stop()
+
+	<-ctx.Done()
+	return nil
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,6 +10,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"stravin.dev/platform/internal/gate"
+	"stravin.dev/platform/pkg/db"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -34,20 +38,55 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "stravin-gate",
-		})
-	})
+	var store gate.Store = gate.NewMemoryStore()
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		pool, poolErr := db.NewPool(ctx, db.Config{DSN: dsn})
+		if poolErr != nil {
+			return poolErr
+		}
+		defer pool.Close()
+		store = gate.NewPostgresStore(pool)
+		tp.Logger.Info("connected to Geo-Ready Postgres store")
+	}
+
+	var opts []gate.ServiceOption
+	if runURL := os.Getenv("STRAVIN_RUN_URL"); runURL != "" {
+		opts = append(opts, gate.WithRunClient(gate.NewHTTPRunClient(runURL)))
+		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
+	}
+
+	var js jetstream.JetStream
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		nc, pub, natsErr := events.Connect(natsURL)
+		if natsErr != nil {
+			return natsErr
+		}
+		defer nc.Close()
+		opts = append(opts, gate.WithEventPublisher(pub))
+
+		jsConn, jsErr := jetstream.New(nc)
+		if jsErr != nil {
+			return jsErr
+		}
+		js = jsConn
+		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
+	}
+
+	svc := gate.NewService(store, opts...)
+
+	if js != nil {
+		consumer := gate.NewRunVerdictConsumer(svc, tp.Logger)
+		go func() {
+			if cErr := consumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+				tp.Logger.Error("STRAVIN_RUN verdict consumer stopped", "err", cErr)
+			}
+		}()
+	}
 
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           gate.NewHandler(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
