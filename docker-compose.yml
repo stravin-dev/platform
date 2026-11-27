@@ -14,9 +14,25 @@ services:
       - ./migrations/review/0001_init.sql:/docker-entrypoint-initdb.d/02-review-init.sql:ro
       - ./migrations/auth/0002_sessions_passkeys_gpg.sql:/docker-entrypoint-initdb.d/03-auth-sessions-passkeys-gpg.sql:ro
       - ./migrations/review/0002_review_extensions.sql:/docker-entrypoint-initdb.d/04-review-extensions.sql:ro
+      - ./migrations/run/0001_init.sql:/docker-entrypoint-initdb.d/05-run-init.sql:ro
+      - ./migrations/gate/0001_init.sql:/docker-entrypoint-initdb.d/06-gate-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - platform-net
+
+  temporal:
+    image: temporalio/temporal:latest
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0"]
+    ports:
+      - "${TEMPORAL_GRPC_PORT:-7233}:7233"
+      - "${TEMPORAL_UI_PORT:-8233}:8233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
       timeout: 3s
       retries: 15
     networks:
@@ -66,6 +82,65 @@ services:
       - "${STRAVIN_REVIEW_PORT:-8092}:8082"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-run:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: run
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    environment:
+      STRAVIN_RUN_ADDR: ":8083"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=run"
+      TEMPORAL_ADDRESS: "${TEMPORAL_ADDRESS:-temporal:7233}"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+    ports:
+      - "${STRAVIN_RUN_PORT:-8093}:8083"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8083/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-gate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: gate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+      stravin-run:
+        condition: service_healthy
+    environment:
+      STRAVIN_GATE_ADDR: ":8084"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=gate"
+      TEMPORAL_ADDRESS: "${TEMPORAL_ADDRESS:-temporal:7233}"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_RUN_URL: "http://stravin-run:8083"
+      STRAVIN_REVIEW_URL: "http://stravin-review:8082"
+      STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+    ports:
+      - "${STRAVIN_GATE_PORT:-8094}:8084"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/healthz"]
       interval: 5s
       timeout: 3s
       retries: 10

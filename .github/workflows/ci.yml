@@ -64,7 +64,7 @@ jobs:
       - name: Build platform binaries
         run: |
           mkdir -p bin
-          for d in auth review web migrate; do
+          for d in auth review run gate runner web migrate; do
             CGO_ENABLED=0 go build -o "bin/stravin-$d" "./cmd/stravin-$d"
           done
 

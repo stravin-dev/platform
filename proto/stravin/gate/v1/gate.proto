@@ -1,0 +1,205 @@
+syntax = "proto3";
+
+package stravin.gate.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/gate/v1;gatev1";
+
+enum StackMergeMode {
+  STACK_MERGE_MODE_UNSPECIFIED = 0;
+  STACK_MERGE_MODE_FULL_STACK_ATOMIC = 1;
+  STACK_MERGE_MODE_BOTTOM_UP_CASCADE = 2;
+}
+
+enum MergeQueueEntryState {
+  MERGE_QUEUE_ENTRY_STATE_UNSPECIFIED = 0;
+  MERGE_QUEUE_ENTRY_STATE_QUEUED = 1;
+  MERGE_QUEUE_ENTRY_STATE_TESTING = 2;
+  MERGE_QUEUE_ENTRY_STATE_MERGED = 3;
+  MERGE_QUEUE_ENTRY_STATE_EVICTED = 4;
+}
+
+enum SpeculativeBatchState {
+  SPECULATIVE_BATCH_STATE_UNSPECIFIED = 0;
+  SPECULATIVE_BATCH_STATE_BUILDING = 1;
+  SPECULATIVE_BATCH_STATE_PASSED = 2;
+  SPECULATIVE_BATCH_STATE_FAILED = 3;
+  SPECULATIVE_BATCH_STATE_CANCELLED = 4;
+}
+
+enum GateVerdictConclusion {
+  GATE_VERDICT_CONCLUSION_UNSPECIFIED = 0;
+  GATE_VERDICT_CONCLUSION_PASSED = 1;
+  GATE_VERDICT_CONCLUSION_FAILED = 2;
+  GATE_VERDICT_CONCLUSION_INFRA_ERROR = 3;
+  GATE_VERDICT_CONCLUSION_TIMED_OUT = 4;
+  GATE_VERDICT_CONCLUSION_CANCELLED = 5;
+}
+
+message BranchPolicy {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string branch_pattern = 4;
+  string policy_version = 5;
+  bool require_signed_commits = 6;
+  int32 required_approvals = 7;
+  repeated string required_checks = 8;
+  repeated string allowed_app_ids = 9;
+  bool allow_tree_oid_reuse = 10;
+  bool merge_queue_enabled = 11;
+  StackMergeMode default_stack_merge_mode = 12;
+  int32 max_batch_size = 13;
+  int32 build_timeout_seconds = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message MergeQueueEntry {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string target_branch = 4;
+  string pull_request_id = 5;
+  string stack_id = 6;
+  StackMergeMode stack_merge_mode = 7;
+  string head_commit_oid = 8;
+  string speculative_batch_id = 9;
+  string policy_version = 10;
+  int32 position = 11;
+  MergeQueueEntryState state = 12;
+  int32 infra_retry_count = 13;
+  string eviction_reason = 14;
+  string enqueued_by = 15;
+  google.protobuf.Timestamp enqueued_at = 16;
+  google.protobuf.Timestamp updated_at = 17;
+}
+
+message SpeculativeBatch {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string target_branch = 4;
+  string policy_version = 5;
+  string base_commit_oid = 6;
+  string speculative_ref = 7;
+  string speculative_commit_oid = 8;
+  string speculative_tree_oid = 9;
+  string batch_run_id = 10;
+  SpeculativeBatchState state = 11;
+  string temporal_workflow_id = 12;
+  repeated string queue_entry_ids = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+// GateVerdict binds a CI check conclusion to the canonical 6-tuple:
+// (tenant_id, repo_id, tree_oid, commit_oid, policy_version, app_id).
+message GateVerdict {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string queue_entry_id = 4;
+  string batch_run_id = 5;
+  string commit_oid = 6;
+  string tree_oid = 7;
+  string policy_version = 8;
+  string app_id = 9;
+  string runner_pool = 10;
+  string check_name = 11;
+  GateVerdictConclusion conclusion = 12;
+  bool reused_from_tree_oid = 13;
+  google.protobuf.Timestamp received_at = 14;
+}
+
+message UpsertBranchPolicyRequest {
+  stravin.common.v1.TenantContext context = 1;
+  BranchPolicy policy = 2;
+}
+
+message UpsertBranchPolicyResponse {
+  BranchPolicy policy = 1;
+}
+
+message GetBranchPolicyRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string branch_pattern = 3;
+}
+
+message GetBranchPolicyResponse {
+  BranchPolicy policy = 1;
+}
+
+message EnqueuePullRequestRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string target_branch = 3;
+  string pull_request_id = 4;
+  string head_commit_oid = 5;
+  string stack_id = 6;
+  StackMergeMode stack_merge_mode = 7;
+}
+
+message EnqueuePullRequestResponse {
+  MergeQueueEntry entry = 1;
+}
+
+message GetMergeQueueStatusRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string target_branch = 3;
+  stravin.common.v1.PageRequest page = 4;
+}
+
+message GetMergeQueueStatusResponse {
+  repeated MergeQueueEntry entries = 1;
+  repeated SpeculativeBatch active_batches = 2;
+  stravin.common.v1.PageResponse page = 3;
+}
+
+message EvictQueueEntryRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string queue_entry_id = 3;
+  string reason = 4;
+}
+
+message EvictQueueEntryResponse {
+  MergeQueueEntry entry = 1;
+}
+
+message GetSpeculativeBatchRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string batch_id = 3;
+}
+
+message GetSpeculativeBatchResponse {
+  SpeculativeBatch batch = 1;
+  repeated GateVerdict verdicts = 2;
+}
+
+message RecordGateVerdictRequest {
+  stravin.common.v1.TenantContext context = 1;
+  GateVerdict verdict = 2;
+}
+
+message RecordGateVerdictResponse {
+  bool accepted = 1;
+  string rejection_reason = 2;
+}
+
+// GateService manages branch protection policies, speculative merge queues, stacked merges, and app_id-bound verdicts.
+service GateService {
+  rpc UpsertBranchPolicy(UpsertBranchPolicyRequest) returns (UpsertBranchPolicyResponse);
+  rpc GetBranchPolicy(GetBranchPolicyRequest) returns (GetBranchPolicyResponse);
+
+  rpc EnqueuePullRequest(EnqueuePullRequestRequest) returns (EnqueuePullRequestResponse);
+  rpc GetMergeQueueStatus(GetMergeQueueStatusRequest) returns (GetMergeQueueStatusResponse);
+  rpc EvictQueueEntry(EvictQueueEntryRequest) returns (EvictQueueEntryResponse);
+
+  rpc GetSpeculativeBatch(GetSpeculativeBatchRequest) returns (GetSpeculativeBatchResponse);
+  rpc RecordGateVerdict(RecordGateVerdictRequest) returns (RecordGateVerdictResponse);
+}

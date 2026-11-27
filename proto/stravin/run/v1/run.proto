@@ -1,0 +1,567 @@
+syntax = "proto3";
+
+package stravin.run.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/run/v1;runv1";
+
+enum WorkflowRunStatus {
+  WORKFLOW_RUN_STATUS_UNSPECIFIED = 0;
+  WORKFLOW_RUN_STATUS_QUEUED = 1;
+  WORKFLOW_RUN_STATUS_IN_PROGRESS = 2;
+  WORKFLOW_RUN_STATUS_COMPLETED = 3;
+  WORKFLOW_RUN_STATUS_CANCELLED = 4;
+}
+
+enum JobStatus {
+  JOB_STATUS_UNSPECIFIED = 0;
+  JOB_STATUS_QUEUED = 1;
+  JOB_STATUS_LEASED = 2;
+  JOB_STATUS_IN_PROGRESS = 3;
+  JOB_STATUS_COMPLETED = 4;
+  JOB_STATUS_CANCELLED = 5;
+}
+
+enum CheckConclusion {
+  CHECK_CONCLUSION_UNSPECIFIED = 0;
+  CHECK_CONCLUSION_SUCCESS = 1;
+  CHECK_CONCLUSION_FAILURE = 2;
+  CHECK_CONCLUSION_CANCELLED = 3;
+  CHECK_CONCLUSION_TIMED_OUT = 4;
+  CHECK_CONCLUSION_SKIPPED = 5;
+  CHECK_CONCLUSION_INFRA_ERROR = 6;
+  CHECK_CONCLUSION_EXTERNAL_INFRA_ERROR = 7;
+}
+
+enum StepRuntime {
+  STEP_RUNTIME_UNSPECIFIED = 0;
+  STEP_RUNTIME_COMPOSITE = 1;
+  STEP_RUNTIME_OCI = 2;
+  STEP_RUNTIME_WASM = 3;
+}
+
+enum ArtifactStatus {
+  ARTIFACT_STATUS_UNSPECIFIED = 0;
+  ARTIFACT_STATUS_PENDING = 1;
+  ARTIFACT_STATUS_READY = 2;
+  ARTIFACT_STATUS_EXPIRED = 3;
+}
+
+enum CacheHitTier {
+  CACHE_HIT_TIER_UNSPECIFIED = 0;
+  CACHE_HIT_TIER_EXACT = 1;
+  CACHE_HIT_TIER_RESTORE = 2;
+  CACHE_HIT_TIER_MISS = 3;
+}
+
+// ---- Canonical Workflow IR (ADR-0005) ----
+
+message WorkflowSpec {
+  string schema_version = 1;
+  string source_path = 2;
+  string name = 3;
+  repeated WorkflowTrigger triggers = 4;
+  // Reserved in Wave 3 for Wave 4 reusable workflow calls (on.workflow_call).
+  WorkflowCallTrigger workflow_call = 5;
+  map<string, string> env = 6;
+  repeated JobSpec jobs = 7;
+}
+
+message WorkflowTrigger {
+  string event = 1;
+  repeated string branches = 2;
+  repeated string paths = 3;
+  repeated string types = 4;
+  repeated string cron_schedules = 5;
+}
+
+message WorkflowCallTrigger {
+  map<string, WorkflowCallInput> inputs = 1;
+  map<string, WorkflowCallOutput> outputs = 2;
+  map<string, WorkflowCallSecret> secrets = 3;
+}
+
+message WorkflowCallInput {
+  string description = 1;
+  string type = 2;
+  bool required = 3;
+  string default_value = 4;
+}
+
+message WorkflowCallOutput {
+  string description = 1;
+  string value = 2;
+}
+
+message WorkflowCallSecret {
+  string description = 1;
+  bool required = 2;
+}
+
+message JobSpec {
+  string id = 1;
+  string name = 2;
+  repeated string needs = 3;
+  string if_expression = 4;
+  repeated string runs_on = 5;
+  string runner_pool = 6;
+  map<string, string> env = 7;
+  int32 timeout_minutes = 8;
+  MatrixStrategy strategy = 9;
+  repeated ServiceContainer services = 10;
+  oneof kind {
+    StandardJob standard = 11;
+    // Reserved in Wave 3 for Wave 4 reusable workflow calls (job-level uses:).
+    WorkflowCallJob workflow_call = 12;
+  }
+}
+
+message StandardJob {
+  repeated StepSpec steps = 1;
+}
+
+message WorkflowCallJob {
+  string uses = 1;
+  map<string, string> with = 2;
+  map<string, string> secrets = 3;
+  bool inherit_secrets = 4;
+}
+
+message MatrixStrategy {
+  map<string, MatrixDimension> dimensions = 1;
+  repeated MatrixCombination include = 2;
+  repeated MatrixCombination exclude = 3;
+  bool fail_fast = 4;
+  int32 max_parallel = 5;
+}
+
+message MatrixDimension {
+  repeated string values = 1;
+}
+
+message MatrixCombination {
+  map<string, string> values = 1;
+}
+
+message ServiceContainer {
+  string name = 1;
+  string image = 2;
+  map<string, string> env = 3;
+  repeated string ports = 4;
+}
+
+message StepSpec {
+  string id = 1;
+  string name = 2;
+  string if_expression = 3;
+  string uses = 4;
+  map<string, string> with = 5;
+  string run = 6;
+  map<string, string> env = 7;
+  string working_directory = 8;
+  bool continue_on_error = 9;
+  int32 timeout_minutes = 10;
+  StepRuntime runtime = 11;
+}
+
+// ---- Runtime Domain Entities ----
+
+message WorkflowRun {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string workflow_path = 4;
+  string workflow_name = 5;
+  string trigger_event = 6;
+  string ref_name = 7;
+  string commit_oid = 8;
+  string tree_oid = 9;
+  WorkflowRunStatus status = 10;
+  CheckConclusion conclusion = 11;
+  string temporal_workflow_id = 12;
+  string temporal_run_id = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp started_at = 15;
+  google.protobuf.Timestamp completed_at = 16;
+}
+
+message WorkflowJob {
+  string id = 1;
+  string tenant_id = 2;
+  string run_id = 3;
+  string repo_id = 4;
+  string job_key = 5;
+  string name = 6;
+  string runner_pool = 7;
+  repeated string labels = 8;
+  repeated string needs = 9;
+  JobStatus status = 10;
+  CheckConclusion conclusion = 11;
+  int32 attempt = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp started_at = 14;
+  google.protobuf.Timestamp completed_at = 15;
+}
+
+message RunnerLease {
+  string lease_id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string job_id = 4;
+  string attempt_id = 5;
+  string runner_pool = 6;
+  string runner_instance_id = 7;
+  string runtime_token = 8;
+  string log_stream_url = 9;
+  bool endpoint_override_allowed = 10;
+  google.protobuf.Timestamp expires_at = 11;
+}
+
+message LogChunk {
+  int64 sequence = 1;
+  string step_id = 2;
+  bytes data = 3;
+  google.protobuf.Timestamp timestamp = 4;
+}
+
+message PresignedPart {
+  int32 part_number = 1;
+  string upload_url = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+message PartETag {
+  int32 part_number = 1;
+  string etag = 2;
+}
+
+message ArtifactManifestEntry {
+  string path = 1;
+  string sha256 = 2;
+  int64 size_bytes = 3;
+  string mode = 4;
+}
+
+message Artifact {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string run_id = 4;
+  string job_id = 5;
+  string name = 6;
+  string archive_format = 7;
+  ArtifactStatus status = 8;
+  int64 total_bytes = 9;
+  int32 file_count = 10;
+  string archive_sha256 = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp expires_at = 13;
+}
+
+message CheckVerdict {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string run_id = 4;
+  string batch_run_id = 5;
+  string queue_entry_id = 6;
+  string commit_oid = 7;
+  string tree_oid = 8;
+  string check_name = 9;
+  string app_id = 10;
+  string runner_pool = 11;
+  string policy_version = 12;
+  CheckConclusion conclusion = 13;
+  bool reused_from_tree_oid = 14;
+  google.protobuf.Timestamp created_at = 15;
+}
+
+// ---- RPC Requests & Responses ----
+
+message CreateWorkflowRunRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string workflow_path = 3;
+  string trigger_event = 4;
+  string ref_name = 5;
+  string commit_oid = 6;
+  string tree_oid = 7;
+  WorkflowSpec spec = 8;
+}
+
+message CreateWorkflowRunResponse {
+  WorkflowRun run = 1;
+}
+
+message GetWorkflowRunRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string run_id = 3;
+}
+
+message GetWorkflowRunResponse {
+  WorkflowRun run = 1;
+  repeated WorkflowJob jobs = 2;
+}
+
+message ListWorkflowRunsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  WorkflowRunStatus status_filter = 3;
+  stravin.common.v1.PageRequest page = 4;
+}
+
+message ListWorkflowRunsResponse {
+  repeated WorkflowRun runs = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message CancelWorkflowRunRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string run_id = 3;
+  string reason = 4;
+}
+
+message CancelWorkflowRunResponse {
+  WorkflowRun run = 1;
+}
+
+message ClaimJobLeaseRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string runner_pool = 2;
+  string runner_instance_id = 3;
+  repeated string labels = 4;
+}
+
+message ClaimJobLeaseResponse {
+  RunnerLease lease = 1;
+  WorkflowJob job = 2;
+  JobSpec spec = 3;
+}
+
+message HeartbeatJobLeaseRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string lease_id = 2;
+  string job_id = 3;
+}
+
+message HeartbeatJobLeaseResponse {
+  bool cancel_requested = 1;
+  string refreshed_runtime_token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+message AppendJobLogsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string job_id = 2;
+  string attempt_id = 3;
+  repeated LogChunk chunks = 4;
+}
+
+message AppendJobLogsResponse {
+  int64 last_sequence = 1;
+}
+
+message ReportJobResultRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string lease_id = 2;
+  string job_id = 3;
+  CheckConclusion conclusion = 4;
+  map<string, string> outputs = 5;
+}
+
+message ReportJobResultResponse {
+  WorkflowJob job = 1;
+}
+
+message CreateArtifactRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string run_id = 3;
+  string job_id = 4;
+  string name = 5;
+  string archive_format = 6;
+  int32 retention_days = 7;
+  int64 estimated_bytes = 8;
+  int32 initial_part_count = 9;
+  bool overwrite = 10;
+}
+
+message CreateArtifactResponse {
+  string artifact_id = 1;
+  string upload_id = 2;
+  string mode = 3;
+  int64 part_size_bytes = 4;
+  int32 max_parts = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  repeated PresignedPart parts = 7;
+}
+
+message FinalizeArtifactRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string artifact_id = 2;
+  string upload_id = 3;
+  string archive_sha256 = 4;
+  int64 total_bytes = 5;
+  int64 uncompressed_bytes = 6;
+  int32 file_count = 7;
+  repeated PartETag etags = 8;
+  repeated ArtifactManifestEntry sha256_manifest = 9;
+}
+
+message FinalizeArtifactResponse {
+  Artifact artifact = 1;
+}
+
+message ListArtifactsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string run_id = 3;
+  string name_filter = 4;
+  stravin.common.v1.PageRequest page = 5;
+}
+
+message ListArtifactsResponse {
+  repeated Artifact artifacts = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message GetArtifactDownloadUrlRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string artifact_id = 2;
+}
+
+message GetArtifactDownloadUrlResponse {
+  Artifact artifact = 1;
+  string download_url = 2;
+  google.protobuf.Timestamp url_expires_at = 3;
+  repeated ArtifactManifestEntry sha256_manifest = 4;
+}
+
+message LookupCacheRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string primary_key = 3;
+  repeated string restore_keys = 4;
+  string version = 5;
+}
+
+message LookupCacheResponse {
+  CacheHitTier cache_hit = 1;
+  string matched_key = 2;
+  string matched_scope = 3;
+  string cache_id = 4;
+  string archive_format = 5;
+  int64 total_bytes = 6;
+  string archive_sha256 = 7;
+  string download_url = 8;
+  google.protobuf.Timestamp url_expires_at = 9;
+}
+
+message ReserveCacheRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string primary_key = 3;
+  string version = 4;
+  string archive_format = 5;
+  int64 estimated_bytes = 6;
+  int32 initial_part_count = 7;
+}
+
+message ReserveCacheResponse {
+  string cache_id = 1;
+  string upload_id = 2;
+  int64 part_size_bytes = 3;
+  repeated PresignedPart parts = 4;
+}
+
+message CommitCacheRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string cache_id = 2;
+  string upload_id = 3;
+  string archive_sha256 = 4;
+  int64 total_bytes = 5;
+  repeated PartETag etags = 6;
+}
+
+message CommitCacheResponse {
+  string cache_id = 1;
+  string primary_key = 2;
+  string ref_scope = 3;
+  int64 total_bytes = 4;
+}
+
+message TriggerGateBuildRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string queue_entry_id = 3;
+  string target_ref = 4;
+  string speculative_ref = 5;
+  string commit_oid = 6;
+  string tree_oid = 7;
+  string object_format = 8;
+  string policy_version = 9;
+  repeated string required_checks = 10;
+  bool allow_tree_oid_reuse = 11;
+  int32 timeout_seconds = 12;
+}
+
+message TriggerGateBuildResponse {
+  string batch_run_id = 1;
+  repeated string reused_checks = 2;
+  repeated string scheduled_checks = 3;
+}
+
+message CancelGateBuildRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string batch_run_id = 3;
+  string queue_entry_id = 4;
+  string reason = 5;
+  string superseded_by_commit_oid = 6;
+}
+
+message CancelGateBuildResponse {
+  bool cancelled = 1;
+}
+
+message GetGateBuildRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string batch_run_id = 3;
+}
+
+message GetGateBuildResponse {
+  string batch_run_id = 1;
+  string overall_verdict = 2;
+  repeated CheckVerdict checks = 3;
+}
+
+// RunService orchestrates CI workflow runs, runner job leases, logs, artifacts, cache, and Gate builds.
+service RunService {
+  rpc CreateWorkflowRun(CreateWorkflowRunRequest) returns (CreateWorkflowRunResponse);
+  rpc GetWorkflowRun(GetWorkflowRunRequest) returns (GetWorkflowRunResponse);
+  rpc ListWorkflowRuns(ListWorkflowRunsRequest) returns (ListWorkflowRunsResponse);
+  rpc CancelWorkflowRun(CancelWorkflowRunRequest) returns (CancelWorkflowRunResponse);
+
+  rpc ClaimJobLease(ClaimJobLeaseRequest) returns (ClaimJobLeaseResponse);
+  rpc HeartbeatJobLease(HeartbeatJobLeaseRequest) returns (HeartbeatJobLeaseResponse);
+  rpc AppendJobLogs(AppendJobLogsRequest) returns (AppendJobLogsResponse);
+  rpc ReportJobResult(ReportJobResultRequest) returns (ReportJobResultResponse);
+
+  rpc CreateArtifact(CreateArtifactRequest) returns (CreateArtifactResponse);
+  rpc FinalizeArtifact(FinalizeArtifactRequest) returns (FinalizeArtifactResponse);
+  rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
+  rpc GetArtifactDownloadUrl(GetArtifactDownloadUrlRequest) returns (GetArtifactDownloadUrlResponse);
+
+  rpc LookupCache(LookupCacheRequest) returns (LookupCacheResponse);
+  rpc ReserveCache(ReserveCacheRequest) returns (ReserveCacheResponse);
+  rpc CommitCache(CommitCacheRequest) returns (CommitCacheResponse);
+
+  rpc TriggerGateBuild(TriggerGateBuildRequest) returns (TriggerGateBuildResponse);
+  rpc CancelGateBuild(CancelGateBuildRequest) returns (CancelGateBuildResponse);
+  rpc GetGateBuild(GetGateBuildRequest) returns (GetGateBuildResponse);
+}
