@@ -1,0 +1,34 @@
+@theme {
+  /* Core Neutral & Brand Palette (BRANDING.md) */
+  --color-basalt-950: #0E1116;
+  --color-slate-900: #161B22;
+  --color-slate-800: #252D38;
+  --color-limestone-50: #F7F6F2;
+  --color-limestone-100: #EAE7DF;
+  --color-ink-900: #14181F;
+
+  /* Isometric Mineral Teal & Focal Accent */
+  --color-glacier-mint: #64C5B9;
+  --color-strata-teal: #2A9D8F;
+  --color-abyss-teal: #1C6E66;
+  --color-rivet-terracotta: #E06D53;
+
+  /* Multi-Layer Product Accents */
+  --color-accent-core: #2A9D8F;
+  --color-accent-review: #5B8DEF;
+  --color-accent-run: #E06D53;
+  --color-accent-index: #D4A34B;
+  --color-accent-gate: #7A8B99;
+
+  /* Semantic Dark Defaults */
+  --color-canvas: #0E1116;
+  --color-surface: #161B22;
+  --color-border-subtle: #252D38;
+  --color-text-primary: #F7F6F2;
+  --color-text-muted: #93A0B0;
+
+  /* Typography */
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}

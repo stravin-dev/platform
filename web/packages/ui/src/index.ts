@@ -1,0 +1,15 @@
+export const stravinPalette = {
+  basalt950: "#0E1116",
+  slate900: "#161B22",
+  slate800: "#252D38",
+  limestone50: "#F7F6F2",
+  limestone100: "#EAE7DF",
+  ink900: "#14181F",
+  glacierMint: "#64C5B9",
+  strataTeal: "#2A9D8F",
+  abyssTeal: "#1C6E66",
+  rivetTerracotta: "#E06D53",
+  blueprintBlue: "#5B8DEF",
+  ochreAmber: "#D4A34B",
+  forgedSteel: "#7A8B99",
+} as const;

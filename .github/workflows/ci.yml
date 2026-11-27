@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go Test, Lint & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read tool versions from .tool-versions
+        id: tools
+        run: |
+          echo "go=$(awk '$1 == "golang" { print $2 }' .tool-versions)" >> "$GITHUB_OUTPUT"
+          echo "golangci_lint=$(awk '$1 == "golangci-lint" { print $2 }' .tool-versions)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.tools.outputs.go }}
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Unit tests & Geo-Ready schema guardrails
+        run: go test -race -cover ./...
+
+      - name: Cache golangci-lint
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/bin/golangci-lint
+            ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ steps.tools.outputs.golangci_lint }}-${{ hashFiles('.golangci.yml', 'go.sum') }}
+          restore-keys: |
+            golangci-lint-${{ runner.os }}-${{ steps.tools.outputs.golangci_lint }}-
+
+      - name: Install golangci-lint
+        run: |
+          mkdir -p "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          if [ ! -x "$HOME/bin/golangci-lint" ]; then
+            curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+              | sh -s -- -b "$HOME/bin" "v${{ steps.tools.outputs.golangci_lint }}"
+          fi
+          "$HOME/bin/golangci-lint" --version
+
+      - name: Run golangci-lint
+        run: golangci-lint run ./...
+
+      - name: Build platform binaries
+        run: |
+          mkdir -p bin
+          for d in auth review web migrate; do
+            CGO_ENABLED=0 go build -o "bin/stravin-$d" "./cmd/stravin-$d"
+          done
+
+  postgres-migrations:
+    name: Postgres Migrations & Schema Guardrails
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: stravin
+          POSTGRES_PASSWORD: stravin
+          POSTGRES_DB: stravin
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U stravin -d stravin"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read Go version from .tool-versions
+        id: tools
+        run: echo "go=$(awk '$1 == "golang" { print $2 }' .tool-versions)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.tools.outputs.go }}
+          cache: true
+
+      - name: Apply migrations twice to verify idempotency
+        env:
+          DATABASE_URL: postgres://stravin:stravin@127.0.0.1:5432/stravin?sslmode=disable
+        run: |
+          go run ./cmd/stravin-migrate -dsn "$DATABASE_URL" -dir ./migrations
+          go run ./cmd/stravin-migrate -dsn "$DATABASE_URL" -dir ./migrations
+
+      - name: Run db & guardrail tests against Postgres
+        env:
+          STRAVIN_TEST_POSTGRES_DSN: postgres://stravin:stravin@127.0.0.1:5432/stravin?sslmode=disable
+        run: go test -race -v ./pkg/db/...
+
+  proto:
+    name: Protobuf Lint (buf)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Lint proto definitions
+        uses: bufbuild/buf-action@v1
+        with:
+          input: proto
+          breaking: false
+          pr_comment: false
+
+  web:
+    name: Web Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read Node/pnpm versions from .tool-versions
+        id: tools
+        run: |
+          echo "node=$(awk '$1 == "nodejs" { print $2 }' .tool-versions)" >> "$GITHUB_OUTPUT"
+          echo "pnpm=$(awk '$1 == "pnpm" { print $2 }' .tool-versions)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ steps.tools.outputs.pnpm }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.tools.outputs.node }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm --dir web typecheck
+
+      - name: Build
+        run: pnpm --dir web build
+
+  compose:
+    name: Docker Compose Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q

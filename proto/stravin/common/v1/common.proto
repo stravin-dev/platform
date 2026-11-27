@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package stravin.common.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/common/v1;commonv1";
+
+// TenantContext carries mandatory multi-tenant scoping across every platform RPC.
+message TenantContext {
+  string tenant_id = 1;
+  string actor_id = 2;
+  string request_id = 3;
+}
+
+// PageRequest controls cursor-based pagination on list RPCs.
+message PageRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+// PageResponse returns the next cursor for paginated list RPCs.
+message PageResponse {
+  string next_page_token = 1;
+}
+
+// EventEnvelope is the canonical async event payload published to NATS JetStream.
+message EventEnvelope {
+  string event_id = 1;
+  string event_type = 2;
+  string tenant_id = 3;
+  string repo_id = 4;
+  string actor_id = 5;
+  string traceparent = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+  bytes payload_json = 8;
+}

@@ -1,0 +1,166 @@
+syntax = "proto3";
+
+package stravin.review.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/review/v1;reviewv1";
+
+enum PullRequestState {
+  PULL_REQUEST_STATE_UNSPECIFIED = 0;
+  PULL_REQUEST_STATE_OPEN = 1;
+  PULL_REQUEST_STATE_DRAFT = 2;
+  PULL_REQUEST_STATE_MERGED = 3;
+  PULL_REQUEST_STATE_CLOSED = 4;
+}
+
+enum StackMergeMode {
+  STACK_MERGE_MODE_UNSPECIFIED = 0;
+  STACK_MERGE_MODE_FULL_STACK_ATOMIC = 1;
+  STACK_MERGE_MODE_BOTTOM_UP_CASCADE = 2;
+}
+
+enum SignatureStatus {
+  SIGNATURE_STATUS_UNSPECIFIED = 0;
+  SIGNATURE_STATUS_VERIFIED = 1;
+  SIGNATURE_STATUS_UNVERIFIED = 2;
+  SIGNATURE_STATUS_INVALID = 3;
+  SIGNATURE_STATUS_UNKNOWN_KEY = 4;
+}
+
+enum ReviewDecision {
+  REVIEW_DECISION_UNSPECIFIED = 0;
+  REVIEW_DECISION_COMMENT = 1;
+  REVIEW_DECISION_APPROVE = 2;
+  REVIEW_DECISION_REQUEST_CHANGES = 3;
+}
+
+message CommitSignatureVerification {
+  string commit_oid = 1;
+  SignatureStatus status = 2;
+  string signer_principal_id = 3;
+  string key_fingerprint = 4;
+  google.protobuf.Timestamp verified_at = 5;
+}
+
+message PullRequest {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  int64 number = 4;
+  string title = 5;
+  string description = 6;
+  string author_id = 7;
+  string source_branch = 8;
+  string target_branch = 9;
+  string head_commit_oid = 10;
+  string base_commit_oid = 11;
+  PullRequestState state = 12;
+  string stack_id = 13;
+  string parent_pull_request_id = 14;
+  StackMergeMode stack_merge_mode = 15;
+  SignatureStatus head_signature_status = 16;
+  google.protobuf.Timestamp created_at = 17;
+  google.protobuf.Timestamp updated_at = 18;
+}
+
+message InlineComment {
+  string id = 1;
+  string tenant_id = 2;
+  string pull_request_id = 3;
+  string thread_id = 4;
+  string author_id = 5;
+  string file_path = 6;
+  int32 line_number = 7;
+  string commit_oid = 8;
+  string body = 9;
+  bool resolved = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message CreatePullRequestRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string title = 3;
+  string description = 4;
+  string source_branch = 5;
+  string target_branch = 6;
+  bool draft = 7;
+  string stack_id = 8;
+  string parent_pull_request_id = 9;
+  StackMergeMode stack_merge_mode = 10;
+}
+
+message CreatePullRequestResponse {
+  PullRequest pull_request = 1;
+}
+
+message GetPullRequestRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string pull_request_id = 3;
+}
+
+message GetPullRequestResponse {
+  PullRequest pull_request = 1;
+  repeated PullRequest stack_members = 2;
+}
+
+message ListPullRequestsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  PullRequestState state_filter = 3;
+  stravin.common.v1.PageRequest page = 4;
+}
+
+message ListPullRequestsResponse {
+  repeated PullRequest pull_requests = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message CreateInlineCommentRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string pull_request_id = 2;
+  string thread_id = 3;
+  string file_path = 4;
+  int32 line_number = 5;
+  string commit_oid = 6;
+  string body = 7;
+}
+
+message CreateInlineCommentResponse {
+  InlineComment comment = 1;
+}
+
+message SubmitReviewRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string pull_request_id = 2;
+  ReviewDecision decision = 3;
+  string summary = 4;
+}
+
+message SubmitReviewResponse {
+  string review_id = 1;
+  ReviewDecision decision = 2;
+}
+
+message VerifyCommitSignatureRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string commit_oid = 3;
+}
+
+message VerifyCommitSignatureResponse {
+  CommitSignatureVerification verification = 1;
+}
+
+// ReviewService manages pull requests, stacked PRs, inline comments, and signature verification.
+service ReviewService {
+  rpc CreatePullRequest(CreatePullRequestRequest) returns (CreatePullRequestResponse);
+  rpc GetPullRequest(GetPullRequestRequest) returns (GetPullRequestResponse);
+  rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
+  rpc CreateInlineComment(CreateInlineCommentRequest) returns (CreateInlineCommentResponse);
+  rpc SubmitReview(SubmitReviewRequest) returns (SubmitReviewResponse);
+  rpc VerifyCommitSignature(VerifyCommitSignatureRequest) returns (VerifyCommitSignatureResponse);
+}

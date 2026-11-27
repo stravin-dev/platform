@@ -1,0 +1,108 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stravin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stravin}
+      POSTGRES_DB: ${POSTGRES_DB:-stravin}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-postgres.sql:/docker-entrypoint-initdb.d/00-init-schemas.sql:ro
+      - ./migrations/auth/0001_init.sql:/docker-entrypoint-initdb.d/01-auth-init.sql:ro
+      - ./migrations/review/0001_init.sql:/docker-entrypoint-initdb.d/02-review-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - platform-net
+
+  stravin-auth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: auth
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      STRAVIN_AUTH_ADDR: ":8081"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=auth"
+      VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-review:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: review
+    depends_on:
+      postgres:
+        condition: service_healthy
+      stravin-auth:
+        condition: service_healthy
+    environment:
+      STRAVIN_REVIEW_ADDR: ":8082"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=review"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+    ports:
+      - "8082:8082"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    depends_on:
+      stravin-auth:
+        condition: service_healthy
+      stravin-review:
+        condition: service_healthy
+    environment:
+      STRAVIN_WEB_ADDR: ":8080"
+      STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_REVIEW_URL: "http://stravin-review:8082"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+volumes:
+  postgres-data:
+
+networks:
+  platform-net:
+    driver: bridge
+  stravin-core:
+    external: true
+    name: ${STRAVIN_CORE_NETWORK:-core_stravin-net}
