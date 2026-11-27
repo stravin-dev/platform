@@ -1,0 +1,877 @@
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type FormEvent,
+} from "react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Panel,
+  ResponsiveDrawer,
+  VerifiedBadge,
+  useAuth,
+  type CommitSignature,
+  type InlineComment,
+  type PullRequest,
+  type ReviewDecision,
+  type ReviewItem,
+  type StackMergeMode,
+} from "@stravin/ui";
+import { StackStrip } from "./StackStrip";
+import {
+  defaultDiffRendererRegistry,
+  toDiffFileDescriptor,
+  type CommentAnchor,
+  type DiffFileDescriptor,
+  type DiffRenderer,
+  type DiffRendererProps,
+} from "./diff/registry";
+
+type DetailTab = "conversation" | "commits" | "checks" | "files";
+
+const rendererComponentCache = new Map<
+  string,
+  ComponentType<DiffRendererProps>
+>();
+
+function getLazyRendererComponent(
+  renderer: DiffRenderer,
+): ComponentType<DiffRendererProps> {
+  const cached = rendererComponentCache.get(renderer.id);
+  if (cached) return cached;
+  const LazyComp = lazy(renderer.load);
+  rendererComponentCache.set(renderer.id, LazyComp);
+  return LazyComp;
+}
+
+function groupThreads(comments: InlineComment[]): Map<string, InlineComment[]> {
+  const map = new Map<string, InlineComment[]>();
+  for (const c of comments) {
+    const list = map.get(c.thread_id) ?? [];
+    list.push(c);
+    map.set(c.thread_id, list);
+  }
+  return map;
+}
+
+export interface PRDetailViewProps {
+  repoId: string;
+  prId: string;
+  onBack: () => void;
+  onSelectPr: (prId: string) => void;
+}
+
+export function PRDetailView({
+  repoId,
+  prId,
+  onBack,
+  onSelectPr,
+}: PRDetailViewProps) {
+  const { session, client } = useAuth();
+  const [pr, setPr] = useState<PullRequest | null>(null);
+  const [stackMembers, setStackMembers] = useState<PullRequest[]>([]);
+  const [files, setFiles] = useState<DiffFileDescriptor[]>([]);
+  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [comments, setComments] = useState<InlineComment[]>([]);
+  const [signature, setSignature] = useState<CommitSignature | null>(null);
+
+  const [tab, setTab] = useState<DetailTab>("files");
+  const [viewMode, setViewMode] = useState<"split" | "unified">(() =>
+    typeof window !== "undefined" && window.innerWidth < 1024 ? "unified" : "split",
+  );
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [viewedFiles, setViewedFiles] = useState<Set<string>>(new Set());
+  const [mergeMode, setMergeMode] = useState<StackMergeMode>("FULL_STACK_ATOMIC");
+  const [metaDrawerOpen, setMetaDrawerOpen] = useState(false);
+
+  const [activeAnchor, setActiveAnchor] = useState<CommentAnchor | null>(null);
+  const [commentBody, setCommentBody] = useState("");
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [reviewDecision, setReviewDecision] = useState<ReviewDecision>("APPROVED");
+  const [reviewSummary, setReviewSummary] = useState("");
+
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [detail, diffRes, reviewList, commentList] = await Promise.all([
+        client.getPullRequest(repoId, prId),
+        client.getPullRequestDiff(repoId, prId).catch(() => ({ base_oid: "", head_oid: "", files: [] })),
+        client.listReviews(repoId, prId).catch(() => []),
+        client.listComments(repoId, prId).catch(() => []),
+      ]);
+      setPr(detail.pull_request);
+      setStackMembers(detail.stack_members ?? []);
+      setMergeMode(detail.pull_request.stack_merge_mode || "FULL_STACK_ATOMIC");
+      setFiles((diffRes.files ?? []).map(toDiffFileDescriptor));
+      setReviews(reviewList);
+      setComments(commentList);
+
+      if (detail.pull_request.head_commit_oid) {
+        client
+          .getCommitSignature(repoId, detail.pull_request.head_commit_oid)
+          .then(setSignature)
+          .catch(() => setSignature(null));
+      } else {
+        setSignature(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load pull request");
+    } finally {
+      setLoading(false);
+    }
+  }, [client, prId, repoId]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const threadsByFile = useMemo(() => {
+    const byFile = new Map<string, Map<string, InlineComment[]>>();
+    for (const c of comments) {
+      const fileThreads = byFile.get(c.file_path) ?? new Map<string, InlineComment[]>();
+      const list = fileThreads.get(c.thread_id) ?? [];
+      list.push(c);
+      fileThreads.set(c.thread_id, list);
+      byFile.set(c.file_path, fileThreads);
+    }
+    return byFile;
+  }, [comments]);
+
+  const allThreads = useMemo(() => groupThreads(comments), [comments]);
+
+  const handleCreateComment = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!activeAnchor || !commentBody.trim() || !pr) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await client.createComment(repoId, pr.id, {
+        author_id: session.user_id ?? "anonymous",
+        file_path: activeAnchor.filePath,
+        line_number: activeAnchor.kind === "line" ? activeAnchor.line : 0,
+        commit_oid: pr.head_commit_oid,
+        body: commentBody.trim(),
+      });
+      setComments((prev) => [...prev, created]);
+      setCommentBody("");
+      setActiveAnchor(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to post comment");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReplyThread = async (threadId: string, filePath: string, lineNumber: number) => {
+    const body = (replyDrafts[threadId] ?? "").trim();
+    if (!body || !pr) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await client.createComment(repoId, pr.id, {
+        thread_id: threadId,
+        author_id: session.user_id ?? "anonymous",
+        file_path: filePath,
+        line_number: lineNumber,
+        commit_oid: pr.head_commit_oid,
+        body,
+      });
+      setComments((prev) => [...prev, created]);
+      setReplyDrafts((prev) => ({ ...prev, [threadId]: "" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reply to thread");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleThread = async (threadId: string, currentlyResolved: boolean) => {
+    if (!pr) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (currentlyResolved) {
+        await client.unresolveThread(repoId, pr.id, threadId);
+      } else {
+        await client.resolveThread(repoId, pr.id, threadId);
+      }
+      setComments((prev) =>
+        prev.map((c) => (c.thread_id === threadId ? { ...c, resolved: !currentlyResolved } : c)),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update thread state");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitReview = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!pr) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await client.submitReview(repoId, pr.id, {
+        reviewer_id: session.user_id ?? "anonymous",
+        decision: reviewDecision,
+        summary: reviewSummary.trim(),
+      });
+      setReviews((prev) => [...prev, created]);
+      setReviewSummary("");
+      setNotice(`Submitted review: ${created.decision}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit review");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMerge = async (modeOverride?: StackMergeMode) => {
+    if (!pr) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await client.mergePullRequest(repoId, pr.id, {
+        merge_mode: modeOverride ?? mergeMode,
+        actor_id: session.user_id ?? "anonymous",
+      });
+      setNotice(
+        `Merged ${res.merged_prs.length} PR(s) via ${res.merge_mode}${
+          res.retargeted_prs?.length ? ` · retargeted ${res.retargeted_prs.length} child PR(s)` : ""
+        }.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to merge pull request");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return <p className="text-sm text-text-muted">Loading pull request…</p>;
+  }
+
+  if (!pr) {
+    return (
+      <EmptyState
+        title="Pull request not found"
+        description={error ?? "Unable to load this pull request."}
+        action={<Button onClick={onBack}>Back to Pull Requests</Button>}
+      />
+    );
+  }
+
+  const tenantId = session.tenant_id ?? pr.tenant_id ?? "default";
+  const blobUrl = (oid: string) => client.blobUrl(tenantId, repoId, oid);
+  const visibleFiles = selectedFile ? files.filter((f) => f.path === selectedFile) : files;
+  const approvals = reviews.filter((r) => r.decision === "APPROVED").length;
+  const isStacked = stackMembers.length > 1;
+  const isOpenLike = pr.state === "OPEN" || pr.state === "DRAFT";
+
+  const rightRailContent = (
+    <div className="space-y-4 text-xs">
+      <Panel title="Reviewers">
+        {reviews.length === 0 ? (
+          <p className="text-text-muted">No reviews submitted yet.</p>
+        ) : (
+          <ul className="space-y-2">
+            {reviews.map((rev) => (
+              <li key={rev.id} className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-text-primary">{rev.reviewer_id}</span>
+                <Badge
+                  variant={
+                    rev.decision === "APPROVED"
+                      ? "success"
+                      : rev.decision === "CHANGES_REQUESTED"
+                        ? "danger"
+                        : "neutral"
+                  }
+                >
+                  {rev.decision}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel title="Commit Signature">
+        <div className="space-y-2">
+          <VerifiedBadge
+            status={signature?.status ?? pr.head_signature_status}
+            keyFingerprint={signature?.key_fingerprint}
+            signerEmail={signature?.signer_principal_id}
+          />
+          {pr.head_commit_oid && (
+            <p className="font-mono text-[11px] text-text-muted">
+              HEAD: {pr.head_commit_oid.slice(0, 12)}
+            </p>
+          )}
+        </div>
+      </Panel>
+
+      <Panel title="Merge Box">
+        <div className="space-y-2">
+          <p className="text-text-muted">
+            Approvals: <strong className="text-text-primary">{approvals}</strong> · Open threads:{" "}
+            <strong className="text-text-primary">
+              {Array.from(allThreads.values()).filter((t) => !t[0]?.resolved).length}
+            </strong>
+          </p>
+          {isOpenLike ? (
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="primary"
+                disabled={busy || pr.needs_rebase}
+                onClick={() => handleMerge(mergeMode)}
+              >
+                {isStacked && mergeMode === "FULL_STACK_ATOMIC"
+                  ? `Merge Full Stack (${stackMembers.length} PRs)`
+                  : isStacked
+                    ? `Merge #${pr.number} (Bottom-Up)`
+                    : `Merge #${pr.number}`}
+              </Button>
+              {isStacked && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    handleMerge(
+                      mergeMode === "FULL_STACK_ATOMIC"
+                        ? "BOTTOM_UP_CASCADE"
+                        : "FULL_STACK_ATOMIC",
+                    )
+                  }
+                >
+                  {mergeMode === "FULL_STACK_ATOMIC"
+                    ? "Merge Bottom-Up instead"
+                    : "Merge Full Stack instead"}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <Badge variant={pr.state === "MERGED" ? "success" : "neutral"}>
+              State: {pr.state}
+            </Badge>
+          )}
+        </div>
+      </Panel>
+    </div>
+  );
+
+  return (
+    <div className="w-full space-y-4 pb-16 md:pb-4">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={onBack}>
+              ← Pull Requests
+            </Button>
+            <Badge
+              variant={
+                pr.state === "MERGED"
+                  ? "success"
+                  : pr.state === "OPEN"
+                    ? "review"
+                    : "neutral"
+              }
+            >
+              {pr.state}
+            </Badge>
+            <VerifiedBadge
+              status={signature?.status ?? pr.head_signature_status}
+              keyFingerprint={signature?.key_fingerprint}
+              signerEmail={signature?.signer_principal_id}
+            />
+          </div>
+          <h1 className="font-display text-xl font-semibold text-limestone-50">
+            {pr.title}{" "}
+            <span className="font-mono text-base font-normal text-text-muted">
+              #{pr.number}
+            </span>
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span className="rounded bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+              {pr.source_branch}
+            </span>
+            <span aria-hidden="true">→</span>
+            <span className="rounded bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+              {pr.target_branch}
+            </span>
+            <span>· {files.length} files changed</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 lg:hidden">
+          <Button size="sm" variant="ghost" onClick={() => setMetaDrawerOpen(true)}>
+            Review &amp; Merge ({approvals})
+          </Button>
+        </div>
+      </div>
+
+      <StackStrip
+        currentPr={pr}
+        members={stackMembers}
+        mergeMode={mergeMode}
+        onSelectPr={onSelectPr}
+        onMergeModeChange={setMergeMode}
+      />
+
+      {error && (
+        <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="rounded-md border border-glacier-mint/40 bg-abyss-teal/25 px-3 py-2 text-xs text-glacier-mint">
+          {notice}
+        </p>
+      )}
+
+      <div
+        role="tablist"
+        aria-label="Pull request sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle text-sm"
+      >
+        {(
+          [
+            ["conversation", `Conversation (${reviews.length})`],
+            ["commits", "Commits"],
+            ["checks", "Checks"],
+            ["files", `Files Changed (${files.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            role="tab"
+            type="button"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              tab === id
+                ? "border-accent-review text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <ResponsiveDrawer
+        open={metaDrawerOpen}
+        onClose={() => setMetaDrawerOpen(false)}
+        title={`PR #${pr.number} Details`}
+        side="right"
+      >
+        {rightRailContent}
+      </ResponsiveDrawer>
+
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-4">
+          {tab === "conversation" && (
+            <>
+              <Panel title="Description">
+                <p className="whitespace-pre-wrap text-sm text-text-primary">
+                  {pr.description || "No description provided."}
+                </p>
+              </Panel>
+
+              <Panel title="Submit Review">
+                <form onSubmit={handleSubmitReview} className="space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        ["APPROVED", "Approve"],
+                        ["CHANGES_REQUESTED", "Request Changes"],
+                        ["COMMENTED", "Comment"],
+                      ] as const
+                    ).map(([decision, label]) => (
+                      <button
+                        key={decision}
+                        type="button"
+                        onClick={() => setReviewDecision(decision)}
+                        className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          reviewDecision === decision
+                            ? "border-accent-review bg-accent-review/15 text-limestone-50"
+                            : "border-border-subtle bg-canvas text-text-muted"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={reviewSummary}
+                    onChange={(e) => setReviewSummary(e.target.value)}
+                    placeholder="Leave a review summary…"
+                    className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+                  />
+                  <Button type="submit" variant="secondary" disabled={busy}>
+                    Submit Review
+                  </Button>
+                </form>
+              </Panel>
+            </>
+          )}
+
+          {tab === "commits" && (
+            <Panel title="Commit Verification">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="font-mono text-xs text-text-primary">
+                    Head commit: {pr.head_commit_oid || "n/a"}
+                  </p>
+                  <p className="font-mono text-xs text-text-muted">
+                    Base commit: {pr.base_commit_oid || "n/a"} ({pr.object_format})
+                  </p>
+                </div>
+                <VerifiedBadge
+                  status={signature?.status ?? pr.head_signature_status}
+                  keyFingerprint={signature?.key_fingerprint}
+                  signerEmail={signature?.signer_principal_id}
+                />
+              </div>
+            </Panel>
+          )}
+
+          {tab === "checks" && (
+            <Panel title="Readiness & Policy Checks">
+              <ul className="space-y-2 text-xs">
+                <li className="flex items-center justify-between">
+                  <span>Commit cryptographic signature</span>
+                  <VerifiedBadge
+                    status={signature?.status ?? pr.head_signature_status}
+                    compact
+                  />
+                </li>
+                <li className="flex items-center justify-between">
+                  <span>Stack rebase status</span>
+                  <Badge variant={pr.needs_rebase ? "warning" : "success"}>
+                    {pr.needs_rebase ? "Rebase required" : "Clean"}
+                  </Badge>
+                </li>
+              </ul>
+            </Panel>
+          )}
+
+          {tab === "files" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-text-muted">
+                  <span>{files.length} changed files</span>
+                  {selectedFile && (
+                    <Button size="sm" variant="ghost" onClick={() => setSelectedFile(null)}>
+                      Show all files
+                    </Button>
+                  )}
+                </div>
+                <div className="hidden items-center gap-1 rounded-md border border-border-subtle bg-surface p-0.5 text-xs md:flex">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("split")}
+                    className={`cursor-pointer rounded px-2.5 py-1 ${
+                      viewMode === "split"
+                        ? "bg-slate-800 text-limestone-50"
+                        : "text-text-muted"
+                    }`}
+                  >
+                    Split
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("unified")}
+                    className={`cursor-pointer rounded px-2.5 py-1 ${
+                      viewMode === "unified"
+                        ? "bg-slate-800 text-limestone-50"
+                        : "text-text-muted"
+                    }`}
+                  >
+                    Unified
+                  </button>
+                </div>
+              </div>
+
+              {activeAnchor && (
+                <Panel
+                  title={`New comment on ${activeAnchor.filePath}${
+                    activeAnchor.kind === "line" ? `:${activeAnchor.line}` : ""
+                  }`}
+                  actions={
+                    <Button size="sm" variant="ghost" onClick={() => setActiveAnchor(null)}>
+                      Cancel
+                    </Button>
+                  }
+                >
+                  <form onSubmit={handleCreateComment} className="space-y-2">
+                    <textarea
+                      rows={3}
+                      required
+                      value={commentBody}
+                      onChange={(e) => setCommentBody(e.target.value)}
+                      placeholder="Write an inline review comment…"
+                      className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+                    />
+                    <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                      Post comment
+                    </Button>
+                  </form>
+                </Panel>
+              )}
+
+              <div className="grid gap-4 2xl:grid-cols-[240px_minmax(0,1fr)]">
+                {files.length > 0 && (
+                  <aside
+                    aria-label="Changed file tree"
+                    className="hidden 2xl:block"
+                  >
+                    <div className="sticky top-4 rounded-lg border border-border-subtle bg-surface p-2">
+                      <p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                        Files ({files.length})
+                      </p>
+                      <ul className="mt-1 space-y-0.5 text-xs">
+                        {files.map((f) => (
+                          <li key={f.path}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedFile((prev) => (prev === f.path ? null : f.path))
+                              }
+                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left font-mono transition-colors ${
+                                selectedFile === f.path
+                                  ? "bg-slate-800 text-glacier-mint"
+                                  : "text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                              }`}
+                            >
+                              <span className="truncate">{f.path}</span>
+                              <span className="shrink-0 text-[10px]">
+                                {f.isBinary ? "BIN" : `+${f.additions ?? 0}/-${f.deletions ?? 0}`}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </aside>
+                )}
+
+                <div className="min-w-0 space-y-4">
+                  {visibleFiles.length === 0 ? (
+                    <EmptyState
+                      title="No file diffs available"
+                      description="Push commits to this branch or connect stravin-review to Stravin Core GitData to render diffs."
+                    />
+                  ) : (
+                    visibleFiles.map((file) => {
+                      const renderer = defaultDiffRendererRegistry.resolve(file);
+                      const RendererComp = renderer
+                        ? getLazyRendererComponent(renderer)
+                        : null;
+                      const isViewed = viewedFiles.has(file.path);
+                      const fileThreads = threadsByFile.get(file.path);
+
+                      return (
+                        <article
+                          key={file.path}
+                          className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
+                        >
+                          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-mono font-medium text-text-primary">
+                                {file.path}
+                              </span>
+                              <Badge variant="neutral">{file.changeKind}</Badge>
+                              {!file.isBinary && (
+                                <span className="font-mono text-[11px]">
+                                  <span className="text-glacier-mint">+{file.additions ?? 0}</span>{" "}
+                                  <span className="text-rivet-terracotta">-{file.deletions ?? 0}</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setActiveAnchor({
+                                    kind: "line",
+                                    filePath: file.path,
+                                    line: file.hunks[0]?.newStart ?? 1,
+                                    side: "new",
+                                  })
+                                }
+                              >
+                                + Comment
+                              </Button>
+                              {file.newBlobOid && (
+                                <a
+                                  href={blobUrl(file.newBlobOid)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-text-muted hover:text-glacier-mint"
+                                >
+                                  Raw
+                                </a>
+                              )}
+                              <label className="flex cursor-pointer items-center gap-1 text-text-muted">
+                                <input
+                                  type="checkbox"
+                                  checked={isViewed}
+                                  onChange={() =>
+                                    setViewedFiles((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(file.path)) next.delete(file.path);
+                                      else next.add(file.path);
+                                      return next;
+                                    })
+                                  }
+                                  className="accent-strata-teal"
+                                />
+                                Viewed
+                              </label>
+                            </div>
+                          </header>
+
+                          {!isViewed && RendererComp && (
+                            <Suspense
+                              fallback={
+                                <div className="p-4 text-xs text-text-muted">
+                                  Loading diff renderer…
+                                </div>
+                              }
+                            >
+                              <RendererComp
+                                file={file}
+                                viewMode={viewMode}
+                                blobUrl={blobUrl}
+                                onComment={setActiveAnchor}
+                              />
+                            </Suspense>
+                          )}
+
+                          {fileThreads && fileThreads.size > 0 && (
+                            <div className="space-y-3 border-t border-border-subtle bg-canvas/50 p-3">
+                              {Array.from(fileThreads.entries()).map(([threadId, items]) => {
+                                const first = items[0];
+                                const resolved = Boolean(first?.resolved);
+                                return (
+                                  <div
+                                    key={threadId}
+                                    className="rounded-md border border-border-subtle bg-surface p-3 text-xs"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                                      <span className="font-mono text-text-muted">
+                                        {first?.line_number ? `Line ${first.line_number}` : "File thread"}
+                                      </span>
+                                      <div className="flex items-center gap-2">
+                                        {resolved && <Badge variant="success">Resolved</Badge>}
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
+                                          disabled={busy}
+                                          onClick={() => handleToggleThread(threadId, resolved)}
+                                        >
+                                          {resolved ? "Unresolve" : "Resolve"}
+                                        </Button>
+                                      </div>
+                                    </div>
+                                    <ul className="mt-2 space-y-2">
+                                      {items.map((item) => (
+                                        <li key={item.id} className="space-y-0.5">
+                                          <div className="font-mono text-[11px] text-glacier-mint">
+                                            {item.author_id}
+                                          </div>
+                                          <p className="whitespace-pre-wrap text-text-primary">
+                                            {item.body}
+                                          </p>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                    <div className="mt-2 flex gap-2">
+                                      <input
+                                        value={replyDrafts[threadId] ?? ""}
+                                        onChange={(e) =>
+                                          setReplyDrafts((prev) => ({
+                                            ...prev,
+                                            [threadId]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Reply to thread…"
+                                        className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-glacier-mint"
+                                      />
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          handleReplyThread(
+                                            threadId,
+                                            file.path,
+                                            first?.line_number ?? 0,
+                                          )
+                                        }
+                                      >
+                                        Reply
+                                      </Button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <aside className="hidden lg:block" aria-label="Pull request metadata">
+          {rightRailContent}
+        </aside>
+      </div>
+
+      {/* Sticky mobile bottom action bar (<768px) */}
+      {isOpenLike && (
+        <div className="fixed inset-x-0 bottom-0 z-20 flex h-14 items-center justify-between gap-2 border-t border-border-subtle bg-surface/95 px-3 backdrop-blur md:hidden">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => setTab("conversation")}
+          >
+            Review
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || pr.needs_rebase}
+            onClick={() => handleMerge(mergeMode)}
+          >
+            {isStacked ? `Merge Stack (${stackMembers.length})` : `Merge #${pr.number}`}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -32,3 +32,14 @@
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
+
+/* Native modal dialog scroll containment (prevents backdrop scroll chaining) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(14 17 22 / 72%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

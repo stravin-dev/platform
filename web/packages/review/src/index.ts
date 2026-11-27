@@ -1,6 +1,15 @@
-export { PullsPage, default } from "./PullsPage";
+export { PullsPage, default, type PullsPageProps } from "./PullsPage";
+export { PRDetailView, type PRDetailViewProps } from "./PRDetailView";
+export { StackStrip, type StackStripProps } from "./StackStrip";
+export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
 export {
   DiffRendererRegistry,
+  binaryMetadataRenderer,
+  buildUnifiedPatch,
+  codeDiffRenderer,
+  createDefaultDiffRendererRegistry,
+  defaultDiffRendererRegistry,
+  toDiffFileDescriptor,
   type CommentAnchor,
   type DiffFileDescriptor,
   type DiffHunk,
