@@ -196,6 +196,9 @@ importers:
       '@stravin/gate':
         specifier: workspace:*
         version: link:../../packages/gate
+      '@stravin/index-client':
+        specifier: workspace:*
+        version: link:../../packages/index-client
       '@stravin/review':
         specifier: workspace:*
         version: link:../../packages/review
@@ -247,6 +250,19 @@ importers:
         specifier: ^19.1.0
         version: 19.3.1
 
+  packages/index-client:
+    dependencies:
+      '@stravin/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+
   packages/review:
     dependencies:
       '@pierre/diffs':
@@ -255,6 +271,9 @@ importers:
       '@stravin/gate':
         specifier: workspace:*
         version: link:../gate
+      '@stravin/index-client':
+        specifier: workspace:*
+        version: link:../index-client
       '@stravin/ui':
         specifier: workspace:*
         version: link:../ui

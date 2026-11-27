@@ -415,6 +415,229 @@ export interface PolicyEvaluationResult {
   unmet_requirements?: UnmetRequirement[];
 }
 
+// --- Webhooks & DLQ Types ---
+
+export interface WebhookEndpoint {
+  endpoint_id: string;
+  tenant_id: string;
+  repo_id: string;
+  url: string;
+  events: string[];
+  ref_globs?: string[];
+  active: boolean;
+  max_deliveries_per_second: number;
+  circuit_state: string;
+  consecutive_failures: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateWebhookEndpointResult {
+  endpoint: WebhookEndpoint;
+  signing_secret_once: string;
+}
+
+export interface WebhookDelivery {
+  delivery_id: string;
+  tenant_id: string;
+  endpoint_id: string;
+  event_id: string;
+  event_type: string;
+  status: string;
+  attempt_count: number;
+  http_status_code: number;
+  latency_ms: number;
+  error_class?: string;
+  error_message?: string;
+  created_at: string;
+  completed_at?: string;
+}
+
+export interface WebhookDLQEntry {
+  id: string;
+  tenant_id: string;
+  endpoint_id: string;
+  delivery_id: string;
+  event_id: string;
+  event_type: string;
+  failure_reason: string;
+  attempt_count: number;
+  dead_lettered_at: string;
+  replayed_at?: string;
+}
+
+// --- Notify (Inbox, Toasts & Preferences) Types ---
+
+export type NotificationChannelKind =
+  | "in_app"
+  | "email"
+  | "web_push"
+  | "slack"
+  | "teams"
+  | "discord";
+
+export type NotificationLevel = "watch" | "participating" | "mention" | "mute";
+export type DigestCadence = "instant" | "hourly" | "daily";
+export type InboxItemState = "unread" | "read" | "archived";
+
+export interface QuietHours {
+  enabled: boolean;
+  start_local: string;
+  end_local: string;
+  timezone: string;
+  allow_security_alerts: boolean;
+}
+
+export interface NotificationPreferences {
+  id?: string;
+  tenant_id?: string;
+  principal_id?: string;
+  repo_id?: string;
+  default_level: NotificationLevel;
+  quiet_hours: QuietHours;
+  digest_cadence: DigestCadence;
+  channels: Partial<Record<NotificationChannelKind, boolean>>;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface NotificationInboxItem {
+  notification_id: string;
+  tenant_id: string;
+  principal_id: string;
+  repo_id?: string;
+  event_id: string;
+  thread_key: string;
+  trigger_type: string;
+  title: string;
+  body_snippet?: string;
+  deep_link_url?: string;
+  state: InboxItemState;
+  created_at: string;
+  read_at?: string;
+  archived_at?: string;
+}
+
+export interface NotificationInboxResponse {
+  items: NotificationInboxItem[];
+  unread_count: number;
+}
+
+// --- Index (Code Search & Symbol Hover) Types ---
+
+export type IndexFreshness = "UNSPECIFIED" | "EXACT" | "STALE_FALLBACK" | "UNINDEXED";
+
+export interface SearchMatchLine {
+  line_number: number;
+  line_text: string;
+  snippet: string;
+  match_start_col: number;
+  match_end_col: number;
+}
+
+export interface CodeSearchHit {
+  repo_id: string;
+  ref_name: string;
+  commit_oid: string;
+  path: string;
+  language: string;
+  score: number;
+  lines: SearchMatchLine[];
+}
+
+export interface CodeSearchResponse {
+  hits: CodeSearchHit[];
+  total_match_count: number;
+}
+
+export interface SymbolHoverResponse {
+  freshness: IndexFreshness;
+  indexed_commit_oid?: string;
+  symbol_name?: string;
+  kind?: string;
+  signature?: string;
+  documentation_markdown?: string;
+  path?: string;
+  line?: number;
+  col?: number;
+}
+
+export interface SymbolLocation {
+  repo_id: string;
+  commit_oid: string;
+  path: string;
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+  preview_line: string;
+  signature?: string;
+}
+
+export interface SymbolDefinitionResponse {
+  freshness: IndexFreshness;
+  indexed_commit_oid?: string;
+  locations: SymbolLocation[];
+}
+
+// --- Enterprise SSO & SCIM 2.0 Types ---
+
+export interface SSOProvider {
+  id: string;
+  tenant_id?: string;
+  protocol: "oidc" | "workos";
+  display_name: string;
+  issuer_url?: string;
+  client_id: string;
+  redirect_uri?: string;
+  scopes?: string[];
+  hosted_domain?: string;
+  workos_connection_id?: string;
+  workos_organization_id?: string;
+  auto_provision: boolean;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface UpsertSSOProviderInput {
+  id?: string;
+  protocol: "oidc" | "workos";
+  preset?: "google" | "";
+  display_name: string;
+  issuer_url?: string;
+  client_id: string;
+  client_secret?: string;
+  redirect_uri?: string;
+  scopes?: string[];
+  hosted_domain?: string;
+  workos_connection_id?: string;
+  workos_organization_id?: string;
+  auto_provision?: boolean;
+  enabled?: boolean;
+}
+
+export interface BeginSSOLoginResponse {
+  authorization_url: string;
+  state: string;
+  provider_id?: string;
+}
+
+export interface SCIMTokenInfo {
+  id: string;
+  tenant_id: string;
+  idp_id?: string;
+  name: string;
+  token_prefix: string;
+  created_at: string;
+  revoked_at?: string;
+}
+
+export interface CreateSCIMTokenResponse {
+  token: SCIMTokenInfo;
+  plaintext_secret: string;
+}
+
 /**
  * Reads the non-HttpOnly double-submit CSRF cookie set by stravin-web.
  */
@@ -921,6 +1144,240 @@ export class StravinApiClient {
     return this.request<BranchPolicy>(
       `/api/v1/gate/repos/${encodeURIComponent(repoId)}/policies`,
       { method: "PUT", body: policy },
+    );
+  }
+
+  // --- Webhooks & DLQ ---
+
+  async listWebhookEndpoints(repoId?: string): Promise<WebhookEndpoint[]> {
+    const query = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : "";
+    const res = await this.request<{ endpoints: WebhookEndpoint[] | null }>(
+      `/api/v1/webhooks/endpoints${query}`,
+    );
+    return res.endpoints ?? [];
+  }
+
+  createWebhookEndpoint(input: {
+    repo_id: string;
+    url: string;
+    events: string[];
+    active?: boolean;
+  }): Promise<CreateWebhookEndpointResult> {
+    return this.request<CreateWebhookEndpointResult>("/api/v1/webhooks/endpoints", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  deleteWebhookEndpoint(id: string): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(
+      `/api/v1/webhooks/endpoints/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async listWebhookDLQ(endpointId?: string): Promise<WebhookDLQEntry[]> {
+    const query = endpointId ? `?endpoint_id=${encodeURIComponent(endpointId)}` : "";
+    const res = await this.request<{ entries: WebhookDLQEntry[] | null }>(
+      `/api/v1/webhooks/dlq${query}`,
+    );
+    return res.entries ?? [];
+  }
+
+  replayWebhookDLQ(id: string): Promise<WebhookDelivery> {
+    return this.request<WebhookDelivery>(
+      `/api/v1/webhooks/dlq/${encodeURIComponent(id)}/replay`,
+      { method: "POST", body: {} },
+    );
+  }
+
+  // --- Notifications ---
+
+  getNotificationPreferences(repoId?: string): Promise<NotificationPreferences> {
+    const query = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : "";
+    return this.request<NotificationPreferences>(`/api/v1/notify/preferences${query}`);
+  }
+
+  updateNotificationPreferences(
+    prefs: NotificationPreferences,
+  ): Promise<NotificationPreferences> {
+    return this.request<NotificationPreferences>("/api/v1/notify/preferences", {
+      method: "PUT",
+      body: prefs,
+    });
+  }
+
+  async listNotificationInbox(opts?: {
+    state?: InboxItemState;
+    limit?: number;
+  }): Promise<NotificationInboxResponse> {
+    const params = new URLSearchParams();
+    if (opts?.state) params.set("state", opts.state);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const q = params.toString();
+    const res = await this.request<{
+      items: NotificationInboxItem[] | null;
+      unread_count: number;
+    }>(`/api/v1/notify/inbox${q ? `?${q}` : ""}`);
+    return { items: res.items ?? [], unread_count: res.unread_count ?? 0 };
+  }
+
+  markNotificationRead(id: string): Promise<NotificationInboxItem> {
+    return this.request<NotificationInboxItem>(
+      `/api/v1/notify/inbox/${encodeURIComponent(id)}/read`,
+      { method: "POST", body: {} },
+    );
+  }
+
+  markAllNotificationsRead(): Promise<{ updated_count: number }> {
+    return this.request<{ updated_count: number }>("/api/v1/notify/inbox/mark-all-read", {
+      method: "POST",
+      body: {},
+    });
+  }
+
+  archiveNotification(id: string): Promise<NotificationInboxItem> {
+    return this.request<NotificationInboxItem>(
+      `/api/v1/notify/inbox/${encodeURIComponent(id)}/archive`,
+      { method: "POST", body: {} },
+    );
+  }
+
+  notifyStreamUrl(): string {
+    return `${this.baseUrl}/api/v1/notify/stream`;
+  }
+
+  // --- Index: Code Search, Symbol Hover & Definition ---
+
+  async searchCode(params: {
+    q: string;
+    repo_id?: string;
+    ref?: string;
+    path_glob?: string;
+    language?: string;
+    case_sensitive?: boolean;
+    regex?: boolean;
+    limit?: number;
+  }): Promise<CodeSearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    if (params.repo_id) qs.set("repo_id", params.repo_id);
+    if (params.ref) qs.set("ref", params.ref);
+    if (params.path_glob) qs.set("path_glob", params.path_glob);
+    if (params.language) qs.set("language", params.language);
+    if (params.case_sensitive) qs.set("case_sensitive", "true");
+    if (params.regex) qs.set("regex", "true");
+    if (params.limit) qs.set("limit", String(params.limit));
+    const res = await this.request<{
+      hits: CodeSearchHit[] | null;
+      total_match_count: number;
+    }>(`/api/v1/index/search?${qs.toString()}`);
+    return { hits: res.hits ?? [], total_match_count: res.total_match_count ?? 0 };
+  }
+
+  getSymbolHover(params: {
+    repo_id: string;
+    path?: string;
+    line?: number;
+    col?: number;
+    symbol?: string;
+    commit_oid?: string;
+    fallback_commit_oid?: string;
+    ref?: string;
+  }): Promise<SymbolHoverResponse> {
+    const qs = new URLSearchParams();
+    qs.set("repo_id", params.repo_id);
+    if (params.path) qs.set("path", params.path);
+    if (params.line !== undefined) qs.set("line", String(params.line));
+    if (params.col !== undefined) qs.set("col", String(params.col));
+    if (params.symbol) qs.set("symbol", params.symbol);
+    if (params.commit_oid) qs.set("commit_oid", params.commit_oid);
+    if (params.fallback_commit_oid) qs.set("fallback_commit_oid", params.fallback_commit_oid);
+    if (params.ref) qs.set("ref", params.ref);
+    return this.request<SymbolHoverResponse>(`/api/v1/index/hover?${qs.toString()}`);
+  }
+
+  async getSymbolDefinition(params: {
+    repo_id: string;
+    path?: string;
+    line?: number;
+    col?: number;
+    symbol?: string;
+    commit_oid?: string;
+    fallback_commit_oid?: string;
+    ref?: string;
+  }): Promise<SymbolDefinitionResponse> {
+    const qs = new URLSearchParams();
+    qs.set("repo_id", params.repo_id);
+    if (params.path) qs.set("path", params.path);
+    if (params.line !== undefined) qs.set("line", String(params.line));
+    if (params.col !== undefined) qs.set("col", String(params.col));
+    if (params.symbol) qs.set("symbol", params.symbol);
+    if (params.commit_oid) qs.set("commit_oid", params.commit_oid);
+    if (params.fallback_commit_oid) qs.set("fallback_commit_oid", params.fallback_commit_oid);
+    if (params.ref) qs.set("ref", params.ref);
+    const res = await this.request<{
+      freshness: IndexFreshness;
+      indexed_commit_oid?: string;
+      locations: SymbolLocation[] | null;
+    }>(`/api/v1/index/definition?${qs.toString()}`);
+    return {
+      freshness: res.freshness,
+      indexed_commit_oid: res.indexed_commit_oid,
+      locations: res.locations ?? [],
+    };
+  }
+
+  // --- Enterprise SSO & SCIM 2.0 ---
+
+  async listSSOProviders(): Promise<SSOProvider[]> {
+    const res = await this.request<{ providers: SSOProvider[] | null }>(
+      "/api/v1/auth/sso/providers",
+    );
+    return res.providers ?? [];
+  }
+
+  upsertSSOProvider(input: UpsertSSOProviderInput): Promise<SSOProvider> {
+    return this.request<SSOProvider>("/api/v1/auth/sso/providers", {
+      method: "PUT",
+      body: input,
+    });
+  }
+
+  deleteSSOProvider(providerId: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/auth/sso/providers/${encodeURIComponent(providerId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  beginSSOLogin(
+    providerId: string,
+    redirectUri?: string,
+  ): Promise<BeginSSOLoginResponse> {
+    return this.request<BeginSSOLoginResponse>(
+      `/api/v1/auth/sso/${encodeURIComponent(providerId)}/begin`,
+      {
+        method: "POST",
+        body: redirectUri ? { redirect_uri: redirectUri } : {},
+      },
+    );
+  }
+
+  createSCIMToken(input: {
+    idp_id?: string;
+    name: string;
+  }): Promise<CreateSCIMTokenResponse> {
+    return this.request<CreateSCIMTokenResponse>("/api/v1/auth/scim/tokens", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  revokeSCIMToken(id: string): Promise<{ revoked: boolean }> {
+    return this.request<{ revoked: boolean }>(
+      `/api/v1/auth/scim/tokens/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
     );
   }
 }

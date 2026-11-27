@@ -16,14 +16,30 @@ import {
   type SSHPublicKey,
   type StackMergeMode,
 } from "@stravin/ui";
+import {
+  EnterpriseSSOSettingsPanel,
+  NotificationsSettingsPanel,
+  WebhooksSettingsPanel,
+} from "./Wave4SettingsPanels";
 
-type SettingsSection = "ssh" | "gpg" | "pats" | "branches" | "security";
+type SettingsSection =
+  | "ssh"
+  | "gpg"
+  | "pats"
+  | "branches"
+  | "webhooks"
+  | "notifications"
+  | "sso"
+  | "security";
 
 const SECTIONS: { id: SettingsSection; label: string; blurb: string }[] = [
   { id: "ssh", label: "SSH Keys", blurb: "Git transport auth & SSH commit signing" },
   { id: "gpg", label: "GPG Keys", blurb: "OpenPGP public keys for Verified badges" },
   { id: "pats", label: "Personal Access Tokens", blurb: "Scoped strv_pat_ credentials" },
   { id: "branches", label: "Branches & Gate", blurb: "Branch protection rules & Merge Queue policy" },
+  { id: "webhooks", label: "Webhooks & DLQ", blurb: "HMAC-SHA256 endpoints & failed delivery replay" },
+  { id: "notifications", label: "Notifications", blurb: "Channels, quiet hours & digest cadence" },
+  { id: "sso", label: "Enterprise SSO & SCIM", blurb: "Google OIDC, Native OIDC, WorkOS & SCIM 2.0" },
   { id: "security", label: "Auth & Security", blurb: "Passkeys (WebAuthn), Argon2id & sessions" },
 ];
 
@@ -856,6 +872,33 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
                 </Button>
               </div>
             </form>
+          )}
+
+          {section === "webhooks" && (
+            <WebhooksSettingsPanel
+              client={client}
+              repoId={repoId}
+              onError={setError}
+              onStatus={setStatusMsg}
+            />
+          )}
+
+          {section === "notifications" && (
+            <NotificationsSettingsPanel
+              client={client}
+              repoId={repoId}
+              onError={setError}
+              onStatus={setStatusMsg}
+            />
+          )}
+
+          {section === "sso" && (
+            <EnterpriseSSOSettingsPanel
+              client={client}
+              repoId={repoId}
+              onError={setError}
+              onStatus={setStatusMsg}
+            />
           )}
 
           {section === "security" && (

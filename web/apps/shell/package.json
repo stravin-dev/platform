@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@stravin/gate": "workspace:*",
+    "@stravin/index-client": "workspace:*",
     "@stravin/review": "workspace:*",
     "@stravin/run": "workspace:*",
     "@stravin/settings": "workspace:*",

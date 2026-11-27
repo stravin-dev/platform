@@ -9,7 +9,13 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ApiError, apiClient, type SessionUser, type StravinApiClient } from "./api";
+import {
+  ApiError,
+  apiClient,
+  type SSOProvider,
+  type SessionUser,
+  type StravinApiClient,
+} from "./api";
 import { Button, StravinMark } from "./components";
 import { isWebAuthnSupported, runPasskeyLogin } from "./webauthn";
 
@@ -133,6 +139,23 @@ export function AuthModal({
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ssoProviders, setSsoProviders] = useState<SSOProvider[]>([]);
+
+  useEffect(() => {
+    if (!open || mode !== "signin") return;
+    let active = true;
+    client
+      .listSSOProviders()
+      .then((list) => {
+        if (active) setSsoProviders(list.filter((p) => p.enabled));
+      })
+      .catch(() => {
+        if (active) setSsoProviders([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, mode, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -179,6 +202,23 @@ export function AuthModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Passkey sign-in failed");
     } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSSOSignIn = async (provider: SSOProvider) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await client.beginSSOLogin(
+        provider.id,
+        typeof window !== "undefined" ? `${window.location.origin}/auth/sso/callback` : undefined,
+      );
+      if (res.authorization_url && typeof window !== "undefined") {
+        window.location.assign(res.authorization_url);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "SSO sign-in failed");
       setSubmitting(false);
     }
   };
@@ -319,7 +359,7 @@ export function AuthModal({
         </form>
 
         {mode === "signin" && (
-          <div className="mt-4 border-t border-border-subtle pt-4">
+          <div className="mt-4 space-y-2 border-t border-border-subtle pt-4">
             <Button
               variant="secondary"
               disabled={submitting || !isWebAuthnSupported()}
@@ -328,6 +368,17 @@ export function AuthModal({
             >
               Sign in with Passkey (WebAuthn)
             </Button>
+            {ssoProviders.map((provider) => (
+              <Button
+                key={provider.id}
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => void handleSSOSignIn(provider)}
+                className="w-full"
+              >
+                Sign in with {provider.display_name || "SSO / Google"}
+              </Button>
+            ))}
           </div>
         )}
       </div>

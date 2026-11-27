@@ -94,6 +94,44 @@ export class DiffRendererRegistry {
   }
 }
 
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+const SAFE_RASTER_IMAGE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+]);
+
+export function isSafeRasterImage(file: DiffFileDescriptor): boolean {
+  const mime = (file.mimeType || "").toLowerCase().split(";")[0]?.trim() ?? "";
+  const ext = (file.extension || "").toLowerCase();
+  if (mime === "image/svg+xml" || ext === "svg") {
+    return false;
+  }
+  if (SAFE_RASTER_IMAGE_MIMES.has(mime)) {
+    return true;
+  }
+  return file.isBinary && SAFE_RASTER_IMAGE_EXTENSIONS.has(ext);
+}
+
+export const imageDiffRenderer: DiffRenderer = {
+  id: "image-diff",
+  priority: 150,
+  matches: isSafeRasterImage,
+  capabilities: {
+    inlineComments: "region",
+    viewModes: ["2-up", "swipe", "onion-skin", "pixel-diff"],
+  },
+  load: () => import("./ImageDiffRenderer"),
+};
+
 export const codeDiffRenderer: DiffRenderer = {
   id: "code-diff",
   priority: 100,
@@ -118,6 +156,7 @@ export const binaryMetadataRenderer: DiffRenderer = {
 
 export function createDefaultDiffRendererRegistry(): DiffRendererRegistry {
   const registry = new DiffRendererRegistry();
+  registry.register(imageDiffRenderer);
   registry.register(codeDiffRenderer);
   registry.register(binaryMetadataRenderer);
   return registry;
