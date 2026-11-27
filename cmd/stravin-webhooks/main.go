@@ -2,15 +2,20 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"stravin.dev/platform/internal/webhooks"
+	"stravin.dev/platform/pkg/db"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -34,20 +39,65 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "stravin-webhooks",
-		})
-	})
+	var store webhooks.Store = webhooks.NewMemoryStore()
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		pool, poolErr := db.NewPool(ctx, db.Config{DSN: dsn})
+		if poolErr != nil {
+			return poolErr
+		}
+		defer pool.Close()
+		store = webhooks.NewPostgresStore(pool)
+		tp.Logger.Info("connected to Geo-Ready Postgres store")
+	}
+
+	ssrfCfg := webhooks.DefaultProductionSSRFConfig()
+	if strings.EqualFold(os.Getenv("STRAVIN_WEBHOOK_ALLOW_PRIVATE_NETWORKS"), "true") {
+		ssrfCfg.AllowPrivateNetworks = true
+		ssrfCfg.RequireHTTPS = false
+		tp.Logger.Warn("SSRF private network override enabled (dev/test mode)")
+	}
+
+	opts := []webhooks.ServiceOption{
+		webhooks.WithSSRFConfig(ssrfCfg),
+		webhooks.WithLogger(tp.Logger),
+	}
+	if masterKey := os.Getenv("STRAVIN_WEBHOOKS_MASTER_KEY"); masterKey != "" {
+		cipher, cErr := webhooks.NewAESGCMCipher([]byte(masterKey))
+		if cErr != nil {
+			return cErr
+		}
+		opts = append(opts, webhooks.WithCipher(cipher))
+	}
+
+	svc, err := webhooks.NewService(store, opts...)
+	if err != nil {
+		return err
+	}
+
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		nc, _, natsErr := events.Connect(natsURL)
+		if natsErr != nil {
+			return natsErr
+		}
+		defer nc.Close()
+
+		js, jsErr := jetstream.New(nc)
+		if jsErr != nil {
+			return jsErr
+		}
+		consumer := webhooks.NewEventConsumer(svc, tp.Logger)
+		go func() {
+			if cErr := consumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+				tp.Logger.Error("webhooks JetStream consumer stopped", "err", cErr)
+			}
+		}()
+		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
+	}
 
 	addr := envOr("STRAVIN_WEBHOOKS_ADDR", ":8085")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           webhooks.NewHandler(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
