@@ -12,6 +12,8 @@ services:
       - ./scripts/init-postgres.sql:/docker-entrypoint-initdb.d/00-init-schemas.sql:ro
       - ./migrations/auth/0001_init.sql:/docker-entrypoint-initdb.d/01-auth-init.sql:ro
       - ./migrations/review/0001_init.sql:/docker-entrypoint-initdb.d/02-review-init.sql:ro
+      - ./migrations/auth/0002_sessions_passkeys_gpg.sql:/docker-entrypoint-initdb.d/03-auth-sessions-passkeys-gpg.sql:ro
+      - ./migrations/review/0002_review_extensions.sql:/docker-entrypoint-initdb.d/04-review-extensions.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
@@ -34,7 +36,7 @@ services:
       VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
     ports:
-      - "8081:8081"
+      - "${STRAVIN_AUTH_PORT:-8091}:8081"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
       interval: 5s
@@ -61,7 +63,7 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
     ports:
-      - "8082:8082"
+      - "${STRAVIN_REVIEW_PORT:-8092}:8082"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/healthz"]
       interval: 5s
@@ -86,12 +88,12 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
-      STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
+      STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
     ports:
-      - "8080:8080"
+      - "${STRAVIN_WEB_PORT:-3000}:8080"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 5s
