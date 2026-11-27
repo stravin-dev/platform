@@ -85,6 +85,10 @@ services:
       STRAVIN_WEB_ADDR: ":8080"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
+      STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
+      STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"
+      STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
     ports:
       - "8080:8080"

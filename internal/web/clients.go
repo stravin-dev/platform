@@ -1,0 +1,261 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/internal/auth"
+	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+const maxUpstreamJSONBytes int64 = 1 << 20 // 1 MiB
+
+// HTTPAuthClient implements AuthClient over HTTP against stravin-auth.
+type HTTPAuthClient struct {
+	baseURL *url.URL
+	client  *http.Client
+}
+
+// NewHTTPAuthClient builds an HTTPAuthClient targeting baseURL.
+func NewHTTPAuthClient(baseURL string, client *http.Client) (*HTTPAuthClient, error) {
+	parsed, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: invalid auth upstream URL %q", ErrInvalidArgument, baseURL)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	return &HTTPAuthClient{baseURL: parsed, client: client}, nil
+}
+
+// VerifySession validates an opaque session secret via POST /v1/auth/sessions/verify.
+func (c *HTTPAuthClient) VerifySession(ctx context.Context, tenantID, sessionSecret string) (*VerifiedSession, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(sessionSecret) == "" {
+		return nil, ErrUnauthenticated
+	}
+	payload, err := json.Marshal(map[string]string{"session_secret": sessionSecret})
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.newJSONRequest(ctx, http.MethodPost, "/v1/auth/sessions/verify", tenantID, payload)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, ErrUnauthenticated
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: auth verify status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+
+	var out struct {
+		Session   auth.Session   `json:"session"`
+		Principal auth.Principal `json:"principal"`
+		Role      string         `json:"role,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("%w: decode verify response: %w", ErrUpstreamUnavailable, err)
+	}
+	if out.Session.TenantID == "" || out.Principal.ID == "" {
+		return nil, ErrUnauthenticated
+	}
+	return &VerifiedSession{
+		SessionID: out.Session.ID,
+		TenantID:  out.Session.TenantID,
+		UserID:    out.Principal.ID,
+		Username:  out.Principal.Username,
+		Email:     out.Principal.Email,
+		Role:      out.Role,
+		ExpiresAt: out.Session.ExpiresAt,
+	}, nil
+}
+
+// LoginWithPassword forwards a password login request to stravin-auth.
+func (c *HTTPAuthClient) LoginWithPassword(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error) {
+	return c.postLogin(ctx, "/v1/auth/login/password", tenantID, rawBody)
+}
+
+// FinishPasskeyLogin forwards a WebAuthn assertion finish request to stravin-auth.
+func (c *HTTPAuthClient) FinishPasskeyLogin(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error) {
+	return c.postLogin(ctx, "/v1/auth/passkeys/login/finish", tenantID, rawBody)
+}
+
+func (c *HTTPAuthClient) postLogin(ctx context.Context, path, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error) {
+	req, err := c.newJSONRequest(ctx, http.MethodPost, path, tenantID, rawBody)
+	if err != nil {
+		return nil, http.StatusInternalServerError, nil, err
+	}
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return nil, http.StatusBadGateway, nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamJSONBytes))
+	if err != nil {
+		return nil, http.StatusBadGateway, nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, body, nil
+	}
+
+	var login LoginResponse
+	if err := json.Unmarshal(body, &login); err != nil {
+		return nil, http.StatusBadGateway, nil, fmt.Errorf("%w: decode login response: %w", ErrUpstreamUnavailable, err)
+	}
+	return &login, resp.StatusCode, body, nil
+}
+
+// RevokeSession revokes an active session via POST /v1/auth/sessions/revoke.
+func (c *HTTPAuthClient) RevokeSession(ctx context.Context, tenantID, sessionSecret string) error {
+	if strings.TrimSpace(sessionSecret) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{"session_secret": sessionSecret})
+	if err != nil {
+		return err
+	}
+	req, err := c.newJSONRequest(ctx, http.MethodPost, "/v1/auth/sessions/revoke", tenantID, payload)
+	if err != nil {
+		return err
+	}
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxUpstreamJSONBytes))
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("%w: auth revoke status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *HTTPAuthClient) newJSONRequest(ctx context.Context, method, path, tenantID string, body []byte) (*http.Request, error) {
+	u := *c.baseURL
+	u.Path = strings.TrimRight(c.baseURL.Path, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body)) //nolint:gosec // G704: URL is built from operator-configured auth upstream baseURL
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(tenant.HeaderName, tenantID)
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+	return req, nil
+}
+
+// HTTPReviewMetaFetcher implements ReviewMetaFetcher against stravin-review.
+type HTTPReviewMetaFetcher struct {
+	baseURL *url.URL
+	client  *http.Client
+}
+
+// NewHTTPReviewMetaFetcher creates a metadata fetcher targeting stravin-review.
+func NewHTTPReviewMetaFetcher(baseURL string, client *http.Client) (*HTTPReviewMetaFetcher, error) {
+	parsed, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: invalid review upstream URL %q", ErrInvalidArgument, baseURL)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	return &HTTPReviewMetaFetcher{baseURL: parsed, client: client}, nil
+}
+
+// GetPRMetadata fetches lightweight pull request metadata for OpenGraph tag injection.
+func (f *HTTPReviewMetaFetcher) GetPRMetadata(ctx context.Context, tenantID, actorID, repoID, prID string) (*PRMetadata, error) {
+	u := *f.baseURL
+	u.Path = strings.TrimRight(f.baseURL.Path, "/") +
+		"/v1/repos/" + url.PathEscape(repoID) +
+		"/pulls/" + url.PathEscape(prID)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil) //nolint:gosec // G704: URL is built from operator-configured review upstream baseURL with PathEscape
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(tenant.HeaderName, tenantID)
+	if actorID != "" {
+		req.Header.Set(ActorHeaderName, actorID)
+	}
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+
+	resp, err := f.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: review meta status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+
+	var envelope struct {
+		PullRequest review.PullRequest `json:"pull_request"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&envelope); err != nil {
+		return nil, err
+	}
+	if envelope.PullRequest.Title == "" && envelope.PullRequest.ID == "" {
+		return nil, ErrNotFound
+	}
+	return &PRMetadata{
+		Title:       envelope.PullRequest.Title,
+		Description: envelope.PullRequest.Description,
+		Number:      envelope.PullRequest.Number,
+		State:       string(envelope.PullRequest.State),
+	}, nil
+}
+
+// GitDataBlobFetcher adapts review.GitDataClient to the web.BlobFetcher seam.
+type GitDataBlobFetcher struct {
+	client review.GitDataClient
+}
+
+// NewGitDataBlobFetcher wraps a Core GitDataClient as a BlobFetcher.
+func NewGitDataBlobFetcher(client review.GitDataClient) *GitDataBlobFetcher {
+	return &GitDataBlobFetcher{client: client}
+}
+
+// GetBlob streams raw blob bytes from Core GitData.GetBlob with mandatory tenant context.
+func (f *GitDataBlobFetcher) GetBlob(ctx context.Context, tenantID, repoID, blobOID string, maxBytes uint64) ([]byte, error) {
+	if f == nil || f.client == nil {
+		return nil, ErrUpstreamUnavailable
+	}
+	data, err := f.client.GetBlob(tenant.WithTenant(ctx, tenantID), &review.GetBlobRequest{
+		TenantID: tenantID,
+		RepoID:   repoID,
+		BlobOID:  blobOID,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		if errors.Is(err, review.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if errors.Is(err, review.ErrTenantMismatch) {
+			return nil, ErrForbidden
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	return data, nil
+}
