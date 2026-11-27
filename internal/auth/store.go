@@ -12,6 +12,9 @@ type Store interface {
 	CreatePrincipal(ctx context.Context, p Principal) error
 	GetPrincipalByID(ctx context.Context, tenantID, principalID string) (Principal, error)
 	GetPrincipalByUsername(ctx context.Context, tenantID, username string) (Principal, error)
+	GetPrincipalByEmail(ctx context.Context, tenantID, email string) (Principal, error)
+	UpdatePrincipal(ctx context.Context, p Principal) error
+	ListPrincipals(ctx context.Context, tenantID string) ([]Principal, error)
 	IncrementRevEpoch(ctx context.Context, tenantID, principalID string, deactivate bool) (int64, error)
 
 	// Sessions
@@ -50,4 +53,25 @@ type Store interface {
 	UpsertRoleBinding(ctx context.Context, b RoleBinding) error
 	DeleteRoleBinding(ctx context.Context, tenantID, principalID, repoID string) error
 	GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error)
+
+	// Enterprise SSO Providers, Auth States & External Identities
+	UpsertSSOProvider(ctx context.Context, p SSOProvider) error
+	GetSSOProvider(ctx context.Context, tenantID, providerID string) (SSOProvider, error)
+	ListSSOProviders(ctx context.Context, tenantID string) ([]SSOProvider, error)
+	DeleteSSOProvider(ctx context.Context, tenantID, providerID string) error
+	CreateSSOAuthState(ctx context.Context, st SSOAuthState) error
+	ConsumeSSOAuthState(ctx context.Context, tenantID, state string, now time.Time) (SSOAuthState, error)
+	UpsertExternalIdentity(ctx context.Context, ext ExternalIdentity) error
+	GetExternalIdentityBySub(ctx context.Context, tenantID, idpID, externalSub string) (ExternalIdentity, error)
+
+	// SCIM 2.0 Bearer Tokens & Directory Groups
+	CreateSCIMToken(ctx context.Context, t SCIMToken) error
+	ListSCIMTokens(ctx context.Context, tenantID string) ([]SCIMToken, error)
+	GetSCIMTokenByHash(ctx context.Context, tenantID, tokenHash string) (SCIMToken, error)
+	RevokeSCIMToken(ctx context.Context, tenantID, tokenID string, revokedAt time.Time) error
+	UpsertDirectoryGroup(ctx context.Context, g DirectoryGroup) error
+	GetDirectoryGroupByID(ctx context.Context, tenantID, groupID string) (DirectoryGroup, error)
+	GetDirectoryGroupByExternalID(ctx context.Context, tenantID, idpID, externalGroupID string) (DirectoryGroup, error)
+	ListDirectoryGroups(ctx context.Context, tenantID string) ([]DirectoryGroup, error)
+	DeleteDirectoryGroup(ctx context.Context, tenantID, groupID string) error
 }

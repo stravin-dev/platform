@@ -86,6 +86,68 @@ func (s *PostgresStore) GetPrincipalByUsername(ctx context.Context, tenantID, us
 	return p, nil
 }
 
+func (s *PostgresStore) GetPrincipalByEmail(ctx context.Context, tenantID, email string) (Principal, error) {
+	var p Principal
+	var pwHash *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		FROM auth.principals
+		WHERE tenant_id = $1 AND email = $2`,
+		tenantID, email,
+	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return Principal{}, mapPGError(err)
+	}
+	if pwHash != nil {
+		p.PasswordHash = *pwHash
+	}
+	return p, nil
+}
+
+func (s *PostgresStore) UpdatePrincipal(ctx context.Context, p Principal) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth.principals
+		SET username = $3, email = $4, email_verified = $5, active = $6, updated_at = $7
+		WHERE tenant_id = $1 AND id = $2`,
+		p.TenantID, p.ID, p.Username, p.Email, p.EmailVerified, p.Active, p.UpdatedAt,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListPrincipals(ctx context.Context, tenantID string) ([]Principal, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		FROM auth.principals
+		WHERE tenant_id = $1
+		ORDER BY created_at ASC`,
+		tenantID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []Principal
+	for rows.Next() {
+		var p Principal
+		var pwHash *string
+		if err := rows.Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if pwHash != nil {
+			p.PasswordHash = *pwHash
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) IncrementRevEpoch(ctx context.Context, tenantID, principalID string, deactivate bool) (int64, error) {
 	var epoch int64
 	err := s.pool.QueryRow(ctx, `
@@ -509,4 +571,305 @@ func (s *PostgresStore) GetEffectiveRole(ctx context.Context, tenantID, principa
 		}
 	}
 	return effective, rows.Err()
+}
+
+func (s *PostgresStore) UpsertSSOProvider(ctx context.Context, p SSOProvider) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.sso_providers (
+			tenant_id, id, protocol, display_name, issuer_url, client_id, client_secret,
+			redirect_uri, scopes, hosted_domain, workos_connection_id, workos_organization_id,
+			workos_api_base_url, workos_webhook_secret, auto_provision, enabled, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+		ON CONFLICT (tenant_id, id) DO UPDATE SET
+			protocol = EXCLUDED.protocol,
+			display_name = EXCLUDED.display_name,
+			issuer_url = EXCLUDED.issuer_url,
+			client_id = EXCLUDED.client_id,
+			client_secret = CASE WHEN EXCLUDED.client_secret <> '' THEN EXCLUDED.client_secret ELSE auth.sso_providers.client_secret END,
+			redirect_uri = EXCLUDED.redirect_uri,
+			scopes = EXCLUDED.scopes,
+			hosted_domain = EXCLUDED.hosted_domain,
+			workos_connection_id = EXCLUDED.workos_connection_id,
+			workos_organization_id = EXCLUDED.workos_organization_id,
+			workos_api_base_url = EXCLUDED.workos_api_base_url,
+			workos_webhook_secret = CASE WHEN EXCLUDED.workos_webhook_secret <> '' THEN EXCLUDED.workos_webhook_secret ELSE auth.sso_providers.workos_webhook_secret END,
+			auto_provision = EXCLUDED.auto_provision,
+			enabled = EXCLUDED.enabled,
+			updated_at = EXCLUDED.updated_at`,
+		p.TenantID, p.ID, p.Protocol, p.DisplayName, p.IssuerURL, p.ClientID, p.ClientSecret,
+		p.RedirectURI, p.Scopes, p.HostedDomain, p.WorkOSConnectionID, p.WorkOSOrganizationID,
+		p.WorkOSAPIBaseURL, p.WorkOSWebhookSecret, p.AutoProvision, p.Enabled, p.CreatedAt, p.UpdatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetSSOProvider(ctx context.Context, tenantID, providerID string) (SSOProvider, error) {
+	var p SSOProvider
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, protocol, display_name, issuer_url, client_id, client_secret,
+		       redirect_uri, scopes, hosted_domain, workos_connection_id, workos_organization_id,
+		       workos_api_base_url, workos_webhook_secret, auto_provision, enabled, created_at, updated_at
+		FROM auth.sso_providers
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, providerID,
+	).Scan(
+		&p.TenantID, &p.ID, &p.Protocol, &p.DisplayName, &p.IssuerURL, &p.ClientID, &p.ClientSecret,
+		&p.RedirectURI, &p.Scopes, &p.HostedDomain, &p.WorkOSConnectionID, &p.WorkOSOrganizationID,
+		&p.WorkOSAPIBaseURL, &p.WorkOSWebhookSecret, &p.AutoProvision, &p.Enabled, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return SSOProvider{}, mapPGError(err)
+	}
+	return p, nil
+}
+
+func (s *PostgresStore) ListSSOProviders(ctx context.Context, tenantID string) ([]SSOProvider, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, protocol, display_name, issuer_url, client_id, client_secret,
+		       redirect_uri, scopes, hosted_domain, workos_connection_id, workos_organization_id,
+		       workos_api_base_url, workos_webhook_secret, auto_provision, enabled, created_at, updated_at
+		FROM auth.sso_providers
+		WHERE tenant_id = $1
+		ORDER BY created_at ASC`,
+		tenantID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []SSOProvider
+	for rows.Next() {
+		var p SSOProvider
+		if err := rows.Scan(
+			&p.TenantID, &p.ID, &p.Protocol, &p.DisplayName, &p.IssuerURL, &p.ClientID, &p.ClientSecret,
+			&p.RedirectURI, &p.Scopes, &p.HostedDomain, &p.WorkOSConnectionID, &p.WorkOSOrganizationID,
+			&p.WorkOSAPIBaseURL, &p.WorkOSWebhookSecret, &p.AutoProvision, &p.Enabled, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) DeleteSSOProvider(ctx context.Context, tenantID, providerID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.sso_providers
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, providerID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) CreateSSOAuthState(ctx context.Context, st SSOAuthState) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.sso_auth_states
+			(tenant_id, id, provider_id, state, nonce, pkce_verifier, redirect_uri, expires_at, used_at, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		st.TenantID, st.ID, st.ProviderID, st.State, st.Nonce, st.PKCEVerifier, st.RedirectURI, st.ExpiresAt, st.UsedAt, st.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) ConsumeSSOAuthState(ctx context.Context, tenantID, state string, now time.Time) (SSOAuthState, error) {
+	var st SSOAuthState
+	err := s.pool.QueryRow(ctx, `
+		UPDATE auth.sso_auth_states
+		SET used_at = $3
+		WHERE tenant_id = $1 AND state = $2 AND used_at IS NULL AND expires_at > $3
+		RETURNING tenant_id, id, provider_id, state, nonce, pkce_verifier, redirect_uri, expires_at, used_at, created_at`,
+		tenantID, state, now,
+	).Scan(&st.TenantID, &st.ID, &st.ProviderID, &st.State, &st.Nonce, &st.PKCEVerifier, &st.RedirectURI, &st.ExpiresAt, &st.UsedAt, &st.CreatedAt)
+	if err != nil {
+		return SSOAuthState{}, mapPGError(err)
+	}
+	return st, nil
+}
+
+func (s *PostgresStore) UpsertExternalIdentity(ctx context.Context, ext ExternalIdentity) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.external_identities
+			(tenant_id, id, idp_id, external_sub, principal_id, email, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (tenant_id, idp_id, external_sub) DO UPDATE SET
+			principal_id = EXCLUDED.principal_id,
+			email = EXCLUDED.email,
+			updated_at = EXCLUDED.updated_at`,
+		ext.TenantID, ext.ID, ext.IdPID, ext.ExternalSub, ext.PrincipalID, ext.Email, ext.CreatedAt, ext.UpdatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetExternalIdentityBySub(ctx context.Context, tenantID, idpID, externalSub string) (ExternalIdentity, error) {
+	var ext ExternalIdentity
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, idp_id, external_sub, principal_id, email, created_at, updated_at
+		FROM auth.external_identities
+		WHERE tenant_id = $1 AND idp_id = $2 AND external_sub = $3`,
+		tenantID, idpID, externalSub,
+	).Scan(&ext.TenantID, &ext.ID, &ext.IdPID, &ext.ExternalSub, &ext.PrincipalID, &ext.Email, &ext.CreatedAt, &ext.UpdatedAt)
+	if err != nil {
+		return ExternalIdentity{}, mapPGError(err)
+	}
+	return ext, nil
+}
+
+func (s *PostgresStore) CreateSCIMToken(ctx context.Context, t SCIMToken) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.scim_tokens
+			(tenant_id, id, idp_id, name, token_prefix, token_hash, revoked_at, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		t.TenantID, t.ID, t.IdPID, t.Name, t.TokenPrefix, t.TokenHash, t.RevokedAt, t.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) ListSCIMTokens(ctx context.Context, tenantID string) ([]SCIMToken, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, idp_id, name, token_prefix, token_hash, revoked_at, created_at
+		FROM auth.scim_tokens
+		WHERE tenant_id = $1
+		ORDER BY created_at ASC`,
+		tenantID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []SCIMToken
+	for rows.Next() {
+		var t SCIMToken
+		if err := rows.Scan(&t.TenantID, &t.ID, &t.IdPID, &t.Name, &t.TokenPrefix, &t.TokenHash, &t.RevokedAt, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetSCIMTokenByHash(ctx context.Context, tenantID, tokenHash string) (SCIMToken, error) {
+	var t SCIMToken
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, idp_id, name, token_prefix, token_hash, revoked_at, created_at
+		FROM auth.scim_tokens
+		WHERE tenant_id = $1 AND token_hash = $2`,
+		tenantID, tokenHash,
+	).Scan(&t.TenantID, &t.ID, &t.IdPID, &t.Name, &t.TokenPrefix, &t.TokenHash, &t.RevokedAt, &t.CreatedAt)
+	if err != nil {
+		return SCIMToken{}, mapPGError(err)
+	}
+	return t, nil
+}
+
+func (s *PostgresStore) RevokeSCIMToken(ctx context.Context, tenantID, tokenID string, revokedAt time.Time) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth.scim_tokens
+		SET revoked_at = $3
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, tokenID, revokedAt,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpsertDirectoryGroup(ctx context.Context, g DirectoryGroup) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.directory_groups
+			(tenant_id, id, idp_id, external_group_id, display_name, mapped_repo_id, mapped_role, member_principal_ids, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		ON CONFLICT (tenant_id, idp_id, external_group_id) DO UPDATE SET
+			display_name = EXCLUDED.display_name,
+			mapped_repo_id = EXCLUDED.mapped_repo_id,
+			mapped_role = EXCLUDED.mapped_role,
+			member_principal_ids = EXCLUDED.member_principal_ids,
+			updated_at = EXCLUDED.updated_at`,
+		g.TenantID, g.ID, g.IdPID, g.ExternalGroupID, g.DisplayName, g.MappedRepoID, string(g.MappedRole), g.MemberPrincipalIDs, g.CreatedAt, g.UpdatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetDirectoryGroupByID(ctx context.Context, tenantID, groupID string) (DirectoryGroup, error) {
+	var g DirectoryGroup
+	var roleStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, idp_id, external_group_id, display_name, mapped_repo_id, mapped_role, member_principal_ids, created_at, updated_at
+		FROM auth.directory_groups
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, groupID,
+	).Scan(&g.TenantID, &g.ID, &g.IdPID, &g.ExternalGroupID, &g.DisplayName, &g.MappedRepoID, &roleStr, &g.MemberPrincipalIDs, &g.CreatedAt, &g.UpdatedAt)
+	if err != nil {
+		return DirectoryGroup{}, mapPGError(err)
+	}
+	g.MappedRole = Role(roleStr)
+	return g, nil
+}
+
+func (s *PostgresStore) GetDirectoryGroupByExternalID(ctx context.Context, tenantID, idpID, externalGroupID string) (DirectoryGroup, error) {
+	var g DirectoryGroup
+	var roleStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, idp_id, external_group_id, display_name, mapped_repo_id, mapped_role, member_principal_ids, created_at, updated_at
+		FROM auth.directory_groups
+		WHERE tenant_id = $1 AND idp_id = $2 AND external_group_id = $3`,
+		tenantID, idpID, externalGroupID,
+	).Scan(&g.TenantID, &g.ID, &g.IdPID, &g.ExternalGroupID, &g.DisplayName, &g.MappedRepoID, &roleStr, &g.MemberPrincipalIDs, &g.CreatedAt, &g.UpdatedAt)
+	if err != nil {
+		return DirectoryGroup{}, mapPGError(err)
+	}
+	g.MappedRole = Role(roleStr)
+	return g, nil
+}
+
+func (s *PostgresStore) ListDirectoryGroups(ctx context.Context, tenantID string) ([]DirectoryGroup, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, idp_id, external_group_id, display_name, mapped_repo_id, mapped_role, member_principal_ids, created_at, updated_at
+		FROM auth.directory_groups
+		WHERE tenant_id = $1
+		ORDER BY created_at ASC`,
+		tenantID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []DirectoryGroup
+	for rows.Next() {
+		var g DirectoryGroup
+		var roleStr string
+		if err := rows.Scan(&g.TenantID, &g.ID, &g.IdPID, &g.ExternalGroupID, &g.DisplayName, &g.MappedRepoID, &roleStr, &g.MemberPrincipalIDs, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			return nil, err
+		}
+		g.MappedRole = Role(roleStr)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) DeleteDirectoryGroup(ctx context.Context, tenantID, groupID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.directory_groups
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, groupID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

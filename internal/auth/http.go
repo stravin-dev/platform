@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -76,6 +77,32 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("DELETE /v1/auth/rbac/bindings", h.handleDeleteRoleBinding)
 	api.HandleFunc("POST /v1/auth/rbac/check", h.handleCheckPermission)
 	api.HandleFunc("POST /v1/auth/rbac/filter", h.handleFilterPrincipals)
+
+	// Enterprise SSO (OIDC, Google OIDC Preset, optional WorkOS SSO)
+	api.HandleFunc("GET /v1/auth/sso/providers", h.handleListSSOProviders)
+	api.HandleFunc("PUT /v1/auth/sso/providers", h.handleUpsertSSOProvider)
+	api.HandleFunc("DELETE /v1/auth/sso/providers/{provider_id}", h.handleDeleteSSOProvider)
+	api.HandleFunc("POST /v1/auth/sso/{provider_id}/begin", h.handleBeginSSOLogin)
+	api.HandleFunc("POST /v1/auth/sso/{provider_id}/callback", h.handleCompleteSSOLogin)
+
+	// SCIM 2.0 Token Management & Directory Sync Endpoints
+	api.HandleFunc("POST /v1/auth/scim/tokens", h.handleCreateSCIMToken)
+	api.HandleFunc("DELETE /v1/auth/scim/tokens/{id}", h.handleRevokeSCIMToken)
+	api.HandleFunc("GET /v1/auth/scim/v2/Users", h.handleSCIMListUsers)
+	api.HandleFunc("POST /v1/auth/scim/v2/Users", h.handleSCIMMutateUser)
+	api.HandleFunc("GET /v1/auth/scim/v2/Users/{id}", h.handleSCIMGetUser)
+	api.HandleFunc("PUT /v1/auth/scim/v2/Users/{id}", h.handleSCIMMutateUser)
+	api.HandleFunc("PATCH /v1/auth/scim/v2/Users/{id}", h.handleSCIMMutateUser)
+	api.HandleFunc("DELETE /v1/auth/scim/v2/Users/{id}", h.handleSCIMMutateUser)
+	api.HandleFunc("GET /v1/auth/scim/v2/Groups", h.handleSCIMListGroups)
+	api.HandleFunc("POST /v1/auth/scim/v2/Groups", h.handleSCIMMutateGroup)
+	api.HandleFunc("GET /v1/auth/scim/v2/Groups/{id}", h.handleSCIMGetGroup)
+	api.HandleFunc("PUT /v1/auth/scim/v2/Groups/{id}", h.handleSCIMMutateGroup)
+	api.HandleFunc("PATCH /v1/auth/scim/v2/Groups/{id}", h.handleSCIMMutateGroup)
+	api.HandleFunc("DELETE /v1/auth/scim/v2/Groups/{id}", h.handleSCIMMutateGroup)
+
+	// Optional WorkOS Directory Sync Webhook
+	api.HandleFunc("POST /v1/auth/dsync/workos/webhooks", h.handleWorkOSDirectoryWebhook)
 
 	root.Handle("/v1/auth/", tenant.HTTPMiddleware(api))
 	return traceMiddleware(root)
@@ -579,6 +606,267 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrTokenExpired), errors.Is(err, ErrTokenRevoked):
 		status = http.StatusUnauthorized
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrPrincipalInactive), errors.Is(err, ErrBlockedSSRF):
+		status = http.StatusForbidden
+	case errors.Is(err, ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrAccountLinkRequired):
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// --- Enterprise SSO & SCIM 2.0 HTTP Handlers ---
+
+func (h *HTTPHandler) handleListSSOProviders(w http.ResponseWriter, r *http.Request) {
+	providers, err := h.svc.ListSSOProviders(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": providers})
+}
+
+func (h *HTTPHandler) handleUpsertSSOProvider(w http.ResponseWriter, r *http.Request) {
+	var req UpsertSSOProviderRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	p, err := h.svc.UpsertSSOProvider(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h *HTTPHandler) handleDeleteSSOProvider(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.DeleteSSOProvider(r.Context(), r.PathValue("provider_id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleBeginSSOLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RedirectURI string `json:"redirect_uri,omitempty"`
+	}
+	_ = decodeJSON(r, &req)
+	res, err := h.svc.BeginSSOLogin(r.Context(), r.PathValue("provider_id"), req.RedirectURI)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleCompleteSSOLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code       string `json:"code"`
+		State      string `json:"state"`
+		TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.CompleteSSOLogin(r.Context(), r.PathValue("provider_id"), req.Code, req.State, time.Duration(req.TTLSeconds)*time.Second)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	h.setSessionCookie(w, res.SessionSecret, res.Session.ExpiresAt)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleCreateSCIMToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IdPID string `json:"idp_id,omitempty"`
+		Name  string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.CreateSCIMToken(r.Context(), req.IdPID, req.Name)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (h *HTTPHandler) handleRevokeSCIMToken(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.RevokeSCIMToken(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+}
+
+func (h *HTTPHandler) authenticateSCIM(r *http.Request) (SCIMToken, error) {
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) < 7 || !strings.EqualFold(authz[:7], "Bearer ") {
+		return SCIMToken{}, ErrUnauthorized
+	}
+	return h.svc.VerifySCIMToken(r.Context(), strings.TrimSpace(authz[7:]))
+}
+
+func (h *HTTPHandler) handleSCIMListUsers(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.authenticateSCIM(r); err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	res, err := h.svc.SCIMListUsers(r.Context())
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	writeSCIMJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleSCIMGetUser(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.authenticateSCIM(r); err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	u, err := h.svc.SCIMGetUser(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	writeSCIMJSON(w, http.StatusOK, u)
+}
+
+func (h *HTTPHandler) handleSCIMMutateUser(w http.ResponseWriter, r *http.Request) {
+	tok, err := h.authenticateSCIM(r)
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	var body []byte
+	if r.Body != nil {
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+		if err != nil {
+			writeSCIMError(w, ErrInvalidInput)
+			return
+		}
+	}
+	u, err := h.svc.SCIMMutateUser(r.Context(), tok.IdPID, r.Method, r.URL.Path, body)
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		status = http.StatusCreated
+	}
+	writeSCIMJSON(w, status, u)
+}
+
+func (h *HTTPHandler) handleSCIMListGroups(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.authenticateSCIM(r); err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	res, err := h.svc.SCIMListGroups(r.Context())
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	writeSCIMJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleSCIMGetGroup(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.authenticateSCIM(r); err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	g, err := h.svc.SCIMGetGroup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	writeSCIMJSON(w, http.StatusOK, g)
+}
+
+func (h *HTTPHandler) handleSCIMMutateGroup(w http.ResponseWriter, r *http.Request) {
+	tok, err := h.authenticateSCIM(r)
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	var body []byte
+	if r.Body != nil {
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+		if err != nil {
+			writeSCIMError(w, ErrInvalidInput)
+			return
+		}
+	}
+	g, err := h.svc.SCIMMutateGroup(r.Context(), tok.IdPID, r.Method, r.URL.Path, body)
+	if err != nil {
+		writeSCIMError(w, err)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		status = http.StatusCreated
+	}
+	writeSCIMJSON(w, status, g)
+}
+
+func (h *HTTPHandler) handleWorkOSDirectoryWebhook(w http.ResponseWriter, r *http.Request) {
+	providerID := strings.TrimSpace(r.URL.Query().Get("provider_id"))
+	if providerID == "" {
+		providerID = strings.TrimSpace(r.Header.Get("X-Stravin-Provider-ID"))
+	}
+	if providerID == "" {
+		writeError(w, fmt.Errorf("%w: provider_id query parameter or X-Stravin-Provider-ID header is required", ErrInvalidInput))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+	if err != nil {
+		writeError(w, ErrInvalidInput)
+		return
+	}
+	headers := make(map[string]string, len(r.Header))
+	for k, vals := range r.Header {
+		if len(vals) > 0 {
+			headers[k] = vals[0]
+		}
+	}
+	evts, err := h.svc.ProcessWorkOSDirectoryWebhook(r.Context(), providerID, headers, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"processed": len(evts)})
+}
+
+func writeSCIMJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/scim+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeSCIMError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, tenant.ErrMissingTenant):
+		status = http.StatusBadRequest
+	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrTokenExpired), errors.Is(err, ErrTokenRevoked):
+		status = http.StatusUnauthorized
 	case errors.Is(err, ErrForbidden), errors.Is(err, ErrPrincipalInactive):
 		status = http.StatusForbidden
 	case errors.Is(err, ErrNotFound):
@@ -586,7 +874,11 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrConflict):
 		status = http.StatusConflict
 	}
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	writeSCIMJSON(w, status, map[string]any{
+		"schemas": []string{SCIMSchemaError},
+		"status":  status,
+		"detail":  err.Error(),
+	})
 }
 
 func writeTextOK(body string) http.HandlerFunc {

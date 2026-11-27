@@ -15,15 +15,20 @@ type tenantKey struct {
 // MemoryStore is a concurrency-safe in-memory Store implementation for fast unit tests
 // and standalone dev runs without Postgres.
 type MemoryStore struct {
-	mu           sync.RWMutex
-	principals   map[tenantKey]Principal
-	sessions     map[tenantKey]Session
-	challenges   map[tenantKey]PasskeyChallenge
-	passkeys     map[tenantKey]PasskeyCredential
-	sshKeys      map[tenantKey]SSHPublicKey
-	gpgKeys      map[tenantKey]GPGPublicKey
-	pats         map[tenantKey]PersonalAccessToken
-	roleBindings map[tenantKey]RoleBinding // key = principalID + ":" + repoID
+	mu                 sync.RWMutex
+	principals         map[tenantKey]Principal
+	sessions           map[tenantKey]Session
+	challenges         map[tenantKey]PasskeyChallenge
+	passkeys           map[tenantKey]PasskeyCredential
+	sshKeys            map[tenantKey]SSHPublicKey
+	gpgKeys            map[tenantKey]GPGPublicKey
+	pats               map[tenantKey]PersonalAccessToken
+	roleBindings       map[tenantKey]RoleBinding // key = principalID + ":" + repoID
+	ssoProviders       map[tenantKey]SSOProvider
+	ssoStates          map[tenantKey]SSOAuthState // key = state
+	externalIdentities map[tenantKey]ExternalIdentity
+	scimTokens         map[tenantKey]SCIMToken
+	directoryGroups    map[tenantKey]DirectoryGroup
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -31,14 +36,19 @@ var _ Store = (*MemoryStore)(nil)
 // NewMemoryStore constructs an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		principals:   make(map[tenantKey]Principal),
-		sessions:     make(map[tenantKey]Session),
-		challenges:   make(map[tenantKey]PasskeyChallenge),
-		passkeys:     make(map[tenantKey]PasskeyCredential),
-		sshKeys:      make(map[tenantKey]SSHPublicKey),
-		gpgKeys:      make(map[tenantKey]GPGPublicKey),
-		pats:         make(map[tenantKey]PersonalAccessToken),
-		roleBindings: make(map[tenantKey]RoleBinding),
+		principals:         make(map[tenantKey]Principal),
+		sessions:           make(map[tenantKey]Session),
+		challenges:         make(map[tenantKey]PasskeyChallenge),
+		passkeys:           make(map[tenantKey]PasskeyCredential),
+		sshKeys:            make(map[tenantKey]SSHPublicKey),
+		gpgKeys:            make(map[tenantKey]GPGPublicKey),
+		pats:               make(map[tenantKey]PersonalAccessToken),
+		roleBindings:       make(map[tenantKey]RoleBinding),
+		ssoProviders:       make(map[tenantKey]SSOProvider),
+		ssoStates:          make(map[tenantKey]SSOAuthState),
+		externalIdentities: make(map[tenantKey]ExternalIdentity),
+		scimTokens:         make(map[tenantKey]SCIMToken),
+		directoryGroups:    make(map[tenantKey]DirectoryGroup),
 	}
 }
 
@@ -77,6 +87,48 @@ func (s *MemoryStore) GetPrincipalByUsername(_ context.Context, tenantID, userna
 		}
 	}
 	return Principal{}, ErrNotFound
+}
+
+func (s *MemoryStore) GetPrincipalByEmail(_ context.Context, tenantID, email string) (Principal, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k, p := range s.principals {
+		if k.tenantID == tenantID && strings.EqualFold(p.Email, email) {
+			return p, nil
+		}
+	}
+	return Principal{}, ErrNotFound
+}
+
+func (s *MemoryStore) UpdatePrincipal(_ context.Context, p Principal) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{p.TenantID, p.ID}
+	if _, ok := s.principals[tk]; !ok {
+		return ErrNotFound
+	}
+	for k, existing := range s.principals {
+		if k.tenantID != p.TenantID || existing.ID == p.ID {
+			continue
+		}
+		if strings.EqualFold(existing.Username, p.Username) || strings.EqualFold(existing.Email, p.Email) {
+			return ErrConflict
+		}
+	}
+	s.principals[tk] = p
+	return nil
+}
+
+func (s *MemoryStore) ListPrincipals(_ context.Context, tenantID string) ([]Principal, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Principal
+	for k, p := range s.principals {
+		if k.tenantID == tenantID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (s *MemoryStore) IncrementRevEpoch(_ context.Context, tenantID, principalID string, deactivate bool) (int64, error) {
@@ -398,4 +450,207 @@ func (s *MemoryStore) GetEffectiveRole(_ context.Context, tenantID, principalID,
 		}
 	}
 	return effective, nil
+}
+
+func (s *MemoryStore) UpsertSSOProvider(_ context.Context, p SSOProvider) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p.Scopes = append([]string(nil), p.Scopes...)
+	s.ssoProviders[tenantKey{p.TenantID, p.ID}] = p
+	return nil
+}
+
+func (s *MemoryStore) GetSSOProvider(_ context.Context, tenantID, providerID string) (SSOProvider, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.ssoProviders[tenantKey{tenantID, providerID}]
+	if !ok {
+		return SSOProvider{}, ErrNotFound
+	}
+	p.Scopes = append([]string(nil), p.Scopes...)
+	return p, nil
+}
+
+func (s *MemoryStore) ListSSOProviders(_ context.Context, tenantID string) ([]SSOProvider, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []SSOProvider
+	for tk, p := range s.ssoProviders {
+		if tk.tenantID == tenantID {
+			p.Scopes = append([]string(nil), p.Scopes...)
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) DeleteSSOProvider(_ context.Context, tenantID, providerID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, providerID}
+	if _, ok := s.ssoProviders[tk]; !ok {
+		return ErrNotFound
+	}
+	delete(s.ssoProviders, tk)
+	return nil
+}
+
+func (s *MemoryStore) CreateSSOAuthState(_ context.Context, st SSOAuthState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{st.TenantID, st.State}
+	if _, exists := s.ssoStates[tk]; exists {
+		return ErrConflict
+	}
+	s.ssoStates[tk] = st
+	return nil
+}
+
+func (s *MemoryStore) ConsumeSSOAuthState(_ context.Context, tenantID, state string, now time.Time) (SSOAuthState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, state}
+	st, ok := s.ssoStates[tk]
+	if !ok {
+		return SSOAuthState{}, ErrNotFound
+	}
+	if st.UsedAt != nil {
+		return SSOAuthState{}, ErrUnauthorized
+	}
+	if !now.Before(st.ExpiresAt) {
+		return SSOAuthState{}, ErrTokenExpired
+	}
+	t := now.UTC()
+	st.UsedAt = &t
+	s.ssoStates[tk] = st
+	return st, nil
+}
+
+func (s *MemoryStore) UpsertExternalIdentity(_ context.Context, ext ExternalIdentity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.externalIdentities[tenantKey{ext.TenantID, ext.IdPID + ":" + ext.ExternalSub}] = ext
+	return nil
+}
+
+func (s *MemoryStore) GetExternalIdentityBySub(_ context.Context, tenantID, idpID, externalSub string) (ExternalIdentity, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ext, ok := s.externalIdentities[tenantKey{tenantID, idpID + ":" + externalSub}]
+	if !ok {
+		return ExternalIdentity{}, ErrNotFound
+	}
+	return ext, nil
+}
+
+func (s *MemoryStore) CreateSCIMToken(_ context.Context, t SCIMToken) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.scimTokens {
+		if tk.tenantID == t.TenantID && existing.TokenHash == t.TokenHash {
+			return ErrConflict
+		}
+	}
+	s.scimTokens[tenantKey{t.TenantID, t.ID}] = t
+	return nil
+}
+
+func (s *MemoryStore) ListSCIMTokens(_ context.Context, tenantID string) ([]SCIMToken, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []SCIMToken
+	for tk, t := range s.scimTokens {
+		if tk.tenantID == tenantID {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) GetSCIMTokenByHash(_ context.Context, tenantID, tokenHash string) (SCIMToken, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for tk, t := range s.scimTokens {
+		if tk.tenantID == tenantID && t.TokenHash == tokenHash {
+			return t, nil
+		}
+	}
+	return SCIMToken{}, ErrNotFound
+}
+
+func (s *MemoryStore) RevokeSCIMToken(_ context.Context, tenantID, tokenID string, revokedAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, tokenID}
+	t, ok := s.scimTokens[tk]
+	if !ok {
+		return ErrNotFound
+	}
+	rt := revokedAt.UTC()
+	t.RevokedAt = &rt
+	s.scimTokens[tk] = t
+	return nil
+}
+
+func (s *MemoryStore) UpsertDirectoryGroup(_ context.Context, g DirectoryGroup) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g.MemberPrincipalIDs = append([]string(nil), g.MemberPrincipalIDs...)
+	for tk, existing := range s.directoryGroups {
+		if tk.tenantID == g.TenantID && existing.IdPID == g.IdPID && existing.ExternalGroupID == g.ExternalGroupID && existing.ID != g.ID {
+			g.ID = existing.ID
+			g.CreatedAt = existing.CreatedAt
+			delete(s.directoryGroups, tk)
+			break
+		}
+	}
+	s.directoryGroups[tenantKey{g.TenantID, g.ID}] = g
+	return nil
+}
+
+func (s *MemoryStore) GetDirectoryGroupByID(_ context.Context, tenantID, groupID string) (DirectoryGroup, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.directoryGroups[tenantKey{tenantID, groupID}]
+	if !ok {
+		return DirectoryGroup{}, ErrNotFound
+	}
+	g.MemberPrincipalIDs = append([]string(nil), g.MemberPrincipalIDs...)
+	return g, nil
+}
+
+func (s *MemoryStore) GetDirectoryGroupByExternalID(_ context.Context, tenantID, idpID, externalGroupID string) (DirectoryGroup, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for tk, g := range s.directoryGroups {
+		if tk.tenantID == tenantID && g.IdPID == idpID && g.ExternalGroupID == externalGroupID {
+			g.MemberPrincipalIDs = append([]string(nil), g.MemberPrincipalIDs...)
+			return g, nil
+		}
+	}
+	return DirectoryGroup{}, ErrNotFound
+}
+
+func (s *MemoryStore) ListDirectoryGroups(_ context.Context, tenantID string) ([]DirectoryGroup, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []DirectoryGroup
+	for tk, g := range s.directoryGroups {
+		if tk.tenantID == tenantID {
+			g.MemberPrincipalIDs = append([]string(nil), g.MemberPrincipalIDs...)
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) DeleteDirectoryGroup(_ context.Context, tenantID, groupID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, groupID}
+	if _, ok := s.directoryGroups[tk]; !ok {
+		return ErrNotFound
+	}
+	delete(s.directoryGroups, tk)
+	return nil
 }
