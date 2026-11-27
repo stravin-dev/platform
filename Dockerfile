@@ -11,6 +11,9 @@ COPY migrations/ ./migrations/
 
 RUN CGO_ENABLED=0 go build -trimpath -o /out/stravin-auth ./cmd/stravin-auth \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-review ./cmd/stravin-review \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-run ./cmd/stravin-run \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-gate ./cmd/stravin-gate \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-runner ./cmd/stravin-runner \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-web ./cmd/stravin-web
 
 FROM alpine:3.21 AS base
@@ -25,6 +28,20 @@ FROM base AS review
 COPY --from=builder /out/stravin-review /usr/local/bin/stravin-review
 EXPOSE 8082
 ENTRYPOINT ["/usr/local/bin/stravin-review"]
+
+FROM base AS run
+COPY --from=builder /out/stravin-run /usr/local/bin/stravin-run
+EXPOSE 8083
+ENTRYPOINT ["/usr/local/bin/stravin-run"]
+
+FROM base AS gate
+COPY --from=builder /out/stravin-gate /usr/local/bin/stravin-gate
+EXPOSE 8084
+ENTRYPOINT ["/usr/local/bin/stravin-gate"]
+
+FROM base AS runner
+COPY --from=builder /out/stravin-runner /usr/local/bin/stravin-runner
+ENTRYPOINT ["/usr/local/bin/stravin-runner"]
 
 FROM node:22-slim AS web-builder
 WORKDIR /src/web
