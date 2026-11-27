@@ -7,9 +7,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/internal/web"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -33,20 +39,42 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	addr := envOr("STRAVIN_WEB_ADDR", ":8080")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", writeOK("ok"))
-	mux.HandleFunc("GET /readyz", writeOK("ready"))
+	var blobFetcher web.BlobFetcher
+	if coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR")); coreAddr != "" {
+		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
+		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if dialErr != nil {
+			return dialErr
+		}
+		defer func() { _ = conn.Close() }()
+		blobFetcher = web.NewGitDataBlobFetcher(review.NewCoreGitDataClient(conn))
+		tp.Logger.Info("configured Core GitData blob fetcher", "addr", coreAddr)
+	}
 
+	distDir := envOr("STRAVIN_WEB_DIST_DIR", "web/apps/shell/dist")
+	handler, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   envOr("STRAVIN_AUTH_URL", "http://127.0.0.1:8081"),
+		ReviewUpstreamURL: envOr("STRAVIN_REVIEW_URL", "http://127.0.0.1:8082"),
+		AllowedOrigins:    parseCSVEnv("STRAVIN_WEB_ALLOWED_ORIGINS"),
+		SecureCookies:     strings.EqualFold(os.Getenv("STRAVIN_WEB_SECURE_COOKIES"), "true"),
+		DefaultTenantID:   envOr("STRAVIN_WEB_DEFAULT_TENANT", web.DefaultTenantID),
+		StaticFS:          os.DirFS(distDir),
+		BlobFetcher:       blobFetcher,
+	})
+	if err != nil {
+		return err
+	}
+
+	addr := envOr("STRAVIN_WEB_ADDR", ":8080")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           securityHeaders(mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		tp.Logger.Info("starting stravin-web", "addr", addr)
+		tp.Logger.Info("starting stravin-web", "addr", addr, "dist_dir", distDir)
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -63,26 +91,24 @@ func run() error {
 	}
 }
 
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
-		next.ServeHTTP(w, r)
-	})
-}
-
-func writeOK(body string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
-	}
-}
-
 func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
 	}
 	return fallback
+}
+
+func parseCSVEnv(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

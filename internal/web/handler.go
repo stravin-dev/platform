@@ -1,0 +1,147 @@
+package web
+
+import (
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
+)
+
+// DefaultAllowedOrigins permits local Docker Compose and Vite dev origins by default.
+var DefaultAllowedOrigins = []string{
+	"http://localhost:8080",
+	"http://127.0.0.1:8080",
+	"http://localhost:5173",
+	"http://127.0.0.1:5173",
+}
+
+// Handler is the root HTTP handler for the stravin-web Go BFF.
+type Handler struct {
+	cfg         Config
+	authClient  AuthClient
+	blobFetcher BlobFetcher
+	reviewMeta  ReviewMetaFetcher
+	authProxy   *httputil.ReverseProxy
+	reviewProxy *httputil.ReverseProxy
+	staticFS    fs.FS
+	fileServer  http.Handler
+}
+
+// NewHandler constructs the fully wired stravin-web BFF http.Handler.
+func NewHandler(cfg Config) (http.Handler, error) {
+	if cfg.MaxProxyBodyBytes <= 0 {
+		cfg.MaxProxyBodyBytes = DefaultMaxProxyBodyBytes
+	}
+	if cfg.MaxBlobBytes == 0 {
+		cfg.MaxBlobBytes = DefaultMaxBlobBytes
+	}
+	if strings.TrimSpace(cfg.DefaultTenantID) == "" {
+		cfg.DefaultTenantID = DefaultTenantID
+	}
+	if len(cfg.AllowedOrigins) == 0 {
+		cfg.AllowedOrigins = append([]string(nil), DefaultAllowedOrigins...)
+	}
+
+	h := &Handler{
+		cfg:         cfg,
+		authClient:  cfg.AuthClient,
+		blobFetcher: cfg.BlobFetcher,
+		reviewMeta:  cfg.ReviewMetaFetcher,
+		staticFS:    cfg.StaticFS,
+	}
+	if h.staticFS != nil {
+		h.fileServer = http.FileServerFS(h.staticFS)
+	}
+
+	if strings.TrimSpace(cfg.AuthUpstreamURL) != "" {
+		authURL, err := parseUpstreamURL(cfg.AuthUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("auth upstream: %w", err)
+		}
+		h.authProxy = h.newUpstreamProxy(authURL, func(inPath string) string {
+			return strings.TrimPrefix(inPath, "/api")
+		})
+		if h.authClient == nil {
+			client, err := NewHTTPAuthClient(cfg.AuthUpstreamURL, cfg.HTTPClient)
+			if err != nil {
+				return nil, err
+			}
+			h.authClient = client
+		}
+	}
+
+	if strings.TrimSpace(cfg.ReviewUpstreamURL) != "" {
+		reviewURL, err := parseUpstreamURL(cfg.ReviewUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("review upstream: %w", err)
+		}
+		h.reviewProxy = h.newUpstreamProxy(reviewURL, func(inPath string) string {
+			trimmed := strings.TrimPrefix(inPath, "/api/v1/review")
+			if !strings.HasPrefix(trimmed, "/") {
+				trimmed = "/" + trimmed
+			}
+			return "/v1" + trimmed
+		})
+		if h.reviewMeta == nil {
+			meta, err := NewHTTPReviewMetaFetcher(cfg.ReviewUpstreamURL, cfg.HTTPClient)
+			if err != nil {
+				return nil, err
+			}
+			h.reviewMeta = meta
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", writeTextOK("ok"))
+	mux.HandleFunc("GET /readyz", writeTextOK("ready"))
+
+	// Session bootstrap & BFF-terminated auth flows
+	mux.HandleFunc("GET /api/v1/me", h.handleMe)
+	mux.HandleFunc("POST /api/v1/auth/login/password", h.handlePasswordLogin)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/login/finish", h.handlePasskeyLoginFinish)
+	mux.HandleFunc("POST /api/v1/auth/logout", h.handleLogout)
+	mux.HandleFunc("POST /api/v1/auth/sessions/revoke", h.handleLogout)
+
+	// Sandboxed authenticated blob proxy
+	mux.HandleFunc("GET /api/v1/repos/{tenant}/{repo}/blobs/{oid}", h.handleGetBlob)
+
+	// Proxied platform APIs
+	mux.HandleFunc("/api/v1/auth/", h.handleAuthProxy)
+	mux.HandleFunc("/api/v1/review/", h.handleReviewProxy)
+
+	// Static React 19 SPA + thin Go OpenGraph / SEO meta injection
+	mux.HandleFunc("/", h.handleSPA)
+
+	meter := otel.Meter("stravin-web")
+	counter, _ := meter.Int64Counter(
+		"stravin.web.http.requests",
+		metric.WithDescription("Total HTTP requests handled by stravin-web"),
+	)
+
+	var root http.Handler = mux
+	root = CSRFMiddleware(cfg.AllowedOrigins, cfg.SecureCookies)(root)
+	root = SecurityHeadersMiddleware(cfg.SecureCookies)(root)
+	root = TraceMiddleware(counter)(root)
+	return root, nil
+}
+
+func parseUpstreamURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("%w: invalid upstream URL %q", ErrInvalidArgument, raw)
+	}
+	return u, nil
+}
+
+func writeTextOK(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}
+}
