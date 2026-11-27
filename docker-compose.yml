@@ -16,6 +16,8 @@ services:
       - ./migrations/review/0002_review_extensions.sql:/docker-entrypoint-initdb.d/04-review-extensions.sql:ro
       - ./migrations/run/0001_init.sql:/docker-entrypoint-initdb.d/05-run-init.sql:ro
       - ./migrations/gate/0001_init.sql:/docker-entrypoint-initdb.d/06-gate-init.sql:ro
+      - ./migrations/webhooks/0001_init.sql:/docker-entrypoint-initdb.d/07-webhooks-init.sql:ro
+      - ./migrations/notify/0001_init.sql:/docker-entrypoint-initdb.d/08-notify-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
@@ -141,6 +143,80 @@ services:
       - "${STRAVIN_GATE_PORT:-8094}:8084"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-webhooks:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: webhooks
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      STRAVIN_WEBHOOKS_ADDR: ":8085"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=webhooks"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+    ports:
+      - "${STRAVIN_WEBHOOKS_PORT:-8095}:8085"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8085/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-notify:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: notify
+    depends_on:
+      postgres:
+        condition: service_healthy
+      stravin-auth:
+        condition: service_healthy
+    environment:
+      STRAVIN_NOTIFY_ADDR: ":8086"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=notify"
+      VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+    ports:
+      - "${STRAVIN_NOTIFY_PORT:-8096}:8086"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8086/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-index:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: index
+    depends_on:
+      stravin-auth:
+        condition: service_healthy
+    environment:
+      STRAVIN_INDEX_ADDR: ":8087"
+      NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+    ports:
+      - "${STRAVIN_INDEX_PORT:-8097}:8087"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8087/healthz"]
       interval: 5s
       timeout: 3s
       retries: 10

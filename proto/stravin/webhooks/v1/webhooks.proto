@@ -1,0 +1,188 @@
+syntax = "proto3";
+
+package stravin.webhooks.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/webhooks/v1;webhooksv1";
+
+enum DeliveryStatus {
+  DELIVERY_STATUS_UNSPECIFIED = 0;
+  DELIVERY_STATUS_PENDING = 1;
+  DELIVERY_STATUS_SUCCESS = 2;
+  DELIVERY_STATUS_RETRYING = 3;
+  DELIVERY_STATUS_FAILED = 4;
+  DELIVERY_STATUS_BLOCKED_SSRF = 5;
+  DELIVERY_STATUS_DEAD_LETTERED = 6;
+}
+
+enum CircuitState {
+  CIRCUIT_STATE_UNSPECIFIED = 0;
+  CIRCUIT_STATE_CLOSED = 1;
+  CIRCUIT_STATE_OPEN = 2;
+  CIRCUIT_STATE_HALF_OPEN = 3;
+}
+
+message WebhookEndpoint {
+  string id = 1;
+  string tenant_id = 2;
+  string repo_id = 3;
+  string url = 4;
+  repeated string events = 5;
+  repeated string ref_globs = 6;
+  bool active = 7;
+  int32 max_deliveries_per_second = 8;
+  CircuitState circuit_state = 9;
+  int32 consecutive_failures = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message WebhookDelivery {
+  string id = 1;
+  string tenant_id = 2;
+  string endpoint_id = 3;
+  string event_id = 4;
+  string event_type = 5;
+  DeliveryStatus status = 6;
+  int32 attempt_count = 7;
+  int32 http_status_code = 8;
+  int32 latency_ms = 9;
+  string error_class = 10;
+  string error_message = 11;
+  string request_headers_json = 12;
+  string response_body_snippet = 13;
+  string trace_id = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp completed_at = 16;
+}
+
+message WebhookDlqEntry {
+  string id = 1;
+  string tenant_id = 2;
+  string endpoint_id = 3;
+  string delivery_id = 4;
+  string event_id = 5;
+  string event_type = 6;
+  bytes payload_json = 7;
+  string failure_reason = 8;
+  int32 attempt_count = 9;
+  google.protobuf.Timestamp dead_lettered_at = 10;
+  google.protobuf.Timestamp replayed_at = 11;
+}
+
+message CreateEndpointRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string url = 3;
+  repeated string events = 4;
+  repeated string ref_globs = 5;
+  bool active = 6;
+  int32 max_deliveries_per_second = 7;
+}
+
+message CreateEndpointResponse {
+  WebhookEndpoint endpoint = 1;
+  string signing_secret_once = 2;
+}
+
+message GetEndpointRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+}
+
+message GetEndpointResponse {
+  WebhookEndpoint endpoint = 1;
+}
+
+message ListEndpointsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  stravin.common.v1.PageRequest page = 3;
+}
+
+message ListEndpointsResponse {
+  repeated WebhookEndpoint endpoints = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message UpdateEndpointRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+  string url = 3;
+  repeated string events = 4;
+  repeated string ref_globs = 5;
+  bool active = 6;
+  int32 max_deliveries_per_second = 7;
+  bool rotate_secret = 8;
+}
+
+message UpdateEndpointResponse {
+  WebhookEndpoint endpoint = 1;
+  string signing_secret_once = 2;
+}
+
+message DeleteEndpointRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+}
+
+message DeleteEndpointResponse {
+  bool deleted = 1;
+}
+
+message PingEndpointRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+}
+
+message PingEndpointResponse {
+  WebhookDelivery delivery = 1;
+}
+
+message ListDeliveriesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+  DeliveryStatus status_filter = 3;
+  stravin.common.v1.PageRequest page = 4;
+}
+
+message ListDeliveriesResponse {
+  repeated WebhookDelivery deliveries = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message ListDlqEntriesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string endpoint_id = 2;
+  stravin.common.v1.PageRequest page = 3;
+}
+
+message ListDlqEntriesResponse {
+  repeated WebhookDlqEntry entries = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+message ReplayDeliveryRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string delivery_id = 2;
+}
+
+message ReplayDeliveryResponse {
+  WebhookDelivery delivery = 1;
+}
+
+// WebhooksService manages outbound customer webhook subscriptions, deliveries, and DLQ replay.
+service WebhooksService {
+  rpc CreateEndpoint(CreateEndpointRequest) returns (CreateEndpointResponse);
+  rpc GetEndpoint(GetEndpointRequest) returns (GetEndpointResponse);
+  rpc ListEndpoints(ListEndpointsRequest) returns (ListEndpointsResponse);
+  rpc UpdateEndpoint(UpdateEndpointRequest) returns (UpdateEndpointResponse);
+  rpc DeleteEndpoint(DeleteEndpointRequest) returns (DeleteEndpointResponse);
+  rpc PingEndpoint(PingEndpointRequest) returns (PingEndpointResponse);
+
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);
+  rpc ListDlqEntries(ListDlqEntriesRequest) returns (ListDlqEntriesResponse);
+  rpc ReplayDelivery(ReplayDeliveryRequest) returns (ReplayDeliveryResponse);
+}
