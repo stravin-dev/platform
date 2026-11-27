@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,6 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"stravin.dev/platform/internal/index"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -34,20 +37,32 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "stravin-index",
-		})
-	})
+	engine := index.NewEngine()
+	ingestor := index.NewIngestor(engine, index.NewMemoryCoreSource())
+
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		nc, nErr := nats.Connect(natsURL)
+		if nErr != nil {
+			return nErr
+		}
+		defer nc.Close()
+
+		js, jsErr := jetstream.New(nc)
+		if jsErr != nil {
+			return jsErr
+		}
+		go func() {
+			if subErr := ingestor.SubscribeJetStream(ctx, js, tp.Logger); subErr != nil && !errors.Is(subErr, context.Canceled) {
+				tp.Logger.Warn("STRAVIN_CORE jetstream consumer stopped", "err", subErr)
+			}
+		}()
+		tp.Logger.Info("connected to NATS JetStream for STRAVIN_CORE ingestion", "url", natsURL)
+	}
 
 	addr := envOr("STRAVIN_INDEX_ADDR", ":8087")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           index.NewHandler(engine),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
