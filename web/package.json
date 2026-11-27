@@ -1,0 +1,13 @@
+{
+  "name": "stravin-web-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "dev": "pnpm --filter @stravin/shell dev",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm --filter @stravin/shell build"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
