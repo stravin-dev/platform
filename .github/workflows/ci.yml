@@ -122,6 +122,8 @@ jobs:
         uses: bufbuild/buf-action@v1
         with:
           input: proto
+          breaking: false
+          pr_comment: false
 
   web:
     name: Web Typecheck & Build

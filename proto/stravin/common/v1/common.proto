@@ -2,9 +2,9 @@ syntax = "proto3";
 
 package stravin.common.v1;
 
-option go_package = "stravin.dev/platform/gen/go/stravin/common/v1;commonv1";
-
 import "google/protobuf/timestamp.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/common/v1;commonv1";
 
 // TenantContext carries mandatory multi-tenant scoping across every platform RPC.
 message TenantContext {

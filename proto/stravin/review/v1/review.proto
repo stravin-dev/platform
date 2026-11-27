@@ -2,10 +2,10 @@ syntax = "proto3";
 
 package stravin.review.v1;
 
-option go_package = "stravin.dev/platform/gen/go/stravin/review/v1;reviewv1";
-
 import "google/protobuf/timestamp.proto";
 import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/review/v1;reviewv1";
 
 enum PullRequestState {
   PULL_REQUEST_STATE_UNSPECIFIED = 0;

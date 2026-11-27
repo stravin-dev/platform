@@ -2,10 +2,10 @@ syntax = "proto3";
 
 package stravin.auth.v1;
 
-option go_package = "stravin.dev/platform/gen/go/stravin/auth/v1;authv1";
-
 import "google/protobuf/timestamp.proto";
 import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/auth/v1;authv1";
 
 // Role defines coarse organization and repository RBAC roles per ADR-0003.
 enum Role {
