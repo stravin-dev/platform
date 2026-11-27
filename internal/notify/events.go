@@ -1,0 +1,157 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+// StreamBinding describes an independent durable JetStream consumer for stravin-notify.
+type StreamBinding struct {
+	Stream        string
+	FilterSubject string
+	Durable       string
+}
+
+// DefaultStreamBindings binds stravin-notify independently of stravin-webhooks across all 5 streams.
+var DefaultStreamBindings = []StreamBinding{
+	{Stream: "STRAVIN_CORE", FilterSubject: "stravin.core.>", Durable: "notify-core-fanout"},
+	{Stream: "STRAVIN_REVIEW", FilterSubject: "stravin.review.>", Durable: "notify-review-fanout"},
+	{Stream: "STRAVIN_RUN", FilterSubject: "stravin.run.>", Durable: "notify-run-fanout"},
+	{Stream: "STRAVIN_GATE", FilterSubject: "stravin.gate.>", Durable: "notify-gate-fanout"},
+	{Stream: "STRAVIN_AUTH", FilterSubject: "stravin.auth.>", Durable: "notify-auth-fanout"},
+}
+
+// EventConsumer consumes platform JetStream events and translates them into human notifications.
+type EventConsumer struct {
+	svc      *Service
+	logger   *slog.Logger
+	bindings []StreamBinding
+}
+
+// NewEventConsumer constructs an EventConsumer backed by svc.
+func NewEventConsumer(svc *Service, logger *slog.Logger) *EventConsumer {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &EventConsumer{
+		svc:      svc,
+		logger:   logger,
+		bindings: DefaultStreamBindings,
+	}
+}
+
+type eventPayloadFields struct {
+	Title               string   `json:"title"`
+	BodySnippet         string   `json:"body_snippet"`
+	DeepLinkURL         string   `json:"deep_link_url"`
+	ThreadKey           string   `json:"thread_key"`
+	CandidatePrincipals []string `json:"candidate_principals"`
+	MentionedPrincipals []string `json:"mentioned_principals"`
+	PrincipalID         string   `json:"principal_id"`
+}
+
+// HandleMessage validates tenant_id in constant time, parses notification targets, and processes the event.
+func (c *EventConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
+	var env events.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("unmarshal notify event: %w", err)
+	}
+	if subjTenant, ok := parseSubjectTenant(subject); ok {
+		if env.TenantID != "" && !tenant.Match(subjTenant, env.TenantID) {
+			return fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
+		}
+		if env.TenantID == "" {
+			env.TenantID = subjTenant
+		}
+	}
+	if env.Traceparent != "" {
+		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
+		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+
+	var fields eventPayloadFields
+	if len(env.Payload) > 0 {
+		_ = json.Unmarshal(env.Payload, &fields)
+	}
+
+	threadKey := fields.ThreadKey
+	if threadKey == "" {
+		threadKey = fmt.Sprintf("%s:%s:%s", env.TenantID, env.RepoID, env.EventID)
+	}
+	title := fields.Title
+	if title == "" {
+		title = fmt.Sprintf("Event %s in %s", env.EventType, env.RepoID)
+	}
+
+	_, err := c.svc.ProcessEvent(ctx, NotificationEvent{
+		EventID:             env.EventID,
+		TenantID:            env.TenantID,
+		RepoID:              env.RepoID,
+		ThreadKey:           threadKey,
+		TriggerType:         env.EventType,
+		Title:               title,
+		BodySnippet:         fields.BodySnippet,
+		DeepLinkURL:         fields.DeepLinkURL,
+		CandidatePrincipals: fields.CandidatePrincipals,
+		MentionedPrincipals: fields.MentionedPrincipals,
+		RevokedPrincipalID:  fields.PrincipalID,
+		OccurredAt:          env.OccurredAt,
+	})
+	return err
+}
+
+func parseSubjectTenant(subject string) (string, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) >= 4 && parts[0] == "stravin" {
+		return parts[2], true
+	}
+	return "", false
+}
+
+// StartJetStream binds durable consumers across all five platform streams until ctx cancels.
+func (c *EventConsumer) StartJetStream(ctx context.Context, js jetstream.JetStream) error {
+	var wg sync.WaitGroup
+	for _, b := range c.bindings {
+		cons, err := js.CreateOrUpdateConsumer(ctx, b.Stream, jetstream.ConsumerConfig{
+			Durable:       b.Durable,
+			FilterSubject: b.FilterSubject,
+			AckPolicy:     jetstream.AckExplicitPolicy,
+		})
+		if err != nil {
+			c.logger.Warn("skipping unavailable JetStream stream", "stream", b.Stream, "err", err)
+			continue
+		}
+		cc, err := cons.Consume(func(msg jetstream.Msg) {
+			if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+				c.logger.Error("failed to process notify event", "subject", msg.Subject(), "err", handleErr)
+				_ = msg.Nak()
+				return
+			}
+			_ = msg.Ack()
+		})
+		if err != nil {
+			c.logger.Warn("failed to consume JetStream stream", "stream", b.Stream, "err", err)
+			continue
+		}
+		wg.Add(1)
+		go func(consumeCtx jetstream.ConsumeContext) {
+			defer wg.Done()
+			<-ctx.Done()
+			consumeCtx.Stop()
+		}(cc)
+	}
+	<-ctx.Done()
+	wg.Wait()
+	return nil
+}
