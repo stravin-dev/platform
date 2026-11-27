@@ -1,0 +1,535 @@
+package run
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
+	"stravin.dev/platform/pkg/tenant"
+)
+
+// ErrorEnvelope is the canonical platform error payload (run-artifacts-cache.md Section 9.1).
+type ErrorEnvelope struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+	TraceID   string `json:"trace_id,omitempty"`
+}
+
+// Handler exposes stravin-run's HTTP API with mandatory tenant middleware and OTel instrumentation.
+type Handler struct {
+	svc        *Service
+	reqCounter metric.Int64Counter
+}
+
+// NewHandler wires all stravin-run HTTP routes (runs, job-leases, SSE logs, artifacts, cache, loopback blobs).
+func NewHandler(svc *Service) http.Handler {
+	meter := otel.Meter("stravin-run")
+	counter, _ := meter.Int64Counter(
+		"stravin.run.http.requests",
+		metric.WithDescription("Total HTTP requests handled by stravin-run"),
+	)
+	h := &Handler{
+		svc:        svc,
+		reqCounter: counter,
+	}
+
+	// Routes requiring X-Stravin-Tenant-ID via pkg/tenant.HTTPMiddleware.
+	tenanted := http.NewServeMux()
+	tenanted.HandleFunc("POST /v1/runs", h.handleCreateRun)
+	tenanted.HandleFunc("GET /v1/runs", h.handleListRuns)
+	tenanted.HandleFunc("GET /v1/runs/{run_id}", h.handleGetRun)
+	tenanted.HandleFunc("POST /v1/runs/{run_id}/cancel", h.handleCancelRun)
+
+	// Phase 1 Pull Job-Lease API (ADR-0002 / ADR-0005).
+	tenanted.HandleFunc("POST /v1/runner/leases", h.handleClaimLease)
+	tenanted.HandleFunc("POST /v1/runner/leases/{lease_id}/heartbeat", h.handleHeartbeatLease)
+	tenanted.HandleFunc("POST /v1/runner/leases/{lease_id}/result", h.handleReportResult)
+	tenanted.HandleFunc("POST /v1/runner/leases/{lease_id}/logs", h.handleAppendLogs)
+	tenanted.HandleFunc("GET /v1/run/jobs/{job_id}/logs/stream", h.handleStreamJobLogs)
+
+	// Artifacts & Cache Wire API (authenticated via Bearer STRAVIN_RUNTIME_TOKEN,
+	// with tenant_id injected from verified token claims if X-Stravin-Tenant-ID header is omitted).
+	tokenAPI := http.NewServeMux()
+	tokenAPI.HandleFunc("POST /v1/artifacts", h.handleCreateArtifact)
+	tokenAPI.HandleFunc("POST /v1/artifacts/{id}/parts", h.handleMintArtifactParts)
+	tokenAPI.HandleFunc("POST /v1/artifacts/{id}/finalize", h.handleFinalizeArtifact)
+	tokenAPI.HandleFunc("GET /v1/runs/{run_id}/artifacts", h.handleListArtifacts)
+	tokenAPI.HandleFunc("GET /v1/artifacts/{id}/download", h.handleDownloadArtifact)
+
+	tokenAPI.HandleFunc("POST /v1/cache/lookup", h.handleLookupCache)
+	tokenAPI.HandleFunc("POST /v1/cache/reserve", h.handleReserveCache)
+	tokenAPI.HandleFunc("POST /v1/cache/{id}/parts", h.handleMintCacheParts)
+	tokenAPI.HandleFunc("POST /v1/cache/{id}/commit", h.handleCommitCache)
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "stravin-run"})
+	})
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "service": "stravin-run"})
+	})
+
+	// Local loopback blob data plane (no bearer token, matches S3 presigned URL semantics).
+	if localBlobs, ok := svc.Blobs().(*LocalBlobStorage); ok {
+		root.HandleFunc("PUT /v1/blobs/upload/{upload_id}/{part_number}", localBlobs.HandleUploadPart)
+		root.HandleFunc("GET /v1/blobs/download", localBlobs.HandleDownload)
+	}
+
+	// Mount Artifacts & Cache routes before generic /v1/ catch-all.
+	root.Handle("/v1/artifacts", h.otelMiddleware(tokenAPI))
+	root.Handle("/v1/artifacts/", h.otelMiddleware(tokenAPI))
+	root.Handle("/v1/cache/", h.otelMiddleware(tokenAPI))
+	root.Handle("GET /v1/runs/{run_id}/artifacts", h.otelMiddleware(tokenAPI))
+
+	root.Handle("/v1/", h.otelMiddleware(tenant.HTTPMiddleware(tenanted)))
+	return root
+}
+
+func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
+	tracer := otel.Tracer("stravin-run")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(ctx, r.Method+" "+r.URL.Path)
+		defer span.End()
+
+		if h.reqCounter != nil {
+			h.reqCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("http.method", r.Method)))
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	var in CreateRunInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	wfRun, jobs, err := h.svc.CreateWorkflowRun(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"run": wfRun, "jobs": jobs})
+}
+
+func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	filter := ListRunsFilter{
+		RepoID: r.URL.Query().Get("repo_id"),
+		Status: RunStatus(strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))),
+	}
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			filter.Limit = n
+		}
+	}
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			filter.Offset = n
+		}
+	}
+	runs, err := h.svc.ListWorkflowRuns(r.Context(), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	wfRun, jobs, err := h.svc.GetWorkflowRun(r.Context(), r.PathValue("run_id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": wfRun, "jobs": jobs})
+}
+
+func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeJSON(r, &body)
+	wfRun, err := h.svc.CancelWorkflowRun(r.Context(), r.PathValue("run_id"), body.Reason)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": wfRun})
+}
+
+func (h *Handler) handleClaimLease(w http.ResponseWriter, r *http.Request) {
+	var in ClaimLeaseInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.ClaimJobLease(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) handleHeartbeatLease(w http.ResponseWriter, r *http.Request) {
+	var in HeartbeatInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.LeaseID = r.PathValue("lease_id")
+	res, err := h.svc.HeartbeatJobLease(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleReportResult(w http.ResponseWriter, r *http.Request) {
+	var in ReportResultInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.LeaseID = r.PathValue("lease_id")
+	job, err := h.svc.ReportJobResult(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job})
+}
+
+func (h *Handler) handleAppendLogs(w http.ResponseWriter, r *http.Request) {
+	var in AppendLogsInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.LeaseID = r.PathValue("lease_id")
+	lastSeq, err := h.svc.AppendJobLogs(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"last_sequence": lastSeq})
+}
+
+func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := tenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, r, fmt.Errorf("%w: %w", ErrInvalidArgument, err))
+		return
+	}
+	jobID := r.PathValue("job_id")
+	snapshot, ch, unsub := h.svc.Logs().Subscribe(r.Context(), tenantID, jobID)
+	defer unsub()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
+	}
+	writeChunk := func(c LogChunk) error {
+		raw, mErr := json.Marshal(c)
+		if mErr != nil {
+			return mErr
+		}
+		if _, wErr := fmt.Fprintf(w, "id: %d\nevent: log\ndata: %s\n\n", c.Sequence, raw); wErr != nil {
+			return wErr
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+		return nil
+	}
+
+	for _, c := range snapshot {
+		if err := writeChunk(c); err != nil {
+			return
+		}
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case c, ok := <-ch:
+			if !ok {
+				_, _ = fmt.Fprintf(w, "event: eof\ndata: {}\n\n")
+				if canFlush {
+					flusher.Flush()
+				}
+				return
+			}
+			if err := writeChunk(c); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (h *Handler) authenticateRuntimeToken(r *http.Request) (RuntimeTokenClaims, *http.Request, error) {
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	raw, ok := strings.CutPrefix(authz, "Bearer ")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return RuntimeTokenClaims{}, r, fmt.Errorf("%w: bearer token required", ErrUnauthenticated)
+	}
+	claims, err := h.svc.Tokens().Verify(raw)
+	if err != nil {
+		return RuntimeTokenClaims{}, r, err
+	}
+	hdrTenant := strings.TrimSpace(r.Header.Get(tenant.HeaderName))
+	if hdrTenant != "" {
+		if !tenant.Match(hdrTenant, claims.TenantID) {
+			return RuntimeTokenClaims{}, r, fmt.Errorf("%w: tenant header mismatch", ErrTenantMismatch)
+		}
+	}
+	ctx := tenant.WithTenant(r.Context(), claims.TenantID)
+	return claims, r.WithContext(ctx), nil
+}
+
+func (h *Handler) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in CreateArtifactInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.CreateArtifact(r.Context(), claims, in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) handleMintArtifactParts(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in struct {
+		UploadID        string `json:"upload_id"`
+		StartPartNumber int    `json:"start_part_number"`
+		Count           int    `json:"count"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	artID := r.PathValue("id")
+	parts, err := h.svc.MintArtifactParts(r.Context(), claims, artID, in.UploadID, in.StartPartNumber, in.Count)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifact_id": artID, "parts": parts})
+}
+
+func (h *Handler) handleFinalizeArtifact(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in FinalizeArtifactInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	art, err := h.svc.FinalizeArtifact(r.Context(), claims, r.PathValue("id"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, art)
+}
+
+func (h *Handler) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	arts, err := h.svc.ListArtifacts(r.Context(), claims, r.PathValue("run_id"), r.URL.Query().Get("name"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": arts, "next_page_token": ""})
+}
+
+func (h *Handler) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.GetArtifactDownloadURL(r.Context(), claims, r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleLookupCache(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in LookupCacheInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.LookupCache(r.Context(), claims, in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleReserveCache(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in ReserveCacheInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.ReserveCache(r.Context(), claims, in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) handleMintCacheParts(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in struct {
+		UploadID        string `json:"upload_id"`
+		StartPartNumber int    `json:"start_part_number"`
+		Count           int    `json:"count"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	cacheID := r.PathValue("id")
+	parts, err := h.svc.MintCacheParts(r.Context(), claims, cacheID, in.UploadID, in.StartPartNumber, in.Count)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cache_id": cacheID, "parts": parts})
+}
+
+func (h *Handler) handleCommitCache(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in CommitCacheInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	entry, err := h.svc.CommitCache(r.Context(), claims, r.PathValue("id"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cache_id":    entry.ID,
+		"primary_key": entry.PrimaryKey,
+		"ref_scope":   entry.RefScope,
+		"status":      entry.Status,
+		"total_bytes": entry.TotalBytes,
+	})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer func() { _ = r.Body.Close() }()
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusInternalServerError
+	code := "INTERNAL"
+	switch {
+	case errors.Is(err, ErrInvalidArgument):
+		status, code = http.StatusBadRequest, "INVALID_ARGUMENT"
+	case errors.Is(err, ErrUnauthenticated):
+		status, code = http.StatusUnauthorized, "UNAUTHENTICATED"
+	case errors.Is(err, ErrPermissionDenied), errors.Is(err, ErrTenantMismatch),
+		errors.Is(err, ErrPoolIsolationViolation), errors.Is(err, ErrResidencyViolation),
+		errors.Is(err, ErrLeaseMismatch):
+		status, code = http.StatusForbidden, "PERMISSION_DENIED"
+	case errors.Is(err, ErrNotFound):
+		status, code = http.StatusNotFound, "NOT_FOUND"
+	case errors.Is(err, ErrArtifactAlreadyExists):
+		status, code = http.StatusConflict, "ARTIFACT_ALREADY_EXISTS"
+	case errors.Is(err, ErrCacheAlreadyExists):
+		status, code = http.StatusConflict, "CACHE_ALREADY_EXISTS"
+	case errors.Is(err, ErrCacheReservationInFlight):
+		status, code = http.StatusConflict, "CACHE_RESERVATION_IN_FLIGHT"
+	case errors.Is(err, ErrConflict):
+		status, code = http.StatusConflict, "CONFLICT"
+	case errors.Is(err, ErrPayloadTooLarge):
+		status, code = http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE"
+	}
+
+	traceID := ""
+	if sc := trace.SpanContextFromContext(r.Context()); sc.HasTraceID() {
+		traceID = sc.TraceID().String()
+	}
+	writeJSON(w, status, ErrorEnvelope{
+		Code:      code,
+		Message:   err.Error(),
+		Retryable: false,
+		TraceID:   traceID,
+	})
+}

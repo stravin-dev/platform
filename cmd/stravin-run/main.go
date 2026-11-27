@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,17 +10,23 @@ import (
 	"syscall"
 	"time"
 
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+
+	"stravin.dev/platform/internal/run"
+	"stravin.dev/platform/pkg/db"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := runServer(); err != nil {
 		slog.Error("stravin-run failed", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func runServer() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -34,20 +39,79 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "stravin-run",
-		})
-	})
+	var store run.Store = run.NewMemoryStore()
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		pool, poolErr := db.NewPool(ctx, db.Config{DSN: dsn})
+		if poolErr != nil {
+			return poolErr
+		}
+		defer pool.Close()
+		store = run.NewPostgresStore(pool)
+		tp.Logger.Info("connected to Geo-Ready Postgres store")
+	}
 
 	addr := envOr("STRAVIN_RUN_ADDR", ":8083")
+	baseURL := envOr("STRAVIN_RUN_BASE_URL", "http://127.0.0.1"+addr)
+
+	var opts []run.ServiceOption
+	opts = append(opts, run.WithBaseURL(baseURL))
+
+	if blobDir := os.Getenv("STRAVIN_RUN_BLOB_DIR"); blobDir != "" {
+		localBlobs, bErr := run.NewLocalBlobStorage(blobDir, baseURL)
+		if bErr != nil {
+			return bErr
+		}
+		opts = append(opts, run.WithBlobStorage(localBlobs))
+		tp.Logger.Info("configured local loopback blob storage", "dir", blobDir)
+	} else if s3Bucket := os.Getenv("STRAVIN_RUN_S3_BUCKET"); s3Bucket != "" {
+		s3Blobs := run.NewS3PresignedBlobStorage(
+			os.Getenv("STRAVIN_RUN_S3_ENDPOINT"),
+			s3Bucket,
+			envOr("STRAVIN_RUN_S3_REGION", run.DefaultHomeRegion),
+			envOr("STRAVIN_RUN_S3_ACCESS_KEY", "local-dev"),
+			[]byte(envOr("STRAVIN_RUN_S3_SECRET_KEY", "local-dev-secret")),
+		)
+		opts = append(opts, run.WithBlobStorage(s3Blobs))
+		tp.Logger.Info("configured S3 presigned blob storage", "bucket", s3Bucket)
+	}
+
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		nc, pub, natsErr := events.Connect(natsURL)
+		if natsErr != nil {
+			return natsErr
+		}
+		defer nc.Close()
+		opts = append(opts, run.WithEventPublisher(pub))
+		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
+	}
+
+	if temporalAddr := os.Getenv("TEMPORAL_ADDR"); temporalAddr != "" {
+		tc, tErr := client.Dial(client.Options{
+			HostPort:  temporalAddr,
+			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
+		})
+		if tErr != nil {
+			return tErr
+		}
+		defer tc.Close()
+		opts = append(opts, run.WithOrchestrator(run.NewTemporalOrchestrator(tc, run.TaskQueueRunDAG)))
+
+		w := worker.New(tc, run.TaskQueueRunDAG, worker.Options{})
+		w.RegisterWorkflow(run.ExecuteDAGWorkflow)
+		w.RegisterActivity(&run.DAGActivities{})
+		go func() {
+			if wErr := w.Run(worker.InterruptCh()); wErr != nil {
+				tp.Logger.Error("temporal worker stopped", "err", wErr)
+			}
+		}()
+		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr)
+	}
+
+	svc := run.NewService(store, opts...)
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           run.NewHandler(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
