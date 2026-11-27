@@ -8,6 +8,7 @@ import {
   createDefaultDiffRendererRegistry,
   type DiffFileDescriptor,
 } from "./index";
+import { ImageDiffRenderer } from "./diff/ImageDiffRenderer";
 
 const sampleTextFile: DiffFileDescriptor = {
   path: "internal/web/handler.go",
@@ -30,6 +31,19 @@ const sampleTextFile: DiffFileDescriptor = {
 };
 
 const sampleBinaryFile: DiffFileDescriptor = {
+  path: "assets/archive.bin",
+  changeKind: "modify",
+  mimeType: "application/octet-stream",
+  extension: "bin",
+  isBinary: true,
+  oldBlobOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  newBlobOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  oldSizeBytes: 4096,
+  newSizeBytes: 6144,
+  hunks: [],
+};
+
+const samplePngFile: DiffFileDescriptor = {
   path: "assets/logo.png",
   changeKind: "modify",
   mimeType: "image/png",
@@ -42,17 +56,109 @@ const sampleBinaryFile: DiffFileDescriptor = {
   hunks: [],
 };
 
+const sampleWebpFile: DiffFileDescriptor = {
+  path: "assets/banner.webp",
+  changeKind: "modify",
+  mimeType: "image/webp",
+  extension: "webp",
+  isBinary: true,
+  oldBlobOid: "1111111111111111111111111111111111111111",
+  newBlobOid: "2222222222222222222222222222222222222222",
+  oldSizeBytes: 2048,
+  newSizeBytes: 3072,
+  hunks: [],
+};
+
+const sampleSvgFile: DiffFileDescriptor = {
+  path: "assets/icon.svg",
+  changeKind: "modify",
+  mimeType: "image/svg+xml",
+  extension: "svg",
+  isBinary: true,
+  oldBlobOid: "3333333333333333333333333333333333333333",
+  newBlobOid: "4444444444444444444444444444444444444444",
+  oldSizeBytes: 512,
+  newSizeBytes: 640,
+  hunks: [],
+};
+
 describe("DiffRendererRegistry", () => {
-  it("selects CodeDiffRenderer for text files and BinaryMetadataRenderer for binary files", () => {
+  it("selects CodeDiffRenderer for text, ImageDiffRenderer for raster PNG/WebP, and BinaryMetadataRenderer for generic binary and SVG", () => {
     const registry = createDefaultDiffRendererRegistry();
 
     const codeMatch = registry.resolve(sampleTextFile);
     expect(codeMatch?.id).toBe("code-diff");
     expect(codeMatch?.capabilities.viewModes).toEqual(["split", "unified"]);
 
+    const pngMatch = registry.resolve(samplePngFile);
+    expect(pngMatch?.id).toBe("image-diff");
+    expect(pngMatch?.capabilities.viewModes).toEqual([
+      "2-up",
+      "swipe",
+      "onion-skin",
+      "pixel-diff",
+    ]);
+
+    const webpMatch = registry.resolve(sampleWebpFile);
+    expect(webpMatch?.id).toBe("image-diff");
+
+    // SVG MUST stay on BinaryMetadataRenderer and never render inline
+    const svgMatch = registry.resolve(sampleSvgFile);
+    expect(svgMatch?.id).toBe("binary-metadata");
+
     const binMatch = registry.resolve(sampleBinaryFile);
     expect(binMatch?.id).toBe("binary-metadata");
     expect(binMatch?.capabilities.inlineComments).toBe("file-only");
+  });
+});
+
+describe("ImageDiffRenderer", () => {
+  it("renders all 4 view modes (2-up, Swipe, Onion-Skin, Pixel Diff) over the sandboxed blob proxy", () => {
+    const onComment = vi.fn();
+    render(
+      <ImageDiffRenderer
+        file={samplePngFile}
+        viewMode="2-up"
+        blobUrl={(oid) => `/api/v1/repos/default/platform/blobs/${oid}`}
+        onComment={onComment}
+      />,
+    );
+
+    expect(screen.getByTestId("image-diff-2up")).toBeInTheDocument();
+    expect(screen.getByAltText("Before: assets/logo.png")).toHaveAttribute(
+      "src",
+      "/api/v1/repos/default/platform/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    expect(screen.getByAltText("After: assets/logo.png")).toHaveAttribute(
+      "src",
+      "/api/v1/repos/default/platform/blobs/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Swipe" }));
+    expect(screen.getByTestId("image-diff-swipe")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Swipe split position"), {
+      target: { value: "75" },
+    });
+    expect(screen.getByText("Swipe split: 75%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Onion-Skin" }));
+    expect(screen.getByTestId("image-diff-onion")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Onion-skin opacity"), {
+      target: { value: "30" },
+    });
+    expect(screen.getByText("After opacity: 30%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Pixel Diff" }));
+    expect(screen.getByTestId("image-diff-pixel")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Pixel diff canvas for assets/logo.png"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment on file" }));
+    expect(onComment).toHaveBeenCalledWith({
+      kind: "file",
+      filePath: "assets/logo.png",
+    });
   });
 });
 
@@ -68,7 +174,7 @@ describe("BinaryMetadataRenderer", () => {
       />,
     );
 
-    expect(screen.getByText("image/png")).toBeInTheDocument();
+    expect(screen.getByText("application/octet-stream")).toBeInTheDocument();
     expect(screen.getByText(/4\.0 KiB → 6\.0 KiB/)).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Download blob" });
     expect(link).toHaveAttribute(
@@ -79,7 +185,7 @@ describe("BinaryMetadataRenderer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Comment on file" }));
     expect(onComment).toHaveBeenCalledWith({
       kind: "file",
-      filePath: "assets/logo.png",
+      filePath: "assets/archive.bin",
     });
   });
 });

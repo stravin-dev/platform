@@ -142,6 +142,7 @@ func (h *Handler) newUpstreamProxy(target *url.URL, pathRewriter func(string) st
 			if sess, ok := SessionFromContext(pr.In.Context()); ok {
 				pr.Out.Header.Set(tenant.HeaderName, sess.TenantID)
 				pr.Out.Header.Set(ActorHeaderName, sess.UserID)
+				pr.Out.Header.Set(PrincipalHeaderName, sess.UserID)
 				if sess.Role != "" {
 					pr.Out.Header.Set(RoleHeaderName, sess.Role)
 				}
@@ -200,6 +201,18 @@ func (h *Handler) handleGateProxy(w http.ResponseWriter, r *http.Request) {
 	h.serveAuthenticatedProxy(w, r, h.gateProxy)
 }
 
+func (h *Handler) handleWebhooksProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveAuthenticatedProxy(w, r, h.webhooksProxy)
+}
+
+func (h *Handler) handleNotifyProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveAuthenticatedProxy(w, r, h.notifyProxy)
+}
+
+func (h *Handler) handleIndexProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveAuthenticatedProxy(w, r, h.indexProxy)
+}
+
 func (h *Handler) serveAuthenticatedProxy(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
 	if proxy == nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
@@ -234,8 +247,28 @@ func (h *Handler) handleRunLogStream(w http.ResponseWriter, r *http.Request) {
 	target := *h.runUpstream
 	target.Path = strings.TrimRight(target.Path, "/") + "/v1/run/jobs/" + url.PathEscape(jobID) + "/logs/stream"
 	target.RawQuery = r.URL.RawQuery
+	h.proxySSEStream(w, r, target.String(), sess)
+}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
+func (h *Handler) handleNotifyStream(w http.ResponseWriter, r *http.Request) {
+	if h.notifyUpstream == nil || h.sseClient == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+
+	target := *h.notifyUpstream
+	target.Path = strings.TrimRight(target.Path, "/") + "/v1/notify/stream"
+	target.RawQuery = r.URL.RawQuery
+	h.proxySSEStream(w, r, target.String(), sess)
+}
+
+func (h *Handler) proxySSEStream(w http.ResponseWriter, r *http.Request, targetURL string, sess *VerifiedSession) {
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
 		return
@@ -243,6 +276,7 @@ func (h *Handler) handleRunLogStream(w http.ResponseWriter, r *http.Request) {
 	upReq.Header.Set("Accept", "text/event-stream")
 	upReq.Header.Set(tenant.HeaderName, sess.TenantID)
 	upReq.Header.Set(ActorHeaderName, sess.UserID)
+	upReq.Header.Set(PrincipalHeaderName, sess.UserID)
 	if sess.Role != "" {
 		upReq.Header.Set(RoleHeaderName, sess.Role)
 	}
@@ -251,7 +285,7 @@ func (h *Handler) handleRunLogStream(w http.ResponseWriter, r *http.Request) {
 	}
 	otel.GetTextMapPropagator().Inject(r.Context(), propagation.HeaderCarrier(upReq.Header))
 
-	resp, err := h.sseClient.Do(upReq) //nolint:gosec // target URL is validated server-side from configured RunUpstreamURL
+	resp, err := h.sseClient.Do(upReq) //nolint:gosec // target URL is validated server-side from configured upstream URL
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -310,10 +344,16 @@ func rewritePrefixedV1Path(inPath, prefix string) string {
 }
 
 func isPublicAuthProxyRoute(method, path string) bool {
+	if method == http.MethodGet && path == "/api/v1/auth/sso/providers" {
+		return true
+	}
 	if method != http.MethodPost {
 		return false
 	}
-	return path == "/api/v1/auth/passkeys/login/begin" || path == "/api/v1/auth/principals"
+	if path == "/api/v1/auth/passkeys/login/begin" || path == "/api/v1/auth/principals" {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/v1/auth/sso/") && strings.HasSuffix(path, "/begin")
 }
 
 func sanitizeProxyHeaders(h http.Header) {

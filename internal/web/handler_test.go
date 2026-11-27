@@ -891,3 +891,278 @@ func TestRunLogStreamSSEProxyFlushAndDisconnectCancel(t *testing.T) {
 		t.Fatalf("expected upstream SSE context to cancel on client disconnect")
 	}
 }
+
+func TestWave4WebhooksNotifyIndexProxies(t *testing.T) {
+	var webhooksPath, notifyPath, indexPath string
+	var webhooksHeaders, notifyHeaders, indexHeaders http.Header
+
+	spyWebhooks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhooksPath = r.URL.Path
+		webhooksHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"endpoints":[]}`)
+	}))
+	t.Cleanup(spyWebhooks.Close)
+
+	spyNotify := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		notifyPath = r.URL.Path
+		notifyHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"items":[],"unread_count":0}`)
+	}))
+	t.Cleanup(spyNotify.Close)
+
+	spyIndex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		indexPath = r.URL.Path
+		indexHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"hits":[],"total_match_count":0}`)
+	}))
+	t.Cleanup(spyIndex.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:     authSrv.URL,
+		WebhooksUpstreamURL: spyWebhooks.URL,
+		NotifyUpstreamURL:   spyNotify.URL,
+		IndexUpstreamURL:    spyIndex.URL,
+		AllowedOrigins:      []string{"http://localhost:8080"},
+		DefaultTenantID:     "acme",
+		MaxProxyBodyBytes:   128,
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	// Public SSO provider discovery works unauthenticated
+	ssoRec := httptest.NewRecorder()
+	bff.ServeHTTP(ssoRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/sso/providers", nil))
+	if ssoRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/auth/sso/providers unauth: got %d, want 200", ssoRec.Code)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	cookies, csrfToken, userID := env.createUserAndLogin(t, "acme", "ivan", "strong-passphrase-2026")
+
+	// Unauthenticated GET rejected with 401
+	for _, path := range []string{
+		"/api/v1/webhooks/endpoints",
+		"/api/v1/notify/inbox",
+		"/api/v1/index/search?q=foo",
+	} {
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s unauth: got %d, want 401", path, rec.Code)
+		}
+	}
+
+	// Missing CSRF on POST/PUT rejected with 403
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/webhooks/endpoints"},
+		{http.MethodPut, "/api/v1/notify/preferences"},
+		{http.MethodPost, "/api/v1/index/repos/core/reindex"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://localhost:8080")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s missing CSRF: got %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Authenticated POST to webhooks strips spoofed headers and propagates verified identity
+	whReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/endpoints", strings.NewReader(`{"url":"https://example.com/hook"}`))
+	whReq.Header.Set("Origin", "http://localhost:8080")
+	whReq.Header.Set(web.CSRFHeaderName, csrfToken)
+	whReq.Header.Set(tenant.HeaderName, "spoofed-tenant")
+	whReq.Header.Set(web.ActorHeaderName, "spoofed-actor")
+	whReq.Header.Set(web.PrincipalHeaderName, "spoofed-principal")
+	for _, c := range cookies {
+		whReq.AddCookie(c)
+	}
+	whRec := httptest.NewRecorder()
+	bff.ServeHTTP(whRec, whReq)
+	if whRec.Code != http.StatusOK {
+		t.Fatalf("webhooks proxy: got %d: %s", whRec.Code, whRec.Body.String())
+	}
+	if webhooksPath != "/v1/webhooks/endpoints" {
+		t.Fatalf("webhooks path: got %q, want /v1/webhooks/endpoints", webhooksPath)
+	}
+	if webhooksHeaders.Get(tenant.HeaderName) != "acme" || webhooksHeaders.Get(web.ActorHeaderName) != userID || webhooksHeaders.Get(web.PrincipalHeaderName) != userID {
+		t.Fatalf("webhooks identity headers mismatch: tenant=%q actor=%q principal=%q",
+			webhooksHeaders.Get(tenant.HeaderName), webhooksHeaders.Get(web.ActorHeaderName), webhooksHeaders.Get(web.PrincipalHeaderName))
+	}
+
+	// Authenticated GET to notify propagates X-Stravin-Principal-ID
+	notifyReq := httptest.NewRequest(http.MethodGet, "/api/v1/notify/inbox", nil)
+	notifyReq.Header.Set(web.PrincipalHeaderName, "spoofed-principal")
+	for _, c := range cookies {
+		notifyReq.AddCookie(c)
+	}
+	notifyRec := httptest.NewRecorder()
+	bff.ServeHTTP(notifyRec, notifyReq)
+	if notifyRec.Code != http.StatusOK {
+		t.Fatalf("notify proxy: got %d: %s", notifyRec.Code, notifyRec.Body.String())
+	}
+	if notifyPath != "/v1/notify/inbox" {
+		t.Fatalf("notify path: got %q, want /v1/notify/inbox", notifyPath)
+	}
+	if notifyHeaders.Get(web.PrincipalHeaderName) != userID || notifyHeaders.Get(tenant.HeaderName) != "acme" {
+		t.Fatalf("notify headers mismatch: tenant=%q principal=%q", notifyHeaders.Get(tenant.HeaderName), notifyHeaders.Get(web.PrincipalHeaderName))
+	}
+
+	// Authenticated GET to index/search
+	idxReq := httptest.NewRequest(http.MethodGet, "/api/v1/index/search?q=NewHandler", nil)
+	for _, c := range cookies {
+		idxReq.AddCookie(c)
+	}
+	idxRec := httptest.NewRecorder()
+	bff.ServeHTTP(idxRec, idxReq)
+	if idxRec.Code != http.StatusOK {
+		t.Fatalf("index proxy: got %d: %s", idxRec.Code, idxRec.Body.String())
+	}
+	if indexPath != "/v1/index/search" {
+		t.Fatalf("index path: got %q, want /v1/index/search", indexPath)
+	}
+	if indexHeaders.Get(tenant.HeaderName) != "acme" || indexHeaders.Get(web.ActorHeaderName) != userID {
+		t.Fatalf("index headers mismatch: tenant=%q actor=%q", indexHeaders.Get(tenant.HeaderName), indexHeaders.Get(web.ActorHeaderName))
+	}
+
+	// Oversized request body rejected with 413
+	bigReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/endpoints", strings.NewReader(strings.Repeat("a", 256)))
+	bigReq.Header.Set("Origin", "http://localhost:8080")
+	bigReq.Header.Set(web.CSRFHeaderName, csrfToken)
+	for _, c := range cookies {
+		bigReq.AddCookie(c)
+	}
+	bigRec := httptest.NewRecorder()
+	bff.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized webhooks body: got %d, want 413", bigRec.Code)
+	}
+}
+
+func TestNotifyStreamSSEProxy(t *testing.T) {
+	upstreamCanceled := make(chan struct{}, 1)
+	var gotTenant, gotPrincipal, gotPath string
+
+	notifyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotTenant = r.Header.Get(tenant.HeaderName)
+		gotPrincipal = r.Header.Get(web.PrincipalHeaderName)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+
+		_, _ = fmt.Fprintf(w, "id: ntf-1\nevent: notification\ndata: {\"notification_id\":\"ntf-1\",\"title\":\"Review requested\"}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+
+		<-r.Context().Done()
+		select {
+		case upstreamCanceled <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(notifyUpstream.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		NotifyUpstreamURL: notifyUpstream.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	bffSrv := httptest.NewServer(bff)
+	t.Cleanup(bffSrv.Close)
+
+	// Unauthenticated rejected with 401
+	unauthResp, err := http.Get(bffSrv.URL + "/api/v1/notify/stream")
+	if err != nil {
+		t.Fatalf("unauth notify SSE get: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth notify SSE: got %d, want 401", unauthResp.StatusCode)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	cookies, _, userID := env.createUserAndLogin(t, "acme", "judy", "strong-passphrase-888")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bffSrv.URL+"/api/v1/notify/stream", nil)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("notify SSE request: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("notify SSE status: got %d, want 200", resp.StatusCode)
+	}
+	if resp.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("notify SSE X-Accel-Buffering: got %q, want no", resp.Header.Get("X-Accel-Buffering"))
+	}
+	if resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("notify SSE Cache-Control: got %q, want no-cache", resp.Header.Get("Cache-Control"))
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	var lines []string
+	for range 3 {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("reading notify SSE line: %v", readErr)
+		}
+		lines = append(lines, strings.TrimSpace(line))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "event: notification") || !strings.Contains(joined, "Review requested") {
+		t.Fatalf("unexpected notify SSE chunk: %s", joined)
+	}
+	if gotPath != "/v1/notify/stream" || gotTenant != "acme" || gotPrincipal != userID {
+		t.Fatalf("upstream notify SSE mismatch: path=%q tenant=%q principal=%q", gotPath, gotTenant, gotPrincipal)
+	}
+
+	cancel()
+	_ = resp.Body.Close()
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected upstream notify SSE context to cancel on client disconnect")
+	}
+}

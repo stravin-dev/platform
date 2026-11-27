@@ -3,6 +3,7 @@ import {
   AuthProvider,
   Badge,
   Button,
+  NotificationBell,
   ResponsiveDrawer,
   StravinMark,
   useAuth,
@@ -11,15 +12,17 @@ import {
 const PullsPage = lazy(() => import("@stravin/review"));
 const ActionsPage = lazy(() => import("@stravin/run"));
 const MergeQueuePage = lazy(() => import("@stravin/gate"));
+const SearchPage = lazy(() => import("@stravin/index-client"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
 
-type RoutePath = "/pulls" | "/actions" | "/queue" | "/settings";
+type RoutePath = "/pulls" | "/actions" | "/queue" | "/search" | "/settings";
 
 const DEFAULT_REPOS = ["platform", "core", "architecture"];
 
 function resolveRoute(pathname: string): RoutePath {
   if (pathname.startsWith("/actions")) return "/actions";
   if (pathname.startsWith("/queue")) return "/queue";
+  if (pathname.startsWith("/search")) return "/search";
   if (pathname.startsWith("/settings")) return "/settings";
   return "/pulls";
 }
@@ -108,6 +111,7 @@ function ShellLayout() {
               <span className="text-xs text-text-muted">Checking session…</span>
             ) : session.authenticated ? (
               <>
+                <NotificationBell />
                 <div className="hidden items-center gap-2 sm:flex">
                   <span
                     aria-hidden="true"
@@ -180,6 +184,18 @@ function ShellLayout() {
           </button>
           <button
             type="button"
+            onClick={() => navigate("/search")}
+            aria-current={route === "/search" ? "page" : undefined}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              route === "/search"
+                ? "border-accent-index text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Code Search
+          </button>
+          <button
+            type="button"
             onClick={() => navigate("/settings")}
             aria-current={route === "/settings" ? "page" : undefined}
             className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
@@ -239,6 +255,13 @@ function ShellLayout() {
               Merge Queue
             </Button>
             <Button
+              variant={route === "/search" ? "secondary" : "ghost"}
+              onClick={() => navigate("/search")}
+              className="justify-start"
+            >
+              Code Search
+            </Button>
+            <Button
               variant={route === "/settings" ? "secondary" : "ghost"}
               onClick={() => navigate("/settings")}
               className="justify-start"
@@ -263,6 +286,8 @@ function ShellLayout() {
             <ActionsPage repoId={repoId} />
           ) : route === "/queue" ? (
             <MergeQueuePage repoId={repoId} />
+          ) : route === "/search" ? (
+            <SearchPage repoId={repoId} />
           ) : (
             <SettingsPage repoId={repoId} />
           )}

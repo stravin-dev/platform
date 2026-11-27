@@ -25,6 +25,7 @@ import {
 } from "@stravin/ui";
 import { StackStrip } from "./StackStrip";
 import { MergeQueueBox } from "@stravin/gate";
+import { SymbolHoverPopover } from "@stravin/index-client";
 import {
   defaultDiffRendererRegistry,
   toDiffFileDescriptor,
@@ -92,6 +93,12 @@ export function PRDetailView({
   const [metaDrawerOpen, setMetaDrawerOpen] = useState(false);
 
   const [activeAnchor, setActiveAnchor] = useState<CommentAnchor | null>(null);
+  const [symbolLookup, setSymbolLookup] = useState<{
+    path: string;
+    symbol: string;
+    line?: number;
+  } | null>(null);
+  const [symbolDraft, setSymbolDraft] = useState<Record<string, string>>({});
   const [commentBody, setCommentBody] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [reviewDecision, setReviewDecision] = useState<ReviewDecision>("APPROVED");
@@ -722,6 +729,40 @@ export function PRDetailView({
                               )}
                             </div>
                             <div className="flex items-center gap-2">
+                              {!file.isBinary && (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const sym = (symbolDraft[file.path] ?? "").trim();
+                                    if (!sym) return;
+                                    setSymbolLookup({
+                                      path: file.path,
+                                      symbol: sym,
+                                      line: file.hunks[0]?.newStart ?? 1,
+                                    });
+                                  }}
+                                  className="hidden items-center gap-1 sm:flex"
+                                >
+                                  <input
+                                    aria-label={`Inspect symbol in ${file.path}`}
+                                    value={symbolDraft[file.path] ?? ""}
+                                    onChange={(e) =>
+                                      setSymbolDraft((prev) => ({
+                                        ...prev,
+                                        [file.path]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Symbol hover…"
+                                    className="w-28 rounded border border-border-subtle bg-basalt-950 px-2 py-0.5 font-mono text-[11px] text-text-primary outline-none focus:border-accent-index"
+                                  />
+                                  <button
+                                    type="submit"
+                                    className="cursor-pointer rounded border border-accent-index/40 bg-accent-index/15 px-2 py-0.5 text-[11px] font-medium text-accent-index hover:bg-accent-index/25"
+                                  >
+                                    Hover
+                                  </button>
+                                </form>
+                              )}
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -764,6 +805,20 @@ export function PRDetailView({
                               </label>
                             </div>
                           </header>
+
+                          {!isViewed && symbolLookup && symbolLookup.path === file.path && (
+                            <div className="border-b border-border-subtle bg-basalt-950/80 p-3">
+                              <SymbolHoverPopover
+                                repoId={repoId}
+                                path={file.path}
+                                symbol={symbolLookup.symbol}
+                                line={symbolLookup.line}
+                                commitOid={pr.head_commit_oid}
+                                fallbackCommitOid={pr.base_commit_oid}
+                                onClose={() => setSymbolLookup(null)}
+                              />
+                            </div>
+                          )}
 
                           {!isViewed && RendererComp && (
                             <Suspense

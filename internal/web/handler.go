@@ -22,18 +22,22 @@ var DefaultAllowedOrigins = []string{
 
 // Handler is the root HTTP handler for the stravin-web Go BFF.
 type Handler struct {
-	cfg         Config
-	authClient  AuthClient
-	blobFetcher BlobFetcher
-	reviewMeta  ReviewMetaFetcher
-	authProxy   *httputil.ReverseProxy
-	reviewProxy *httputil.ReverseProxy
-	runProxy    *httputil.ReverseProxy
-	gateProxy   *httputil.ReverseProxy
-	runUpstream *url.URL
-	sseClient   *http.Client
-	staticFS    fs.FS
-	fileServer  http.Handler
+	cfg            Config
+	authClient     AuthClient
+	blobFetcher    BlobFetcher
+	reviewMeta     ReviewMetaFetcher
+	authProxy      *httputil.ReverseProxy
+	reviewProxy    *httputil.ReverseProxy
+	runProxy       *httputil.ReverseProxy
+	gateProxy      *httputil.ReverseProxy
+	webhooksProxy  *httputil.ReverseProxy
+	notifyProxy    *httputil.ReverseProxy
+	indexProxy     *httputil.ReverseProxy
+	runUpstream    *url.URL
+	notifyUpstream *url.URL
+	sseClient      *http.Client
+	staticFS       fs.FS
+	fileServer     http.Handler
 }
 
 // NewHandler constructs the fully wired stravin-web BFF http.Handler.
@@ -96,6 +100,15 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		}
 	}
 
+	var sseTransport http.RoundTripper
+	if cfg.HTTPClient != nil {
+		sseTransport = cfg.HTTPClient.Transport
+	}
+	h.sseClient = &http.Client{
+		Transport: sseTransport,
+		Timeout:   0, // SSE streams stay open until EOF or client disconnect.
+	}
+
 	if strings.TrimSpace(cfg.RunUpstreamURL) != "" {
 		runURL, err := parseUpstreamURL(cfg.RunUpstreamURL)
 		if err != nil {
@@ -105,14 +118,6 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		h.runProxy = h.newUpstreamProxy(runURL, func(inPath string) string {
 			return rewritePrefixedV1Path(inPath, "/api/v1/run")
 		})
-		var transport http.RoundTripper
-		if cfg.HTTPClient != nil {
-			transport = cfg.HTTPClient.Transport
-		}
-		h.sseClient = &http.Client{
-			Transport: transport,
-			Timeout:   0, // SSE log streams stay open until EOF or client disconnect.
-		}
 	}
 
 	if strings.TrimSpace(cfg.GateUpstreamURL) != "" {
@@ -122,6 +127,37 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		}
 		h.gateProxy = h.newUpstreamProxy(gateURL, func(inPath string) string {
 			return rewritePrefixedV1Path(inPath, "/api/v1/gate")
+		})
+	}
+
+	if strings.TrimSpace(cfg.WebhooksUpstreamURL) != "" {
+		webhooksURL, err := parseUpstreamURL(cfg.WebhooksUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("webhooks upstream: %w", err)
+		}
+		h.webhooksProxy = h.newUpstreamProxy(webhooksURL, func(inPath string) string {
+			return strings.TrimPrefix(inPath, "/api")
+		})
+	}
+
+	if strings.TrimSpace(cfg.NotifyUpstreamURL) != "" {
+		notifyURL, err := parseUpstreamURL(cfg.NotifyUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("notify upstream: %w", err)
+		}
+		h.notifyUpstream = notifyURL
+		h.notifyProxy = h.newUpstreamProxy(notifyURL, func(inPath string) string {
+			return strings.TrimPrefix(inPath, "/api")
+		})
+	}
+
+	if strings.TrimSpace(cfg.IndexUpstreamURL) != "" {
+		indexURL, err := parseUpstreamURL(cfg.IndexUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("index upstream: %w", err)
+		}
+		h.indexProxy = h.newUpstreamProxy(indexURL, func(inPath string) string {
+			return strings.TrimPrefix(inPath, "/api")
 		})
 	}
 
@@ -139,14 +175,18 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Sandboxed authenticated blob proxy
 	mux.HandleFunc("GET /api/v1/repos/{tenant}/{repo}/blobs/{oid}", h.handleGetBlob)
 
-	// Authenticated SSE live step-log streaming proxy (registered before /api/v1/run/)
+	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
+	mux.HandleFunc("GET /api/v1/notify/stream", h.handleNotifyStream)
 
 	// Proxied platform APIs
 	mux.HandleFunc("/api/v1/auth/", h.handleAuthProxy)
 	mux.HandleFunc("/api/v1/review/", h.handleReviewProxy)
 	mux.HandleFunc("/api/v1/run/", h.handleRunProxy)
 	mux.HandleFunc("/api/v1/gate/", h.handleGateProxy)
+	mux.HandleFunc("/api/v1/webhooks/", h.handleWebhooksProxy)
+	mux.HandleFunc("/api/v1/notify/", h.handleNotifyProxy)
+	mux.HandleFunc("/api/v1/index/", h.handleIndexProxy)
 
 	// Static React 19 SPA + thin Go OpenGraph / SEO meta injection
 	mux.HandleFunc("/", h.handleSPA)

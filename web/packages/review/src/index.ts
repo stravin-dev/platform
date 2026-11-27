@@ -9,6 +9,8 @@ export {
   codeDiffRenderer,
   createDefaultDiffRendererRegistry,
   defaultDiffRendererRegistry,
+  imageDiffRenderer,
+  isSafeRasterImage,
   toDiffFileDescriptor,
   type CommentAnchor,
   type DiffFileDescriptor,

@@ -97,17 +97,20 @@ type ReviewMetaFetcher interface {
 
 // Config configures the stravin-web Go BFF HTTP handler.
 type Config struct {
-	AuthUpstreamURL   string
-	ReviewUpstreamURL string
-	RunUpstreamURL    string
-	GateUpstreamURL   string
-	AllowedOrigins    []string
-	SecureCookies     bool
-	DefaultTenantID   string
-	MaxProxyBodyBytes int64
-	MaxBlobBytes      uint64
-	StaticFS          fs.FS
-	HTTPClient        *http.Client
+	AuthUpstreamURL     string
+	ReviewUpstreamURL   string
+	RunUpstreamURL      string
+	GateUpstreamURL     string
+	WebhooksUpstreamURL string
+	NotifyUpstreamURL   string
+	IndexUpstreamURL    string
+	AllowedOrigins      []string
+	SecureCookies       bool
+	DefaultTenantID     string
+	MaxProxyBodyBytes   int64
+	MaxBlobBytes        uint64
+	StaticFS            fs.FS
+	HTTPClient          *http.Client
 
 	AuthClient        AuthClient
 	BlobFetcher       BlobFetcher
