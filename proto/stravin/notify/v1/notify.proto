@@ -1,0 +1,187 @@
+syntax = "proto3";
+
+package stravin.notify.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/notify/v1;notifyv1";
+
+enum NotificationLevel {
+  NOTIFICATION_LEVEL_UNSPECIFIED = 0;
+  NOTIFICATION_LEVEL_WATCH = 1;
+  NOTIFICATION_LEVEL_PARTICIPATING = 2;
+  NOTIFICATION_LEVEL_MENTION = 3;
+  NOTIFICATION_LEVEL_MUTE = 4;
+}
+
+enum DigestCadence {
+  DIGEST_CADENCE_UNSPECIFIED = 0;
+  DIGEST_CADENCE_INSTANT = 1;
+  DIGEST_CADENCE_HOURLY = 2;
+  DIGEST_CADENCE_DAILY = 3;
+}
+
+enum InboxItemState {
+  INBOX_ITEM_STATE_UNSPECIFIED = 0;
+  INBOX_ITEM_STATE_UNREAD = 1;
+  INBOX_ITEM_STATE_READ = 2;
+  INBOX_ITEM_STATE_ARCHIVED = 3;
+}
+
+enum ChannelKind {
+  CHANNEL_KIND_UNSPECIFIED = 0;
+  CHANNEL_KIND_IN_APP = 1;
+  CHANNEL_KIND_EMAIL = 2;
+  CHANNEL_KIND_WEB_PUSH = 3;
+  CHANNEL_KIND_SLACK = 4;
+  CHANNEL_KIND_TEAMS = 5;
+  CHANNEL_KIND_DISCORD = 6;
+}
+
+enum ChannelDeliveryStatus {
+  CHANNEL_DELIVERY_STATUS_UNSPECIFIED = 0;
+  CHANNEL_DELIVERY_STATUS_PENDING = 1;
+  CHANNEL_DELIVERY_STATUS_DELIVERED = 2;
+  CHANNEL_DELIVERY_STATUS_HELD_QUIET_HOURS = 3;
+  CHANNEL_DELIVERY_STATUS_DROPPED_RBAC = 4;
+  CHANNEL_DELIVERY_STATUS_FAILED = 5;
+  CHANNEL_DELIVERY_STATUS_DEAD_LETTERED = 6;
+}
+
+message QuietHours {
+  bool enabled = 1;
+  string start_local = 2;
+  string end_local = 3;
+  string timezone = 4;
+  bool allow_security_alerts = 5;
+}
+
+message ChannelToggle {
+  ChannelKind channel = 1;
+  bool enabled = 2;
+}
+
+message NotificationPreferences {
+  string id = 1;
+  string tenant_id = 2;
+  string principal_id = 3;
+  string repo_id = 4;
+  NotificationLevel default_level = 5;
+  QuietHours quiet_hours = 6;
+  DigestCadence digest_cadence = 7;
+  repeated ChannelToggle channels = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message InboxItem {
+  string id = 1;
+  string tenant_id = 2;
+  string principal_id = 3;
+  string repo_id = 4;
+  string event_id = 5;
+  string thread_key = 6;
+  string trigger_type = 7;
+  string title = 8;
+  string body_snippet = 9;
+  string deep_link_url = 10;
+  InboxItemState state = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp read_at = 13;
+  google.protobuf.Timestamp archived_at = 14;
+}
+
+message ChannelDelivery {
+  string id = 1;
+  string tenant_id = 2;
+  string inbox_item_id = 3;
+  string principal_id = 4;
+  ChannelKind channel = 5;
+  ChannelDeliveryStatus status = 6;
+  string provider_message_id = 7;
+  int32 attempt_count = 8;
+  string error_message = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp delivered_at = 11;
+}
+
+message GetPreferencesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+}
+
+message GetPreferencesResponse {
+  NotificationPreferences preferences = 1;
+}
+
+message UpdatePreferencesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  NotificationPreferences preferences = 2;
+}
+
+message UpdatePreferencesResponse {
+  NotificationPreferences preferences = 1;
+}
+
+message ListInboxItemsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  InboxItemState state_filter = 2;
+  stravin.common.v1.PageRequest page = 3;
+}
+
+message ListInboxItemsResponse {
+  repeated InboxItem items = 1;
+  int32 unread_count = 2;
+  stravin.common.v1.PageResponse page = 3;
+}
+
+message MarkInboxItemReadRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string notification_id = 2;
+}
+
+message MarkInboxItemReadResponse {
+  InboxItem item = 1;
+}
+
+message MarkAllInboxReadRequest {
+  stravin.common.v1.TenantContext context = 1;
+  google.protobuf.Timestamp before_timestamp = 2;
+}
+
+message MarkAllInboxReadResponse {
+  int32 updated_count = 1;
+}
+
+message ArchiveInboxItemRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string notification_id = 2;
+}
+
+message ArchiveInboxItemResponse {
+  InboxItem item = 1;
+}
+
+message ListChannelDeliveriesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string inbox_item_id = 2;
+  stravin.common.v1.PageRequest page = 3;
+}
+
+message ListChannelDeliveriesResponse {
+  repeated ChannelDelivery deliveries = 1;
+  stravin.common.v1.PageResponse page = 2;
+}
+
+// NotifyService manages human-facing notification preferences, in-app inbox, and channel deliveries.
+service NotifyService {
+  rpc GetPreferences(GetPreferencesRequest) returns (GetPreferencesResponse);
+  rpc UpdatePreferences(UpdatePreferencesRequest) returns (UpdatePreferencesResponse);
+
+  rpc ListInboxItems(ListInboxItemsRequest) returns (ListInboxItemsResponse);
+  rpc MarkInboxItemRead(MarkInboxItemReadRequest) returns (MarkInboxItemReadResponse);
+  rpc MarkAllInboxRead(MarkAllInboxReadRequest) returns (MarkAllInboxReadResponse);
+  rpc ArchiveInboxItem(ArchiveInboxItemRequest) returns (ArchiveInboxItemResponse);
+
+  rpc ListChannelDeliveries(ListChannelDeliveriesRequest) returns (ListChannelDeliveriesResponse);
+}

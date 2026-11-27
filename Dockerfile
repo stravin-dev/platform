@@ -14,6 +14,9 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/stravin-auth ./cmd/stravin-auth \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-run ./cmd/stravin-run \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-gate ./cmd/stravin-gate \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-runner ./cmd/stravin-runner \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-webhooks ./cmd/stravin-webhooks \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-notify ./cmd/stravin-notify \
+ && CGO_ENABLED=0 go build -trimpath -o /out/stravin-index ./cmd/stravin-index \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-web ./cmd/stravin-web
 
 FROM alpine:3.21 AS base
@@ -42,6 +45,21 @@ ENTRYPOINT ["/usr/local/bin/stravin-gate"]
 FROM base AS runner
 COPY --from=builder /out/stravin-runner /usr/local/bin/stravin-runner
 ENTRYPOINT ["/usr/local/bin/stravin-runner"]
+
+FROM base AS webhooks
+COPY --from=builder /out/stravin-webhooks /usr/local/bin/stravin-webhooks
+EXPOSE 8085
+ENTRYPOINT ["/usr/local/bin/stravin-webhooks"]
+
+FROM base AS notify
+COPY --from=builder /out/stravin-notify /usr/local/bin/stravin-notify
+EXPOSE 8086
+ENTRYPOINT ["/usr/local/bin/stravin-notify"]
+
+FROM base AS index
+COPY --from=builder /out/stravin-index /usr/local/bin/stravin-index
+EXPOSE 8087
+ENTRYPOINT ["/usr/local/bin/stravin-index"]
 
 FROM node:22-slim AS web-builder
 WORKDIR /src/web

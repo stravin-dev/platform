@@ -1,0 +1,148 @@
+syntax = "proto3";
+
+package stravin.index.v1;
+
+import "google/protobuf/timestamp.proto";
+import "stravin/common/v1/common.proto";
+
+option go_package = "stravin.dev/platform/gen/go/stravin/index/v1;indexv1";
+
+enum IndexFreshness {
+  INDEX_FRESHNESS_UNSPECIFIED = 0;
+  INDEX_FRESHNESS_EXACT = 1;
+  INDEX_FRESHNESS_STALE_FALLBACK = 2;
+  INDEX_FRESHNESS_UNINDEXED = 3;
+}
+
+enum IndexJobState {
+  INDEX_JOB_STATE_UNSPECIFIED = 0;
+  INDEX_JOB_STATE_IDLE = 1;
+  INDEX_JOB_STATE_INDEXING = 2;
+  INDEX_JOB_STATE_FAILED = 3;
+  INDEX_JOB_STATE_PENDING_PURGE = 4;
+}
+
+message RepoIndexStatus {
+  string tenant_id = 1;
+  string repo_id = 2;
+  string ref_name = 3;
+  string indexed_commit_oid = 4;
+  string indexed_tree_oid = 5;
+  string object_format = 6;
+  uint64 failover_epoch = 7;
+  IndexJobState state = 8;
+  int32 file_count = 9;
+  int32 trigram_shard_count = 10;
+  google.protobuf.Timestamp indexed_at = 11;
+}
+
+message SearchMatchLine {
+  uint32 line_number = 1;
+  string line_text = 2;
+  uint32 match_start_col = 3;
+  uint32 match_end_col = 4;
+}
+
+message CodeSearchHit {
+  string repo_id = 1;
+  string commit_oid = 2;
+  string path = 3;
+  string language = 4;
+  double score = 5;
+  repeated SearchMatchLine lines = 6;
+}
+
+message SymbolPosition {
+  string repo_id = 1;
+  string commit_oid = 2;
+  string fallback_commit_oid = 3;
+  string path = 4;
+  uint32 line = 5;
+  uint32 col = 6;
+}
+
+message SymbolLocation {
+  string repo_id = 1;
+  string commit_oid = 2;
+  string path = 3;
+  uint32 start_line = 4;
+  uint32 start_col = 5;
+  uint32 end_line = 6;
+  uint32 end_col = 7;
+  string preview_line = 8;
+}
+
+message GetIndexStatusRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string ref_name = 3;
+}
+
+message GetIndexStatusResponse {
+  RepoIndexStatus status = 1;
+}
+
+message SearchCodeRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string query = 2;
+  repeated string repo_ids = 3;
+  string path_glob = 4;
+  string language = 5;
+  bool case_sensitive = 6;
+  stravin.common.v1.PageRequest page = 7;
+}
+
+message SearchCodeResponse {
+  repeated CodeSearchHit hits = 1;
+  int32 total_match_count = 2;
+  bool truncated_by_permissions = 3;
+  stravin.common.v1.PageResponse page = 4;
+}
+
+message HoverSymbolRequest {
+  stravin.common.v1.TenantContext context = 1;
+  SymbolPosition position = 2;
+}
+
+message HoverSymbolResponse {
+  IndexFreshness freshness = 1;
+  string indexed_commit_oid = 2;
+  string symbol_name = 3;
+  string signature = 4;
+  string documentation_markdown = 5;
+}
+
+message GotoDefinitionRequest {
+  stravin.common.v1.TenantContext context = 1;
+  SymbolPosition position = 2;
+}
+
+message GotoDefinitionResponse {
+  IndexFreshness freshness = 1;
+  string indexed_commit_oid = 2;
+  repeated SymbolLocation locations = 3;
+}
+
+message FindReferencesRequest {
+  stravin.common.v1.TenantContext context = 1;
+  SymbolPosition position = 2;
+  bool include_cross_repo = 3;
+  stravin.common.v1.PageRequest page = 4;
+}
+
+message FindReferencesResponse {
+  IndexFreshness freshness = 1;
+  string indexed_commit_oid = 2;
+  repeated SymbolLocation locations = 3;
+  bool truncated_by_permissions = 4;
+  stravin.common.v1.PageResponse page = 5;
+}
+
+// IndexService provides incremental index status, trigram full-text code search, and PR diff code intelligence.
+service IndexService {
+  rpc GetIndexStatus(GetIndexStatusRequest) returns (GetIndexStatusResponse);
+  rpc SearchCode(SearchCodeRequest) returns (SearchCodeResponse);
+  rpc HoverSymbol(HoverSymbolRequest) returns (HoverSymbolResponse);
+  rpc GotoDefinition(GotoDefinitionRequest) returns (GotoDefinitionResponse);
+  rpc FindReferences(FindReferencesRequest) returns (FindReferencesResponse);
+}
