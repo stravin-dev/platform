@@ -21,23 +21,26 @@ const TaskQueueRunDAG = "stravin-run-dag"
 
 // WorkflowExecutionInput is the serializable input to Temporal ExecuteDAGWorkflow.
 type WorkflowExecutionInput struct {
-	TenantID      string              `json:"tenant_id"`
-	RepoID        string              `json:"repo_id"`
-	RunID         string              `json:"run_id"`
-	CommitOID     string              `json:"commit_oid"`
-	TreeOID       string              `json:"tree_oid"`
-	AppID         string              `json:"app_id"`
-	PolicyVersion string              `json:"policy_version"`
-	Spec          workflow.WorkflowIR `json:"spec"`
+	TenantID       string                      `json:"tenant_id"`
+	RepoID         string                      `json:"repo_id"`
+	RunID          string                      `json:"run_id"`
+	CommitOID      string                      `json:"commit_oid"`
+	TreeOID        string                      `json:"tree_oid"`
+	AppID          string                      `json:"app_id"`
+	PolicyVersion  string                      `json:"policy_version"`
+	Spec           workflow.WorkflowIR         `json:"spec"`
+	OutputMappings []WorkflowCallOutputMapping `json:"output_mappings,omitempty"`
 }
 
 // WorkflowExecutionResult summarizes the terminal outcome of a DAG workflow.
 type WorkflowExecutionResult struct {
-	RunID         string                `json:"run_id"`
-	Status        RunStatus             `json:"status"`
-	Conclusion    Conclusion            `json:"conclusion"`
-	JobOutcomes   map[string]Conclusion `json:"job_outcomes"`
-	ReusedJobKeys []string              `json:"reused_job_keys,omitempty"`
+	RunID         string                       `json:"run_id"`
+	Status        RunStatus                    `json:"status"`
+	Conclusion    Conclusion                   `json:"conclusion"`
+	JobOutcomes   map[string]Conclusion        `json:"job_outcomes"`
+	JobOutputs    map[string]map[string]string `json:"job_outputs,omitempty"`
+	CallerOutputs map[string]map[string]string `json:"caller_outputs,omitempty"`
+	ReusedJobKeys []string                     `json:"reused_job_keys,omitempty"`
 }
 
 // ExpandedJobNode represents a concrete job execution node after matrix fan-out.
@@ -56,21 +59,23 @@ type ExpandedJobNode struct {
 
 // JobDispatchInput is passed to the DispatchJob Temporal activity.
 type JobDispatchInput struct {
-	TenantID      string          `json:"tenant_id"`
-	RepoID        string          `json:"repo_id"`
-	RunID         string          `json:"run_id"`
-	CommitOID     string          `json:"commit_oid"`
-	TreeOID       string          `json:"tree_oid"`
-	AppID         string          `json:"app_id"`
-	PolicyVersion string          `json:"policy_version"`
-	Node          ExpandedJobNode `json:"node"`
+	TenantID      string                       `json:"tenant_id"`
+	RepoID        string                       `json:"repo_id"`
+	RunID         string                       `json:"run_id"`
+	CommitOID     string                       `json:"commit_oid"`
+	TreeOID       string                       `json:"tree_oid"`
+	AppID         string                       `json:"app_id"`
+	PolicyVersion string                       `json:"policy_version"`
+	Node          ExpandedJobNode              `json:"node"`
+	NeedsOutputs  map[string]map[string]string `json:"needs_outputs,omitempty"`
 }
 
 // JobDispatchResult is returned by the DispatchJob Temporal activity.
 type JobDispatchResult struct {
-	JobKey            string     `json:"job_key"`
-	Conclusion        Conclusion `json:"conclusion"`
-	ReusedFromTreeOID bool       `json:"reused_from_tree_oid"`
+	JobKey            string            `json:"job_key"`
+	Conclusion        Conclusion        `json:"conclusion"`
+	ReusedFromTreeOID bool              `json:"reused_from_tree_oid"`
+	Outputs           map[string]string `json:"outputs,omitempty"`
 }
 
 // CancelRunInput is passed to the CancelRun Temporal activity when a workflow is cancelled.
@@ -331,10 +336,12 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 	var acts *DAGActivities
 
 	res := WorkflowExecutionResult{
-		RunID:       input.RunID,
-		Status:      RunStatusCompleted,
-		Conclusion:  ConclusionSuccess,
-		JobOutcomes: make(map[string]Conclusion, len(nodes)),
+		RunID:         input.RunID,
+		Status:        RunStatusCompleted,
+		Conclusion:    ConclusionSuccess,
+		JobOutcomes:   make(map[string]Conclusion, len(nodes)),
+		JobOutputs:    make(map[string]map[string]string),
+		CallerOutputs: make(map[string]map[string]string),
 	}
 
 	// Group nodes by base job ID so needs edges fan-in across matrix shards.
@@ -359,7 +366,46 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 	inFlight := 0
 	resCh := temporalworkflow.NewChannel(ctx)
 
+	computeCallerOutputs := func() {
+		for _, m := range input.OutputMappings {
+			allDone := len(m.TerminalIDs) > 0
+			for _, tid := range m.TerminalIDs {
+				if baseDone[tid] < baseTotal[tid] {
+					allDone = false
+					break
+				}
+			}
+			if !allDone {
+				continue
+			}
+			resolved := make(map[string]string, len(m.Outputs))
+			for outName, expr := range m.Outputs {
+				resolved[outName] = evaluateOutputExpr(expr, res.JobOutputs)
+			}
+			res.CallerOutputs[m.CallerJobID] = resolved
+		}
+	}
+
+	buildNeedsOutputs := func() map[string]map[string]string {
+		if len(res.JobOutputs) == 0 && len(res.CallerOutputs) == 0 {
+			return nil
+		}
+		combined := make(map[string]map[string]string, len(res.JobOutputs)+len(res.CallerOutputs))
+		for k, v := range res.JobOutputs {
+			cp := make(map[string]string, len(v))
+			maps.Copy(cp, v)
+			combined[k] = cp
+		}
+		for k, v := range res.CallerOutputs {
+			cp := make(map[string]string, len(v))
+			maps.Copy(cp, v)
+			combined[k] = cp
+		}
+		return combined
+	}
+
 	launchReady := func() {
+		computeCallerOutputs()
 		// Deterministic key order for Temporal replay safety.
 		keys := make([]string, 0, len(pending))
 		for k := range pending {
@@ -392,8 +438,12 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 				continue
 			}
 
+			needsOut := buildNeedsOutputs()
 			inFlight++
 			n := node
+			if len(needsOut) > 0 {
+				n.Spec = applyNeedsOutputsToJob(n.Spec, needsOut)
+			}
 			temporalworkflow.Go(ctx, func(gCtx temporalworkflow.Context) {
 				gActCtx := temporalworkflow.WithActivityOptions(gCtx, actOpts)
 				reuseKey := TreeOIDReuseKey{
@@ -431,6 +481,7 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 					AppID:         input.AppID,
 					PolicyVersion: input.PolicyVersion,
 					Node:          n,
+					NeedsOutputs:  needsOut,
 				}).Get(gCtx, &out)
 				resCh.Send(gCtx, nodeResult{node: n, res: out, err: callErr})
 			})
@@ -485,6 +536,14 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 			}
 		}
 		res.JobOutcomes[nr.node.JobKey] = conc
+		if len(nr.res.Outputs) > 0 {
+			cp := make(map[string]string, len(nr.res.Outputs))
+			maps.Copy(cp, nr.res.Outputs)
+			res.JobOutputs[nr.node.JobKey] = cp
+			if nr.node.BaseJobID != "" && nr.node.BaseJobID != nr.node.JobKey {
+				res.JobOutputs[nr.node.BaseJobID] = cp
+			}
+		}
 		if nr.res.ReusedFromTreeOID {
 			res.ReusedJobKeys = append(res.ReusedJobKeys, nr.node.JobKey)
 		}
@@ -498,6 +557,7 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 		launchReady()
 	}
 
+	computeCallerOutputs()
 	sort.Strings(res.ReusedJobKeys)
 	_ = temporalworkflow.ExecuteActivity(actCtx, acts.CompleteRunActivity, CompleteRunInput{
 		TenantID:   input.TenantID,
@@ -507,6 +567,23 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 	}).Get(ctx, nil)
 
 	return res, nil
+}
+
+func applyNeedsOutputsToJob(job workflow.JobIR, needsOut map[string]map[string]string) workflow.JobIR {
+	jc := cloneJobIR(job)
+	for k, v := range jc.Env {
+		jc.Env[k] = substituteNeedsOutputs(v, needsOut)
+	}
+	for i := range jc.Steps {
+		jc.Steps[i].Run = substituteNeedsOutputs(jc.Steps[i].Run, needsOut)
+		for k, v := range jc.Steps[i].Env {
+			jc.Steps[i].Env[k] = substituteNeedsOutputs(v, needsOut)
+		}
+		for k, v := range jc.Steps[i].With {
+			jc.Steps[i].With[k] = substituteNeedsOutputs(v, needsOut)
+		}
+	}
+	return jc
 }
 
 // TemporalOrchestrator executes DAG workflows via a real go.temporal.io/sdk/client.Client.

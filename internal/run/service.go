@@ -18,15 +18,16 @@ import (
 // Phase 1 pull job-leases with 6-tuple binding & pool isolation, <200ms cancel propagation,
 // live ANSI log streaming, Artifacts API, and branch/pool-isolated Cache API.
 type Service struct {
-	store         Store
-	blobs         BlobStorage
-	tokens        *TokenManager
-	logs          *LogBroker
-	orchestrator  Orchestrator
-	events        *RunEventPublisher
-	baseURL       string
-	cacheQuota    int64
-	leaseDuration time.Duration
+	store                Store
+	blobs                BlobStorage
+	tokens               *TokenManager
+	logs                 *LogBroker
+	orchestrator         Orchestrator
+	workflowCallResolver *WorkflowCallResolver
+	events               *RunEventPublisher
+	baseURL              string
+	cacheQuota           int64
+	leaseDuration        time.Duration
 
 	policyMu        sync.RWMutex
 	tenantPolicies  map[string]TenantPlacementPolicy
@@ -49,6 +50,11 @@ func WithTokenManager(tm *TokenManager) ServiceOption {
 // WithOrchestrator injects a Temporal or in-process DAG Orchestrator.
 func WithOrchestrator(o Orchestrator) ServiceOption {
 	return func(s *Service) { s.orchestrator = o }
+}
+
+// WithWorkflowCallResolver enables Wave 4 reusable workflow_call subgraph resolution.
+func WithWorkflowCallResolver(r *WorkflowCallResolver) ServiceOption {
+	return func(s *Service) { s.workflowCallResolver = r }
 }
 
 // WithEventPublisher enables STRAVIN_RUN JetStream event emission.
@@ -205,6 +211,25 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 		in.RefName = in.DefaultRefName
 	}
 
+	var outputMappings []WorkflowCallOutputMapping
+	if HasWorkflowCalls(in.Spec) {
+		if s.workflowCallResolver == nil {
+			return WorkflowRun{}, nil, fmt.Errorf("%w: workflow_call resolver is not configured", ErrInvalidArgument)
+		}
+		resolved, rErr := s.workflowCallResolver.Resolve(ctx, WorkflowCallContext{
+			TenantID:     tenantID,
+			RepoID:       in.RepoID,
+			CommitOID:    in.CommitOID,
+			RefName:      in.RefName,
+			WorkflowPath: in.WorkflowPath,
+		}, in.Spec)
+		if rErr != nil {
+			return WorkflowRun{}, nil, rErr
+		}
+		in.Spec = resolved.Spec
+		outputMappings = resolved.OutputMappings
+	}
+
 	nodes, err := ExpandWorkflowDAG(in.Spec)
 	if err != nil {
 		return WorkflowRun{}, nil, err
@@ -330,14 +355,15 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 
 	if s.orchestrator != nil {
 		wfID, tRunID, err := s.orchestrator.StartWorkflow(ctx, WorkflowExecutionInput{
-			TenantID:      tenantID,
-			RepoID:        in.RepoID,
-			RunID:         wfRun.ID,
-			CommitOID:     in.CommitOID,
-			TreeOID:       in.TreeOID,
-			AppID:         in.AppID,
-			PolicyVersion: in.PolicyVersion,
-			Spec:          in.Spec,
+			TenantID:       tenantID,
+			RepoID:         in.RepoID,
+			RunID:          wfRun.ID,
+			CommitOID:      in.CommitOID,
+			TreeOID:        in.TreeOID,
+			AppID:          in.AppID,
+			PolicyVersion:  in.PolicyVersion,
+			Spec:           in.Spec,
+			OutputMappings: outputMappings,
 		})
 		if err != nil {
 			return WorkflowRun{}, nil, err
