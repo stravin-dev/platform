@@ -5,9 +5,17 @@
   "scripts": {
     "dev": "pnpm --filter @stravin/shell dev",
     "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
     "build": "pnpm --filter @stravin/shell build"
   },
   "devDependencies": {
-    "typescript": "^5.8.3"
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@vitejs/plugin-react": "^4.7.0",
+    "jsdom": "^31.0.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
   }
 }

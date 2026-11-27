@@ -1,0 +1,326 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { ApiError, apiClient, type SessionUser, type StravinApiClient } from "./api";
+import { Button, StravinMark } from "./components";
+import { isWebAuthnSupported, runPasskeyLogin } from "./webauthn";
+
+export interface AuthContextValue {
+  session: SessionUser;
+  loading: boolean;
+  error: string | null;
+  client: StravinApiClient;
+  refresh: () => Promise<void>;
+  signOut: () => Promise<void>;
+  openAuthModal: (mode?: "signin" | "signup") => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export interface AuthProviderProps {
+  client?: StravinApiClient;
+  initialSession?: SessionUser;
+  children: ReactNode;
+}
+
+export function AuthProvider({
+  client = apiClient,
+  initialSession,
+  children,
+}: AuthProviderProps) {
+  const [session, setSession] = useState<SessionUser>(
+    initialSession ?? { authenticated: false },
+  );
+  const [loading, setLoading] = useState(!initialSession);
+  const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<"signin" | "signup">("signin");
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const me = await client.getMe();
+      setSession(me);
+    } catch (err) {
+      setSession({ authenticated: false });
+      setError(err instanceof Error ? err.message : "Failed to load session");
+    } finally {
+      setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (initialSession) return;
+    void refresh();
+  }, [initialSession, refresh]);
+
+  const signOut = useCallback(async () => {
+    await client.logout();
+    setSession({ authenticated: false });
+  }, [client]);
+
+  const openAuthModal = useCallback((mode: "signin" | "signup" = "signin") => {
+    setModalMode(mode);
+    setModalOpen(true);
+  }, []);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        session,
+        loading,
+        error,
+        client,
+        refresh,
+        signOut,
+        openAuthModal,
+      }}
+    >
+      {children}
+      <AuthModal
+        open={modalOpen}
+        mode={modalMode}
+        client={client}
+        onModeChange={setModalMode}
+        onClose={() => setModalOpen(false)}
+        onAuthenticated={async () => {
+          setModalOpen(false);
+          await refresh();
+        }}
+      />
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used within an AuthProvider");
+  }
+  return ctx;
+}
+
+export interface AuthModalProps {
+  open: boolean;
+  mode: "signin" | "signup";
+  client?: StravinApiClient;
+  onModeChange: (mode: "signin" | "signup") => void;
+  onClose: () => void;
+  onAuthenticated: () => Promise<void> | void;
+}
+
+export function AuthModal({
+  open,
+  mode,
+  client = apiClient,
+  onModeChange,
+  onClose,
+  onAuthenticated,
+}: AuthModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      if (typeof dialog.showModal === "function") {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute("open", "");
+      }
+    } else if (!open && dialog.open) {
+      if (typeof dialog.close === "function") {
+        dialog.close();
+      } else {
+        dialog.removeAttribute("open");
+      }
+    }
+  }, [open]);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      if (mode === "signup") {
+        await client.createPrincipal({ username, email, password });
+      }
+      await client.loginWithPassword({ username, password });
+      setPassword("");
+      await onAuthenticated();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePasskeySignIn = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await runPasskeyLogin(client, username.trim() || undefined);
+      await onAuthenticated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Passkey sign-in failed");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={headingId}
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) {
+          onClose();
+        }
+      }}
+      className="m-auto w-[min(26rem,92vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
+    >
+      <div className="p-6">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <StravinMark className="h-6 w-6" />
+            <h1 id={headingId} className="font-display text-lg font-semibold text-limestone-50">
+              {mode === "signin" ? "Sign in to Stravin" : "Create Stravin account"}
+            </h1>
+          </div>
+          <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close sign in dialog">
+            Close
+          </Button>
+        </div>
+
+        <p className="mt-1.5 text-xs text-text-muted">
+          Cookie-terminated BFF session backed by <code className="font-mono text-glacier-mint">stravin-auth</code>.
+        </p>
+
+        <div className="mt-4 grid grid-cols-2 rounded-lg border border-border-subtle bg-canvas p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              onModeChange("signin");
+            }}
+            className={`rounded-md py-1.5 font-medium transition-colors ${
+              mode === "signin" ? "bg-slate-800 text-limestone-50" : "text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              onModeChange("signup");
+            }}
+            className={`rounded-md py-1.5 font-medium transition-colors ${
+              mode === "signup" ? "bg-slate-800 text-limestone-50" : "text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Sign Up
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <div>
+            <label htmlFor="auth-username" className="block text-xs font-medium text-text-muted">
+              Username
+            </label>
+            <input
+              id="auth-username"
+              name="username"
+              type="text"
+              required
+              autoComplete="username webauthn"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="alice"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+            />
+          </div>
+
+          {mode === "signup" && (
+            <div>
+              <label htmlFor="auth-email" className="block text-xs font-medium text-text-muted">
+                Email
+              </label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="alice@stravin.dev"
+                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+              />
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="auth-password" className="block text-xs font-medium text-text-muted">
+              Password (Argon2id)
+            </label>
+            <input
+              id="auth-password"
+              name="password"
+              type="password"
+              required
+              minLength={8}
+              autoComplete={mode === "signin" ? "current-password" : "new-password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+            />
+          </div>
+
+          {error && (
+            <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+              {error}
+            </p>
+          )}
+
+          <Button type="submit" variant="primary" disabled={submitting} className="w-full">
+            {submitting
+              ? "Working…"
+              : mode === "signin"
+                ? "Sign in with password"
+                : "Create account & sign in"}
+          </Button>
+        </form>
+
+        {mode === "signin" && (
+          <div className="mt-4 border-t border-border-subtle pt-4">
+            <Button
+              variant="secondary"
+              disabled={submitting || !isWebAuthnSupported()}
+              onClick={handlePasskeySignIn}
+              className="w-full"
+            >
+              Sign in with Passkey (WebAuthn)
+            </Button>
+          </div>
+        )}
+      </div>
+    </dialog>
+  );
+}

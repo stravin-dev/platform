@@ -156,6 +156,9 @@ jobs:
       - name: Typecheck
         run: pnpm --dir web typecheck
 
+      - name: Unit tests
+        run: pnpm --dir web test
+
       - name: Build
         run: pnpm --dir web build
 

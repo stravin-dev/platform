@@ -16,5 +16,9 @@
   "devDependencies": {
     "@types/react": "^19.1.0",
     "react": "^19.1.0"
+  },
+  "dependencies": {
+    "@pierre/diffs": "^1.7.2",
+    "@stravin/ui": "workspace:*"
   }
 }

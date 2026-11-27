@@ -13,3 +13,73 @@ export const stravinPalette = {
   ochreAmber: "#D4A34B",
   forgedSteel: "#7A8B99",
 } as const;
+
+export {
+  ApiError,
+  CSRF_COOKIE_NAME,
+  CSRF_HEADER_NAME,
+  StravinApiClient,
+  apiClient,
+  readCsrfCookie,
+  type BackendDiffFile,
+  type BackendDiffHunk,
+  type BackendDiffLine,
+  type BackendDiffResponse,
+  type CommitSignature,
+  type CreatePATResponse,
+  type GPGPublicKey,
+  type InlineComment,
+  type LoginResponse,
+  type MergePRResult,
+  type PRState,
+  type PasskeyBeginResponse,
+  type PasskeyCredential,
+  type PersonalAccessToken,
+  type Principal,
+  type PullRequest,
+  type PullRequestDetailResponse,
+  type RequestOptions,
+  type ReviewDecision,
+  type ReviewItem,
+  type SSHPublicKey,
+  type SessionInfo,
+  type SessionUser,
+  type SignatureStatus,
+  type StackMergeMode,
+} from "./api";
+
+export {
+  AuthModal,
+  AuthProvider,
+  useAuth,
+  type AuthContextValue,
+  type AuthModalProps,
+  type AuthProviderProps,
+} from "./auth";
+
+export {
+  Badge,
+  Button,
+  EmptyState,
+  Panel,
+  ResponsiveDrawer,
+  StravinMark,
+  VerifiedBadge,
+  type BadgeProps,
+  type BadgeVariant,
+  type ButtonProps,
+  type ButtonSize,
+  type ButtonVariant,
+  type EmptyStateProps,
+  type PanelProps,
+  type ResponsiveDrawerProps,
+  type VerifiedBadgeProps,
+} from "./components";
+
+export {
+  base64UrlToUint8Array,
+  isWebAuthnSupported,
+  runPasskeyLogin,
+  runPasskeyRegistration,
+  uint8ArrayToBase64Url,
+} from "./webauthn";

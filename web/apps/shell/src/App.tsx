@@ -1,18 +1,31 @@
 import { Suspense, lazy, useEffect, useState } from "react";
+import {
+  AuthProvider,
+  Badge,
+  Button,
+  ResponsiveDrawer,
+  StravinMark,
+  useAuth,
+} from "@stravin/ui";
 
 const PullsPage = lazy(() => import("@stravin/review"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
 
 type RoutePath = "/pulls" | "/settings";
 
+const DEFAULT_REPOS = ["platform", "core", "architecture"];
+
 function resolveRoute(pathname: string): RoutePath {
   return pathname.startsWith("/settings") ? "/settings" : "/pulls";
 }
 
-export function App() {
+function ShellLayout() {
+  const { session, loading, signOut, openAuthModal } = useAuth();
   const [route, setRoute] = useState<RoutePath>(() =>
     resolveRoute(window.location.pathname),
   );
+  const [repoId, setRepoId] = useState<string>(DEFAULT_REPOS[0] ?? "platform");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const onPopState = () => setRoute(resolveRoute(window.location.pathname));
@@ -21,58 +34,180 @@ export function App() {
   }, []);
 
   const navigate = (next: RoutePath) => {
+    setMobileMenuOpen(false);
     if (next === route) return;
     window.history.pushState(null, "", next);
     setRoute(next);
   };
 
   return (
-    <div className="min-h-screen bg-canvas text-text-primary">
-      <header className="border-b border-border-subtle bg-surface">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-rivet-terracotta" />
-            <span className="font-display text-base font-semibold tracking-tight text-limestone-50">
-              Stravin
-            </span>
-          </div>
-          <nav aria-label="Primary" className="flex items-center gap-2 text-sm">
+    <div className="min-h-screen w-full bg-canvas text-text-primary">
+      {/* 4-tier full-width responsive header: <768px (px-3), 768-1023px (md:px-4), 1024-1439px (lg:px-5), >=1440px (2xl:px-6) */}
+      <header className="sticky top-0 z-30 w-full border-b border-border-subtle bg-surface/95 backdrop-blur">
+        <div className="flex w-full items-center justify-between gap-3 px-3 py-2.5 md:px-4 lg:px-5 2xl:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              onClick={() => setMobileMenuOpen(true)}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle text-text-muted hover:text-text-primary md:hidden"
+            >
+              ☰
+            </button>
+
             <button
               type="button"
               onClick={() => navigate("/pulls")}
-              className={`rounded-md px-3 py-1.5 transition-colors ${
-                route === "/pulls"
-                  ? "bg-slate-800 text-glacier-mint"
-                  : "text-text-muted hover:text-text-primary"
-              }`}
+              className="flex cursor-pointer items-center gap-2 text-left"
+            >
+              <StravinMark className="h-6 w-6 shrink-0" />
+              <span className="font-display text-base font-semibold tracking-tight text-limestone-50">
+                Stravin
+              </span>
+            </button>
+
+            <span aria-hidden="true" className="hidden text-border-subtle sm:inline">
+              /
+            </span>
+
+            <label className="hidden items-center gap-1.5 sm:flex">
+              <span className="sr-only">Select repository</span>
+              <select
+                aria-label="Repository selector"
+                value={repoId}
+                onChange={(e) => setRepoId(e.target.value)}
+                className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-glacier-mint outline-none focus:border-glacier-mint"
+              >
+                {DEFAULT_REPOS.map((repo) => (
+                  <option key={repo} value={repo}>
+                    {session.tenant_id ?? "stravin-dev"}/{repo}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {loading ? (
+              <span className="text-xs text-text-muted">Checking session…</span>
+            ) : session.authenticated ? (
+              <>
+                <div className="hidden items-center gap-2 sm:flex">
+                  <span className="font-mono text-xs text-limestone-50">
+                    {session.username}
+                  </span>
+                  {session.role && <Badge variant="gate">{session.role}</Badge>}
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void signOut()}>
+                  Sign out
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => openAuthModal("signin")}>
+                  Sign in
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => openAuthModal("signup")}>
+                  Sign up
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Repository tab bar with product-layer 2px underlines */}
+        <nav
+          aria-label="Primary"
+          className="flex w-full items-center gap-1 overflow-x-auto px-3 md:px-4 lg:px-5 2xl:px-6"
+        >
+          <button
+            type="button"
+            onClick={() => navigate("/pulls")}
+            aria-current={route === "/pulls" ? "page" : undefined}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              route === "/pulls"
+                ? "border-accent-review text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Pull Requests
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/settings")}
+            aria-current={route === "/settings" ? "page" : undefined}
+            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              route === "/settings"
+                ? "border-strata-teal text-limestone-50"
+                : "border-transparent text-text-muted hover:text-text-primary"
+            }`}
+          >
+            Settings
+          </button>
+        </nav>
+      </header>
+
+      <ResponsiveDrawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title="Stravin Navigation"
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="mobile-repo" className="block text-xs font-medium text-text-muted">
+              Repository
+            </label>
+            <select
+              id="mobile-repo"
+              value={repoId}
+              onChange={(e) => setRepoId(e.target.value)}
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-2 font-mono text-xs text-glacier-mint"
+            >
+              {DEFAULT_REPOS.map((repo) => (
+                <option key={repo} value={repo}>
+                  {session.tenant_id ?? "stravin-dev"}/{repo}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Button
+              variant={route === "/pulls" ? "secondary" : "ghost"}
+              onClick={() => navigate("/pulls")}
+              className="justify-start"
             >
               Pull Requests
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant={route === "/settings" ? "secondary" : "ghost"}
               onClick={() => navigate("/settings")}
-              className={`rounded-md px-3 py-1.5 transition-colors ${
-                route === "/settings"
-                  ? "bg-slate-800 text-glacier-mint"
-                  : "text-text-muted hover:text-text-primary"
-              }`}
+              className="justify-start"
             >
               Settings
-            </button>
-          </nav>
+            </Button>
+          </div>
         </div>
-      </header>
-      <main className="px-4 py-6">
+      </ResponsiveDrawer>
+
+      <main className="w-full px-3 py-5 md:px-4 lg:px-5 2xl:px-6">
         <Suspense
           fallback={
-            <div className="mx-auto max-w-6xl text-sm text-text-muted">
+            <div className="w-full text-sm text-text-muted">
               Loading module…
             </div>
           }
         >
-          {route === "/pulls" ? <PullsPage /> : <SettingsPage />}
+          {route === "/pulls" ? <PullsPage repoId={repoId} /> : <SettingsPage />}
         </Suspense>
       </main>
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <ShellLayout />
+    </AuthProvider>
   );
 }
