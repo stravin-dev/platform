@@ -1,0 +1,35 @@
+package review
+
+import "context"
+
+// ListPRFilter filters pull requests within a tenant and repository.
+type ListPRFilter struct {
+	RepoID string
+	State  PRState
+	Limit  int
+	Offset int
+}
+
+// Store defines the Geo-Ready persistence contract for stravin-review.
+// Every operation requires a non-empty tenantID and enforces strict tenant isolation.
+type Store interface {
+	CreatePullRequest(ctx context.Context, pr *PullRequest) error
+	GetPullRequest(ctx context.Context, tenantID, prID string) (*PullRequest, error)
+	GetPullRequestByNumber(ctx context.Context, tenantID, repoID string, number int64) (*PullRequest, error)
+	ListPullRequests(ctx context.Context, tenantID string, filter ListPRFilter) ([]*PullRequest, error)
+	ListOpenByRepo(ctx context.Context, tenantID, repoID string) ([]*PullRequest, error)
+	ListByStack(ctx context.Context, tenantID, stackID string) ([]*PullRequest, error)
+	UpdatePullRequest(ctx context.Context, pr *PullRequest) error
+	NextPRNumber(ctx context.Context, tenantID, repoID string) (int64, error)
+
+	CreateReview(ctx context.Context, rev *Review) error
+	ListReviews(ctx context.Context, tenantID, prID string) ([]*Review, error)
+
+	CreateInlineComment(ctx context.Context, comment *InlineComment) error
+	ListInlineComments(ctx context.Context, tenantID, prID string) ([]*InlineComment, error)
+	SetThreadResolved(ctx context.Context, tenantID, prID, threadID string, resolved bool) (int, error)
+	MarkCommentsOutdated(ctx context.Context, tenantID, prID, activeCommitOID string) (int, error)
+
+	UpsertCommitSignature(ctx context.Context, sig *CommitSignature) error
+	GetCommitSignature(ctx context.Context, tenantID, repoID, commitOID string) (*CommitSignature, error)
+}

@@ -10,6 +10,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/pkg/db"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -33,14 +40,68 @@ func run() error {
 	}
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
-	addr := envOr("STRAVIN_REVIEW_ADDR", ":8082")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", writeOK("ok"))
-	mux.HandleFunc("GET /readyz", writeOK("ready"))
+	var store review.Store = review.NewMemoryStore()
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		pool, poolErr := db.NewPool(ctx, db.Config{DSN: dsn})
+		if poolErr != nil {
+			return poolErr
+		}
+		defer pool.Close()
+		store = review.NewPostgresStore(pool)
+		tp.Logger.Info("connected to Geo-Ready Postgres store")
+	}
 
+	var opts []review.ServiceOption
+
+	var keyProvider review.PublicKeyProvider = review.NewInMemoryPublicKeyProvider()
+	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
+		keyProvider = &review.HTTPPublicKeyProvider{BaseURL: authURL}
+	}
+	opts = append(opts, review.WithSignatureVerifier(review.NewSignatureVerifier(keyProvider)))
+
+	if coreAddr := os.Getenv("STRAVIN_CORE_GRPC_ADDR"); coreAddr != "" {
+		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
+		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if dialErr != nil {
+			return dialErr
+		}
+		defer func() { _ = conn.Close() }()
+		opts = append(opts, review.WithGitDataClient(review.NewCoreGitDataClient(conn)))
+		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
+	}
+
+	var js jetstream.JetStream
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		nc, pub, natsErr := events.Connect(natsURL)
+		if natsErr != nil {
+			return natsErr
+		}
+		defer nc.Close()
+		opts = append(opts, review.WithEventPublisher(pub))
+
+		jsConn, jsErr := jetstream.New(nc)
+		if jsErr != nil {
+			return jsErr
+		}
+		js = jsConn
+		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
+	}
+
+	svc := review.NewService(store, opts...)
+
+	if js != nil {
+		consumer := review.NewCoreRefConsumer(svc, tp.Logger)
+		go func() {
+			if cErr := consumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+				tp.Logger.Error("STRAVIN_CORE ref consumer stopped", "err", cErr)
+			}
+		}()
+	}
+
+	addr := envOr("STRAVIN_REVIEW_ADDR", ":8082")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           review.NewHandler(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -60,14 +121,6 @@ func run() error {
 			return err
 		}
 		return nil
-	}
-}
-
-func writeOK(body string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
 	}
 }
 

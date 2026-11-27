@@ -1,0 +1,152 @@
+// Package review implements the stravin-review service: Pull Request lifecycle,
+// stacked PRs, inline diff comment threads, GPG/SSH commit signature verification,
+// Core GitData gRPC integration, and NATS JetStream event handling.
+package review
+
+import (
+	"errors"
+	"strings"
+	"time"
+)
+
+// PRState represents the lifecycle state of a Pull Request.
+type PRState string
+
+const (
+	PRStateOpen   PRState = "OPEN"
+	PRStateDraft  PRState = "DRAFT"
+	PRStateMerged PRState = "MERGED"
+	PRStateClosed PRState = "CLOSED"
+)
+
+// IsOpenLike reports whether a PR is currently active (OPEN or DRAFT).
+func (s PRState) IsOpenLike() bool {
+	return s == PRStateOpen || s == PRStateDraft
+}
+
+// StackMergeMode controls how stacked pull requests merge.
+type StackMergeMode string
+
+const (
+	StackMergeModeFullStackAtomic StackMergeMode = "FULL_STACK_ATOMIC"
+	StackMergeModeBottomUpCascade StackMergeMode = "BOTTOM_UP_CASCADE"
+)
+
+// IsValid reports whether m is a supported StackMergeMode.
+func (m StackMergeMode) IsValid() bool {
+	return m == StackMergeModeFullStackAtomic || m == StackMergeModeBottomUpCascade
+}
+
+// ReviewDecision represents a reviewer's verdict on a pull request.
+type ReviewDecision string
+
+const (
+	ReviewDecisionApproved         ReviewDecision = "APPROVED"
+	ReviewDecisionChangesRequested ReviewDecision = "CHANGES_REQUESTED"
+	ReviewDecisionCommented        ReviewDecision = "COMMENTED"
+)
+
+// IsValid reports whether d is a supported ReviewDecision.
+func (d ReviewDecision) IsValid() bool {
+	return d == ReviewDecisionApproved ||
+		d == ReviewDecisionChangesRequested ||
+		d == ReviewDecisionCommented
+}
+
+// SignatureStatus represents the cryptographic verification verdict of a commit signature.
+type SignatureStatus string
+
+const (
+	SignatureStatusVerified         SignatureStatus = "VERIFIED"
+	SignatureStatusUnverified       SignatureStatus = "UNVERIFIED"
+	SignatureStatusInvalidSignature SignatureStatus = "INVALID_SIGNATURE"
+	SignatureStatusUnknownKey       SignatureStatus = "UNKNOWN_KEY"
+	SignatureStatusKeyExpired       SignatureStatus = "KEY_EXPIRED"
+	SignatureStatusEmailMismatch    SignatureStatus = "EMAIL_MISMATCH"
+)
+
+// Sentinel domain errors.
+var (
+	ErrNotFound         = errors.New("review: resource not found")
+	ErrInvalidArgument  = errors.New("review: invalid argument")
+	ErrInvalidState     = errors.New("review: invalid state transition")
+	ErrStackCycle       = errors.New("review: cyclic stacked pull request branch dependency")
+	ErrStackNeedsRebase = errors.New("review: stacked pull request needs rebase before merge")
+	ErrTenantMismatch   = errors.New("review: tenant mismatch")
+)
+
+// PullRequest is the core domain entity for a Stravin pull request.
+type PullRequest struct {
+	ID                  string          `json:"id"`
+	TenantID            string          `json:"tenant_id"`
+	RepoID              string          `json:"repo_id"`
+	Number              int64           `json:"number"`
+	Title               string          `json:"title"`
+	Description         string          `json:"description"`
+	AuthorID            string          `json:"author_id"`
+	SourceBranch        string          `json:"source_branch"`
+	TargetBranch        string          `json:"target_branch"`
+	HeadCommitOID       string          `json:"head_commit_oid"`
+	BaseCommitOID       string          `json:"base_commit_oid"`
+	ObjectFormat        string          `json:"object_format"`
+	State               PRState         `json:"state"`
+	StackID             string          `json:"stack_id,omitempty"`
+	ParentPullRequestID string          `json:"parent_pull_request_id,omitempty"`
+	StackPosition       int             `json:"stack_position,omitempty"`
+	StackMergeMode      StackMergeMode  `json:"stack_merge_mode"`
+	NeedsRebase         bool            `json:"needs_rebase"`
+	HeadSignatureStatus SignatureStatus `json:"head_signature_status"`
+	LastRefULID         string          `json:"last_ref_ulid,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+}
+
+// Review records a reviewer decision on a pull request.
+type Review struct {
+	ID            string         `json:"id"`
+	TenantID      string         `json:"tenant_id"`
+	PullRequestID string         `json:"pull_request_id"`
+	ReviewerID    string         `json:"reviewer_id"`
+	Decision      ReviewDecision `json:"decision"`
+	Summary       string         `json:"summary"`
+	CreatedAt     time.Time      `json:"created_at"`
+}
+
+// InlineComment represents a single comment within a file/line diff thread.
+type InlineComment struct {
+	ID            string    `json:"id"`
+	TenantID      string    `json:"tenant_id"`
+	PullRequestID string    `json:"pull_request_id"`
+	ThreadID      string    `json:"thread_id"`
+	AuthorID      string    `json:"author_id"`
+	FilePath      string    `json:"file_path"`
+	LineNumber    int32     `json:"line_number"`
+	CommitOID     string    `json:"commit_oid"`
+	Body          string    `json:"body"`
+	Resolved      bool      `json:"resolved"`
+	Outdated      bool      `json:"outdated"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// CommitSignature stores cached commit signature verification status.
+type CommitSignature struct {
+	ID                string          `json:"id"`
+	TenantID          string          `json:"tenant_id"`
+	RepoID            string          `json:"repo_id"`
+	CommitOID         string          `json:"commit_oid"`
+	Status            SignatureStatus `json:"status"`
+	SignerPrincipalID string          `json:"signer_principal_id,omitempty"`
+	KeyFingerprint    string          `json:"key_fingerprint,omitempty"`
+	VerifiedAt        time.Time       `json:"verified_at"`
+}
+
+// NormalizeBranch strips a leading "refs/heads/" prefix so branch comparisons are canonical.
+func NormalizeBranch(branch string) string {
+	b := strings.TrimSpace(branch)
+	return strings.TrimPrefix(b, "refs/heads/")
+}
+
+// ValidObjectFormat reports whether format is "sha1" or "sha256".
+func ValidObjectFormat(format string) bool {
+	return format == "sha1" || format == "sha256"
+}

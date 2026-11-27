@@ -1,0 +1,292 @@
+package review
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+)
+
+type tenantKey struct {
+	tenantID string
+	id       string
+}
+
+type repoKey struct {
+	tenantID string
+	repoID   string
+}
+
+type sigKey struct {
+	tenantID  string
+	repoID    string
+	commitOID string
+}
+
+// MemoryStore is a thread-safe in-memory Store implementation for unit tests and local runs.
+type MemoryStore struct {
+	mu         sync.RWMutex
+	prs        map[tenantKey]*PullRequest
+	prNumbers  map[repoKey]int64
+	reviews    map[tenantKey][]*Review
+	comments   map[tenantKey][]*InlineComment
+	signatures map[sigKey]*CommitSignature
+}
+
+// NewMemoryStore creates an empty MemoryStore.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		prs:        make(map[tenantKey]*PullRequest),
+		prNumbers:  make(map[repoKey]int64),
+		reviews:    make(map[tenantKey][]*Review),
+		comments:   make(map[tenantKey][]*InlineComment),
+		signatures: make(map[sigKey]*CommitSignature),
+	}
+}
+
+func clonePR(pr *PullRequest) *PullRequest {
+	cp := *pr
+	return &cp
+}
+
+func (m *MemoryStore) NextPRNumber(_ context.Context, tenantID, repoID string) (int64, error) {
+	if tenantID == "" || repoID == "" {
+		return 0, fmt.Errorf("%w: tenant_id and repo_id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := repoKey{tenantID: tenantID, repoID: repoID}
+	m.prNumbers[k]++
+	return m.prNumbers[k], nil
+}
+
+func (m *MemoryStore) CreatePullRequest(_ context.Context, pr *PullRequest) error {
+	if pr == nil || pr.TenantID == "" || pr.ID == "" {
+		return fmt.Errorf("%w: tenant_id and id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: pr.TenantID, id: pr.ID}
+	if _, exists := m.prs[k]; exists {
+		return fmt.Errorf("%w: pull request %s already exists", ErrInvalidArgument, pr.ID)
+	}
+	m.prs[k] = clonePR(pr)
+	rk := repoKey{tenantID: pr.TenantID, repoID: pr.RepoID}
+	if pr.Number > m.prNumbers[rk] {
+		m.prNumbers[rk] = pr.Number
+	}
+	return nil
+}
+
+func (m *MemoryStore) GetPullRequest(_ context.Context, tenantID, prID string) (*PullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	pr, ok := m.prs[tenantKey{tenantID: tenantID, id: prID}]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return clonePR(pr), nil
+}
+
+func (m *MemoryStore) GetPullRequestByNumber(_ context.Context, tenantID, repoID string, number int64) (*PullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, pr := range m.prs {
+		if pr.TenantID == tenantID && pr.RepoID == repoID && pr.Number == number {
+			return clonePR(pr), nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) ListPullRequests(_ context.Context, tenantID string, filter ListPRFilter) ([]*PullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*PullRequest, 0)
+	for _, pr := range m.prs {
+		if pr.TenantID != tenantID {
+			continue
+		}
+		if filter.RepoID != "" && pr.RepoID != filter.RepoID {
+			continue
+		}
+		if filter.State != "" && pr.State != filter.State {
+			continue
+		}
+		out = append(out, clonePR(pr))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Number != out[j].Number {
+			return out[i].Number > out[j].Number
+		}
+		return out[i].ID > out[j].ID
+	})
+	if filter.Offset > 0 {
+		if filter.Offset >= len(out) {
+			return []*PullRequest{}, nil
+		}
+		out = out[filter.Offset:]
+	}
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) ListOpenByRepo(_ context.Context, tenantID, repoID string) ([]*PullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*PullRequest, 0)
+	for _, pr := range m.prs {
+		if pr.TenantID == tenantID && pr.RepoID == repoID && pr.State.IsOpenLike() {
+			out = append(out, clonePR(pr))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Number < out[j].Number
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) ListByStack(_ context.Context, tenantID, stackID string) ([]*PullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*PullRequest, 0)
+	for _, pr := range m.prs {
+		if pr.TenantID == tenantID && pr.StackID == stackID && stackID != "" {
+			out = append(out, clonePR(pr))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StackPosition != out[j].StackPosition {
+			return out[i].StackPosition < out[j].StackPosition
+		}
+		return out[i].Number < out[j].Number
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) UpdatePullRequest(_ context.Context, pr *PullRequest) error {
+	if pr == nil || pr.TenantID == "" || pr.ID == "" {
+		return fmt.Errorf("%w: tenant_id and id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: pr.TenantID, id: pr.ID}
+	if _, ok := m.prs[k]; !ok {
+		return ErrNotFound
+	}
+	m.prs[k] = clonePR(pr)
+	return nil
+}
+
+func (m *MemoryStore) CreateReview(_ context.Context, rev *Review) error {
+	if rev == nil || rev.TenantID == "" || rev.PullRequestID == "" {
+		return fmt.Errorf("%w: tenant_id and pull_request_id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: rev.TenantID, id: rev.PullRequestID}
+	if _, ok := m.prs[k]; !ok {
+		return ErrNotFound
+	}
+	cp := *rev
+	m.reviews[k] = append(m.reviews[k], &cp)
+	return nil
+}
+
+func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*Review, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	list := m.reviews[k]
+	out := make([]*Review, len(list))
+	for i, r := range list {
+		cp := *r
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) CreateInlineComment(_ context.Context, comment *InlineComment) error {
+	if comment == nil || comment.TenantID == "" || comment.PullRequestID == "" {
+		return fmt.Errorf("%w: tenant_id and pull_request_id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: comment.TenantID, id: comment.PullRequestID}
+	if _, ok := m.prs[k]; !ok {
+		return ErrNotFound
+	}
+	cp := *comment
+	m.comments[k] = append(m.comments[k], &cp)
+	return nil
+}
+
+func (m *MemoryStore) ListInlineComments(_ context.Context, tenantID, prID string) ([]*InlineComment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	list := m.comments[k]
+	out := make([]*InlineComment, len(list))
+	for i, c := range list {
+		cp := *c
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) SetThreadResolved(_ context.Context, tenantID, prID, threadID string, resolved bool) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	list := m.comments[k]
+	updated := 0
+	for _, c := range list {
+		if c.ThreadID == threadID {
+			c.Resolved = resolved
+			updated++
+		}
+	}
+	if updated == 0 {
+		return 0, ErrNotFound
+	}
+	return updated, nil
+}
+
+func (m *MemoryStore) MarkCommentsOutdated(_ context.Context, tenantID, prID, activeCommitOID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	list := m.comments[k]
+	updated := 0
+	for _, c := range list {
+		if c.CommitOID != "" && c.CommitOID != activeCommitOID && !c.Outdated {
+			c.Outdated = true
+			updated++
+		}
+	}
+	return updated, nil
+}
+
+func (m *MemoryStore) UpsertCommitSignature(_ context.Context, sig *CommitSignature) error {
+	if sig == nil || sig.TenantID == "" || sig.RepoID == "" || sig.CommitOID == "" {
+		return fmt.Errorf("%w: tenant_id, repo_id, and commit_oid are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *sig
+	m.signatures[sigKey{tenantID: sig.TenantID, repoID: sig.RepoID, commitOID: sig.CommitOID}] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetCommitSignature(_ context.Context, tenantID, repoID, commitOID string) (*CommitSignature, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sig, ok := m.signatures[sigKey{tenantID: tenantID, repoID: repoID, commitOID: commitOID}]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *sig
+	return &cp, nil
+}
