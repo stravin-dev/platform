@@ -9,17 +9,21 @@ import {
   isWebAuthnSupported,
   runPasskeyRegistration,
   useAuth,
+  type BranchPolicy,
   type GPGPublicKey,
   type PersonalAccessToken,
+  type RequiredCheck,
   type SSHPublicKey,
+  type StackMergeMode,
 } from "@stravin/ui";
 
-type SettingsSection = "ssh" | "gpg" | "pats" | "security";
+type SettingsSection = "ssh" | "gpg" | "pats" | "branches" | "security";
 
 const SECTIONS: { id: SettingsSection; label: string; blurb: string }[] = [
   { id: "ssh", label: "SSH Keys", blurb: "Git transport auth & SSH commit signing" },
   { id: "gpg", label: "GPG Keys", blurb: "OpenPGP public keys for Verified badges" },
   { id: "pats", label: "Personal Access Tokens", blurb: "Scoped strv_pat_ credentials" },
+  { id: "branches", label: "Branches & Gate", blurb: "Branch protection rules & Merge Queue policy" },
   { id: "security", label: "Auth & Security", blurb: "Passkeys (WebAuthn), Argon2id & sessions" },
 ];
 
@@ -32,7 +36,11 @@ const PAT_SCOPES = [
   "admin",
 ] as const;
 
-export function SettingsPage() {
+export interface SettingsPageProps {
+  repoId?: string;
+}
+
+export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
   const { session, client, openAuthModal, signOut } = useAuth();
   const [section, setSection] = useState<SettingsSection>("ssh");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -43,6 +51,21 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Branch Protection & Gate state
+  const [branchPattern, setBranchPattern] = useState("main");
+  const [requiredApprovals, setRequiredApprovals] = useState(1);
+  const [requireSignedCommits, setRequireSignedCommits] = useState(false);
+  const [requireLinearHistory, setRequireLinearHistory] = useState(true);
+  const [mergeQueueEnabled, setMergeQueueEnabled] = useState(true);
+  const [allowTreeOidReuse, setAllowTreeOidReuse] = useState(true);
+  const [maxBatchSize, setMaxBatchSize] = useState(4);
+  const [stackMergeMode, setStackMergeMode] = useState<StackMergeMode>("FULL_STACK_ATOMIC");
+  const [requiredChecks, setRequiredChecks] = useState<RequiredCheck[]>([
+    { app_id: "stravin-run", check_name: "ci-test" },
+  ]);
+  const [newCheckAppId, setNewCheckAppId] = useState("stravin-run");
+  const [newCheckName, setNewCheckName] = useState("");
 
   // SSH form state
   const [sshTitle, setSshTitle] = useState("");
@@ -74,13 +97,27 @@ export function SettingsPage() {
         setGpgKeys(await client.listGpgKeys(principalId));
       } else if (section === "pats") {
         setPats(await client.listPats(principalId));
+      } else if (section === "branches") {
+        const policies = await client.listBranchPolicies(repoId).catch(() => []);
+        const current = policies.find((p) => p.branch_pattern === branchPattern) ?? policies[0];
+        if (current) {
+          setBranchPattern(current.branch_pattern);
+          setRequiredApprovals(current.required_approvals);
+          setRequireSignedCommits(current.require_signed_commits);
+          setRequireLinearHistory(current.require_linear_history);
+          setMergeQueueEnabled(current.merge_queue_enabled);
+          setAllowTreeOidReuse(current.allow_tree_oid_reuse);
+          setMaxBatchSize(current.max_batch_size || 4);
+          setStackMergeMode(current.default_stack_merge_mode || "FULL_STACK_ATOMIC");
+          setRequiredChecks(current.required_checks ?? []);
+        }
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load settings data");
     } finally {
       setLoading(false);
     }
-  }, [client, principalId, section, session.authenticated]);
+  }, [branchPattern, client, principalId, repoId, section, session.authenticated]);
 
   useEffect(() => {
     void loadSectionData();
@@ -215,6 +252,47 @@ export function SettingsPage() {
       await signOut();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to revoke session");
+    }
+  };
+
+  const handleAddRequiredCheck = () => {
+    const appId = newCheckAppId.trim();
+    const checkName = newCheckName.trim();
+    if (!appId || !checkName) return;
+    if (requiredChecks.some((c) => c.app_id === appId && c.check_name === checkName)) {
+      return;
+    }
+    setRequiredChecks((prev) => [...prev, { app_id: appId, check_name: checkName }]);
+    setNewCheckName("");
+  };
+
+  const handleRemoveRequiredCheck = (appId: string, checkName: string) => {
+    setRequiredChecks((prev) =>
+      prev.filter((c) => !(c.app_id === appId && c.check_name === checkName)),
+    );
+  };
+
+  const handleSaveBranchPolicy = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const payload: BranchPolicy = {
+        repo_id: repoId,
+        branch_pattern: branchPattern.trim() || "main",
+        required_approvals: requiredApprovals,
+        require_signed_commits: requireSignedCommits,
+        require_linear_history: requireLinearHistory,
+        required_checks: requiredChecks,
+        allow_tree_oid_reuse: allowTreeOidReuse,
+        merge_queue_enabled: mergeQueueEnabled,
+        default_stack_merge_mode: stackMergeMode,
+        max_batch_size: maxBatchSize,
+      };
+      const saved = await client.setBranchPolicy(repoId, payload);
+      setStatusMsg(`Saved branch protection policy for "${saved.branch_pattern}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save branch protection policy");
     }
   };
 
@@ -572,6 +650,212 @@ export function SettingsPage() {
                 )}
               </Panel>
             </>
+          )}
+
+          {section === "branches" && (
+            <form onSubmit={handleSaveBranchPolicy} className="space-y-4">
+              <Panel
+                title={`Branch Protection Rule · ${branchPattern}`}
+                description="Protected refs are enforced synchronously at Stravin Core via Tier 1 wazero pre-receive hooks."
+                actions={<Badge variant="success">Active · Tier 1 Wasm Hook</Badge>}
+              >
+                <div className="space-y-4 text-xs">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="branch-pattern" className="block font-medium text-text-muted">
+                        Branch pattern
+                      </label>
+                      <input
+                        id="branch-pattern"
+                        required
+                        value={branchPattern}
+                        onChange={(e) => setBranchPattern(e.target.value)}
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-glacier-mint outline-none focus:border-glacier-mint"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="required-approvals" className="block font-medium text-text-muted">
+                        Minimum approvals
+                      </label>
+                      <input
+                        id="required-approvals"
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={requiredApprovals}
+                        onChange={(e) => setRequiredApprovals(Number(e.target.value) || 0)}
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 border-t border-border-subtle pt-3">
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div>
+                        <span className="font-medium text-text-primary">Require signed commits</span>
+                        <p className="text-[11px] text-text-muted">
+                          Require verified GPG or SSH signatures registered in stravin-auth.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Require signed commits"
+                        checked={requireSignedCommits}
+                        onChange={(e) => setRequireSignedCommits(e.target.checked)}
+                        className="accent-strata-teal"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div>
+                        <span className="font-medium text-text-primary">Require linear history</span>
+                        <p className="text-[11px] text-text-muted">
+                          Block merge commits and enforce fast-forward or squash landings.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Require linear history"
+                        checked={requireLinearHistory}
+                        onChange={(e) => setRequireLinearHistory(e.target.checked)}
+                        className="accent-strata-teal"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 border-t border-border-subtle pt-3">
+                    <p className="font-medium text-text-primary">
+                      Required status checks (app_id-bound)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {requiredChecks.map((chk) => (
+                        <span
+                          key={`${chk.app_id}:${chk.check_name}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-[11px] text-limestone-50"
+                        >
+                          <span>{chk.check_name}</span>
+                          <span className="text-text-muted">({chk.app_id})</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${chk.check_name}`}
+                            onClick={() => handleRemoveRequiredCheck(chk.app_id, chk.check_name)}
+                            className="cursor-pointer text-text-muted hover:text-rivet-terracotta"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div>
+                        <label htmlFor="check-app-id" className="block text-[11px] text-text-muted">
+                          App ID
+                        </label>
+                        <input
+                          id="check-app-id"
+                          value={newCheckAppId}
+                          onChange={(e) => setNewCheckAppId(e.target.value)}
+                          placeholder="stravin-run"
+                          className="mt-1 w-36 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                        />
+                      </div>
+                      <div className="min-w-[10rem] flex-1">
+                        <label htmlFor="check-name" className="block text-[11px] text-text-muted">
+                          Check name
+                        </label>
+                        <input
+                          id="check-name"
+                          value={newCheckName}
+                          onChange={(e) => setNewCheckName(e.target.value)}
+                          placeholder="integration-floci"
+                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                        />
+                      </div>
+                      <Button size="sm" variant="ghost" onClick={handleAddRequiredCheck}>
+                        + Add check
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </Panel>
+
+              <Panel
+                title="Stravin Gate — Merge Queue"
+                description="Serialize merges with speculative batch validation and tree_oid verdict reuse."
+                actions={<Badge variant="gate">Temporal Serialized Queue</Badge>}
+              >
+                <div className="space-y-3 text-xs">
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <div>
+                      <span className="font-medium text-text-primary">Enable Merge Queue</span>
+                      <p className="text-[11px] text-text-muted">
+                        Test queued PRs together on refs/stravin/gate/* and merge passing prefixes atomically.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      aria-label="Enable Merge Queue"
+                      checked={mergeQueueEnabled}
+                      onChange={(e) => setMergeQueueEnabled(e.target.checked)}
+                      className="accent-strata-teal"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <div>
+                      <span className="font-medium text-text-primary">Reuse passing tree_oid verdicts</span>
+                      <p className="text-[11px] text-text-muted">
+                        Skip redundant CI jobs when the speculative merge tree matches a verified verdict.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      aria-label="Reuse passing tree_oid verdicts"
+                      checked={allowTreeOidReuse}
+                      onChange={(e) => setAllowTreeOidReuse(e.target.checked)}
+                      className="accent-strata-teal"
+                    />
+                  </label>
+
+                  <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="max-batch-size" className="block font-medium text-text-muted">
+                        Max batch size
+                      </label>
+                      <input
+                        id="max-batch-size"
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={maxBatchSize}
+                        onChange={(e) => setMaxBatchSize(Number(e.target.value) || 1)}
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="default-stack-mode" className="block font-medium text-text-muted">
+                        Default stack merge mode
+                      </label>
+                      <select
+                        id="default-stack-mode"
+                        value={stackMergeMode}
+                        onChange={(e) => setStackMergeMode(e.target.value as StackMergeMode)}
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
+                      >
+                        <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
+                        <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </Panel>
+
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary">
+                  Save Changes
+                </Button>
+              </div>
+            </form>
           )}
 
           {section === "security" && (

@@ -234,6 +234,187 @@ export interface MergePRResult {
   merge_mode: StackMergeMode;
 }
 
+// --- Run (Actions & Workflows) Types ---
+
+export type RunStatus = "QUEUED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+export type JobStatus = "QUEUED" | "LEASED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+export type RunConclusion =
+  | ""
+  | "SUCCESS"
+  | "FAILURE"
+  | "CANCELLED"
+  | "TIMED_OUT"
+  | "SKIPPED"
+  | "INFRA_ERROR"
+  | "EXTERNAL_INFRA_ERROR";
+
+export interface WorkflowRun {
+  id: string;
+  tenant_id: string;
+  repo_id: string;
+  workflow_path: string;
+  workflow_name: string;
+  trigger_event: string;
+  ref_name: string;
+  base_ref_name?: string;
+  default_ref_name?: string;
+  commit_oid: string;
+  tree_oid: string;
+  app_id?: string;
+  policy_version?: string;
+  status: RunStatus;
+  conclusion: RunConclusion;
+  temporal_workflow_id: string;
+  temporal_run_id: string;
+  actor_id: string;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+  updated_at: string;
+}
+
+export interface WorkflowJob {
+  id: string;
+  tenant_id: string;
+  run_id: string;
+  repo_id: string;
+  job_key: string;
+  name: string;
+  runner_pool: string;
+  region?: string;
+  labels?: string[];
+  needs?: string[];
+  matrix?: Record<string, string>;
+  status: JobStatus;
+  conclusion: RunConclusion;
+  attempt: number;
+  outputs?: Record<string, string>;
+  reused_from_tree_oid?: boolean;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+  updated_at: string;
+}
+
+export interface LogChunk {
+  sequence: number;
+  step_id: string;
+  data: string;
+  timestamp: string;
+}
+
+export interface RunArtifact {
+  artifact_id: string;
+  tenant_id: string;
+  repo_id: string;
+  run_id: string;
+  job_id: string;
+  name: string;
+  archive_format: string;
+  status: string;
+  archive_sha256: string;
+  total_bytes: number;
+  file_count: number;
+  expires_at: string;
+  created_at: string;
+}
+
+// --- Gate (Merge Queue & Branch Protection) Types ---
+
+export type QueuePriority = "low" | "normal" | "high" | "emergency";
+export type QueueEntryState = "QUEUED" | "TESTING" | "MERGED" | "EVICTED";
+export type BatchState = "BUILDING" | "PASSED" | "FAILED" | "CANCELLED";
+
+export interface RequiredCheck {
+  check_name: string;
+  app_id: string;
+}
+
+export interface BranchPolicy {
+  id?: string;
+  tenant_id?: string;
+  repo_id: string;
+  branch_pattern: string;
+  policy_version?: string;
+  require_signed_commits: boolean;
+  require_linear_history: boolean;
+  required_approvals: number;
+  required_checks: RequiredCheck[];
+  allowed_app_ids?: string[];
+  allow_tree_oid_reuse: boolean;
+  merge_queue_enabled: boolean;
+  default_stack_merge_mode: StackMergeMode;
+  max_batch_size: number;
+  timeout_seconds?: number;
+  max_infra_retries?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MergeQueueEntry {
+  id: string;
+  tenant_id: string;
+  repo_id: string;
+  target_branch: string;
+  pull_request_id: string;
+  stack_id?: string;
+  stack_merge_mode: StackMergeMode;
+  head_commit_oid: string;
+  tree_oid?: string;
+  speculative_batch_id?: string;
+  policy_version: string;
+  priority: QueuePriority;
+  position: number;
+  state: QueueEntryState;
+  infra_retry_count: number;
+  eviction_reason?: string;
+  enqueued_by: string;
+  enqueued_at: string;
+  updated_at: string;
+}
+
+export interface SpeculativeBatch {
+  id: string;
+  tenant_id: string;
+  repo_id: string;
+  target_branch: string;
+  policy_version: string;
+  base_commit_oid: string;
+  speculative_ref: string;
+  speculative_commit_oid: string;
+  speculative_tree_oid: string;
+  batch_run_id?: string;
+  state: BatchState;
+  temporal_workflow_id?: string;
+  queue_entry_ids?: string[];
+  reused_checks?: string[];
+  scheduled_checks?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QueueStatus {
+  repo_id: string;
+  target_branch: string;
+  paused: boolean;
+  pause_reason?: string;
+  entries: MergeQueueEntry[];
+  active_batches: SpeculativeBatch[];
+}
+
+export interface UnmetRequirement {
+  code: string;
+  message: string;
+  check_name?: string;
+  app_id?: string;
+}
+
+export interface PolicyEvaluationResult {
+  eligible: boolean;
+  policy_version: string;
+  unmet_requirements?: UnmetRequirement[];
+}
+
 /**
  * Reads the non-HttpOnly double-submit CSRF cookie set by stravin-web.
  */
@@ -613,6 +794,134 @@ export class StravinApiClient {
 
   blobUrl(tenantId: string, repoId: string, blobOid: string): string {
     return `${this.baseUrl}/api/v1/repos/${encodeURIComponent(tenantId)}/${encodeURIComponent(repoId)}/blobs/${encodeURIComponent(blobOid)}`;
+  }
+
+  // --- Run: Workflows, DAG Jobs, SSE Logs, Artifacts ---
+
+  async listWorkflowRuns(
+    repoId: string,
+    opts?: { status?: string; limit?: number },
+  ): Promise<WorkflowRun[]> {
+    const params = new URLSearchParams();
+    if (repoId) params.set("repo_id", repoId);
+    if (opts?.status && opts.status !== "ALL") params.set("status", opts.status);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const q = params.toString();
+    const res = await this.request<{ runs: WorkflowRun[] | null }>(
+      `/api/v1/run/runs${q ? `?${q}` : ""}`,
+    );
+    return res.runs ?? [];
+  }
+
+  getWorkflowRun(runId: string): Promise<{ run: WorkflowRun; jobs: WorkflowJob[] }> {
+    return this.request<{ run: WorkflowRun; jobs: WorkflowJob[] }>(
+      `/api/v1/run/runs/${encodeURIComponent(runId)}`,
+    );
+  }
+
+  createWorkflowRun(input: {
+    repo_id: string;
+    workflow_path: string;
+    workflow_name?: string;
+    trigger_event?: string;
+    ref_name: string;
+    commit_oid: string;
+    tree_oid: string;
+    actor_id?: string;
+  }): Promise<{ run: WorkflowRun; jobs: WorkflowJob[] }> {
+    return this.request<{ run: WorkflowRun; jobs: WorkflowJob[] }>("/api/v1/run/runs", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  cancelWorkflowRun(runId: string, reason?: string): Promise<{ run: WorkflowRun }> {
+    return this.request<{ run: WorkflowRun }>(
+      `/api/v1/run/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: "POST", body: { reason: reason ?? "cancelled via web UI" } },
+    );
+  }
+
+  async listRunArtifacts(runId: string): Promise<RunArtifact[]> {
+    const res = await this.request<{ artifacts: RunArtifact[] | null }>(
+      `/api/v1/run/runs/${encodeURIComponent(runId)}/artifacts`,
+    );
+    return res.artifacts ?? [];
+  }
+
+  artifactDownloadUrl(artifactId: string): string {
+    return `${this.baseUrl}/api/v1/run/artifacts/${encodeURIComponent(artifactId)}/download`;
+  }
+
+  jobLogStreamUrl(jobId: string): string {
+    return `${this.baseUrl}/api/v1/run/jobs/${encodeURIComponent(jobId)}/logs/stream`;
+  }
+
+  // --- Gate: Merge Queue, Speculative Batches, Branch Protection ---
+
+  async getQueue(repoId: string, targetBranch: string): Promise<QueueStatus> {
+    const res = await this.request<QueueStatus>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/queues/${encodeURIComponent(targetBranch)}`,
+    );
+    return {
+      ...res,
+      entries: res.entries ?? [],
+      active_batches: res.active_batches ?? [],
+    };
+  }
+
+  enqueuePR(input: {
+    repo_id: string;
+    target_branch: string;
+    pull_request_id: string;
+    head_commit_oid: string;
+    tree_oid?: string;
+    stack_id?: string;
+    stack_merge_mode?: StackMergeMode;
+    priority?: QueuePriority;
+    enqueued_by?: string;
+  }): Promise<MergeQueueEntry> {
+    return this.request<MergeQueueEntry>("/api/v1/gate/queues/entries", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  evictQueueEntry(entryId: string, reason?: string): Promise<MergeQueueEntry> {
+    return this.request<MergeQueueEntry>(
+      `/api/v1/gate/queues/entries/${encodeURIComponent(entryId)}`,
+      { method: "DELETE", body: { reason: reason ?? "USER_DEQUEUED" } },
+    );
+  }
+
+  resumeQueue(repoId: string, targetBranch: string): Promise<{ status: string }> {
+    return this.request<{ status: string }>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/queues/${encodeURIComponent(targetBranch)}/resume`,
+      { method: "POST", body: {} },
+    );
+  }
+
+  async listBranchPolicies(repoId: string): Promise<BranchPolicy[]> {
+    const res = await this.request<{ policies: BranchPolicy[] | null }>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/policies`,
+    );
+    return res.policies ?? [];
+  }
+
+  getBranchPolicy(repoId: string, branchPattern: string): Promise<BranchPolicy> {
+    return this.request<BranchPolicy>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/policies/${encodeURIComponent(branchPattern)}`,
+    );
+  }
+
+  setBranchPolicy(
+    repoId: string,
+    policy: BranchPolicy,
+  ): Promise<BranchPolicy> {
+    return this.request<BranchPolicy>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/policies`,
+      { method: "PUT", body: policy },
+    );
   }
 }
 

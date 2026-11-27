@@ -28,6 +28,10 @@ type Handler struct {
 	reviewMeta  ReviewMetaFetcher
 	authProxy   *httputil.ReverseProxy
 	reviewProxy *httputil.ReverseProxy
+	runProxy    *httputil.ReverseProxy
+	gateProxy   *httputil.ReverseProxy
+	runUpstream *url.URL
+	sseClient   *http.Client
 	staticFS    fs.FS
 	fileServer  http.Handler
 }
@@ -81,11 +85,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("review upstream: %w", err)
 		}
 		h.reviewProxy = h.newUpstreamProxy(reviewURL, func(inPath string) string {
-			trimmed := strings.TrimPrefix(inPath, "/api/v1/review")
-			if !strings.HasPrefix(trimmed, "/") {
-				trimmed = "/" + trimmed
-			}
-			return "/v1" + trimmed
+			return rewritePrefixedV1Path(inPath, "/api/v1/review")
 		})
 		if h.reviewMeta == nil {
 			meta, err := NewHTTPReviewMetaFetcher(cfg.ReviewUpstreamURL, cfg.HTTPClient)
@@ -94,6 +94,35 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			}
 			h.reviewMeta = meta
 		}
+	}
+
+	if strings.TrimSpace(cfg.RunUpstreamURL) != "" {
+		runURL, err := parseUpstreamURL(cfg.RunUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("run upstream: %w", err)
+		}
+		h.runUpstream = runURL
+		h.runProxy = h.newUpstreamProxy(runURL, func(inPath string) string {
+			return rewritePrefixedV1Path(inPath, "/api/v1/run")
+		})
+		var transport http.RoundTripper
+		if cfg.HTTPClient != nil {
+			transport = cfg.HTTPClient.Transport
+		}
+		h.sseClient = &http.Client{
+			Transport: transport,
+			Timeout:   0, // SSE log streams stay open until EOF or client disconnect.
+		}
+	}
+
+	if strings.TrimSpace(cfg.GateUpstreamURL) != "" {
+		gateURL, err := parseUpstreamURL(cfg.GateUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("gate upstream: %w", err)
+		}
+		h.gateProxy = h.newUpstreamProxy(gateURL, func(inPath string) string {
+			return rewritePrefixedV1Path(inPath, "/api/v1/gate")
+		})
 	}
 
 	mux := http.NewServeMux()
@@ -110,9 +139,14 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Sandboxed authenticated blob proxy
 	mux.HandleFunc("GET /api/v1/repos/{tenant}/{repo}/blobs/{oid}", h.handleGetBlob)
 
+	// Authenticated SSE live step-log streaming proxy (registered before /api/v1/run/)
+	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
+
 	// Proxied platform APIs
 	mux.HandleFunc("/api/v1/auth/", h.handleAuthProxy)
 	mux.HandleFunc("/api/v1/review/", h.handleReviewProxy)
+	mux.HandleFunc("/api/v1/run/", h.handleRunProxy)
+	mux.HandleFunc("/api/v1/gate/", h.handleGateProxy)
 
 	// Static React 19 SPA + thin Go OpenGraph / SEO meta injection
 	mux.HandleFunc("/", h.handleSPA)

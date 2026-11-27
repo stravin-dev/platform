@@ -37,6 +37,8 @@ const requiredClasses = [
   "border-border-subtle",
   "max-w-md",
   "border-accent-review",
+  "border-accent-run",
+  "border-accent-gate",
   "border-strata-teal",
   "m-auto",
 ];

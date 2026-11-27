@@ -9,7 +9,9 @@
     "build": "vite build && node scripts/verify-css.mjs"
   },
   "dependencies": {
+    "@stravin/gate": "workspace:*",
     "@stravin/review": "workspace:*",
+    "@stravin/run": "workspace:*",
     "@stravin/settings": "workspace:*",
     "@stravin/ui": "workspace:*",
     "react": "^19.1.0",

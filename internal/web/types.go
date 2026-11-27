@@ -99,6 +99,8 @@ type ReviewMetaFetcher interface {
 type Config struct {
 	AuthUpstreamURL   string
 	ReviewUpstreamURL string
+	RunUpstreamURL    string
+	GateUpstreamURL   string
 	AllowedOrigins    []string
 	SecureCookies     bool
 	DefaultTenantID   string

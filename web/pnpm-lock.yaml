@@ -193,9 +193,15 @@ importers:
 
   apps/shell:
     dependencies:
+      '@stravin/gate':
+        specifier: workspace:*
+        version: link:../../packages/gate
       '@stravin/review':
         specifier: workspace:*
         version: link:../../packages/review
+      '@stravin/run':
+        specifier: workspace:*
+        version: link:../../packages/run
       '@stravin/settings':
         specifier: workspace:*
         version: link:../../packages/settings
@@ -228,11 +234,40 @@ importers:
         specifier: ^6.3.5
         version: 6.4.6(jiti@2.7.0)(lightningcss@1.33.0)
 
+  packages/gate:
+    dependencies:
+      '@stravin/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+
   packages/review:
     dependencies:
       '@pierre/diffs':
         specifier: ^1.7.2
         version: 1.7.2(@shikijs/themes@4.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@stravin/gate':
+        specifier: workspace:*
+        version: link:../gate
+      '@stravin/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+
+  packages/run:
+    dependencies:
       '@stravin/ui':
         specifier: workspace:*
         version: link:../ui
