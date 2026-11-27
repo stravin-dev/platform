@@ -101,11 +101,16 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
     return (
       <EmptyState
         title="Sign in to review pull requests"
-        description="Authenticate via stravin-auth to browse stacked PRs, inspect virtualized @pierre/diffs code diffs, and post inline reviews."
+        description="Create an account or sign in via stravin-auth to browse stacked PRs, inspect virtualized @pierre/diffs code diffs, and post inline reviews."
         action={
-          <Button variant="primary" onClick={() => openAuthModal("signin")}>
-            Sign in
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="primary" onClick={() => openAuthModal("signup")}>
+              Sign up
+            </Button>
+            <Button variant="ghost" onClick={() => openAuthModal("signin")}>
+              Sign in
+            </Button>
+          </div>
         }
       />
     );
@@ -138,46 +143,38 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
 
   return (
     <section className="w-full space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-4">
-        <div>
-          <h1 className="font-display text-xl font-semibold text-limestone-50">
-            Pull Requests
-          </h1>
-          <p className="text-xs text-text-muted">
-            Repository <code className="font-mono text-glacier-mint">{repoId}</code> · Stacked PRs, Verified commit badges, and virtualized diffs.
-          </p>
-        </div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}>
-          New Pull Request
-        </Button>
-      </header>
-
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by state">
-          {STATE_FILTERS.map((state) => (
-            <button
-              key={state}
-              type="button"
-              onClick={() => setStateFilter(state)}
-              className={`cursor-pointer rounded-full border px-3 py-1 font-mono text-xs transition-colors ${
-                stateFilter === state
-                  ? "border-accent-review bg-accent-review/15 text-limestone-50"
-                  : "border-border-subtle bg-surface text-text-muted hover:text-text-primary"
-              }`}
-            >
-              {state}
-            </button>
-          ))}
-        </div>
-
         <input
           type="search"
           aria-label="Filter pull requests"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by title, branch, or #number…"
-          className="w-full rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs text-text-primary outline-none focus:border-glacier-mint sm:w-72"
+          className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-slate-900 px-3 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-muted/70 outline-none focus:border-glacier-mint"
         />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by state">
+            {STATE_FILTERS.map((state) => (
+              <button
+                key={state}
+                type="button"
+                onClick={() => setStateFilter(state)}
+                className={`cursor-pointer rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
+                  stateFilter === state
+                    ? "border-accent-review bg-accent-review/15 text-limestone-50"
+                    : "border-border-subtle bg-slate-900 text-text-muted hover:text-text-primary"
+                }`}
+              >
+                {state}
+              </button>
+            ))}
+          </div>
+
+          <Button size="sm" variant="secondary" onClick={() => setCreateOpen(true)}>
+            + New Pull Request
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -199,53 +196,69 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
           }
         />
       ) : (
-        <ul className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface">
-          {filtered.map((pr) => (
-            <li key={pr.id}>
-              <button
-                type="button"
-                onClick={() => setSelectedPrId(pr.id)}
-                className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-800/50"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs text-text-muted">#{pr.number}</span>
-                    <span className="truncate text-sm font-medium text-limestone-50">
-                      {pr.title}
-                    </span>
-                    {pr.stack_id && (
-                      <Badge variant="review">
-                        Stack {pr.stack_position ? `#${pr.stack_position}` : "linked"}
+        <div className="overflow-hidden rounded-lg border border-border-subtle bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900/90 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-limestone-50">
+                {filtered.length}{" "}
+                {stateFilter === "ALL" ? "" : `${stateFilter.charAt(0) + stateFilter.slice(1).toLowerCase()} `}
+                Pull {filtered.length === 1 ? "Request" : "Requests"}
+              </span>
+              <span className="font-mono text-text-muted">· {repoId}</span>
+            </div>
+            <span className="text-[11px] text-text-muted">
+              Stacked PRs · Verified signatures
+            </span>
+          </div>
+          <ul className="divide-y divide-border-subtle">
+            {filtered.map((pr) => (
+              <li key={pr.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPrId(pr.id)}
+                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-800/50"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={
+                          pr.state === "MERGED"
+                            ? "success"
+                            : pr.state === "OPEN"
+                              ? "core"
+                              : "neutral"
+                        }
+                      >
+                        {pr.state}
                       </Badge>
-                    )}
-                    {pr.needs_rebase && <Badge variant="warning">Needs rebase</Badge>}
+                      <span className="truncate text-sm font-medium text-limestone-50">
+                        {pr.title}
+                      </span>
+                      {pr.stack_id && (
+                        <Badge variant="review">
+                          Stack {pr.stack_position ? `#${pr.stack_position}` : "linked"}
+                        </Badge>
+                      )}
+                      {pr.needs_rebase && <Badge variant="warning">Needs rebase</Badge>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-muted">
+                      <span>#{pr.number}</span>
+                      <span>·</span>
+                      <span className="text-glacier-mint">{pr.source_branch}</span>
+                      <span aria-hidden="true">→</span>
+                      <span>{pr.target_branch}</span>
+                      <span>· {pr.stack_merge_mode}</span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-muted">
-                    <span className="text-glacier-mint">{pr.source_branch}</span>
-                    <span aria-hidden="true">→</span>
-                    <span>{pr.target_branch}</span>
-                    <span>· {pr.stack_merge_mode}</span>
-                  </div>
-                </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <VerifiedBadge status={pr.head_signature_status} compact />
-                  <Badge
-                    variant={
-                      pr.state === "MERGED"
-                        ? "success"
-                        : pr.state === "OPEN"
-                          ? "review"
-                          : "neutral"
-                    }
-                  >
-                    {pr.state}
-                  </Badge>
-                </div>
-              </button>
-            </li>
-          ))}
-        </ul>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <VerifiedBadge status={pr.head_signature_status} compact />
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <dialog
@@ -255,7 +268,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
         onClick={(e) => {
           if (e.target === createDialogRef.current) setCreateOpen(false);
         }}
-        className="m-auto w-[min(32rem,94vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
+        className="m-auto w-[min(32rem,94vw)] rounded-xl border border-slate-800 bg-slate-900 p-0 text-text-primary shadow-2xl"
       >
         <form onSubmit={handleOpenPr} className="space-y-3 p-6">
           <div className="flex items-center justify-between">

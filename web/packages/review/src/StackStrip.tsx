@@ -39,7 +39,7 @@ export function StackStrip({
     <nav
       aria-label="Stacked Pull Requests"
       data-testid="stack-strip"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-review/35 bg-surface px-3 py-2"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-slate-900 px-3 py-2"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
         <Badge variant="review" className="shrink-0">

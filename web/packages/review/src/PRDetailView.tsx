@@ -407,11 +407,11 @@ export function PRDetailView({
             </span>
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-            <span className="rounded bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
               {pr.source_branch}
             </span>
             <span aria-hidden="true">→</span>
-            <span className="rounded bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
               {pr.target_branch}
             </span>
             <span>· {files.length} files changed</span>
