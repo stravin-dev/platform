@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -23,26 +25,38 @@ const (
 	tracerName          = "stravin.dev/platform/internal/auth"
 )
 
+type trackedJTI struct {
+	jti       string
+	expiresAt time.Time
+}
+
 // ServiceConfig wires dependencies for standalone stravin-auth.
 type ServiceConfig struct {
-	Store       Store
-	Hasher      *PasswordHasher
-	WebAuthn    *WebAuthnVerifier
-	JWKS        *JWKSManager
-	Revocations RevocationStore
-	Events      events.Publisher
-	Now         func() time.Time
+	Store        Store
+	Hasher       *PasswordHasher
+	WebAuthn     *WebAuthnVerifier
+	JWKS         *JWKSManager
+	Revocations  RevocationStore
+	Events       events.Publisher
+	EgressClient *http.Client
+	Now          func() time.Time
 }
 
 // Service is the GoF Facade implementing standalone stravin-auth operations.
 type Service struct {
-	store       Store
-	hasher      *PasswordHasher
-	webauthn    *WebAuthnVerifier
-	jwks        *JWKSManager
-	revocations RevocationStore
-	events      events.Publisher
-	now         func() time.Time
+	store        Store
+	hasher       *PasswordHasher
+	webauthn     *WebAuthnVerifier
+	jwks         *JWKSManager
+	revocations  RevocationStore
+	events       events.Publisher
+	egressClient *http.Client
+	now          func() time.Time
+
+	idpCacheMu   sync.RWMutex
+	idpCache     map[tenantKey]IdentityProvider
+	activeJTIsMu sync.Mutex
+	activeJTIs   map[tenantKey][]trackedJTI
 
 	tracer          trace.Tracer
 	tokensMinted    metric.Int64Counter
@@ -72,6 +86,9 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Revocations == nil {
 		cfg.Revocations = NewMemoryRevocationStore(cfg.Now)
 	}
+	if cfg.EgressClient == nil {
+		cfg.EgressClient = NewSafeHTTPClient(defaultEgressTimeout)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -89,7 +106,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		jwks:            cfg.JWKS,
 		revocations:     cfg.Revocations,
 		events:          cfg.Events,
+		egressClient:    cfg.EgressClient,
 		now:             cfg.Now,
+		idpCache:        make(map[tenantKey]IdentityProvider),
+		activeJTIs:      make(map[tenantKey][]trackedJTI),
 		tracer:          otel.Tracer(tracerName),
 		tokensMinted:    tokensMinted,
 		tokensRevoked:   tokensRevoked,
@@ -751,6 +771,7 @@ func (s *Service) ExchangeToken(ctx context.Context, req ExchangeTokenRequest) (
 	if err != nil {
 		return MintedToken{}, err
 	}
+	s.trackPrincipalJTI(tenantID, p.ID, minted.JTI, minted.ExpiresAt)
 	s.tokensMinted.Add(ctx, 1, metric.WithAttributes(attribute.String("tenant_id", tenantID)))
 	return minted, nil
 }
@@ -814,12 +835,19 @@ func (s *Service) RevokePrincipal(ctx context.Context, principalID, reason strin
 	if err := s.revocations.SetRevocationEpoch(ctx, tenantID, principalID, epoch); err != nil {
 		return 0, fmt.Errorf("write valkey rev_epoch: %w", err)
 	}
-	for _, jti := range activeJTIs {
-		if j := strings.TrimSpace(jti); j != "" {
-			if err := s.revocations.RevokeJTI(ctx, tenantID, j, MaxServiceJWT); err != nil {
-				return 0, fmt.Errorf("write valkey jti %s: %w", j, err)
-			}
+	allJTIs := s.collectAndClearActiveJTIs(tenantID, principalID, activeJTIs)
+	for _, item := range allJTIs {
+		ttl := time.Until(item.expiresAt)
+		if item.expiresAt.IsZero() || ttl <= 0 {
+			ttl = MaxServiceJWT
 		}
+		if err := s.revocations.RevokeJTI(ctx, tenantID, item.jti, ttl); err != nil {
+			return 0, fmt.Errorf("write valkey jti %s: %w", item.jti, err)
+		}
+	}
+	revokedJTIStrings := make([]string, 0, len(allJTIs))
+	for _, item := range allJTIs {
+		revokedJTIStrings = append(revokedJTIStrings, item.jti)
 	}
 	s.tokensRevoked.Add(ctx, 1, metric.WithAttributes(attribute.String("tenant_id", tenantID)))
 
@@ -827,11 +855,59 @@ func (s *Service) RevokePrincipal(ctx context.Context, principalID, reason strin
 		"principal_id":     principalID,
 		"reason":           nonEmpty(reason, "principal_revoked"),
 		"revocation_epoch": epoch,
-		"revoked_jtis":     activeJTIs,
+		"revoked_jtis":     revokedJTIStrings,
 	}); err != nil {
 		return epoch, err
 	}
 	return epoch, nil
+}
+
+func (s *Service) trackPrincipalJTI(tenantID, principalID, jti string, expiresAt time.Time) {
+	if jti == "" {
+		return
+	}
+	now := s.now().UTC()
+	tk := tenantKey{tenantID, principalID}
+	s.activeJTIsMu.Lock()
+	defer s.activeJTIsMu.Unlock()
+	existing := s.activeJTIs[tk]
+	pruned := existing[:0]
+	for _, item := range existing {
+		if now.Before(item.expiresAt) {
+			pruned = append(pruned, item)
+		}
+	}
+	pruned = append(pruned, trackedJTI{jti: jti, expiresAt: expiresAt})
+	s.activeJTIs[tk] = pruned
+}
+
+func (s *Service) collectAndClearActiveJTIs(tenantID, principalID string, explicit []string) []trackedJTI {
+	now := s.now().UTC()
+	tk := tenantKey{tenantID, principalID}
+	s.activeJTIsMu.Lock()
+	tracked := s.activeJTIs[tk]
+	delete(s.activeJTIs, tk)
+	s.activeJTIsMu.Unlock()
+
+	seen := make(map[string]struct{}, len(tracked)+len(explicit))
+	out := make([]trackedJTI, 0, len(tracked)+len(explicit))
+	for _, item := range tracked {
+		if now.Before(item.expiresAt) {
+			if _, ok := seen[item.jti]; !ok {
+				seen[item.jti] = struct{}{}
+				out = append(out, item)
+			}
+		}
+	}
+	for _, jti := range explicit {
+		if j := strings.TrimSpace(jti); j != "" {
+			if _, ok := seen[j]; !ok {
+				seen[j] = struct{}{}
+				out = append(out, trackedJTI{jti: j, expiresAt: now.Add(MaxServiceJWT)})
+			}
+		}
+	}
+	return out
 }
 
 // RotateJWKS rotates the Ed25519 signing keypair and publishes stravin.auth.<tenant_id>.jwks.rotated.

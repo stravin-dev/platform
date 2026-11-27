@@ -30,7 +30,9 @@ type CallbackRequest struct {
 	IdPID        string
 	Code         string
 	State        string
+	Nonce        string
 	PKCEVerifier string
+	RedirectURI  string
 	RawPayload   []byte
 }
 
