@@ -13,18 +13,6 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/stravin-auth ./cmd/stravin-auth \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-review ./cmd/stravin-review \
  && CGO_ENABLED=0 go build -trimpath -o /out/stravin-web ./cmd/stravin-web
 
-FROM node:22-alpine AS web-builder
-WORKDIR /src/web
-RUN corepack enable && corepack prepare pnpm@12.14.0 --activate
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.base.json ./
-COPY web/apps/shell/package.json ./apps/shell/
-COPY web/packages/ui/package.json ./packages/ui/
-COPY web/packages/review/package.json ./packages/review/
-COPY web/packages/settings/package.json ./packages/settings/
-RUN pnpm install --frozen-lockfile
-COPY web/ ./
-RUN pnpm build
-
 FROM alpine:3.21 AS base
 RUN apk add --no-cache ca-certificates wget
 
@@ -37,6 +25,18 @@ FROM base AS review
 COPY --from=builder /out/stravin-review /usr/local/bin/stravin-review
 EXPOSE 8082
 ENTRYPOINT ["/usr/local/bin/stravin-review"]
+
+FROM node:22-slim AS web-builder
+WORKDIR /src/web
+RUN npm install -g pnpm@12.14.0 && pnpm --version
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.base.json ./
+COPY web/apps/shell/package.json ./apps/shell/
+COPY web/packages/ui/package.json ./packages/ui/
+COPY web/packages/review/package.json ./packages/review/
+COPY web/packages/settings/package.json ./packages/settings/
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
 
 FROM base AS web
 WORKDIR /app
