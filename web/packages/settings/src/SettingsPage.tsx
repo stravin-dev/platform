@@ -222,11 +222,16 @@ export function SettingsPage() {
     return (
       <EmptyState
         title="Sign in to manage account settings"
-        description="Manage SSH keys, GPG commit-signing keys, Personal Access Tokens, and Passkeys after signing in through stravin-auth."
+        description="Create an account or sign in via stravin-auth to manage SSH keys, GPG commit-signing keys, Personal Access Tokens, and Passkeys."
         action={
-          <Button variant="primary" onClick={() => openAuthModal("signin")}>
-            Sign in
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="primary" onClick={() => openAuthModal("signup")}>
+              Sign up
+            </Button>
+            <Button variant="ghost" onClick={() => openAuthModal("signin")}>
+              Sign in
+            </Button>
+          </div>
         }
       />
     );
@@ -247,10 +252,10 @@ export function SettingsPage() {
                 setStatusMsg(null);
               }}
               aria-current={active ? "page" : undefined}
-              className={`w-full cursor-pointer rounded-md px-3 py-2 text-left transition-colors ${
+              className={`w-full cursor-pointer rounded-md border px-3 py-2 text-left transition-colors ${
                 active
-                  ? "border-l-2 border-strata-teal bg-slate-800/80 text-limestone-50"
-                  : "text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                  ? "border-strata-teal/50 bg-strata-teal/15 text-limestone-50"
+                  : "border-transparent text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
               }`}
             >
               <div className="text-sm font-medium">{item.label}</div>
@@ -283,12 +288,24 @@ export function SettingsPage() {
 
       <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
         <aside className="hidden lg:block" aria-label="Settings navigation">
-          <div className="sticky top-4 rounded-lg border border-border-subtle bg-surface p-2">
+          <div className="sticky top-4 rounded-lg border border-border-subtle bg-slate-900 p-3">
+            <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+              Account Settings
+            </p>
             {navItems}
           </div>
         </aside>
 
         <div className="min-w-0 space-y-4">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+            <div>
+              <h1 className="font-display text-lg font-semibold text-limestone-50">
+                {activeSectionMeta?.label}
+              </h1>
+              <p className="text-xs text-text-muted">{activeSectionMeta?.blurb}</p>
+            </div>
+            <Badge variant="core">Standalone Active</Badge>
+          </header>
           {error && (
             <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
               {error}

@@ -10,24 +10,21 @@ import type { SignatureStatus } from "./api";
 export function StravinMark({ className = "h-6 w-6" }: { className?: string }) {
   return (
     <svg
+      xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 100 100"
-      fill="none"
-      aria-hidden="true"
+      role="img"
+      aria-label="Stravin"
       className={className}
     >
       <path
-        d="M20 26L56 12L80 28L44 42L20 26Z"
+        d="M 67 6 H 32 L 8 24 V 45 L 40 69 H 60 L 65 65.25 L 24 34.5 L 38 24 H 67 Z"
         fill="#64C5B9"
       />
       <path
-        d="M20 58L56 44L80 60L44 74L20 58Z"
+        d="M 40 31 H 60 L 92 55 V 76 L 68 94 H 8 V 76 H 62 L 76 65.5 L 35 34.75 Z"
         fill="#2A9D8F"
       />
-      <path
-        d="M44 74L80 60L80 76L44 90L44 74Z"
-        fill="#1C6E66"
-      />
-      <rect x="74" y="14" width="12" height="12" rx="2" fill="#E06D53" />
+      <rect x="74" y="6" width="18" height="18" fill="#E06D53" />
     </svg>
   );
 }
