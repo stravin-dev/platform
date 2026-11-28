@@ -581,9 +581,20 @@ export function UserProfilePage({
 
           {/* Organizations Card */}
           <section className="border-t border-border-subtle pt-4">
-            <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-text-muted">
-              Organizations
-            </h2>
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                Organizations
+              </h2>
+              {isSelf && (
+                <button
+                  type="button"
+                  onClick={() => go("/orgs/new")}
+                  className="cursor-pointer text-[11px] font-medium text-glacier-mint hover:underline"
+                >
+                  + New Organization
+                </button>
+              )}
+            </div>
             {(profile.organizations ?? []).length === 0 ? (
               <p className="text-xs text-text-muted">No public organization memberships.</p>
             ) : (
@@ -620,19 +631,30 @@ export function UserProfilePage({
             <>
               {/* Pinned Repositories 2x2 Grid */}
               <section aria-label="Pinned Repositories" className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h2 className="font-display text-sm font-semibold text-limestone-50">
                     Pinned Repositories
                   </h2>
-                  {repos.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setTab("repositories")}
-                      className="cursor-pointer text-xs text-text-muted hover:text-glacier-mint"
-                    >
-                      View all ({repos.length})
-                    </button>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {isSelf && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => go("/new")}
+                      >
+                        + New Repository
+                      </Button>
+                    )}
+                    {repos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("repositories")}
+                        className="cursor-pointer text-xs text-text-muted hover:text-glacier-mint"
+                      >
+                        View all ({repos.length})
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {pinnedRepos.length === 0 ? (
@@ -806,6 +828,11 @@ export function UserProfilePage({
                   <option value="name">Sort: Name</option>
                   <option value="stars">Sort: Stars</option>
                 </select>
+                {isSelf && (
+                  <Button size="sm" variant="secondary" onClick={() => go("/new")}>
+                    + New Repository
+                  </Button>
+                )}
               </div>
 
               {filteredRepos.length === 0 ? (

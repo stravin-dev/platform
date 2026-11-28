@@ -82,4 +82,21 @@ describe("Shell URL router", () => {
       tab: "pulls",
     });
   });
+
+  it("routes /new, /orgs/new, and /invitations/:token without colliding with org slugs", () => {
+    expect(parseRoute("/new")).toEqual({
+      kind: "new-repo",
+    });
+    expect(parseRoute("/new?owner=stravin-dev")).toEqual({
+      kind: "new-repo",
+      defaultOwner: "stravin-dev",
+    });
+    expect(parseRoute("/orgs/new")).toEqual({
+      kind: "new-org",
+    });
+    expect(parseRoute("/invitations/tok_abc123")).toEqual({
+      kind: "accept-invitation",
+      token: "tok_abc123",
+    });
+  });
 });

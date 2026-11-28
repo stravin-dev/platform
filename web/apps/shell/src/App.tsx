@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   AuthProvider,
   Badge,
@@ -19,6 +19,15 @@ const UserProfilePage = lazy(() =>
 const OrgProfilePage = lazy(() =>
   import("@stravin/profiles").then((m) => ({ default: m.OrgProfilePage })),
 );
+const CreateRepoPage = lazy(() =>
+  import("@stravin/profiles").then((m) => ({ default: m.CreateRepoPage })),
+);
+const CreateOrgPage = lazy(() =>
+  import("@stravin/profiles").then((m) => ({ default: m.CreateOrgPage })),
+);
+const AcceptInvitationPage = lazy(() =>
+  import("@stravin/profiles").then((m) => ({ default: m.AcceptInvitationPage })),
+);
 const PullsPage = lazy(() => import("@stravin/review"));
 const ActionsPage = lazy(() => import("@stravin/run"));
 const MergeQueuePage = lazy(() => import("@stravin/gate"));
@@ -31,10 +40,14 @@ function ShellLayout() {
   const { session, loading, signOut, openAuthModal } = useAuth();
   const defaultOrg = session.tenant_id ?? "stravin-dev";
   const [selectedRepo, setSelectedRepo] = useState<string>(DEFAULT_REPOS[0] ?? "platform");
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [locationPath, setLocationPath] = useState<string>(
+    () => window.location.pathname + window.location.search,
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLDivElement>(null);
 
-  const parsed: ParsedRoute = parseRoute(pathname, defaultOrg, selectedRepo);
+  const parsed: ParsedRoute = parseRoute(locationPath, defaultOrg, selectedRepo);
 
   const activeOrg =
     parsed.kind === "org"
@@ -55,17 +68,41 @@ function ShellLayout() {
   }, [parsed]);
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname);
+    const onPopState = () =>
+      setLocationPath(window.location.pathname + window.location.search);
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  useEffect(() => {
+    if (!createMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        createMenuRef.current &&
+        !createMenuRef.current.contains(e.target as Node)
+      ) {
+        setCreateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCreateMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [createMenuOpen]);
+
   const navigate = useCallback((nextPath: string) => {
     setMobileMenuOpen(false);
-    if (nextPath !== window.location.pathname) {
+    setCreateMenuOpen(false);
+    const current = window.location.pathname + window.location.search;
+    if (nextPath !== current) {
       window.history.pushState(null, "", nextPath);
     }
-    setPathname(nextPath);
+    setLocationPath(nextPath);
   }, []);
 
   const navigateRepoTab = (tab: "code" | RepoTabKind) => {
@@ -175,6 +212,46 @@ function ShellLayout() {
               <span className="text-xs text-text-muted">Checking session…</span>
             ) : session.authenticated ? (
               <>
+                <div ref={createMenuRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label="Create new"
+                    aria-haspopup="menu"
+                    aria-expanded={createMenuOpen}
+                    onClick={() => setCreateMenuOpen((prev) => !prev)}
+                    className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-surface px-2 font-mono text-xs font-semibold text-limestone-50 transition-colors hover:border-glacier-mint/60 hover:bg-slate-800"
+                    title="Create new repository or organization"
+                  >
+                    <span aria-hidden="true">+</span>
+                    <span aria-hidden="true" className="text-[10px] text-text-muted">
+                      ▾
+                    </span>
+                  </button>
+                  {createMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Create new menu"
+                      className="absolute right-0 z-40 mt-1.5 w-48 rounded-lg border border-border-subtle bg-slate-900 py-1 shadow-xl"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigate("/new")}
+                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-limestone-50 hover:bg-slate-800"
+                      >
+                        New repository
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigate("/orgs/new")}
+                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-limestone-50 hover:bg-slate-800"
+                      >
+                        New organization
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <NotificationBell />
                 <button
                   type="button"
@@ -371,13 +448,29 @@ function ShellLayout() {
               Org: @{activeOrg}
             </Button>
             {session.authenticated && session.username && (
-              <Button
-                variant={parsed.kind === "user" ? "secondary" : "ghost"}
-                onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
-                className="justify-start"
-              >
-                Profile: @{session.username}
-              </Button>
+              <>
+                <Button
+                  variant={parsed.kind === "user" ? "secondary" : "ghost"}
+                  onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
+                  className="justify-start"
+                >
+                  Profile: @{session.username}
+                </Button>
+                <Button
+                  variant={parsed.kind === "new-repo" ? "secondary" : "ghost"}
+                  onClick={() => navigate("/new")}
+                  className="justify-start"
+                >
+                  + New Repository
+                </Button>
+                <Button
+                  variant={parsed.kind === "new-org" ? "secondary" : "ghost"}
+                  onClick={() => navigate("/orgs/new")}
+                  className="justify-start"
+                >
+                  + New Organization
+                </Button>
+              </>
             )}
           </div>
         </div>
@@ -391,7 +484,13 @@ function ShellLayout() {
             </div>
           }
         >
-          {parsed.kind === "user" ? (
+          {parsed.kind === "new-repo" ? (
+            <CreateRepoPage defaultOwner={parsed.defaultOwner} onNavigate={navigate} />
+          ) : parsed.kind === "new-org" ? (
+            <CreateOrgPage onNavigate={navigate} />
+          ) : parsed.kind === "accept-invitation" ? (
+            <AcceptInvitationPage token={parsed.token} onNavigate={navigate} />
+          ) : parsed.kind === "user" ? (
             <UserProfilePage username={parsed.username} onNavigate={navigate} />
           ) : parsed.kind === "org" ? (
             <OrgProfilePage org={parsed.org} onNavigate={navigate} />

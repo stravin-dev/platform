@@ -7,12 +7,21 @@ import {
   StravinMark,
   apiClient,
   useAuth,
+  type OrgInvitation,
   type OrgMemberView,
+  type OrgRole,
   type OrgTeamView,
   type OrganizationView,
   type RepositoryItem,
   type StravinApiClient,
 } from "@stravin/ui";
+import {
+  DeleteOrgModal,
+  InviteMemberModal,
+  ORG_ROLES,
+  canCreateRepoWithRole,
+  countOrgOwners,
+} from "./OrgLifecycleModals";
 import {
   aggregateLanguages,
   avatarColor,
@@ -44,7 +53,14 @@ export function OrgProfilePage({
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [teams, setTeams] = useState<OrgTeamView[]>([]);
+  const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
   const [teamsRestricted, setTeamsRestricted] = useState(false);
+
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [memberBusy, setMemberBusy] = useState<string | null>(null);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -80,14 +96,16 @@ export function OrgProfilePage({
       setEditDomain(orgProfile.verified_domain);
       setEditWebsite(orgProfile.website_url);
 
-      const [reposRes, membersRes, teamsRes] = await Promise.allSettled([
+      const [reposRes, membersRes, teamsRes, invitesRes] = await Promise.allSettled([
         client.listOrgRepos(org),
         client.listOrgMembers(org),
         client.listOrgTeams(org),
+        orgProfile.is_personal ? Promise.resolve([] as OrgInvitation[]) : client.listOrgInvitations(org),
       ]);
 
       setRepos(reposRes.status === "fulfilled" ? reposRes.value : []);
       setMembers(membersRes.status === "fulfilled" ? membersRes.value : []);
+      setInvitations(invitesRes.status === "fulfilled" ? invitesRes.value : []);
       if (teamsRes.status === "fulfilled") {
         setTeams(teamsRes.value);
       } else {
@@ -232,14 +250,77 @@ export function OrgProfilePage({
 
   const safeWebsite = safeHttpsUrl(profile.website_url);
   const safeAvatar = safeHttpsUrl(profile.avatar_url);
+  const callerMember = session.authenticated
+    ? members.find(
+        (m) => m.username.toLowerCase() === session.username?.toLowerCase(),
+      )
+    : undefined;
+  const callerRole = (callerMember?.role ?? "").toLowerCase();
+  const isOwner =
+    session.authenticated && callerRole === "owner";
   const isAdmin =
     session.authenticated &&
     (session.role?.toLowerCase() === "admin" ||
-      members.some(
-        (m) =>
-          m.username.toLowerCase() === session.username?.toLowerCase() &&
-          formatRoleLabel(m.role) === "Owner",
-      ));
+      callerRole === "owner" ||
+      callerRole === "admin");
+  const canCreateRepo =
+    session.authenticated &&
+    (isAdmin || canCreateRepoWithRole(callerMember?.role));
+  const isPersonalOrg = Boolean(profile.is_personal);
+  const ownerCount = countOrgOwners(members);
+
+  const handleRoleChange = async (member: OrgMemberView, nextRole: OrgRole) => {
+    setMemberBusy(member.username);
+    setMemberError(null);
+    try {
+      const updated = await client.updateOrgMemberRole(
+        profile.slug,
+        member.username,
+        nextRole,
+      );
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.username === member.username ? { ...m, role: updated.role } : m,
+        ),
+      );
+    } catch (err) {
+      setMemberError(
+        err instanceof Error ? err.message : "Failed to update member role",
+      );
+    } finally {
+      setMemberBusy(null);
+    }
+  };
+
+  const handleRemoveMember = async (member: OrgMemberView) => {
+    setMemberBusy(member.username);
+    setMemberError(null);
+    try {
+      await client.removeOrgMember(profile.slug, member.username);
+      setMembers((prev) => prev.filter((m) => m.username !== member.username));
+    } catch (err) {
+      setMemberError(
+        err instanceof Error ? err.message : "Failed to remove organization member",
+      );
+    } finally {
+      setMemberBusy(null);
+    }
+  };
+
+  const handleRevokeInvitation = async (inviteId: string) => {
+    setInviteBusy(inviteId);
+    setMemberError(null);
+    try {
+      await client.revokeOrgInvitation(profile.slug, inviteId);
+      setInvitations((prev) => prev.filter((inv) => inv.id !== inviteId));
+    } catch (err) {
+      setMemberError(
+        err instanceof Error ? err.message : "Failed to revoke invitation",
+      );
+    } finally {
+      setInviteBusy(null);
+    }
+  };
 
   const renderRepoList = () => (
     <section aria-label="Organization repositories" className="rounded-lg border border-border-subtle bg-surface">
@@ -415,14 +496,27 @@ export function OrgProfilePage({
           </div>
         </div>
 
-        {isAdmin && (
-          <div className="flex shrink-0 items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setTab("people")}>
-              Invite member
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => setTab("settings")}>
-              Org settings
-            </Button>
+        {(canCreateRepo || isAdmin) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {canCreateRepo && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => go(`/new?owner=${encodeURIComponent(profile.slug)}`)}
+              >
+                + New Repository
+              </Button>
+            )}
+            {isAdmin && !isPersonalOrg && (
+              <Button size="sm" variant="ghost" onClick={() => setInviteModalOpen(true)}>
+                Invite member
+              </Button>
+            )}
+            {isAdmin && (
+              <Button size="sm" variant="ghost" onClick={() => setTab("settings")}>
+                Org settings
+              </Button>
+            )}
           </div>
         )}
       </header>
@@ -653,54 +747,187 @@ export function OrgProfilePage({
       {tab === "repositories" && renderRepoList()}
 
       {tab === "people" && (
-        <section className="rounded-lg border border-border-subtle bg-surface">
-          <div className="border-b border-border-subtle px-4 py-3">
-            <h2 className="font-display text-sm font-semibold text-limestone-50">
-              Organization Members ({members.length})
-            </h2>
-          </div>
-          {members.length === 0 ? (
-            <div className="p-6">
-              <EmptyState
-                title="No visible members"
-                description="Public organization members will appear here."
-              />
+        <div className="space-y-5">
+          {memberError && (
+            <div
+              role="alert"
+              className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+            >
+              {memberError}
             </div>
-          ) : (
-            <ul className="divide-y divide-border-subtle">
-              {members.map((m) => (
-                <li
-                  key={m.principal_id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
-                >
-                  <button
-                    type="button"
-                    onClick={() => go(`/u/${m.username}`)}
-                    className="flex cursor-pointer items-center gap-3 text-left"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="flex h-9 w-9 items-center justify-center rounded-full font-mono text-xs font-semibold text-basalt-950"
-                      style={{ backgroundColor: avatarColor(m.username) }}
-                    >
-                      {initialsFor(m.display_name || m.username)}
-                    </span>
-                    <div>
-                      <div className="text-sm font-medium text-limestone-50 hover:text-glacier-mint">
-                        {m.display_name || m.username}
-                      </div>
-                      <div className="font-mono text-xs text-text-muted">@{m.username}</div>
-                    </div>
-                  </button>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
-                    <Badge variant="neutral">{m.visibility}</Badge>
-                  </div>
-                </li>
-              ))}
-            </ul>
           )}
-        </section>
+
+          <section className="rounded-lg border border-border-subtle bg-surface">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+              <h2 className="font-display text-sm font-semibold text-limestone-50">
+                Organization Members ({members.length})
+              </h2>
+              {isAdmin && !isPersonalOrg && (
+                <Button size="sm" variant="secondary" onClick={() => setInviteModalOpen(true)}>
+                  Invite member
+                </Button>
+              )}
+            </div>
+            {members.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  title="No visible members"
+                  description="Public organization members will appear here."
+                />
+              </div>
+            ) : (
+              <ul className="divide-y divide-border-subtle">
+                {members.map((m) => {
+                  const normalizedRole = (m.role ?? "read").toLowerCase() as OrgRole;
+                  const isSelfMember =
+                    session.authenticated &&
+                    m.username.toLowerCase() === session.username?.toLowerCase();
+                  const isSoleOwner = normalizedRole === "owner" && ownerCount <= 1;
+                  const canManageMember =
+                    !isPersonalOrg &&
+                    (isOwner ||
+                      (isAdmin && normalizedRole !== "owner") ||
+                      isSelfMember);
+                  const busy = memberBusy === m.username;
+                  const roleOptions = isOwner
+                    ? ORG_ROLES
+                    : ORG_ROLES.filter((r) => r !== "owner");
+
+                  return (
+                    <li
+                      key={m.principal_id}
+                      className="flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => go(`/u/${m.username}`)}
+                        className="flex cursor-pointer items-center gap-3 text-left"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-mono text-xs font-semibold text-basalt-950"
+                          style={{ backgroundColor: avatarColor(m.username) }}
+                        >
+                          {initialsFor(m.display_name || m.username)}
+                        </span>
+                        <div>
+                          <div className="text-sm font-medium text-limestone-50 hover:text-glacier-mint">
+                            {m.display_name || m.username}
+                          </div>
+                          <div className="font-mono text-xs text-text-muted">@{m.username}</div>
+                        </div>
+                      </button>
+
+                      <div className="flex flex-col items-start gap-1.5 sm:items-end">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canManageMember ? (
+                            <>
+                              <select
+                                aria-label={`Role for ${m.username}`}
+                                value={ORG_ROLES.includes(normalizedRole) ? normalizedRole : "read"}
+                                disabled={isSoleOwner || busy}
+                                title={
+                                  isSoleOwner
+                                    ? "Promote another member to Owner before demoting or leaving"
+                                    : undefined
+                                }
+                                onChange={(e) =>
+                                  void handleRoleChange(m, e.target.value as OrgRole)
+                                }
+                                className="rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {(isSoleOwner ? ORG_ROLES : roleOptions).map((r) => (
+                                  <option key={r} value={r}>
+                                    {r}
+                                  </option>
+                                ))}
+                              </select>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                disabled={isSoleOwner || busy}
+                                title={
+                                  isSoleOwner
+                                    ? "Promote another member to Owner before demoting or leaving"
+                                    : undefined
+                                }
+                                onClick={() => void handleRemoveMember(m)}
+                              >
+                                {isSelfMember ? "Leave organization" : "Remove"}
+                              </Button>
+                            </>
+                          ) : (
+                            <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
+                          )}
+                          <Badge variant="neutral">{m.visibility}</Badge>
+                        </div>
+                        {canManageMember && isSoleOwner && (
+                          <p className="text-[11px] text-accent-index">
+                            Promote another member to Owner before demoting or leaving
+                          </p>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {isAdmin && !isPersonalOrg && (
+            <section className="rounded-lg border border-border-subtle bg-surface">
+              <div className="border-b border-border-subtle px-4 py-3">
+                <h2 className="font-display text-sm font-semibold text-limestone-50">
+                  Pending Invitations ({invitations.length})
+                </h2>
+              </div>
+              {invitations.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    title="No pending invitations"
+                    description="Invite teammates by email. They will appear here until they accept or you revoke the invite."
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border-subtle text-[11px] uppercase tracking-wider text-text-muted">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Email</th>
+                        <th className="px-4 py-2.5 font-medium">Role</th>
+                        <th className="px-4 py-2.5 font-medium">Expires</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle">
+                      {invitations.map((inv) => (
+                        <tr key={inv.id}>
+                          <td className="px-4 py-3 font-mono text-limestone-50">{inv.email}</td>
+                          <td className="px-4 py-3">
+                            <Badge variant="core">{inv.role}</Badge>
+                          </td>
+                          <td className="px-4 py-3 text-text-muted">
+                            {inv.expires_at ? inv.expires_at.slice(0, 10) : "—"}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={inviteBusy === inv.id}
+                              onClick={() => void handleRevokeInvitation(inv.id)}
+                            >
+                              {inviteBusy === inv.id ? "Revoking…" : "Revoke"}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       )}
 
       {tab === "teams" && (
@@ -751,77 +978,137 @@ export function OrgProfilePage({
       )}
 
       {tab === "settings" && (
-        <section className="rounded-lg border border-border-subtle bg-surface p-5">
-          <h2 className="font-display text-sm font-semibold text-limestone-50">
-            Organization Settings
-          </h2>
-          <p className="mt-1 text-xs text-text-muted">
-            Update public organization metadata and verified domain details.
-          </p>
+        <div className="space-y-5">
+          <section className="rounded-lg border border-border-subtle bg-surface p-5">
+            <h2 className="font-display text-sm font-semibold text-limestone-50">
+              Organization Settings
+            </h2>
+            <p className="mt-1 text-xs text-text-muted">
+              Update public organization metadata and verified domain details.
+            </p>
 
-          {settingsMsg && (
-            <div className="mt-3 rounded-md border border-glacier-mint/40 bg-abyss-teal/30 px-3 py-2 text-xs text-glacier-mint">
-              {settingsMsg}
-            </div>
+            {settingsMsg && (
+              <div className="mt-3 rounded-md border border-glacier-mint/40 bg-abyss-teal/30 px-3 py-2 text-xs text-glacier-mint">
+                {settingsMsg}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSaveOrgSettings(e)} className="mt-4 max-w-xl space-y-3.5">
+              <label className="block">
+                <span className="text-xs font-medium text-text-muted">Display name</span>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs font-medium text-text-muted">Description</span>
+                <textarea
+                  rows={3}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                />
+              </label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-xs font-medium text-text-muted">Location</span>
+                  <input
+                    type="text"
+                    value={editLocation}
+                    onChange={(e) => setEditLocation(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-text-muted">Verified domain</span>
+                  <input
+                    type="text"
+                    value={editDomain}
+                    onChange={(e) => setEditDomain(e.target.value)}
+                    placeholder="stravin.dev"
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                  />
+                </label>
+              </div>
+              <label className="block">
+                <span className="text-xs font-medium text-text-muted">Website (https://)</span>
+                <input
+                  type="url"
+                  value={editWebsite}
+                  onChange={(e) => setEditWebsite(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                />
+              </label>
+              <div className="pt-1">
+                <Button type="submit" variant="secondary" size="sm" disabled={savingSettings}>
+                  {savingSettings ? "Saving…" : "Save changes"}
+                </Button>
+              </div>
+            </form>
+          </section>
+
+          {isOwner && !isPersonalOrg && (
+            <section
+              aria-label="Danger Zone"
+              className="rounded-lg border border-rivet-terracotta/50 bg-surface p-5"
+            >
+              <h2 className="font-display text-sm font-semibold text-rivet-terracotta">
+                Danger Zone
+              </h2>
+              <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-limestone-50">
+                    Delete this organization
+                  </p>
+                  <p className="text-xs text-text-muted">
+                    Permanently deletes{" "}
+                    <strong className="text-limestone-50">@{profile.slug}</strong> and all{" "}
+                    <strong className="text-limestone-50">
+                      {repos.length} repositor{repos.length === 1 ? "y" : "ies"}
+                    </strong>{" "}
+                    inside it. This action cannot be undone.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => setDeleteModalOpen(true)}
+                >
+                  Delete this organization
+                </Button>
+              </div>
+            </section>
           )}
-
-          <form onSubmit={(e) => void handleSaveOrgSettings(e)} className="mt-4 max-w-xl space-y-3.5">
-            <label className="block">
-              <span className="text-xs font-medium text-text-muted">Display name</span>
-              <input
-                type="text"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-medium text-text-muted">Description</span>
-              <textarea
-                rows={3}
-                value={editDesc}
-                onChange={(e) => setEditDesc(e.target.value)}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
-              />
-            </label>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="text-xs font-medium text-text-muted">Location</span>
-                <input
-                  type="text"
-                  value={editLocation}
-                  onChange={(e) => setEditLocation(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
-                />
-              </label>
-              <label className="block">
-                <span className="text-xs font-medium text-text-muted">Verified domain</span>
-                <input
-                  type="text"
-                  value={editDomain}
-                  onChange={(e) => setEditDomain(e.target.value)}
-                  placeholder="stravin.dev"
-                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
-                />
-              </label>
-            </div>
-            <label className="block">
-              <span className="text-xs font-medium text-text-muted">Website (https://)</span>
-              <input
-                type="url"
-                value={editWebsite}
-                onChange={(e) => setEditWebsite(e.target.value)}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
-              />
-            </label>
-            <div className="pt-1">
-              <Button type="submit" variant="secondary" size="sm" disabled={savingSettings}>
-                {savingSettings ? "Saving…" : "Save changes"}
-              </Button>
-            </div>
-          </form>
-        </section>
+        </div>
       )}
+
+      <InviteMemberModal
+        open={inviteModalOpen}
+        orgSlug={profile.slug}
+        canInviteOwner={isOwner}
+        client={client}
+        onClose={() => setInviteModalOpen(false)}
+        onInvited={(created) => {
+          setInvitations((prev) => [...prev, created]);
+          setTab("people");
+        }}
+      />
+
+      <DeleteOrgModal
+        open={deleteModalOpen}
+        orgSlug={profile.slug}
+        orgDisplayName={profile.display_name || profile.slug}
+        repoCount={repos.length}
+        client={client}
+        onClose={() => setDeleteModalOpen(false)}
+        onDeleted={() => {
+          setDeleteModalOpen(false);
+          go(session.username ? `/u/${encodeURIComponent(session.username)}` : "/");
+        }}
+      />
     </div>
   );
 }
