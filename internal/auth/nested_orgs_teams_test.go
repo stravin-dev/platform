@@ -1,0 +1,393 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+type capturePublisher struct {
+	mu   sync.Mutex
+	evts []events.Envelope
+}
+
+func (p *capturePublisher) Publish(_ context.Context, _ string, env events.Envelope) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.evts = append(p.evts, env)
+	return nil
+}
+
+func (p *capturePublisher) countType(eventType string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, e := range p.evts {
+		if e.EventType == eventType {
+			n++
+		}
+	}
+	return n
+}
+
+func TestNestedOrgs_DepthCapPersonalLeafMoveAndRedirects(t *testing.T) {
+	pub := &capturePublisher{}
+	svc, err := NewService(ServiceConfig{
+		Store:  NewMemoryStore(),
+		Hasher: fastHasher(),
+		Events: pub,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	alice, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@acme.dev",
+		Password: "StrongPassword!123",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(alice): %v", err)
+	}
+
+	// 1. Personal org is strictly leaf-only (cannot have child orgs or be moved).
+	if _, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:       "child-of-personal",
+		ParentPath: "alice",
+	}); !errors.Is(err, ErrPersonalOrgProtected) {
+		t.Fatalf("create under personal org err = %v, want ErrPersonalOrgProtected", err)
+	}
+	newSlug := "alice-renamed"
+	if _, err := svc.MoveOrganization(ctx, alice.ID, "alice", MoveOrganizationRequest{Slug: &newSlug}); !errors.Is(err, ErrPersonalOrgProtected) {
+		t.Fatalf("move personal org err = %v, want ErrPersonalOrgProtected", err)
+	}
+
+	// 2. Bounded nesting depth 0..3 allowed, depth 4 rejected.
+	d0, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "corp", DisplayName: "Corp"})
+	if err != nil || d0.Depth != 0 || d0.FullPath != "corp" {
+		t.Fatalf("depth 0 org = (%+v, %v)", d0, err)
+	}
+	d1, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "eng", ParentID: d0.ID})
+	if err != nil || d1.Depth != 1 || d1.FullPath != "corp/eng" || len(d1.AncestorIDs) != 1 || d1.AncestorIDs[0] != d0.ID {
+		t.Fatalf("depth 1 org = (%+v, %v)", d1, err)
+	}
+	d2, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "payments", ParentPath: "corp/eng"})
+	if err != nil || d2.Depth != 2 || d2.FullPath != "corp/eng/payments" || len(d2.AncestorIDs) != 2 {
+		t.Fatalf("depth 2 org = (%+v, %v)", d2, err)
+	}
+	d3, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "ledger", ParentPath: "corp/eng/payments"})
+	if err != nil || d3.Depth != 3 || d3.FullPath != "corp/eng/payments/ledger" || len(d3.AncestorIDs) != 3 {
+		t.Fatalf("depth 3 org = (%+v, %v)", d3, err)
+	}
+	if _, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "too-deep", ParentPath: "corp/eng/payments/ledger"}); !errors.Is(err, ErrMaxDepthExceeded) {
+		t.Fatalf("depth 4 org err = %v, want ErrMaxDepthExceeded", err)
+	}
+
+	// 3. Cycle prevention on move (self and descendant).
+	if _, err := svc.MoveOrganization(ctx, alice.ID, d1.ID, MoveOrganizationRequest{ParentID: &d1.ID}); !errors.Is(err, ErrOrgCycle) {
+		t.Fatalf("self-cycle move err = %v, want ErrOrgCycle", err)
+	}
+	if _, err := svc.MoveOrganization(ctx, alice.ID, d1.ID, MoveOrganizationRequest{ParentID: &d3.ID}); !errors.Is(err, ErrOrgCycle) {
+		t.Fatalf("descendant-cycle move err = %v, want ErrOrgCycle", err)
+	}
+
+	// 4. Depth overflow on move: moving d1 (height 2) under a depth-2 sibling would yield depth 5 > 3.
+	sibling, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "platform", ParentID: d0.ID})
+	if err != nil {
+		t.Fatalf("create sibling: %v", err)
+	}
+	sibChild, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{Slug: "core", ParentID: sibling.ID})
+	if err != nil {
+		t.Fatalf("create sibChild: %v", err)
+	}
+	if _, err := svc.MoveOrganization(ctx, alice.ID, d1.ID, MoveOrganizationRequest{ParentID: &sibChild.ID}); !errors.Is(err, ErrMaxDepthExceeded) {
+		t.Fatalf("depth-overflow move err = %v, want ErrMaxDepthExceeded", err)
+	}
+
+	// 5. Valid move/rename of d2 ("corp/eng/payments" -> "corp/platform/billing") updates descendants + records redirect aliases.
+	renamedSlug := "billing"
+	moved, err := svc.MoveOrganization(ctx, alice.ID, d2.FullPath, MoveOrganizationRequest{
+		ParentID: &sibling.ID,
+		Slug:     &renamedSlug,
+	})
+	if err != nil {
+		t.Fatalf("MoveOrganization: %v", err)
+	}
+	if moved.FullPath != "corp/platform/billing" || moved.Depth != 2 {
+		t.Fatalf("moved org = (%+v), want full_path=corp/platform/billing depth=2", moved)
+	}
+	if pub.countType("auth.org.moved") == 0 {
+		t.Fatalf("expected auth.org.moved event to be published")
+	}
+
+	// Descendant d3 ("corp/eng/payments/ledger") updated to "corp/platform/billing/ledger".
+	resOld, err := svc.ResolveOrganizationPath(ctx, "corp/eng/payments/ledger", alice.ID)
+	if err != nil {
+		t.Fatalf("ResolveOrganizationPath(old descendant): %v", err)
+	}
+	if !resOld.Redirect || resOld.CanonicalPath != "corp/platform/billing/ledger" || resOld.Organization.ID != d3.ID {
+		t.Fatalf("redirect resolve = %+v, want redirect=true canonical=corp/platform/billing/ledger", resOld)
+	}
+	resNew, err := svc.ResolveOrganizationPath(ctx, "corp/platform/billing/ledger", alice.ID)
+	if err != nil {
+		t.Fatalf("ResolveOrganizationPath(canonical): %v", err)
+	}
+	if resNew.Redirect || resNew.CanonicalPath != "corp/platform/billing/ledger" {
+		t.Fatalf("canonical resolve = %+v, want redirect=false", resNew)
+	}
+
+	// 6. Cascade delete of "corp/platform" deletes platform, billing, and ledger and emits auth.org.deleted for all.
+	if err := svc.DeleteOrganization(ctx, alice.ID, "corp/platform", "corp/platform"); err != nil {
+		t.Fatalf("DeleteOrganization(corp/platform): %v", err)
+	}
+	if _, err := svc.GetOrganization(ctx, "corp/platform/billing/ledger", alice.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected descendant deleted, got err=%v", err)
+	}
+	if got := pub.countType("auth.org.deleted"); got != 4 {
+		// platform + core + billing + ledger = 4
+		t.Fatalf("auth.org.deleted count = %d, want 4", got)
+	}
+}
+
+func TestMonotonicRBAC_TeamOverlaysAndProvenance(t *testing.T) {
+	pub := &capturePublisher{}
+	svc, err := NewService(ServiceConfig{
+		Store:  NewMemoryStore(),
+		Hasher: fastHasher(),
+		Events: pub,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	owner, _ := svc.CreatePrincipal(ctx, CreatePrincipalRequest{Username: "owner", Email: "owner@acme.dev", Password: "StrongPassword!1"})
+	engAdmin, _ := svc.CreatePrincipal(ctx, CreatePrincipalRequest{Username: "engadmin", Email: "engadmin@acme.dev", Password: "StrongPassword!2"})
+	auditor, _ := svc.CreatePrincipal(ctx, CreatePrincipalRequest{Username: "auditor", Email: "auditor@acme.dev", Password: "StrongPassword!3"})
+	outsider, _ := svc.CreatePrincipal(ctx, CreatePrincipalRequest{Username: "outsider", Email: "outsider@acme.dev", Password: "StrongPassword!4"})
+
+	// Hierarchy: corp -> corp/eng -> corp/eng/payments, corp/sales, corp/security
+	corp, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "corp", DisplayName: "Corp"})
+	if err != nil {
+		t.Fatalf("create corp: %v", err)
+	}
+	eng, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "eng", ParentID: corp.ID})
+	if err != nil {
+		t.Fatalf("create eng: %v", err)
+	}
+	payments, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "payments", ParentID: eng.ID})
+	if err != nil {
+		t.Fatalf("create payments: %v", err)
+	}
+	sales, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "sales", ParentID: corp.ID})
+	if err != nil {
+		t.Fatalf("create sales: %v", err)
+	}
+	security, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "security", ParentID: corp.ID})
+	if err != nil {
+		t.Fatalf("create security: %v", err)
+	}
+
+	// Give engAdmin admin on corp/eng, and a LOWER direct role ("read") on corp/eng/payments -> monotonic MAX must keep "admin".
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, eng.FullPath, "engadmin", RoleAdmin, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("upsert engAdmin on eng: %v", err)
+	}
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, payments.FullPath, "engadmin", RoleRead, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("upsert engAdmin on payments: %v", err)
+	}
+
+	allowed, eff, err := svc.CheckPermission(ctx, engAdmin.ID, "corp/eng/payments/ledger", RoleAdmin)
+	if err != nil || !allowed || eff != RoleAdmin {
+		t.Fatalf("monotonic inheritance check = (%v, %q, %v), want (true, admin, nil)", allowed, eff, err)
+	}
+	// engAdmin has NO access to unrelated sibling corp/sales.
+	allowed, eff, err = svc.CheckPermission(ctx, engAdmin.ID, "corp/sales/crm", RoleRead)
+	if err != nil || allowed || eff != RoleNone {
+		t.Fatalf("unrelated sibling check = (%v, %q, %v), want (false, \"\", nil)", allowed, eff, err)
+	}
+
+	// Cross-cutting team overlay: Infosec Auditors in corp/security bound to repo corp/eng/payments/ledger (read) and org corp/sales (read).
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, security.FullPath, "auditor", RoleRead, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("add auditor to security org: %v", err)
+	}
+	if _, err := svc.CreateOrgTeam(ctx, owner.ID, security.FullPath, CreateOrgTeamRequest{
+		Slug: "infosec-auditors",
+		Name: "Infosec Auditors",
+	}); err != nil {
+		t.Fatalf("create infosec team: %v", err)
+	}
+	if err := svc.AddOrgTeamMember(ctx, owner.ID, security.FullPath, "infosec-auditors", "auditor"); err != nil {
+		t.Fatalf("add auditor to team: %v", err)
+	}
+	repoBinding, err := svc.AddTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
+		TargetType: TeamTargetTypeRepo,
+		TargetID:   "corp/eng/payments/ledger",
+		Role:       RoleRead,
+	})
+	if err != nil {
+		t.Fatalf("bind team to repo: %v", err)
+	}
+	if _, err := svc.AddTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
+		TargetType: TeamTargetTypeOrg,
+		TargetID:   sales.ID,
+		Role:       RoleRead,
+	}); err != nil {
+		t.Fatalf("bind team to sales org: %v", err)
+	}
+
+	// Auditor gets read on corp/eng/payments/ledger and corp/sales/crm, NOT write, and NOT corp/eng/other.
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleRead); err != nil || !ok || role != RoleRead {
+		t.Fatalf("auditor repo overlay read = (%v, %q, %v), want (true, read, nil)", ok, role, err)
+	}
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleWrite); err != nil || ok || role != RoleRead {
+		t.Fatalf("auditor repo overlay write = (%v, %q, %v), want (false, read, nil)", ok, role, err)
+	}
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/sales/crm", RoleRead); err != nil || !ok || role != RoleRead {
+		t.Fatalf("auditor org overlay read = (%v, %q, %v), want (true, read, nil)", ok, role, err)
+	}
+	if ok, _, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/other", RoleRead); err != nil || ok {
+		t.Fatalf("auditor unrelated repo = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// FilterPrincipals evaluates ancestors + team overlay in a single batched call.
+	allowedIDs, deniedIDs, err := svc.FilterPrincipals(ctx, "corp/eng/payments/ledger", "repo:read", []string{owner.ID, engAdmin.ID, auditor.ID, outsider.ID})
+	if err != nil {
+		t.Fatalf("FilterPrincipals: %v", err)
+	}
+	if len(allowedIDs) != 3 || len(deniedIDs) != 1 || deniedIDs[0] != outsider.ID {
+		t.Fatalf("FilterPrincipals = (allowed=%v, denied=%v), want 3 allowed and [outsider] denied", allowedIDs, deniedIDs)
+	}
+
+	// Provenance breakdown for engAdmin (inherited from corp/eng + direct org role on corp/eng/payments) and auditor (via team).
+	provEng, err := svc.GetPermissionProvenance(ctx, engAdmin.ID, "corp/eng/payments/ledger")
+	if err != nil {
+		t.Fatalf("GetPermissionProvenance(engAdmin): %v", err)
+	}
+	if provEng.EffectiveRole != RoleAdmin || len(provEng.Entries) < 2 {
+		t.Fatalf("engAdmin provenance = %+v", provEng)
+	}
+	hasInherited := false
+	for _, e := range provEng.Entries {
+		if e.Label == "Inherited from corp/eng" && e.Role == RoleAdmin {
+			hasInherited = true
+		}
+	}
+	if !hasInherited {
+		t.Fatalf("expected 'Inherited from corp/eng' in provenance entries: %+v", provEng.Entries)
+	}
+
+	provAud, err := svc.GetPermissionProvenance(ctx, auditor.ID, "corp/eng/payments/ledger")
+	if err != nil {
+		t.Fatalf("GetPermissionProvenance(auditor): %v", err)
+	}
+	if provAud.EffectiveRole != RoleRead || len(provAud.Entries) != 1 || provAud.Entries[0].Label != "Via team Infosec Auditors" {
+		t.Fatalf("auditor provenance = %+v", provAud)
+	}
+
+	// Delete team binding revokes access immediately and emits auth.principal.role_changed.
+	beforeEvents := pub.countType("auth.principal.role_changed")
+	if err := svc.DeleteTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", repoBinding.ID); err != nil {
+		t.Fatalf("DeleteTeamRoleBinding: %v", err)
+	}
+	if pub.countType("auth.principal.role_changed") <= beforeEvents {
+		t.Fatalf("expected auth.principal.role_changed on DeleteTeamRoleBinding")
+	}
+	if ok, _, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleRead); err != nil || ok {
+		t.Fatalf("auditor after binding delete = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+func TestNestedOrgs_HTTPEndpointsAndTraversalRejection(t *testing.T) {
+	svc, err := NewService(ServiceConfig{Store: NewMemoryStore(), Hasher: fastHasher()})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	handler := NewHTTPHandler(svc, false)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	alice, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@acme.dev",
+		Password: "StrongPassword!123",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal: %v", err)
+	}
+	login, err := svc.LoginWithPassword(ctx, "alice", "StrongPassword!123", 0)
+	if err != nil {
+		t.Fatalf("LoginWithPassword: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&buf).Encode(body); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("Authorization", "Bearer "+login.SessionSecret)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create root + sub-org over HTTP.
+	rec := doReq(http.MethodPost, "/v1/orgs", map[string]any{"slug": "acme-root", "display_name": "Acme Root"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/orgs root status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/v1/orgs", map[string]any{"slug": "sub", "parent_path": "acme-root"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/orgs sub status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Resolve canonical path over HTTP.
+	rec = doReq(http.MethodGet, "/v1/orgs/resolve?path=acme-root/sub", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/orgs/resolve status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resolveResp OrgResolveResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &resolveResp); err != nil {
+		t.Fatalf("decode resolve: %v", err)
+	}
+	if resolveResp.Redirect || resolveResp.CanonicalPath != "acme-root/sub" {
+		t.Fatalf("resolveResp = %+v", resolveResp)
+	}
+
+	// Provenance endpoint over HTTP.
+	rec = doReq(http.MethodGet, "/v1/rbac/provenance?principal_id="+alice.ID+"&target=acme-root/sub/repo1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/rbac/provenance status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prov PermissionProvenance
+	if err := json.Unmarshal(rec.Body.Bytes(), &prov); err != nil {
+		t.Fatalf("decode provenance: %v", err)
+	}
+	if prov.EffectiveRole != RoleOwner || len(prov.Entries) == 0 {
+		t.Fatalf("provenance = %+v", prov)
+	}
+
+	// Path traversal rejection on NormalizeOrgPath.
+	for _, bad := range []string{"../etc", "acme/../other", "acme//sub", "acme/-/settings", "acme\\sub", "acme/\x00sub"} {
+		if _, err := NormalizeOrgPath(bad); err == nil {
+			t.Errorf("NormalizeOrgPath(%q) succeeded, want error", bad)
+		}
+	}
+	if got, err := NormalizeOrgPath("  Acme/Eng/Payments  "); err != nil || !strings.EqualFold(got, "acme/eng/payments") {
+		t.Fatalf("NormalizeOrgPath(valid) = (%q, %v)", got, err)
+	}
+}

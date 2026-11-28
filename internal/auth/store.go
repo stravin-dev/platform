@@ -53,6 +53,8 @@ type Store interface {
 	UpsertRoleBinding(ctx context.Context, b RoleBinding) error
 	DeleteRoleBinding(ctx context.Context, tenantID, principalID, repoID string) error
 	GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error)
+	GetEffectiveRolesBatch(ctx context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error)
+	GetPermissionProvenance(ctx context.Context, tenantID, principalID, target string) (PermissionProvenance, error)
 
 	// Enterprise SSO Providers, Auth States & External Identities
 	UpsertSSOProvider(ctx context.Context, p SSOProvider) error
@@ -88,9 +90,17 @@ type Store interface {
 	CreateOrganization(ctx context.Context, org Organization) error
 	CreateOrganizationWithOwner(ctx context.Context, org Organization, owner OrgMembership) error
 	GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error)
+	GetOrganizationByFullPath(ctx context.Context, tenantID, fullPath string) (Organization, error)
 	GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error)
+	ListChildOrganizations(ctx context.Context, tenantID, parentID string) ([]Organization, error)
+	ListDescendantOrganizations(ctx context.Context, tenantID, orgID string) ([]Organization, error)
 	UpdateOrganization(ctx context.Context, org Organization) error
+	MoveOrganizationAtomic(ctx context.Context, tenantID, orgID, newParentID, newSlug string, maxDepth int, now time.Time) (Organization, []Organization, []OrgRedirectAlias, error)
 	DeleteOrganization(ctx context.Context, tenantID, orgID string) error
+	DeleteOrganizationCascade(ctx context.Context, tenantID, orgID string) ([]Organization, error)
+	UpsertOrgRedirectAlias(ctx context.Context, alias OrgRedirectAlias) error
+	GetOrgRedirectAlias(ctx context.Context, tenantID, oldFullPath string) (OrgRedirectAlias, error)
+	DeleteOrgRedirectAliasByPath(ctx context.Context, tenantID, oldFullPath string) error
 	UpsertOrgMembership(ctx context.Context, m OrgMembership) error
 	UpdateOrgMembershipAtomic(ctx context.Context, tenantID, orgID, principalID string, newRole Role, visibility *MembershipVisibility) (OrgMembership, error)
 	DeleteOrgMembership(ctx context.Context, tenantID, orgID, principalID string) error
@@ -99,11 +109,15 @@ type Store interface {
 	ListOrgMembershipsByOrg(ctx context.Context, tenantID, orgID string) ([]OrgMembership, error)
 	ListOrgMembershipsByPrincipal(ctx context.Context, tenantID, principalID string) ([]OrgMembership, error)
 	CreateOrgTeam(ctx context.Context, team OrgTeam) error
+	GetOrgTeamByID(ctx context.Context, tenantID, teamID string) (OrgTeam, error)
 	GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error)
 	ListOrgTeams(ctx context.Context, tenantID, orgID string) ([]OrgTeam, error)
 	AddOrgTeamMember(ctx context.Context, tm OrgTeamMember) error
 	RemoveOrgTeamMember(ctx context.Context, tenantID, teamID, principalID string) error
 	ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error)
+	UpsertTeamRoleBinding(ctx context.Context, b TeamRoleBinding) error
+	ListTeamRoleBindings(ctx context.Context, tenantID, teamID string) ([]TeamRoleBinding, error)
+	DeleteTeamRoleBinding(ctx context.Context, tenantID, teamID, bindingID string) error
 	CreateOrgInvitation(ctx context.Context, inv OrgInvitation) error
 	GetOrgInvitationByID(ctx context.Context, tenantID, inviteID string) (OrgInvitation, error)
 	GetOrgInvitationByTokenHash(ctx context.Context, tenantID, tokenHash string) (OrgInvitation, error)

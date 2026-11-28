@@ -77,6 +77,8 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("DELETE /v1/auth/rbac/bindings", h.handleDeleteRoleBinding)
 	api.HandleFunc("POST /v1/auth/rbac/check", h.handleCheckPermission)
 	api.HandleFunc("POST /v1/auth/rbac/filter", h.handleFilterPrincipals)
+	api.HandleFunc("GET /v1/auth/rbac/provenance", h.handleGetPermissionProvenance)
+	api.HandleFunc("GET /v1/rbac/provenance", h.handleGetPermissionProvenance)
 
 	// Enterprise SSO (OIDC, Google OIDC Preset, optional WorkOS SSO)
 	api.HandleFunc("GET /v1/auth/sso/providers", h.handleListSSOProviders)
@@ -115,8 +117,10 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 
 	// Organizations, Members, Teams & Invitations
 	api.HandleFunc("POST /v1/orgs", h.handleCreateOrg)
+	api.HandleFunc("GET /v1/orgs/resolve", h.handleResolveOrgPath)
 	api.HandleFunc("GET /v1/orgs/{org}", h.handleGetOrg)
 	api.HandleFunc("PATCH /v1/orgs/{org}", h.handleUpdateOrg)
+	api.HandleFunc("PATCH /v1/orgs/{org}/move", h.handleMoveOrg)
 	api.HandleFunc("DELETE /v1/orgs/{org}", h.handleDeleteOrg)
 	api.HandleFunc("GET /v1/orgs/{org}/members", h.handleListOrgMembers)
 	api.HandleFunc("PUT /v1/orgs/{org}/members/{username}", h.handleUpsertOrgMember)
@@ -125,6 +129,10 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("GET /v1/orgs/{org}/teams", h.handleListOrgTeams)
 	api.HandleFunc("POST /v1/orgs/{org}/teams", h.handleCreateOrgTeam)
 	api.HandleFunc("PUT /v1/orgs/{org}/teams/{team}/members/{username}", h.handleAddOrgTeamMember)
+	api.HandleFunc("DELETE /v1/orgs/{org}/teams/{team}/members/{username}", h.handleRemoveOrgTeamMember)
+	api.HandleFunc("POST /v1/orgs/{org}/teams/{team}/bindings", h.handleAddTeamRoleBinding)
+	api.HandleFunc("GET /v1/orgs/{org}/teams/{team}/bindings", h.handleListTeamRoleBindings)
+	api.HandleFunc("DELETE /v1/orgs/{org}/teams/{team}/bindings/{id}", h.handleDeleteTeamRoleBinding)
 	api.HandleFunc("POST /v1/orgs/{org}/invitations", h.handleCreateOrgInvitation)
 	api.HandleFunc("GET /v1/orgs/{org}/invitations", h.handleListOrgInvitations)
 	api.HandleFunc("DELETE /v1/orgs/{org}/invitations/{id}", h.handleRevokeOrgInvitation)
@@ -132,6 +140,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 
 	tenantAPI := tenant.HTTPMiddleware(api)
 	root.Handle("/v1/auth/", tenantAPI)
+	root.Handle("/v1/rbac/", tenantAPI)
 	root.Handle("/v1/users/", tenantAPI)
 	root.Handle("/v1/orgs/", tenantAPI)
 	root.Handle("/v1/orgs", tenantAPI)
@@ -641,7 +650,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrConflict), errors.Is(err, ErrAccountLinkRequired), errors.Is(err, ErrLastOwnerProtected), errors.Is(err, ErrPersonalOrgProtected):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrAccountLinkRequired), errors.Is(err, ErrLastOwnerProtected), errors.Is(err, ErrPersonalOrgProtected), errors.Is(err, ErrMaxDepthExceeded), errors.Is(err, ErrOrgCycle):
 		status = http.StatusConflict
 	case errors.Is(err, ErrInvitationGone):
 		status = http.StatusGone
@@ -1240,12 +1249,17 @@ func (h *HTTPHandler) handleDeleteOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ConfirmOrgSlug string `json:"confirm_org_slug"`
+		ConfirmOrgPath string `json:"confirm_org_path"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := h.svc.DeleteOrganization(r.Context(), caller.ID, r.PathValue("org"), req.ConfirmOrgSlug); err != nil {
+	confirm := req.ConfirmOrgSlug
+	if confirm == "" {
+		confirm = req.ConfirmOrgPath
+	}
+	if err := h.svc.DeleteOrganization(r.Context(), caller.ID, r.PathValue("org"), confirm); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -1380,4 +1394,129 @@ func (h *HTTPHandler) handleAddOrgTeamMember(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleRemoveOrgTeamMember(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.RemoveOrgTeamMember(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), r.PathValue("username")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleMoveOrg(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req MoveOrganizationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.MoveOrganization(r.Context(), caller.ID, r.PathValue("org"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleResolveOrgPath(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.ResolveOrganizationPath(r.Context(), r.URL.Query().Get("path"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleAddTeamRoleBinding(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req CreateTeamRoleBindingRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	b, err := h.svc.AddTeamRoleBinding(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, b)
+}
+
+func (h *HTTPHandler) handleListTeamRoleBindings(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	bindings, err := h.svc.ListTeamRoleBindings(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bindings": bindings})
+}
+
+func (h *HTTPHandler) handleDeleteTeamRoleBinding(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.DeleteTeamRoleBinding(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleGetPermissionProvenance(w http.ResponseWriter, r *http.Request) {
+	prov, err := h.svc.GetPermissionProvenance(
+		r.Context(),
+		r.URL.Query().Get("principal_id"),
+		r.URL.Query().Get("target"),
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, prov)
 }

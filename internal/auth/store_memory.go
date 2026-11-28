@@ -2,9 +2,13 @@ package auth
 
 import (
 	"context"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"stravin.dev/platform/pkg/id"
 )
 
 type tenantKey struct {
@@ -35,6 +39,8 @@ type MemoryStore struct {
 	orgMemberships     map[tenantKey]OrgMembership     // key = orgID + ":" + principalID
 	orgTeams           map[tenantKey]OrgTeam           // key = teamID
 	orgTeamMembers     map[tenantKey]OrgTeamMember     // key = teamID + ":" + principalID
+	teamRoleBindings   map[tenantKey]TeamRoleBinding   // key = bindingID
+	orgRedirectAliases map[tenantKey]OrgRedirectAlias  // key = lower(oldFullPath)
 	orgInvitations     map[tenantKey]OrgInvitation     // key = inviteID
 	contributions      map[tenantKey]ContributionDaily // key = principalID + ":" + YYYY-MM-DD + ":" + repoID
 }
@@ -63,6 +69,8 @@ func NewMemoryStore() *MemoryStore {
 		orgMemberships:     make(map[tenantKey]OrgMembership),
 		orgTeams:           make(map[tenantKey]OrgTeam),
 		orgTeamMembers:     make(map[tenantKey]OrgTeamMember),
+		teamRoleBindings:   make(map[tenantKey]TeamRoleBinding),
+		orgRedirectAliases: make(map[tenantKey]OrgRedirectAlias),
 		orgInvitations:     make(map[tenantKey]OrgInvitation),
 		contributions:      make(map[tenantKey]ContributionDaily),
 	}
@@ -456,28 +464,195 @@ func (s *MemoryStore) DeleteRoleBinding(_ context.Context, tenantID, principalID
 func (s *MemoryStore) GetEffectiveRole(_ context.Context, tenantID, principalID, repoID string) (Role, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var effective Role
-	if orgB, ok := s.roleBindings[tenantKey{tenantID, principalID + ":" + OrgWildcardRepo}]; ok {
-		effective = HigherRole(effective, orgB.Role)
+	prov := s.evaluateProvenanceLocked(tenantID, principalID, repoID)
+	return prov.EffectiveRole, nil
+}
+
+func (s *MemoryStore) GetEffectiveRolesBatch(_ context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]Role, len(principalIDs))
+	for _, pid := range principalIDs {
+		p, ok := s.principals[tenantKey{tenantID, pid}]
+		if !ok || !p.Active {
+			out[pid] = RoleNone
+			continue
+		}
+		prov := s.evaluateProvenanceLocked(tenantID, pid, repoID)
+		out[pid] = prov.EffectiveRole
 	}
-	if repoID != "" && repoID != OrgWildcardRepo {
-		if repoB, ok := s.roleBindings[tenantKey{tenantID, principalID + ":" + repoID}]; ok {
-			effective = HigherRole(effective, repoB.Role)
+	return out, nil
+}
+
+func (s *MemoryStore) GetPermissionProvenance(_ context.Context, tenantID, principalID, target string) (PermissionProvenance, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.evaluateProvenanceLocked(tenantID, principalID, target), nil
+}
+
+func (s *MemoryStore) resolveTargetOrgsLocked(tenantID, target string) []Organization {
+	trimmed := strings.TrimSpace(target)
+	lowerTarget := strings.ToLower(trimmed)
+	orgPrefix, hasPrefix := extractRepoOrgPath(trimmed)
+
+	var matched []Organization
+	seen := make(map[string]struct{})
+	for tk, org := range s.organizations {
+		if tk.tenantID != tenantID {
+			continue
+		}
+		fp := strings.ToLower(orgFullPath(org))
+		if (hasPrefix && fp == orgPrefix) || fp == lowerTarget || org.ID == trimmed {
+			if _, ok := seen[org.ID]; !ok {
+				seen[org.ID] = struct{}{}
+				matched = append(matched, cloneOrg(org))
+			}
 		}
 	}
-	if orgSlug, ok := extractRepoOrgSlug(repoID); ok {
-		for tk, org := range s.organizations {
-			if tk.tenantID == tenantID && strings.EqualFold(org.Slug, orgSlug) {
-				if mem, ok := s.orgMemberships[tenantKey{tenantID, org.ID + ":" + principalID}]; ok {
-					if r, err := ParseRole(string(mem.Role)); err == nil {
-						effective = HigherRole(effective, r)
-					}
+	return matched
+}
+
+func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target string) PermissionProvenance {
+	trimmedTarget := strings.TrimSpace(target)
+	prov := PermissionProvenance{
+		PrincipalID: principalID,
+		Target:      trimmedTarget,
+		Entries:     []PermissionProvenanceEntry{},
+	}
+
+	if orgB, ok := s.roleBindings[tenantKey{tenantID, principalID + ":" + OrgWildcardRepo}]; ok {
+		if r, err := ParseRole(string(orgB.Role)); err == nil {
+			prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+			prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+				Source: "wildcard",
+				Role:   r,
+				Label:  "Direct tenant-wide role",
+			})
+		}
+	}
+
+	if trimmedTarget != "" && trimmedTarget != OrgWildcardRepo {
+		for tk, b := range s.roleBindings {
+			if tk.tenantID == tenantID && b.PrincipalID == principalID && strings.EqualFold(b.RepoID, trimmedTarget) {
+				if r, err := ParseRole(string(b.Role)); err == nil {
+					prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+					prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+						Source: "direct_repo",
+						Role:   r,
+						Label:  "Direct repo role",
+					})
 				}
 				break
 			}
 		}
 	}
-	return effective, nil
+
+	targetOrgs := s.resolveTargetOrgsLocked(tenantID, trimmedTarget)
+	orgScopeIDs := make(map[string]struct{})
+	orgScopePaths := make(map[string]struct{})
+	seenOrgGrant := make(map[string]struct{})
+
+	for _, targetOrg := range targetOrgs {
+		orgScopeIDs[targetOrg.ID] = struct{}{}
+		orgScopePaths[strings.ToLower(orgFullPath(targetOrg))] = struct{}{}
+		if _, already := seenOrgGrant[targetOrg.ID]; !already {
+			seenOrgGrant[targetOrg.ID] = struct{}{}
+			if mem, ok := s.orgMemberships[tenantKey{tenantID, targetOrg.ID + ":" + principalID}]; ok {
+				if r, err := ParseRole(string(mem.Role)); err == nil {
+					prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+					prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+						Source:      "direct_org",
+						Role:        r,
+						Label:       "Direct org role",
+						OrgID:       targetOrg.ID,
+						OrgFullPath: orgFullPath(targetOrg),
+					})
+				}
+			}
+		}
+		for _, ancID := range targetOrg.AncestorIDs {
+			orgScopeIDs[ancID] = struct{}{}
+			ancOrg, ancExists := s.organizations[tenantKey{tenantID, ancID}]
+			if ancExists {
+				orgScopePaths[strings.ToLower(orgFullPath(ancOrg))] = struct{}{}
+			}
+			if _, already := seenOrgGrant[ancID]; already {
+				continue
+			}
+			seenOrgGrant[ancID] = struct{}{}
+			if mem, ok := s.orgMemberships[tenantKey{tenantID, ancID + ":" + principalID}]; ok {
+				if r, err := ParseRole(string(mem.Role)); err == nil {
+					ancPath := ancID
+					if ancExists {
+						ancPath = orgFullPath(ancOrg)
+					}
+					prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+					prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+						Source:      "inherited_org",
+						Role:        r,
+						Label:       "Inherited from " + ancPath,
+						OrgID:       ancID,
+						OrgFullPath: ancPath,
+					})
+				}
+			}
+		}
+	}
+
+	// Evaluate cross-cutting team_role_bindings for all teams the principal belongs to.
+	memberTeams := make(map[string]OrgTeam)
+	for tk, tm := range s.orgTeamMembers {
+		if tk.tenantID == tenantID && tm.PrincipalID == principalID {
+			if team, ok := s.orgTeams[tenantKey{tenantID, tm.TeamID}]; ok {
+				memberTeams[team.ID] = team
+			}
+		}
+	}
+	if len(memberTeams) > 0 {
+		for tk, b := range s.teamRoleBindings {
+			if tk.tenantID != tenantID {
+				continue
+			}
+			team, isMember := memberTeams[b.TeamID]
+			if !isMember {
+				continue
+			}
+			matched := false
+			switch b.TargetType {
+			case TeamTargetTypeRepo:
+				if trimmedTarget != "" && strings.EqualFold(b.TargetID, trimmedTarget) {
+					matched = true
+				}
+			case TeamTargetTypeOrg:
+				if _, ok := orgScopeIDs[b.TargetID]; ok {
+					matched = true
+				} else if _, ok := orgScopePaths[strings.ToLower(b.TargetID)]; ok {
+					matched = true
+				}
+			}
+			if !matched {
+				continue
+			}
+			if r, err := ParseRole(string(b.Role)); err == nil {
+				prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+				prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+					Source:   "team_overlay",
+					Role:     r,
+					Label:    "Via team " + team.Name,
+					TeamID:   team.ID,
+					TeamName: team.Name,
+				})
+			}
+		}
+	}
+
+	sort.Slice(prov.Entries, func(i, j int) bool {
+		if roleRank[prov.Entries[i].Role] != roleRank[prov.Entries[j].Role] {
+			return roleRank[prov.Entries[i].Role] > roleRank[prov.Entries[j].Role]
+		}
+		return prov.Entries[i].Label < prov.Entries[j].Label
+	})
+	return prov
 }
 
 func (s *MemoryStore) UpsertSSOProvider(_ context.Context, p SSOProvider) error {
@@ -759,76 +934,170 @@ func (s *MemoryStore) CountFollowing(_ context.Context, tenantID, principalID st
 
 // --- Organizations, Memberships & Teams ---
 
+func orgFullPath(org Organization) string {
+	if org.FullPath != "" {
+		return org.FullPath
+	}
+	return org.Slug
+}
+
+func cloneOrg(org Organization) Organization {
+	org.FullPath = orgFullPath(org)
+	if org.PinnedRepoIDs == nil {
+		org.PinnedRepoIDs = []string{}
+	} else {
+		org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+	}
+	if org.AncestorIDs == nil {
+		org.AncestorIDs = []string{}
+	} else {
+		org.AncestorIDs = append([]string(nil), org.AncestorIDs...)
+	}
+	return org
+}
+
 func (s *MemoryStore) CreateOrganization(_ context.Context, org Organization) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	org = cloneOrg(org)
+	if org.IsPersonal && (org.ParentID != "" || org.Depth != 0 || len(org.AncestorIDs) > 0) {
+		return ErrPersonalOrgProtected
+	}
 	for tk, existing := range s.organizations {
-		if tk.tenantID == org.TenantID && strings.EqualFold(existing.Slug, org.Slug) {
+		if tk.tenantID == org.TenantID && strings.EqualFold(orgFullPath(existing), org.FullPath) {
 			return ErrConflict
 		}
 	}
-	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
 	s.organizations[tenantKey{org.TenantID, org.ID}] = org
+	delete(s.orgRedirectAliases, tenantKey{org.TenantID, strings.ToLower(org.FullPath)})
 	return nil
 }
 
 func (s *MemoryStore) CreateOrganizationWithOwner(_ context.Context, org Organization, owner OrgMembership) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	org = cloneOrg(org)
+	if org.IsPersonal && (org.ParentID != "" || org.Depth != 0 || len(org.AncestorIDs) > 0) {
+		return ErrPersonalOrgProtected
+	}
 	for tk, existing := range s.organizations {
-		if tk.tenantID == org.TenantID && strings.EqualFold(existing.Slug, org.Slug) {
+		if tk.tenantID == org.TenantID && strings.EqualFold(orgFullPath(existing), org.FullPath) {
 			return ErrConflict
 		}
 	}
-	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
 	s.organizations[tenantKey{org.TenantID, org.ID}] = org
 	s.orgMemberships[tenantKey{owner.TenantID, owner.OrgID + ":" + owner.PrincipalID}] = owner
+	delete(s.orgRedirectAliases, tenantKey{org.TenantID, strings.ToLower(org.FullPath)})
 	return nil
 }
 
-func (s *MemoryStore) DeleteOrganization(_ context.Context, tenantID, orgID string) error {
+func (s *MemoryStore) DeleteOrganization(ctx context.Context, tenantID, orgID string) error {
+	_, err := s.DeleteOrganizationCascade(ctx, tenantID, orgID)
+	return err
+}
+
+func (s *MemoryStore) DeleteOrganizationCascade(_ context.Context, tenantID, orgID string) ([]Organization, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tk := tenantKey{tenantID, orgID}
-	if _, ok := s.organizations[tk]; !ok {
-		return ErrNotFound
+	rootOrg, ok := s.organizations[tk]
+	if !ok {
+		return nil, ErrNotFound
 	}
-	delete(s.organizations, tk)
+	affected := []Organization{cloneOrg(rootOrg)}
+	deletedIDs := map[string]struct{}{orgID: {}}
+	for k, candidate := range s.organizations {
+		if k.tenantID == tenantID && candidate.ID != orgID && slices.Contains(candidate.AncestorIDs, orgID) {
+			affected = append(affected, cloneOrg(candidate))
+			deletedIDs[candidate.ID] = struct{}{}
+		}
+	}
+	sort.Slice(affected, func(i, j int) bool {
+		if affected[i].Depth != affected[j].Depth {
+			return affected[i].Depth < affected[j].Depth
+		}
+		return affected[i].FullPath < affected[j].FullPath
+	})
 
+	for delID := range deletedIDs {
+		delete(s.organizations, tenantKey{tenantID, delID})
+	}
 	for k, m := range s.orgMemberships {
-		if k.tenantID == tenantID && m.OrgID == orgID {
-			delete(s.orgMemberships, k)
+		if k.tenantID == tenantID {
+			if _, del := deletedIDs[m.OrgID]; del {
+				delete(s.orgMemberships, k)
+			}
 		}
 	}
 	deletedTeams := make(map[string]struct{})
 	for k, t := range s.orgTeams {
-		if k.tenantID == tenantID && t.OrgID == orgID {
-			deletedTeams[t.ID] = struct{}{}
-			delete(s.orgTeams, k)
+		if k.tenantID == tenantID {
+			if _, del := deletedIDs[t.OrgID]; del {
+				deletedTeams[t.ID] = struct{}{}
+				delete(s.orgTeams, k)
+			}
 		}
 	}
 	for k, tm := range s.orgTeamMembers {
 		if k.tenantID == tenantID {
-			if _, ok := deletedTeams[tm.TeamID]; ok {
+			if _, del := deletedTeams[tm.TeamID]; del {
 				delete(s.orgTeamMembers, k)
 			}
 		}
 	}
-	for k, inv := range s.orgInvitations {
-		if k.tenantID == tenantID && inv.OrgID == orgID {
-			delete(s.orgInvitations, k)
+	for k, b := range s.teamRoleBindings {
+		if k.tenantID != tenantID {
+			continue
+		}
+		if _, del := deletedTeams[b.TeamID]; del {
+			delete(s.teamRoleBindings, k)
+			continue
+		}
+		if b.TargetType == TeamTargetTypeOrg {
+			if _, del := deletedIDs[b.TargetID]; del {
+				delete(s.teamRoleBindings, k)
+			}
 		}
 	}
-	return nil
+	for k, inv := range s.orgInvitations {
+		if k.tenantID == tenantID {
+			if _, del := deletedIDs[inv.OrgID]; del {
+				delete(s.orgInvitations, k)
+			}
+		}
+	}
+	for k, alias := range s.orgRedirectAliases {
+		if k.tenantID == tenantID {
+			if _, del := deletedIDs[alias.OrgID]; del {
+				delete(s.orgRedirectAliases, k)
+			}
+		}
+	}
+	return affected, nil
 }
 
 func (s *MemoryStore) GetOrganizationBySlug(_ context.Context, tenantID, slug string) (Organization, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for tk, org := range s.organizations {
-		if tk.tenantID == tenantID && strings.EqualFold(org.Slug, slug) {
-			org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
-			return org, nil
+		if tk.tenantID == tenantID && strings.EqualFold(orgFullPath(org), slug) {
+			return cloneOrg(org), nil
+		}
+	}
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && org.ParentID == "" && strings.EqualFold(org.Slug, slug) {
+			return cloneOrg(org), nil
+		}
+	}
+	return Organization{}, ErrNotFound
+}
+
+func (s *MemoryStore) GetOrganizationByFullPath(_ context.Context, tenantID, fullPath string) (Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && strings.EqualFold(orgFullPath(org), fullPath) {
+			return cloneOrg(org), nil
 		}
 	}
 	return Organization{}, ErrNotFound
@@ -841,8 +1110,38 @@ func (s *MemoryStore) GetOrganizationByID(_ context.Context, tenantID, orgID str
 	if !ok {
 		return Organization{}, ErrNotFound
 	}
-	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
-	return org, nil
+	return cloneOrg(org), nil
+}
+
+func (s *MemoryStore) ListChildOrganizations(_ context.Context, tenantID, parentID string) ([]Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Organization
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && org.ParentID == parentID {
+			out = append(out, cloneOrg(org))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FullPath < out[j].FullPath })
+	return out, nil
+}
+
+func (s *MemoryStore) ListDescendantOrganizations(_ context.Context, tenantID, orgID string) ([]Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Organization
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && slices.Contains(org.AncestorIDs, orgID) {
+			out = append(out, cloneOrg(org))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Depth != out[j].Depth {
+			return out[i].Depth < out[j].Depth
+		}
+		return out[i].FullPath < out[j].FullPath
+	})
+	return out, nil
 }
 
 func (s *MemoryStore) UpdateOrganization(_ context.Context, org Organization) error {
@@ -852,13 +1151,203 @@ func (s *MemoryStore) UpdateOrganization(_ context.Context, org Organization) er
 	if _, ok := s.organizations[tk]; !ok {
 		return ErrNotFound
 	}
+	org = cloneOrg(org)
 	for k, existing := range s.organizations {
-		if k.tenantID == org.TenantID && existing.ID != org.ID && strings.EqualFold(existing.Slug, org.Slug) {
+		if k.tenantID == org.TenantID && existing.ID != org.ID && strings.EqualFold(orgFullPath(existing), org.FullPath) {
 			return ErrConflict
 		}
 	}
-	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
 	s.organizations[tk] = org
+	return nil
+}
+
+func (s *MemoryStore) MoveOrganizationAtomic(
+	_ context.Context,
+	tenantID, orgID, newParentID, newSlug string,
+	maxDepth int,
+	now time.Time,
+) (Organization, []Organization, []OrgRedirectAlias, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	org, ok := s.organizations[tenantKey{tenantID, orgID}]
+	if !ok {
+		return Organization{}, nil, nil, ErrNotFound
+	}
+	org = cloneOrg(org)
+	if org.IsPersonal {
+		return Organization{}, nil, nil, ErrPersonalOrgProtected
+	}
+
+	var (
+		newDepth     int
+		newAncestors = []string{}
+		parentPath   string
+	)
+	if newParentID != "" {
+		if newParentID == org.ID {
+			return Organization{}, nil, nil, ErrOrgCycle
+		}
+		parent, pOK := s.organizations[tenantKey{tenantID, newParentID}]
+		if !pOK {
+			return Organization{}, nil, nil, ErrNotFound
+		}
+		parent = cloneOrg(parent)
+		if parent.IsPersonal {
+			return Organization{}, nil, nil, ErrPersonalOrgProtected
+		}
+		if slices.Contains(parent.AncestorIDs, org.ID) {
+			return Organization{}, nil, nil, ErrOrgCycle
+		}
+		newDepth = parent.Depth + 1
+		newAncestors = append(append([]string(nil), parent.AncestorIDs...), parent.ID)
+		parentPath = parent.FullPath
+	}
+
+	slug := org.Slug
+	if newSlug != "" {
+		slug = newSlug
+	}
+	newFullPath := slug
+	if parentPath != "" {
+		newFullPath = parentPath + "/" + slug
+	}
+
+	// Collect descendants and check depth overflow.
+	var descendants []Organization
+	movingIDs := map[string]struct{}{org.ID: {}}
+	maxDescOffset := 0
+	for k, candidate := range s.organizations {
+		if k.tenantID == tenantID && slices.Contains(candidate.AncestorIDs, org.ID) {
+			c := cloneOrg(candidate)
+			if offset := c.Depth - org.Depth; offset > maxDescOffset {
+				maxDescOffset = offset
+			}
+			descendants = append(descendants, c)
+			movingIDs[c.ID] = struct{}{}
+		}
+	}
+	if newDepth+maxDescOffset > maxDepth {
+		return Organization{}, nil, nil, ErrMaxDepthExceeded
+	}
+
+	// Prepare updated root + descendants and verify path uniqueness.
+	oldRootPath := org.FullPath
+	depthDelta := newDepth - org.Depth
+	updatedRoot := org
+	updatedRoot.ParentID = newParentID
+	updatedRoot.Slug = slug
+	updatedRoot.Depth = newDepth
+	updatedRoot.FullPath = newFullPath
+	updatedRoot.AncestorIDs = newAncestors
+	updatedRoot.UpdatedAt = now.UTC()
+
+	updatedDesc := make([]Organization, 0, len(descendants))
+	newPaths := map[string]string{strings.ToLower(updatedRoot.FullPath): updatedRoot.ID}
+
+	for _, d := range descendants {
+		suffix := strings.TrimPrefix(d.FullPath, oldRootPath+"/")
+		dNewPath := newFullPath + "/" + suffix
+		idx := slices.Index(d.AncestorIDs, org.ID)
+		var dAnc []string
+		dAnc = append(dAnc, newAncestors...)
+		if idx >= 0 {
+			dAnc = append(dAnc, d.AncestorIDs[idx:]...)
+		} else {
+			dAnc = append(dAnc, org.ID)
+		}
+		d.FullPath = dNewPath
+		d.Depth += depthDelta
+		d.AncestorIDs = dAnc
+		d.UpdatedAt = now.UTC()
+		updatedDesc = append(updatedDesc, d)
+		newPaths[strings.ToLower(d.FullPath)] = d.ID
+	}
+
+	for k, existing := range s.organizations {
+		if k.tenantID != tenantID {
+			continue
+		}
+		if _, isMoving := movingIDs[existing.ID]; isMoving {
+			continue
+		}
+		if _, collides := newPaths[strings.ToLower(orgFullPath(existing))]; collides {
+			return Organization{}, nil, nil, ErrConflict
+		}
+	}
+
+	// Commit updates and record redirect aliases for changed paths.
+	var aliases []OrgRedirectAlias
+	if !strings.EqualFold(oldRootPath, updatedRoot.FullPath) {
+		rawID, err := id.NewID()
+		if err != nil {
+			return Organization{}, nil, nil, err
+		}
+		alias := OrgRedirectAlias{
+			ID:          "ora_" + rawID,
+			TenantID:    tenantID,
+			OldFullPath: strings.ToLower(oldRootPath),
+			OrgID:       updatedRoot.ID,
+			CreatedAt:   now.UTC(),
+		}
+		s.orgRedirectAliases[tenantKey{tenantID, alias.OldFullPath}] = alias
+		aliases = append(aliases, alias)
+		delete(s.orgRedirectAliases, tenantKey{tenantID, strings.ToLower(updatedRoot.FullPath)})
+	}
+	s.organizations[tenantKey{tenantID, updatedRoot.ID}] = updatedRoot
+
+	for i, d := range updatedDesc {
+		oldDPath := descendants[i].FullPath
+		if !strings.EqualFold(oldDPath, d.FullPath) {
+			rawID, err := id.NewID()
+			if err != nil {
+				return Organization{}, nil, nil, err
+			}
+			alias := OrgRedirectAlias{
+				ID:          "ora_" + rawID,
+				TenantID:    tenantID,
+				OldFullPath: strings.ToLower(oldDPath),
+				OrgID:       d.ID,
+				CreatedAt:   now.UTC(),
+			}
+			s.orgRedirectAliases[tenantKey{tenantID, alias.OldFullPath}] = alias
+			aliases = append(aliases, alias)
+			delete(s.orgRedirectAliases, tenantKey{tenantID, strings.ToLower(d.FullPath)})
+		}
+		s.organizations[tenantKey{tenantID, d.ID}] = d
+	}
+
+	sort.Slice(updatedDesc, func(i, j int) bool {
+		if updatedDesc[i].Depth != updatedDesc[j].Depth {
+			return updatedDesc[i].Depth < updatedDesc[j].Depth
+		}
+		return updatedDesc[i].FullPath < updatedDesc[j].FullPath
+	})
+	return updatedRoot, updatedDesc, aliases, nil
+}
+
+func (s *MemoryStore) UpsertOrgRedirectAlias(_ context.Context, alias OrgRedirectAlias) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	alias.OldFullPath = strings.ToLower(strings.TrimSpace(alias.OldFullPath))
+	s.orgRedirectAliases[tenantKey{alias.TenantID, alias.OldFullPath}] = alias
+	return nil
+}
+
+func (s *MemoryStore) GetOrgRedirectAlias(_ context.Context, tenantID, oldFullPath string) (OrgRedirectAlias, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	alias, ok := s.orgRedirectAliases[tenantKey{tenantID, strings.ToLower(strings.TrimSpace(oldFullPath))}]
+	if !ok {
+		return OrgRedirectAlias{}, ErrNotFound
+	}
+	return alias, nil
+}
+
+func (s *MemoryStore) DeleteOrgRedirectAliasByPath(_ context.Context, tenantID, oldFullPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.orgRedirectAliases, tenantKey{tenantID, strings.ToLower(strings.TrimSpace(oldFullPath))})
 	return nil
 }
 
@@ -1101,6 +1590,16 @@ func (s *MemoryStore) CreateOrgTeam(_ context.Context, team OrgTeam) error {
 	return nil
 }
 
+func (s *MemoryStore) GetOrgTeamByID(_ context.Context, tenantID, teamID string) (OrgTeam, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	team, ok := s.orgTeams[tenantKey{tenantID, teamID}]
+	if !ok {
+		return OrgTeam{}, ErrNotFound
+	}
+	return team, nil
+}
+
 func (s *MemoryStore) GetOrgTeamBySlug(_ context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1156,6 +1655,45 @@ func (s *MemoryStore) ListOrgTeamMembers(_ context.Context, tenantID, teamID str
 		}
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) UpsertTeamRoleBinding(_ context.Context, b TeamRoleBinding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.teamRoleBindings {
+		if tk.tenantID == b.TenantID && existing.TeamID == b.TeamID && existing.TargetType == b.TargetType && strings.EqualFold(existing.TargetID, b.TargetID) {
+			existing.Role = b.Role
+			s.teamRoleBindings[tk] = existing
+			return nil
+		}
+	}
+	s.teamRoleBindings[tenantKey{b.TenantID, b.ID}] = b
+	return nil
+}
+
+func (s *MemoryStore) ListTeamRoleBindings(_ context.Context, tenantID, teamID string) ([]TeamRoleBinding, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []TeamRoleBinding
+	for tk, b := range s.teamRoleBindings {
+		if tk.tenantID == tenantID && b.TeamID == teamID {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *MemoryStore) DeleteTeamRoleBinding(_ context.Context, tenantID, teamID, bindingID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, bindingID}
+	b, ok := s.teamRoleBindings[tk]
+	if !ok || b.TeamID != teamID {
+		return ErrNotFound
+	}
+	delete(s.teamRoleBindings, tk)
+	return nil
 }
 
 // --- Daily Contributions ---
