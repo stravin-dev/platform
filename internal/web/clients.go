@@ -49,7 +49,7 @@ func (c *HTTPAuthClient) VerifySession(ctx context.Context, tenantID, sessionSec
 	if err != nil {
 		return nil, err
 	}
-	req, err := c.newJSONRequest(ctx, http.MethodPost, "/v1/auth/sessions/verify", tenantID, payload)
+	req, err := c.newPOSTJSONRequest(ctx, "/v1/auth/sessions/verify", tenantID, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (c *HTTPAuthClient) FinishPasskeyLogin(ctx context.Context, tenantID string
 }
 
 func (c *HTTPAuthClient) postLogin(ctx context.Context, path, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error) {
-	req, err := c.newJSONRequest(ctx, http.MethodPost, path, tenantID, rawBody)
+	req, err := c.newPOSTJSONRequest(ctx, path, tenantID, rawBody)
 	if err != nil {
 		return nil, http.StatusInternalServerError, nil, err
 	}
@@ -133,7 +133,7 @@ func (c *HTTPAuthClient) RevokeSession(ctx context.Context, tenantID, sessionSec
 	if err != nil {
 		return err
 	}
-	req, err := c.newJSONRequest(ctx, http.MethodPost, "/v1/auth/sessions/revoke", tenantID, payload)
+	req, err := c.newPOSTJSONRequest(ctx, "/v1/auth/sessions/revoke", tenantID, payload)
 	if err != nil {
 		return err
 	}
@@ -149,10 +149,46 @@ func (c *HTTPAuthClient) RevokeSession(ctx context.Context, tenantID, sessionSec
 	return nil
 }
 
-func (c *HTTPAuthClient) newJSONRequest(ctx context.Context, method, path, tenantID string, body []byte) (*http.Request, error) {
+// CheckPermission queries POST /v1/auth/rbac/check to verify whether principalID holds at least minimumRole on repoID.
+func (c *HTTPAuthClient) CheckPermission(ctx context.Context, tenantID, principalID, repoID string, minimumRole auth.Role) (bool, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(principalID) == "" || strings.TrimSpace(repoID) == "" {
+		return false, nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"principal_id": principalID,
+		"repo_id":      repoID,
+		"minimum_role": string(minimumRole),
+	})
+	if err != nil {
+		return false, err
+	}
+	req, err := c.newPOSTJSONRequest(ctx, "/v1/auth/rbac/check", tenantID, payload)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxUpstreamJSONBytes))
+		return false, fmt.Errorf("%w: auth rbac check status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+	var out struct {
+		Allowed bool `json:"allowed"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&out); err != nil {
+		return false, fmt.Errorf("%w: decode rbac check: %w", ErrUpstreamUnavailable, err)
+	}
+	return out.Allowed, nil
+}
+
+func (c *HTTPAuthClient) newPOSTJSONRequest(ctx context.Context, path, tenantID string, body []byte) (*http.Request, error) {
 	u := *c.baseURL
 	u.Path = strings.TrimRight(c.baseURL.Path, "/") + path
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body)) //nolint:gosec // G704: URL is built from operator-configured auth upstream baseURL
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body)) //nolint:gosec // G704: URL is built from operator-configured auth upstream baseURL
 	if err != nil {
 		return nil, err
 	}

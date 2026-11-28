@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -23,6 +24,12 @@ type sigKey struct {
 	commitOID string
 }
 
+type repoOwnerNameKey struct {
+	tenantID  string
+	ownerSlug string
+	name      string
+}
+
 // MemoryStore is a thread-safe in-memory Store implementation for unit tests and local runs.
 type MemoryStore struct {
 	mu         sync.RWMutex
@@ -31,6 +38,7 @@ type MemoryStore struct {
 	reviews    map[tenantKey][]*Review
 	comments   map[tenantKey][]*InlineComment
 	signatures map[sigKey]*CommitSignature
+	repos      map[repoOwnerNameKey]*Repository
 }
 
 // NewMemoryStore creates an empty MemoryStore.
@@ -41,6 +49,7 @@ func NewMemoryStore() *MemoryStore {
 		reviews:    make(map[tenantKey][]*Review),
 		comments:   make(map[tenantKey][]*InlineComment),
 		signatures: make(map[sigKey]*CommitSignature),
+		repos:      make(map[repoOwnerNameKey]*Repository),
 	}
 }
 
@@ -289,4 +298,119 @@ func (m *MemoryStore) GetCommitSignature(_ context.Context, tenantID, repoID, co
 	}
 	cp := *sig
 	return &cp, nil
+}
+
+func (m *MemoryStore) UpsertRepository(_ context.Context, repo *Repository) error {
+	if repo == nil || repo.TenantID == "" || repo.ID == "" || repo.OwnerSlug == "" || repo.Name == "" {
+		return fmt.Errorf("%w: tenant_id, id, owner_slug, and name are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := repoOwnerNameKey{
+		tenantID:  repo.TenantID,
+		ownerSlug: strings.ToLower(repo.OwnerSlug),
+		name:      strings.ToLower(repo.Name),
+	}
+	m.repos[k] = cloneRepository(repo)
+	return nil
+}
+
+func (m *MemoryStore) GetRepositoryByOwnerName(_ context.Context, tenantID, ownerSlug, name string) (*Repository, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := repoOwnerNameKey{
+		tenantID:  tenantID,
+		ownerSlug: strings.ToLower(ownerSlug),
+		name:      strings.ToLower(name),
+	}
+	repo, ok := m.repos[k]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneRepository(repo), nil
+}
+
+func (m *MemoryStore) ListRepositories(_ context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	langFilter := strings.ToLower(strings.TrimSpace(filter.Language))
+	ownerSlug := strings.ToLower(strings.TrimSpace(filter.OwnerSlug))
+
+	out := make([]*Repository, 0)
+	for _, r := range m.repos {
+		if r.TenantID != tenantID {
+			continue
+		}
+		if filter.OwnerType != "" && r.OwnerType != filter.OwnerType {
+			continue
+		}
+		if ownerSlug != "" && strings.ToLower(r.OwnerSlug) != ownerSlug {
+			continue
+		}
+		if filter.Visibility != "" && r.Visibility != filter.Visibility {
+			continue
+		}
+		if q != "" && !repoMatchesQuery(r, q) {
+			continue
+		}
+		if langFilter != "" && !repoMatchesLanguage(r, langFilter) {
+			continue
+		}
+		out = append(out, cloneRepository(r))
+	}
+
+	sortRepositories(out, filter.Sort)
+
+	if filter.Offset > 0 {
+		if filter.Offset >= len(out) {
+			return []*Repository{}, nil
+		}
+		out = out[filter.Offset:]
+	}
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
+}
+
+func repoMatchesQuery(r *Repository, q string) bool {
+	if strings.Contains(strings.ToLower(r.Name), q) || strings.Contains(strings.ToLower(r.Description), q) {
+		return true
+	}
+	for _, t := range r.Topics {
+		if strings.Contains(strings.ToLower(t), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func repoMatchesLanguage(r *Repository, lang string) bool {
+	for k, v := range r.Languages {
+		if v > 0 && strings.EqualFold(k, lang) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortRepositories(repos []*Repository, sortBy string) {
+	sort.Slice(repos, func(i, j int) bool {
+		switch sortBy {
+		case "name":
+			return strings.ToLower(repos[i].Name) < strings.ToLower(repos[j].Name)
+		case "stars":
+			if repos[i].StarCount != repos[j].StarCount {
+				return repos[i].StarCount > repos[j].StarCount
+			}
+			return repos[i].UpdatedAt.After(repos[j].UpdatedAt)
+		default: // "updated"
+			if !repos[i].UpdatedAt.Equal(repos[j].UpdatedAt) {
+				return repos[i].UpdatedAt.After(repos[j].UpdatedAt)
+			}
+			return strings.ToLower(repos[i].Name) < strings.ToLower(repos[j].Name)
+		}
+	})
 }

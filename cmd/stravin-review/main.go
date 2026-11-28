@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/tenant"
 )
 
 func main() {
@@ -59,7 +61,11 @@ func run() error {
 	}
 	opts = append(opts, review.WithSignatureVerifier(review.NewSignatureVerifier(keyProvider)))
 
-	if coreAddr := os.Getenv("STRAVIN_CORE_GRPC_ADDR"); coreAddr != "" {
+	coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_GRPC_ADDR"))
+	if coreAddr == "" {
+		coreAddr = strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR"))
+	}
+	if coreAddr != "" {
 		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
 		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if dialErr != nil {
@@ -88,6 +94,15 @@ func run() error {
 	}
 
 	svc := review.NewService(store, opts...)
+
+	if strings.EqualFold(os.Getenv("STRAVIN_DEV_SEED"), "true") {
+		seedTenant := envOr("STRAVIN_DEV_TENANT", "default")
+		if seedErr := svc.SeedDevRepositories(tenant.WithTenant(ctx, seedTenant)); seedErr != nil {
+			tp.Logger.Warn("dev repository seed failed; continuing", "tenant", seedTenant, "err", seedErr)
+		} else {
+			tp.Logger.Info("seeded dev repositories", "tenant", seedTenant)
+		}
+	}
 
 	if js != nil {
 		consumer := review.NewCoreRefConsumer(svc, tp.Logger)
