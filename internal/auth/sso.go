@@ -433,6 +433,7 @@ func (s *Service) provisionExternalPrincipal(ctx context.Context, tenantID, idpI
 	if err := s.store.CreatePrincipal(ctx, p); err != nil {
 		return Principal{}, err
 	}
+	_ = s.provisionPersonalOrg(ctx, tenantID, p, "")
 	extID, err := id.NewID()
 	if err != nil {
 		return Principal{}, err

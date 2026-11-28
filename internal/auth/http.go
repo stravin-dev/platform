@@ -113,22 +113,29 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("GET /v1/users/{username}/contributions", h.handleGetUserContributions)
 	api.HandleFunc("POST /v1/users/{username}/contributions", h.handleRecordContribution)
 
-	// Organizations, Members & Teams
+	// Organizations, Members, Teams & Invitations
 	api.HandleFunc("POST /v1/orgs", h.handleCreateOrg)
 	api.HandleFunc("GET /v1/orgs/{org}", h.handleGetOrg)
 	api.HandleFunc("PATCH /v1/orgs/{org}", h.handleUpdateOrg)
+	api.HandleFunc("DELETE /v1/orgs/{org}", h.handleDeleteOrg)
 	api.HandleFunc("GET /v1/orgs/{org}/members", h.handleListOrgMembers)
 	api.HandleFunc("PUT /v1/orgs/{org}/members/{username}", h.handleUpsertOrgMember)
+	api.HandleFunc("PATCH /v1/orgs/{org}/members/{username}", h.handlePatchOrgMember)
 	api.HandleFunc("DELETE /v1/orgs/{org}/members/{username}", h.handleRemoveOrgMember)
 	api.HandleFunc("GET /v1/orgs/{org}/teams", h.handleListOrgTeams)
 	api.HandleFunc("POST /v1/orgs/{org}/teams", h.handleCreateOrgTeam)
 	api.HandleFunc("PUT /v1/orgs/{org}/teams/{team}/members/{username}", h.handleAddOrgTeamMember)
+	api.HandleFunc("POST /v1/orgs/{org}/invitations", h.handleCreateOrgInvitation)
+	api.HandleFunc("GET /v1/orgs/{org}/invitations", h.handleListOrgInvitations)
+	api.HandleFunc("DELETE /v1/orgs/{org}/invitations/{id}", h.handleRevokeOrgInvitation)
+	api.HandleFunc("POST /v1/invitations/{token}/accept", h.handleAcceptOrgInvitation)
 
 	tenantAPI := tenant.HTTPMiddleware(api)
 	root.Handle("/v1/auth/", tenantAPI)
 	root.Handle("/v1/users/", tenantAPI)
 	root.Handle("/v1/orgs/", tenantAPI)
 	root.Handle("/v1/orgs", tenantAPI)
+	root.Handle("/v1/invitations/", tenantAPI)
 	return traceMiddleware(root)
 }
 
@@ -626,7 +633,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 func writeError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, ErrInvalidInput), errors.Is(err, tenant.ErrMissingTenant):
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrConfirmationMismatch), errors.Is(err, tenant.ErrMissingTenant):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrTokenExpired), errors.Is(err, ErrTokenRevoked):
 		status = http.StatusUnauthorized
@@ -634,8 +641,10 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrConflict), errors.Is(err, ErrAccountLinkRequired):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrAccountLinkRequired), errors.Is(err, ErrLastOwnerProtected), errors.Is(err, ErrPersonalOrgProtected):
 		status = http.StatusConflict
+	case errors.Is(err, ErrInvitationGone):
+		status = http.StatusGone
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
@@ -1194,6 +1203,129 @@ func (h *HTTPHandler) handleRemoveOrgMember(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handlePatchOrgMember(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req UpdateOrgMemberRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	m, err := h.svc.UpdateOrgMemberRole(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("username"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (h *HTTPHandler) handleDeleteOrg(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req struct {
+		ConfirmOrgSlug string `json:"confirm_org_slug"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.DeleteOrganization(r.Context(), caller.ID, r.PathValue("org"), req.ConfirmOrgSlug); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req CreateOrgInvitationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	inv, err := h.svc.CreateOrgInvitation(r.Context(), caller.ID, r.PathValue("org"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, inv)
+}
+
+func (h *HTTPHandler) handleListOrgInvitations(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	invs, err := h.svc.ListOrgInvitations(r.Context(), caller.ID, r.PathValue("org"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invitations": invs})
+}
+
+func (h *HTTPHandler) handleRevokeOrgInvitation(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.RevokeOrgInvitation(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleAcceptOrgInvitation(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	res, err := h.svc.AcceptOrgInvitation(r.Context(), caller.ID, r.PathValue("token"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *HTTPHandler) handleListOrgTeams(w http.ResponseWriter, r *http.Request) {

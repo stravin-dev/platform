@@ -10,29 +10,35 @@ import (
 
 // Domain sentinel errors returned by Service and Store operations.
 var (
-	ErrNotFound            = errors.New("auth: not found")
-	ErrConflict            = errors.New("auth: already exists")
-	ErrUnauthorized        = errors.New("auth: unauthorized")
-	ErrForbidden           = errors.New("auth: forbidden")
-	ErrInvalidInput        = errors.New("auth: invalid input")
-	ErrTokenRevoked        = errors.New("auth: token revoked")
-	ErrTokenExpired        = errors.New("auth: token expired")
-	ErrPrincipalInactive   = errors.New("auth: principal inactive")
-	ErrBlockedSSRF         = errors.New("auth: blocked ssrf target")
-	ErrAccountLinkRequired = errors.New("auth: ACCOUNT_LINK_REQUIRED")
+	ErrNotFound             = errors.New("auth: not found")
+	ErrConflict             = errors.New("auth: already exists")
+	ErrUnauthorized         = errors.New("auth: unauthorized")
+	ErrForbidden            = errors.New("auth: forbidden")
+	ErrInvalidInput         = errors.New("auth: invalid input")
+	ErrTokenRevoked         = errors.New("auth: token revoked")
+	ErrTokenExpired         = errors.New("auth: token expired")
+	ErrPrincipalInactive    = errors.New("auth: principal inactive")
+	ErrBlockedSSRF          = errors.New("auth: blocked ssrf target")
+	ErrAccountLinkRequired  = errors.New("auth: ACCOUNT_LINK_REQUIRED")
+	ErrLastOwnerProtected   = errors.New("auth: last_owner_protected")
+	ErrPersonalOrgProtected = errors.New("auth: personal_org_protected")
+	ErrConfirmationMismatch = errors.New("auth: confirmation_mismatch")
+	ErrInvitationGone       = errors.New("auth: invitation expired or revoked")
 )
 
 // Canonical PAT prefix, cookie name, and token TTL defaults.
 const (
-	PATPrefix         = "strv_pat_"
-	SCIMTokenPrefix   = "strv_scim_" //#nosec G101 -- public bearer token prefix, not a secret
-	SessionCookie     = "stravin_session"
-	DefaultIssuer     = "https://auth.stravin.internal"
-	DefaultAudience   = "stravin-edge"
-	MaxGitTokenTTL    = 120 * time.Second
-	MaxServiceJWT     = 5 * time.Minute
-	DefaultSessionTTL = 24 * time.Hour
-	DefaultSSOStateTT = 10 * time.Minute
+	PATPrefix             = "strv_pat_"
+	SCIMTokenPrefix       = "strv_scim_" //#nosec G101 -- public bearer token prefix, not a secret
+	InvitationTokenPrefix = "strv_inv_"  //#nosec G101 -- public invitation token prefix, not a secret
+	SessionCookie         = "stravin_session"
+	DefaultIssuer         = "https://auth.stravin.internal"
+	DefaultAudience       = "stravin-edge"
+	MaxGitTokenTTL        = 120 * time.Second
+	MaxServiceJWT         = 5 * time.Minute
+	DefaultSessionTTL     = 24 * time.Hour
+	DefaultSSOStateTT     = 10 * time.Minute
+	DefaultInvitationTTL  = 7 * 24 * time.Hour
 )
 
 // Principal represents a tenant-scoped local user or service identity.
@@ -269,8 +275,34 @@ type Organization struct {
 	WebsiteURL     string    `json:"website_url"`
 	AvatarURL      string    `json:"avatar_url"`
 	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
+	IsPersonal     bool      `json:"is_personal"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// OrgInvitationStatus tracks the lifecycle state of an email-verified organization invitation.
+type OrgInvitationStatus string
+
+const (
+	OrgInvitationStatusPending  OrgInvitationStatus = "pending"
+	OrgInvitationStatusAccepted OrgInvitationStatus = "accepted"
+	OrgInvitationStatusRevoked  OrgInvitationStatus = "revoked"
+	OrgInvitationStatusExpired  OrgInvitationStatus = "expired"
+)
+
+// OrgInvitation represents a single-use, email-verified invitation to join a multi-member organization.
+type OrgInvitation struct {
+	ID         string              `json:"id"`
+	TenantID   string              `json:"tenant_id"`
+	OrgID      string              `json:"org_id"`
+	Email      string              `json:"email"`
+	Role       Role                `json:"role"`
+	TokenHash  string              `json:"-"`
+	InvitedBy  string              `json:"invited_by"`
+	Status     OrgInvitationStatus `json:"status"`
+	ExpiresAt  time.Time           `json:"expires_at"`
+	CreatedAt  time.Time           `json:"created_at"`
+	AcceptedAt *time.Time          `json:"accepted_at,omitempty"`
 }
 
 // OrgMembership binds a principal to an organization with a role and public/private visibility.

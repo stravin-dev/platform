@@ -177,3 +177,20 @@ type DigestItem struct {
 	Notification RenderedNotification `json:"notification"`
 	QueuedAt     time.Time            `json:"queued_at"`
 }
+
+// OrgInviteEvent carries the payload of an auth.org.invite_created JetStream event.
+// Token is sensitive and must never be emitted to structured logs.
+type OrgInviteEvent struct {
+	EventID        string    `json:"event_id"`
+	TenantID       string    `json:"tenant_id"`
+	OrgID          string    `json:"org_id"`
+	OrgSlug        string    `json:"org_slug"`
+	OrgDisplayName string    `json:"org_display_name"`
+	InviteID       string    `json:"invite_id"`
+	Email          string    `json:"email"`
+	Role           string    `json:"role"`
+	InvitedBy      string    `json:"invited_by"`
+	Token          string    `json:"token"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	OccurredAt     time.Time `json:"occurred_at"`
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -984,24 +985,54 @@ func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO auth.organizations
-			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		org.TenantID, org.ID, org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.CreatedAt, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	)
 	return mapPGError(err)
+}
+
+func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Organization, owner OrgMembership) error {
+	pinned := org.PinnedRepoIDs
+	if pinned == nil {
+		pinned = []string{}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO auth.organizations
+			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		org.TenantID, org.ID, org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
+		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+	); err != nil {
+		return mapPGError(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO auth.org_memberships (tenant_id, id, org_id, principal_id, role, visibility, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		owner.TenantID, owner.ID, owner.OrgID, owner.PrincipalID, string(owner.Role), string(owner.Visibility), owner.CreatedAt,
+	); err != nil {
+		return mapPGError(err)
+	}
+	return mapPGError(tx.Commit(ctx))
 }
 
 func (s *PostgresStore) GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error) {
 	var org Organization
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at
+		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at
 		FROM auth.organizations
 		WHERE tenant_id = $1 AND slug = $2`,
 		tenantID, slug,
 	).Scan(
 		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
-		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.CreatedAt, &org.UpdatedAt,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal, &org.CreatedAt, &org.UpdatedAt,
 	)
 	if err != nil {
 		return Organization{}, mapPGError(err)
@@ -1012,18 +1043,33 @@ func (s *PostgresStore) GetOrganizationBySlug(ctx context.Context, tenantID, slu
 func (s *PostgresStore) GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error) {
 	var org Organization
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at
+		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at
 		FROM auth.organizations
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, orgID,
 	).Scan(
 		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
-		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.CreatedAt, &org.UpdatedAt,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal, &org.CreatedAt, &org.UpdatedAt,
 	)
 	if err != nil {
 		return Organization{}, mapPGError(err)
 	}
 	return org, nil
+}
+
+func (s *PostgresStore) DeleteOrganization(ctx context.Context, tenantID, orgID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.organizations
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, orgID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) UpdateOrganization(ctx context.Context, org Organization) error {
@@ -1073,6 +1119,309 @@ func (s *PostgresStore) DeleteOrgMembership(ctx context.Context, tenantID, orgID
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) lockOrgOwnerCount(ctx context.Context, tx pgx.Tx, tenantID, orgID string) (int, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT principal_id
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND role = 'owner'
+		FOR UPDATE`,
+		tenantID, orgID,
+	)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	defer rows.Close()
+	owners := 0
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return 0, err
+		}
+		owners++
+	}
+	return owners, rows.Err()
+}
+
+func (s *PostgresStore) UpdateOrgMembershipAtomic(
+	ctx context.Context,
+	tenantID, orgID, principalID string,
+	newRole Role,
+	visibility *MembershipVisibility,
+) (OrgMembership, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return OrgMembership{}, mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ownerCount, err := s.lockOrgOwnerCount(ctx, tx, tenantID, orgID)
+	if err != nil {
+		return OrgMembership{}, err
+	}
+
+	var m OrgMembership
+	var roleStr, visStr string
+	err = tx.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, principal_id, role, visibility, created_at
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3
+		FOR UPDATE`,
+		tenantID, orgID, principalID,
+	).Scan(&m.TenantID, &m.ID, &m.OrgID, &m.PrincipalID, &roleStr, &visStr, &m.CreatedAt)
+	if err != nil {
+		return OrgMembership{}, mapPGError(err)
+	}
+	m.Role = Role(roleStr)
+	m.Visibility = MembershipVisibility(visStr)
+
+	if m.Role == RoleOwner && newRole != RoleOwner && ownerCount <= 1 {
+		return OrgMembership{}, ErrLastOwnerProtected
+	}
+	m.Role = newRole
+	if visibility != nil {
+		m.Visibility = *visibility
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE auth.org_memberships
+		SET role = $4, visibility = $5
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3`,
+		tenantID, orgID, principalID, string(m.Role), string(m.Visibility),
+	); err != nil {
+		return OrgMembership{}, mapPGError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return OrgMembership{}, mapPGError(err)
+	}
+	return m, nil
+}
+
+func (s *PostgresStore) RemoveOrgMembershipAtomic(ctx context.Context, tenantID, orgID, principalID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ownerCount, err := s.lockOrgOwnerCount(ctx, tx, tenantID, orgID)
+	if err != nil {
+		return err
+	}
+
+	var roleStr string
+	err = tx.QueryRow(ctx, `
+		SELECT role
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3
+		FOR UPDATE`,
+		tenantID, orgID, principalID,
+	).Scan(&roleStr)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if Role(roleStr) == RoleOwner && ownerCount <= 1 {
+		return ErrLastOwnerProtected
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3`,
+		tenantID, orgID, principalID,
+	); err != nil {
+		return mapPGError(err)
+	}
+	return mapPGError(tx.Commit(ctx))
+}
+
+// --- Organization Invitations ---
+
+func (s *PostgresStore) CreateOrgInvitation(ctx context.Context, inv OrgInvitation) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.org_invitations
+			(tenant_id, id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at, accepted_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		inv.TenantID, inv.ID, inv.OrgID, inv.Email, string(inv.Role), inv.TokenHash,
+		inv.InvitedBy, string(inv.Status), inv.ExpiresAt, inv.CreatedAt, inv.AcceptedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetOrgInvitationByID(ctx context.Context, tenantID, inviteID string) (OrgInvitation, error) {
+	var inv OrgInvitation
+	var roleStr, statusStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at, accepted_at
+		FROM auth.org_invitations
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, inviteID,
+	).Scan(
+		&inv.TenantID, &inv.ID, &inv.OrgID, &inv.Email, &roleStr, &inv.TokenHash,
+		&inv.InvitedBy, &statusStr, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt,
+	)
+	if err != nil {
+		return OrgInvitation{}, mapPGError(err)
+	}
+	inv.Role = Role(roleStr)
+	inv.Status = OrgInvitationStatus(statusStr)
+	return inv, nil
+}
+
+func (s *PostgresStore) GetOrgInvitationByTokenHash(ctx context.Context, tenantID, tokenHash string) (OrgInvitation, error) {
+	var inv OrgInvitation
+	var roleStr, statusStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at, accepted_at
+		FROM auth.org_invitations
+		WHERE tenant_id = $1 AND token_hash = $2`,
+		tenantID, tokenHash,
+	).Scan(
+		&inv.TenantID, &inv.ID, &inv.OrgID, &inv.Email, &roleStr, &inv.TokenHash,
+		&inv.InvitedBy, &statusStr, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt,
+	)
+	if err != nil {
+		return OrgInvitation{}, mapPGError(err)
+	}
+	inv.Role = Role(roleStr)
+	inv.Status = OrgInvitationStatus(statusStr)
+	return inv, nil
+}
+
+func (s *PostgresStore) ListPendingOrgInvitations(ctx context.Context, tenantID, orgID string, now time.Time) ([]OrgInvitation, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at, accepted_at
+		FROM auth.org_invitations
+		WHERE tenant_id = $1 AND org_id = $2 AND status = 'pending' AND expires_at > $3
+		ORDER BY created_at ASC`,
+		tenantID, orgID, now.UTC(),
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []OrgInvitation
+	for rows.Next() {
+		var inv OrgInvitation
+		var roleStr, statusStr string
+		if err := rows.Scan(
+			&inv.TenantID, &inv.ID, &inv.OrgID, &inv.Email, &roleStr, &inv.TokenHash,
+			&inv.InvitedBy, &statusStr, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt,
+		); err != nil {
+			return nil, err
+		}
+		inv.Role = Role(roleStr)
+		inv.Status = OrgInvitationStatus(statusStr)
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) RevokeOrgInvitation(ctx context.Context, tenantID, orgID, inviteID string) error {
+	var statusStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT status
+		FROM auth.org_invitations
+		WHERE tenant_id = $1 AND org_id = $2 AND id = $3`,
+		tenantID, orgID, inviteID,
+	).Scan(&statusStr)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if OrgInvitationStatus(statusStr) != OrgInvitationStatusPending {
+		return ErrInvitationGone
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth.org_invitations
+		SET status = 'revoked'
+		WHERE tenant_id = $1 AND org_id = $2 AND id = $3 AND status = 'pending'`,
+		tenantID, orgID, inviteID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvitationGone
+	}
+	return nil
+}
+
+func (s *PostgresStore) AcceptOrgInvitationAtomic(
+	ctx context.Context,
+	tenantID, tokenHash, principalID, principalEmail, membershipID string,
+	now time.Time,
+) (OrgInvitation, OrgMembership, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return OrgInvitation{}, OrgMembership{}, mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var inv OrgInvitation
+	var roleStr, statusStr string
+	err = tx.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, email, role, token_hash, invited_by, status, expires_at, created_at, accepted_at
+		FROM auth.org_invitations
+		WHERE tenant_id = $1 AND token_hash = $2
+		FOR UPDATE`,
+		tenantID, tokenHash,
+	).Scan(
+		&inv.TenantID, &inv.ID, &inv.OrgID, &inv.Email, &roleStr, &inv.TokenHash,
+		&inv.InvitedBy, &statusStr, &inv.ExpiresAt, &inv.CreatedAt, &inv.AcceptedAt,
+	)
+	if err != nil {
+		return OrgInvitation{}, OrgMembership{}, mapPGError(err)
+	}
+	inv.Role = Role(roleStr)
+	inv.Status = OrgInvitationStatus(statusStr)
+
+	if inv.Status != OrgInvitationStatusPending {
+		return OrgInvitation{}, OrgMembership{}, ErrInvitationGone
+	}
+	if !now.Before(inv.ExpiresAt) {
+		_, _ = tx.Exec(ctx, `
+			UPDATE auth.org_invitations SET status = 'expired'
+			WHERE tenant_id = $1 AND id = $2`,
+			tenantID, inv.ID,
+		)
+		_ = tx.Commit(ctx)
+		return OrgInvitation{}, OrgMembership{}, ErrInvitationGone
+	}
+	if !strings.EqualFold(strings.TrimSpace(principalEmail), strings.TrimSpace(inv.Email)) {
+		return OrgInvitation{}, OrgMembership{}, ErrForbidden
+	}
+
+	acceptedAt := now.UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE auth.org_invitations
+		SET status = 'accepted', accepted_at = $3
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, inv.ID, acceptedAt,
+	); err != nil {
+		return OrgInvitation{}, OrgMembership{}, mapPGError(err)
+	}
+	inv.Status = OrgInvitationStatusAccepted
+	inv.AcceptedAt = &acceptedAt
+
+	var m OrgMembership
+	var mRole, mVis string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO auth.org_memberships (tenant_id, id, org_id, principal_id, role, visibility, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (tenant_id, org_id, principal_id) DO UPDATE SET
+			role = EXCLUDED.role
+		RETURNING tenant_id, id, org_id, principal_id, role, visibility, created_at`,
+		tenantID, membershipID, inv.OrgID, principalID, string(inv.Role), string(MembershipVisibilityPrivate), acceptedAt,
+	).Scan(&m.TenantID, &m.ID, &m.OrgID, &m.PrincipalID, &mRole, &mVis, &m.CreatedAt)
+	if err != nil {
+		return OrgInvitation{}, OrgMembership{}, mapPGError(err)
+	}
+	m.Role = Role(mRole)
+	m.Visibility = MembershipVisibility(mVis)
+
+	if err := tx.Commit(ctx); err != nil {
+		return OrgInvitation{}, OrgMembership{}, mapPGError(err)
+	}
+	return inv, m, nil
 }
 
 func (s *PostgresStore) GetOrgMembership(ctx context.Context, tenantID, orgID, principalID string) (OrgMembership, error) {

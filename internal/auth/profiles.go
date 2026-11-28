@@ -119,6 +119,7 @@ type OrganizationView struct {
 	WebsiteURL     string    `json:"website_url"`
 	AvatarURL      string    `json:"avatar_url"`
 	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
+	IsPersonal     bool      `json:"is_personal"`
 	MemberCount    int64     `json:"member_count"`
 	TeamCount      int64     `json:"team_count"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -400,6 +401,9 @@ func (s *Service) visibleUserOrgs(ctx context.Context, tenantID, targetPrincipal
 				continue
 			}
 			return nil, err
+		}
+		if org.IsPersonal {
+			continue
 		}
 		role := m.Role
 		if callerPrincipalID == "" || (callerPrincipalID != targetPrincipalID && !s.isOrgMember(ctx, tenantID, m.OrgID, callerPrincipalID)) {
@@ -712,6 +716,11 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 	if err != nil {
 		return OrganizationView{}, err
 	}
+	if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, slug); err == nil {
+		return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, slug)
+	} else if !errors.Is(err, ErrNotFound) {
+		return OrganizationView{}, err
+	}
 	displayName, err := validateShortText("display_name", req.DisplayName)
 	if err != nil {
 		return OrganizationView{}, err
@@ -765,13 +774,11 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 		WebsiteURL:     website,
 		AvatarURL:      avatar,
 		PinnedRepoIDs:  pinned,
+		IsPersonal:     false,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := s.store.CreateOrganization(ctx, org); err != nil {
-		return OrganizationView{}, err
-	}
-	if err := s.store.UpsertOrgMembership(ctx, OrgMembership{
+	ownerMembership := OrgMembership{
 		ID:          "mem_" + memID,
 		TenantID:    tenantID,
 		OrgID:       org.ID,
@@ -779,7 +786,8 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 		Role:        RoleOwner,
 		Visibility:  MembershipVisibilityPublic,
 		CreatedAt:   now,
-	}); err != nil {
+	}
+	if err := s.store.CreateOrganizationWithOwner(ctx, org, ownerMembership); err != nil {
 		return OrganizationView{}, err
 	}
 	return s.GetOrganization(ctx, org.Slug, callerPrincipalID)
@@ -836,6 +844,7 @@ func (s *Service) GetOrganization(ctx context.Context, slug, callerPrincipalID s
 		WebsiteURL:     org.WebsiteURL,
 		AvatarURL:      org.AvatarURL,
 		PinnedRepoIDs:  org.PinnedRepoIDs,
+		IsPersonal:     org.IsPersonal,
 		MemberCount:    memberCount,
 		TeamCount:      teamCount,
 		CreatedAt:      org.CreatedAt,
@@ -958,8 +967,18 @@ func (s *Service) UpsertOrgMembership(
 	if err != nil {
 		return OrgMembership{}, err
 	}
-	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+	if org.IsPersonal {
+		return OrgMembership{}, fmt.Errorf("%w: cannot add or modify members of a personal organization", ErrPersonalOrgProtected)
+	}
+	callerMem, err := s.store.GetOrgMembership(ctx, tenantID, org.ID, callerPrincipalID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return OrgMembership{}, ErrForbidden
+		}
 		return OrgMembership{}, err
+	}
+	if !callerMem.Role.Satisfies(RoleAdmin) {
+		return OrgMembership{}, ErrForbidden
 	}
 	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
 	if err != nil {
@@ -973,6 +992,28 @@ func (s *Service) UpsertOrgMembership(
 	if err != nil {
 		return OrgMembership{}, err
 	}
+	if parsedRole == RoleOwner && callerMem.Role != RoleOwner {
+		return OrgMembership{}, ErrForbidden
+	}
+	if existing, err := s.store.GetOrgMembership(ctx, tenantID, org.ID, target.ID); err == nil {
+		if existing.Role == RoleOwner && callerMem.Role != RoleOwner {
+			return OrgMembership{}, ErrForbidden
+		}
+		updated, err := s.store.UpdateOrgMembershipAtomic(ctx, tenantID, org.ID, target.ID, parsedRole, &parsedVis)
+		if err != nil {
+			return OrgMembership{}, err
+		}
+		_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+			"principal_id": target.ID,
+			"org_id":       org.ID,
+			"org_slug":     org.Slug,
+			"role":         updated.Role,
+		})
+		return updated, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return OrgMembership{}, err
+	}
+
 	rawID, err := id.NewID()
 	if err != nil {
 		return OrgMembership{}, err
@@ -989,10 +1030,17 @@ func (s *Service) UpsertOrgMembership(
 	if err := s.store.UpsertOrgMembership(ctx, m); err != nil {
 		return OrgMembership{}, err
 	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"principal_id": target.ID,
+		"org_id":       org.ID,
+		"org_slug":     org.Slug,
+		"role":         m.Role,
+	})
 	return m, nil
 }
 
-// RemoveOrgMembership removes a member from an organization (allowed for org Admin/Owner or self).
+// RemoveOrgMembership removes a member from an organization (allowed for org Admin/Owner or self),
+// enforcing atomic last-owner protection and blocking personal-org mutations.
 func (s *Service) RemoveOrgMembership(ctx context.Context, callerPrincipalID, orgSlug, targetUsername string) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -1005,16 +1053,42 @@ func (s *Service) RemoveOrgMembership(ctx context.Context, callerPrincipalID, or
 	if err != nil {
 		return err
 	}
+	if org.IsPersonal {
+		return fmt.Errorf("%w: cannot remove members from a personal organization", ErrPersonalOrgProtected)
+	}
 	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
 	if err != nil {
 		return err
 	}
 	if callerPrincipalID != target.ID {
-		if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		callerMem, err := s.store.GetOrgMembership(ctx, tenantID, org.ID, callerPrincipalID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ErrForbidden
+			}
+			return err
+		}
+		if !callerMem.Role.Satisfies(RoleAdmin) {
+			return ErrForbidden
+		}
+		if targetMem, err := s.store.GetOrgMembership(ctx, tenantID, org.ID, target.ID); err == nil {
+			if targetMem.Role == RoleOwner && callerMem.Role != RoleOwner {
+				return ErrForbidden
+			}
+		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
 	}
-	return s.store.DeleteOrgMembership(ctx, tenantID, org.ID, target.ID)
+	if err := s.store.RemoveOrgMembershipAtomic(ctx, tenantID, org.ID, target.ID); err != nil {
+		return err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"principal_id": target.ID,
+		"org_id":       org.ID,
+		"org_slug":     org.Slug,
+		"role":         "",
+	})
+	return nil
 }
 
 // ListOrganizationMembers returns public members to external callers and all members (with roles) to org members.
@@ -1244,9 +1318,9 @@ func (s *Service) SeedDevProfiles(ctx context.Context) error {
 		return err
 	}
 
-	if _, err := s.store.GetOrganizationBySlug(ctx, tenantID, "stravin-dev"); errors.Is(err, ErrNotFound) {
+	if _, err := s.store.GetOrganizationBySlug(ctx, tenantID, "stravin"); errors.Is(err, ErrNotFound) {
 		if _, err := s.CreateOrganization(ctx, devUser.ID, CreateOrganizationRequest{
-			Slug:           "stravin-dev",
+			Slug:           "stravin",
 			DisplayName:    "Stravin",
 			Description:    "High-throughput Git forge and platform stack.",
 			VerifiedDomain: "stravin.dev",
@@ -1257,14 +1331,14 @@ func (s *Service) SeedDevProfiles(ctx context.Context) error {
 		}); err != nil && !errors.Is(err, ErrConflict) {
 			return err
 		}
-		if _, err := s.CreateOrgTeam(ctx, devUser.ID, "stravin-dev", CreateOrgTeamRequest{
+		if _, err := s.CreateOrgTeam(ctx, devUser.ID, "stravin", CreateOrgTeamRequest{
 			Slug:        "platform-eng",
 			Name:        "Platform Engineering",
 			Description: "Core auth, review, run, and gate maintainers.",
 		}); err != nil && !errors.Is(err, ErrConflict) {
 			return err
 		}
-		_ = s.AddOrgTeamMember(ctx, devUser.ID, "stravin-dev", "platform-eng", devUser.Username)
+		_ = s.AddOrgTeamMember(ctx, devUser.ID, "stravin", "platform-eng", devUser.Username)
 	}
 	return nil
 }

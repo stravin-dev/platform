@@ -59,6 +59,7 @@ func run() error {
 
 	opts := []notify.ServiceOption{
 		notify.WithLogger(tp.Logger),
+		notify.WithWebBaseURL(os.Getenv("STRAVIN_WEB_BASE_URL")),
 	}
 	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
 		opts = append(opts, notify.WithAccessChecker(notify.NewHTTPAuthAccessChecker(authURL, nil)))
