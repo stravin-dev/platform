@@ -104,7 +104,31 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	// Optional WorkOS Directory Sync Webhook
 	api.HandleFunc("POST /v1/auth/dsync/workos/webhooks", h.handleWorkOSDirectoryWebhook)
 
-	root.Handle("/v1/auth/", tenant.HTTPMiddleware(api))
+	// User Profiles, Follows & Contributions
+	api.HandleFunc("GET /v1/users/{username}", h.handleGetUserProfile)
+	api.HandleFunc("PATCH /v1/users/{username}", h.handleUpdateUserProfile)
+	api.HandleFunc("GET /v1/users/{username}/orgs", h.handleGetUserOrgs)
+	api.HandleFunc("POST /v1/users/{username}/follow", h.handleFollowUser)
+	api.HandleFunc("DELETE /v1/users/{username}/follow", h.handleUnfollowUser)
+	api.HandleFunc("GET /v1/users/{username}/contributions", h.handleGetUserContributions)
+	api.HandleFunc("POST /v1/users/{username}/contributions", h.handleRecordContribution)
+
+	// Organizations, Members & Teams
+	api.HandleFunc("POST /v1/orgs", h.handleCreateOrg)
+	api.HandleFunc("GET /v1/orgs/{org}", h.handleGetOrg)
+	api.HandleFunc("PATCH /v1/orgs/{org}", h.handleUpdateOrg)
+	api.HandleFunc("GET /v1/orgs/{org}/members", h.handleListOrgMembers)
+	api.HandleFunc("PUT /v1/orgs/{org}/members/{username}", h.handleUpsertOrgMember)
+	api.HandleFunc("DELETE /v1/orgs/{org}/members/{username}", h.handleRemoveOrgMember)
+	api.HandleFunc("GET /v1/orgs/{org}/teams", h.handleListOrgTeams)
+	api.HandleFunc("POST /v1/orgs/{org}/teams", h.handleCreateOrgTeam)
+	api.HandleFunc("PUT /v1/orgs/{org}/teams/{team}/members/{username}", h.handleAddOrgTeamMember)
+
+	tenantAPI := tenant.HTTPMiddleware(api)
+	root.Handle("/v1/auth/", tenantAPI)
+	root.Handle("/v1/users/", tenantAPI)
+	root.Handle("/v1/orgs/", tenantAPI)
+	root.Handle("/v1/orgs", tenantAPI)
 	return traceMiddleware(root)
 }
 
@@ -887,4 +911,341 @@ func writeTextOK(body string) http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(body))
 	}
+}
+
+// --- User Profile & Organization HTTP Handlers ---
+
+// authenticateCaller resolves an optional authenticated principal from Authorization: Bearer
+// (PAT or session secret) or the HttpOnly stravin_session cookie.
+// Returns (principal, true, nil) when authenticated, (zero, false, nil) when anonymous,
+// or an error when explicit credentials are invalid/expired/revoked.
+func (h *HTTPHandler) authenticateCaller(r *http.Request) (Principal, bool, error) {
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
+		if len(authz) < 7 || !strings.EqualFold(authz[:7], "Bearer ") {
+			return Principal{}, false, ErrUnauthorized
+		}
+		tok := strings.TrimSpace(authz[7:])
+		if tok == "" {
+			return Principal{}, false, ErrUnauthorized
+		}
+		if strings.HasPrefix(tok, PATPrefix) {
+			_, p, err := h.svc.VerifyPAT(r.Context(), tok, "")
+			if err != nil {
+				return Principal{}, false, err
+			}
+			return p, true, nil
+		}
+		_, p, err := h.svc.VerifySession(r.Context(), tok)
+		if err != nil {
+			return Principal{}, false, err
+		}
+		return p, true, nil
+	}
+	if c, err := r.Cookie(SessionCookie); err == nil && strings.TrimSpace(c.Value) != "" {
+		_, p, err := h.svc.VerifySession(r.Context(), c.Value)
+		if err != nil {
+			return Principal{}, false, err
+		}
+		return p, true, nil
+	}
+	return Principal{}, false, nil
+}
+
+func (h *HTTPHandler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.GetUserProfile(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleUpdateUserProfile(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req UpdateUserProfileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.UpdateUserProfile(r.Context(), r.PathValue("username"), caller.ID, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleGetUserOrgs(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	orgs, err := h.svc.GetUserOrganizations(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"organizations": orgs})
+}
+
+func (h *HTTPHandler) handleFollowUser(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	res, err := h.svc.FollowUser(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleUnfollowUser(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	res, err := h.svc.UnfollowUser(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleGetUserContributions(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.GetUserContributions(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleRecordContribution(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if !strings.EqualFold(caller.Username, strings.TrimSpace(r.PathValue("username"))) {
+		writeError(w, ErrForbidden)
+		return
+	}
+	var req RecordContributionRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	req.PrincipalID = caller.ID
+	if err := h.svc.RecordContribution(r.Context(), req); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req CreateOrganizationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.CreateOrganization(r.Context(), caller.ID, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
+}
+
+func (h *HTTPHandler) handleGetOrg(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.GetOrganization(r.Context(), r.PathValue("org"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req UpdateOrganizationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.UpdateOrganization(r.Context(), r.PathValue("org"), caller.ID, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleListOrgMembers(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	members, err := h.svc.ListOrganizationMembers(r.Context(), r.PathValue("org"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
+func (h *HTTPHandler) handleUpsertOrgMember(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req struct {
+		Role       Role                 `json:"role"`
+		Visibility MembershipVisibility `json:"visibility"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	m, err := h.svc.UpsertOrgMembership(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("username"), req.Role, req.Visibility)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (h *HTTPHandler) handleRemoveOrgMember(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.RemoveOrgMembership(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("username")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleListOrgTeams(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	teams, err := h.svc.ListOrganizationTeams(r.Context(), r.PathValue("org"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"teams": teams})
+}
+
+func (h *HTTPHandler) handleCreateOrgTeam(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req CreateOrgTeamRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	team, err := h.svc.CreateOrgTeam(r.Context(), caller.ID, r.PathValue("org"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, team)
+}
+
+func (h *HTTPHandler) handleAddOrgTeamMember(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.AddOrgTeamMember(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), r.PathValue("username")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -15,6 +15,7 @@ import (
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/tenant"
 )
 
 func main() {
@@ -88,6 +89,15 @@ func run() error {
 	})
 	if err != nil {
 		return err
+	}
+
+	if strings.EqualFold(os.Getenv("STRAVIN_DEV_SEED"), "true") {
+		seedTenant := envOr("STRAVIN_DEV_TENANT", "default")
+		if err := svc.SeedDevProfiles(tenant.WithTenant(ctx, seedTenant)); err != nil {
+			tp.Logger.Warn("dev profile seed failed; continuing", "tenant", seedTenant, "err", err)
+		} else {
+			tp.Logger.Info("seeded dev profiles", "tenant", seedTenant)
+		}
 	}
 
 	addr := envOr("STRAVIN_AUTH_ADDR", ":8081")
