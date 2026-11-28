@@ -87,3 +87,54 @@ describe("VerifiedBadge", () => {
     expect(screen.getByText("Invalid Sig")).toBeInTheDocument();
   });
 });
+
+describe("Wave 5 Profile, Org, and Repo Overview API client methods", () => {
+  it("calls expected BFF paths for profiles, orgs, and repo code browser", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      calls.push({ url: String(input), method: init?.method ?? "GET" });
+      return new Response(
+        JSON.stringify({ repositories: [], members: [], teams: [], organizations: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    await client.getUserProfile("benwart");
+    await client.updateUserProfile("benwart", { bio: "Hi" });
+    await client.followUser("benwart");
+    await client.unfollowUser("benwart");
+    await client.getUserContributions("benwart");
+    await client.listUserRepos("benwart", { q: "core", language: "Go" });
+    await client.getOrgProfile("stravin-dev");
+    await client.listOrgRepos("stravin-dev", { type: "public", sort: "stars" });
+    await client.listOrgMembers("stravin-dev");
+    await client.listOrgTeams("stravin-dev");
+    await client.getRepoOverview("stravin-dev", "core", "main");
+    await client.listRepoRefs("stravin-dev", "core");
+    await client.getRepoTree("stravin-dev", "core", "main", "cmd");
+    await client.getRepoBlob("stravin-dev", "core", "main", "README.md");
+    await client.getRepoReadme("stravin-dev", "core", "main");
+
+    expect(calls).toEqual([
+      { url: "/api/v1/users/benwart", method: "GET" },
+      { url: "/api/v1/users/benwart", method: "PATCH" },
+      { url: "/api/v1/users/benwart/follow", method: "POST" },
+      { url: "/api/v1/users/benwart/follow", method: "DELETE" },
+      { url: "/api/v1/users/benwart/contributions", method: "GET" },
+      { url: "/api/v1/users/benwart/repos?q=core&language=Go", method: "GET" },
+      { url: "/api/v1/orgs/stravin-dev", method: "GET" },
+      { url: "/api/v1/orgs/stravin-dev/repos?type=public&sort=stars", method: "GET" },
+      { url: "/api/v1/orgs/stravin-dev/members", method: "GET" },
+      { url: "/api/v1/orgs/stravin-dev/teams", method: "GET" },
+      { url: "/api/v1/repos/stravin-dev/core/overview?ref=main", method: "GET" },
+      { url: "/api/v1/repos/stravin-dev/core/refs", method: "GET" },
+      { url: "/api/v1/repos/stravin-dev/core/tree?ref=main&path=cmd", method: "GET" },
+      { url: "/api/v1/repos/stravin-dev/core/blob?ref=main&path=README.md", method: "GET" },
+      { url: "/api/v1/repos/stravin-dev/core/readme?ref=main", method: "GET" },
+    ]);
+    expect(client.getRepoRawBlobUrl("stravin-dev", "core", "main", "icon.svg")).toBe(
+      "/api/v1/repos/stravin-dev/core/blob?ref=main&path=icon.svg&raw=true",
+    );
+  });
+});

@@ -1,0 +1,1129 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ApiError,
+  Badge,
+  Button,
+  EmptyState,
+  VerifiedBadge,
+  apiClient,
+  type LanguageBreakdown,
+  type RefEntry,
+  type RepoBlobResponse,
+  type RepoOverviewResponse,
+  type RepoReadmeResponse,
+  type StravinApiClient,
+  type TreeEntryWithCommit,
+  type VerifiedCommit,
+} from "@stravin/ui";
+import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
+
+export interface RepoOverviewPageProps {
+  org: string;
+  repo: string;
+  initialRef?: string;
+  initialMode?: "tree" | "blob";
+  initialPath?: string;
+  onNavigate?: (path: string) => void;
+  client?: StravinApiClient;
+}
+
+const LANGUAGE_COLORS: Record<string, string> = {
+  Go: "#2A9D8F",
+  TypeScript: "#5B8DEF",
+  JavaScript: "#D4A34B",
+  Rust: "#E06D53",
+  Python: "#64C5B9",
+  Markdown: "#D4A34B",
+  Shell: "#E06D53",
+  Makefile: "#E06D53",
+  Dockerfile: "#5B8DEF",
+  SQL: "#64C5B9",
+  Other: "#7A8B99",
+};
+
+const AVATAR_COLORS = ["#2A9D8F", "#5B8DEF", "#D4A34B", "#E06D53", "#64C5B9", "#7A8B99"];
+
+function languageColor(name: string): string {
+  return LANGUAGE_COLORS[name] ?? "#7A8B99";
+}
+
+function avatarBg(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? "#2A9D8F";
+}
+
+function initialsFor(name: string): string {
+  const cleaned = name.trim();
+  if (!cleaned) return "ST";
+  const parts = cleaned.split(/[\s_-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  const diffMon = Math.floor(diffDay / 30);
+  if (diffMon < 12) return `${diffMon}mo ago`;
+  return `${Math.floor(diffMon / 12)}y ago`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function safeHttpsUrl(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sortTreeEntries(entries: TreeEntryWithCommit[]): TreeEntryWithCommit[] {
+  return [...entries].sort((a, b) => {
+    const aDir = a.type === "tree" ? 0 : 1;
+    const bDir = b.type === "tree" ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function encodePathSegments(path: string): string {
+  return path
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function buildCloneUrls(org: string, repo: string): { httpsUrl: string; sshUrl: string } {
+  const host =
+    typeof window !== "undefined" && window.location.host
+      ? window.location.host
+      : "stravin.dev";
+  const protocol =
+    typeof window !== "undefined" && window.location.protocol === "http:"
+      ? "http:"
+      : "https:";
+  const hostname =
+    typeof window !== "undefined" && window.location.hostname
+      ? window.location.hostname
+      : "stravin.dev";
+
+  return {
+    httpsUrl: `${protocol}//${host}/${org}/${repo}.git`,
+    sshUrl: `git@${hostname}:${org}/${repo}.git`,
+  };
+}
+
+export function RepoOverviewPage({
+  org,
+  repo,
+  initialRef,
+  initialMode = "tree",
+  initialPath = "",
+  onNavigate,
+  client = apiClient,
+}: RepoOverviewPageProps) {
+  const [overview, setOverview] = useState<RepoOverviewResponse | null>(null);
+  const [activeRef, setActiveRef] = useState<string>(initialRef ?? "");
+  const [mode, setMode] = useState<"tree" | "blob">(initialMode);
+  const [currentPath, setCurrentPath] = useState<string>(initialPath);
+
+  const [treeEntries, setTreeEntries] = useState<TreeEntryWithCommit[]>([]);
+  const [treeCommit, setTreeCommit] = useState<VerifiedCommit | null>(null);
+  const [blob, setBlob] = useState<RepoBlobResponse | null>(null);
+  const [readme, setReadme] = useState<RepoReadmeResponse | null>(null);
+  const [refs, setRefs] = useState<RefEntry[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [notFound, setNotFound] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Popovers & interactive controls
+  const [refMenuOpen, setRefMenuOpen] = useState(false);
+  const [refTab, setRefTab] = useState<"branch" | "tag">("branch");
+  const [refSearch, setRefSearch] = useState("");
+  const [cloneMenuOpen, setCloneMenuOpen] = useState(false);
+  const [cloneProtocol, setCloneProtocol] = useState<"https" | "ssh">("https");
+  const [copiedClone, setCopiedClone] = useState(false);
+  const [copiedBlob, setCopiedBlob] = useState(false);
+  const [goToFileOpen, setGoToFileOpen] = useState(false);
+  const [fileFilter, setFileFilter] = useState("");
+  const fileFilterInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync props when route changes from shell
+  useEffect(() => {
+    setActiveRef(initialRef ?? "");
+    setMode(initialMode);
+    setCurrentPath(initialPath);
+  }, [org, repo, initialRef, initialMode, initialPath]);
+
+  // Keyboard shortcut 't' for Go to file
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "t" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setGoToFileOpen(true);
+      setTimeout(() => fileFilterInputRef.current?.focus(), 0);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const syncUrl = useCallback(
+    (nextMode: "tree" | "blob", nextRef: string, nextPath: string) => {
+      let url = `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}`;
+      if (nextMode === "blob" && nextPath) {
+        url += `/blob/${encodeURIComponent(nextRef || "main")}/${encodePathSegments(nextPath)}`;
+      } else if (nextPath) {
+        url += `/tree/${encodeURIComponent(nextRef || "main")}/${encodePathSegments(nextPath)}`;
+      } else if (nextRef && overview?.default_branch && nextRef !== overview.default_branch) {
+        url += `/tree/${encodeURIComponent(nextRef)}`;
+      }
+      if (onNavigate) {
+        onNavigate(url);
+      } else if (typeof window !== "undefined") {
+        window.history.pushState(null, "", url);
+      }
+    },
+    [org, repo, overview?.default_branch, onNavigate],
+  );
+
+  // Load repository overview + refs + initial tree/blob/readme
+  const loadOverview = useCallback(
+    async (requestedRef?: string) => {
+      setLoading(true);
+      setError(null);
+      setNotFound(false);
+
+      try {
+        const data = await client.getRepoOverview(org, repo, requestedRef || undefined);
+        setOverview(data);
+        const resolvedRef = data.ref || data.default_branch || "main";
+        setActiveRef(resolvedRef);
+        setRefs(data.refs ?? []);
+        setTreeCommit(data.latest_commit ?? null);
+
+        if (initialMode === "blob" && initialPath) {
+          const blobData = await client.getRepoBlob(org, repo, resolvedRef, initialPath);
+          setBlob(blobData);
+          setTreeEntries(sortTreeEntries(data.entries ?? []));
+          setReadme(null);
+        } else if (initialPath) {
+          const treeData = await client.getRepoTree(org, repo, resolvedRef, initialPath);
+          setTreeEntries(sortTreeEntries(treeData.entries ?? []));
+          if (treeData.latest_commit) setTreeCommit(treeData.latest_commit);
+          setBlob(null);
+          setReadme(null);
+        } else {
+          setTreeEntries(sortTreeEntries(data.entries ?? []));
+          setBlob(null);
+          if (data.readme?.present) {
+            try {
+              const rm = await client.getRepoReadme(org, repo, resolvedRef);
+              setReadme(rm);
+            } catch {
+              setReadme(null);
+            }
+          } else {
+            setReadme(null);
+          }
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setNotFound(true);
+          setOverview(null);
+        } else {
+          setError(err instanceof Error ? err.message : "Failed to load repository overview");
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client, org, repo, initialMode, initialPath],
+  );
+
+  useEffect(() => {
+    void loadOverview(initialRef);
+  }, [loadOverview, initialRef]);
+
+  const openTree = async (targetPath: string, targetRef = activeRef) => {
+    setContentLoading(true);
+    setError(null);
+    setMode("tree");
+    setCurrentPath(targetPath);
+    setBlob(null);
+    setGoToFileOpen(false);
+    setFileFilter("");
+    syncUrl("tree", targetRef, targetPath);
+
+    try {
+      const treeData = await client.getRepoTree(org, repo, targetRef || undefined, targetPath || undefined);
+      setTreeEntries(sortTreeEntries(treeData.entries ?? []));
+      if (treeData.latest_commit) setTreeCommit(treeData.latest_commit);
+
+      if (!targetPath && overview?.readme?.present) {
+        try {
+          const rm = await client.getRepoReadme(org, repo, targetRef || undefined);
+          setReadme(rm);
+        } catch {
+          setReadme(null);
+        }
+      } else {
+        setReadme(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load directory tree");
+    } finally {
+      setContentLoading(false);
+    }
+  };
+
+  const openBlob = async (targetPath: string, targetRef = activeRef) => {
+    setContentLoading(true);
+    setError(null);
+    setMode("blob");
+    setCurrentPath(targetPath);
+    setGoToFileOpen(false);
+    setFileFilter("");
+    syncUrl("blob", targetRef, targetPath);
+
+    try {
+      const blobData = await client.getRepoBlob(org, repo, targetRef || undefined, targetPath);
+      setBlob(blobData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load file contents");
+    } finally {
+      setContentLoading(false);
+    }
+  };
+
+  const handleSelectRef = async (nextRef: string) => {
+    setRefMenuOpen(false);
+    setRefSearch("");
+    setActiveRef(nextRef);
+    syncUrl(mode, nextRef, currentPath);
+    setContentLoading(true);
+    setError(null);
+
+    try {
+      const data = await client.getRepoOverview(org, repo, nextRef);
+      setOverview(data);
+      setRefs(data.refs ?? []);
+      setTreeCommit(data.latest_commit ?? null);
+      if (mode === "blob" && currentPath) {
+        const blobData = await client.getRepoBlob(org, repo, nextRef, currentPath);
+        setBlob(blobData);
+      } else if (currentPath) {
+        const treeData = await client.getRepoTree(org, repo, nextRef, currentPath);
+        setTreeEntries(sortTreeEntries(treeData.entries ?? []));
+        if (treeData.latest_commit) setTreeCommit(treeData.latest_commit);
+      } else {
+        setTreeEntries(sortTreeEntries(data.entries ?? []));
+        if (data.readme?.present) {
+          try {
+            const rm = await client.getRepoReadme(org, repo, nextRef);
+            setReadme(rm);
+          } catch {
+            setReadme(null);
+          }
+        } else {
+          setReadme(null);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to switch ref");
+    } finally {
+      setContentLoading(false);
+    }
+  };
+
+  const handleOpenRefMenu = async () => {
+    const nextOpen = !refMenuOpen;
+    setRefMenuOpen(nextOpen);
+    setCloneMenuOpen(false);
+    if (nextOpen && refs.length === 0) {
+      try {
+        const listed = await client.listRepoRefs(org, repo);
+        setRefs(listed.refs ?? []);
+      } catch {
+        // Keep existing refs list gracefully
+      }
+    }
+  };
+
+  const filteredRefs = useMemo(() => {
+    const q = refSearch.trim().toLowerCase();
+    return refs.filter((r) => {
+      if (refTab === "branch" && r.kind !== "branch") return false;
+      if (refTab === "tag" && r.kind !== "tag") return false;
+      if (q && !r.short_name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [refs, refTab, refSearch]);
+
+  const visibleEntries = useMemo(() => {
+    const q = fileFilter.trim().toLowerCase();
+    if (!q) return treeEntries;
+    return treeEntries.filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(q) || entry.path.toLowerCase().includes(q),
+    );
+  }, [treeEntries, fileFilter]);
+
+  const contributors = useMemo(() => {
+    const seen = new Map<string, string>();
+    if (treeCommit?.author_name) {
+      seen.set(treeCommit.author_name, treeCommit.author_name);
+    }
+    for (const entry of treeEntries) {
+      if (entry.last_commit?.author_name) {
+        seen.set(entry.last_commit.author_name, entry.last_commit.author_name);
+      }
+    }
+    return Array.from(seen.values()).slice(0, 6);
+  }, [treeCommit, treeEntries]);
+
+  const { httpsUrl, sshUrl } = useMemo(() => buildCloneUrls(org, repo), [org, repo]);
+  const activeCloneUrl = cloneProtocol === "https" ? httpsUrl : sshUrl;
+
+  const copyText = async (value: string, onCopied: (flag: boolean) => void) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      onCopied(true);
+      setTimeout(() => onCopied(false), 1800);
+    } catch {
+      onCopied(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="w-full py-12 text-center text-sm text-text-muted">
+        Loading {org}/{repo}…
+      </div>
+    );
+  }
+
+  if (notFound || !overview) {
+    return (
+      <EmptyState
+        title={`Repository ${org}/${repo} is not seeded yet`}
+        description={`Push commits to ${httpsUrl} or create this repository in stravin-review to browse its Git tree and README.`}
+        action={
+          <div className="rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-xs text-glacier-mint">
+            git clone {httpsUrl}
+          </div>
+        }
+      />
+    );
+  }
+
+  const repository = overview.repository;
+  const displayRef = activeRef || overview.default_branch || "main";
+  const safeHomepage = safeHttpsUrl(repository.homepage_url);
+  const pathSegments = currentPath ? currentPath.split("/").filter(Boolean) : [];
+  const parentPath = pathSegments.slice(0, -1).join("/");
+  const languages: LanguageBreakdown[] = overview.languages ?? [];
+  const blobLines = blob?.content !== undefined ? blob.content.split("\n") : [];
+
+  return (
+    <div className="w-full space-y-5">
+      {error && (
+        <div
+          role="alert"
+          className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* 4-tier responsive layout: fluid main + 300px right About rail (>=1440px), 260px (1024-1439px), stacked (<1024px) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_260px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
+        {/* Main Code Browser Column */}
+        <div className="min-w-0 space-y-4">
+          {/* Ref Switcher & Primary Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Branch / Tag Switcher */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={refMenuOpen}
+                  aria-label={`Switch branch or tag, current ref ${displayRef}`}
+                  onClick={() => void handleOpenRefMenu()}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-strata-teal/70 bg-surface px-3 py-1.5 font-mono text-xs font-medium text-limestone-50 transition-colors hover:border-glacier-mint"
+                >
+                  <span aria-hidden="true" className="text-glacier-mint">
+                    ⎇
+                  </span>
+                  <span>{displayRef}</span>
+                  <span aria-hidden="true" className="text-[10px] text-text-muted">
+                    ▾
+                  </span>
+                </button>
+
+                {refMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Branches and tags"
+                    className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-slate-900 p-3 shadow-2xl"
+                  >
+                    <input
+                      type="search"
+                      aria-label="Filter branches or tags"
+                      value={refSearch}
+                      onChange={(e) => setRefSearch(e.target.value)}
+                      placeholder="Find a branch or tag…"
+                      className="w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                    />
+                    <div className="mt-2 flex border-b border-border-subtle text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setRefTab("branch")}
+                        className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
+                          refTab === "branch"
+                            ? "border-strata-teal text-limestone-50"
+                            : "border-transparent text-text-muted"
+                        }`}
+                      >
+                        Branches ({overview.branch_count})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRefTab("tag")}
+                        className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
+                          refTab === "tag"
+                            ? "border-strata-teal text-limestone-50"
+                            : "border-transparent text-text-muted"
+                        }`}
+                      >
+                        Tags ({overview.tag_count})
+                      </button>
+                    </div>
+                    <ul className="mt-2 max-h-52 space-y-0.5 overflow-y-auto">
+                      {filteredRefs.length === 0 ? (
+                        <li className="px-2 py-2 text-xs text-text-muted">No matching refs.</li>
+                      ) : (
+                        filteredRefs.map((item) => (
+                          <li key={item.name}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleSelectRef(item.short_name)}
+                              className={`flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-slate-800 ${
+                                item.short_name === displayRef
+                                  ? "text-glacier-mint"
+                                  : "text-text-primary"
+                              }`}
+                            >
+                              <span className="truncate">{item.short_name}</span>
+                              {item.is_default && (
+                                <Badge variant="neutral">default</Badge>
+                              )}
+                            </button>
+                          </li>
+                        ))
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 text-xs text-text-muted">
+                <span>
+                  <strong className="font-semibold text-limestone-50">
+                    {overview.branch_count}
+                  </strong>{" "}
+                  branch{overview.branch_count === 1 ? "" : "es"}
+                </span>
+                <span>
+                  <strong className="font-semibold text-limestone-50">
+                    {overview.tag_count}
+                  </strong>{" "}
+                  tag{overview.tag_count === 1 ? "" : "s"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setGoToFileOpen((prev) => !prev);
+                  setCloneMenuOpen(false);
+                  setTimeout(() => fileFilterInputRef.current?.focus(), 0);
+                }}
+              >
+                <span>Go to file</span>
+                <kbd className="rounded border border-border-subtle bg-basalt-950 px-1 py-0.5 font-mono text-[10px] text-text-muted">
+                  t
+                </kbd>
+              </Button>
+
+              {/* Strata Teal Clone Popover */}
+              <div className="relative">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  aria-haspopup="dialog"
+                  aria-expanded={cloneMenuOpen}
+                  onClick={() => {
+                    setCloneMenuOpen((prev) => !prev);
+                    setRefMenuOpen(false);
+                  }}
+                >
+                  <span>&lt;/&gt; Clone</span>
+                  <span aria-hidden="true" className="text-[10px]">
+                    ▾
+                  </span>
+                </Button>
+
+                {cloneMenuOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Clone repository"
+                    className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-slate-900 p-3.5 shadow-2xl"
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-display text-xs font-semibold text-limestone-50">
+                        Clone repository
+                      </span>
+                      <div className="flex rounded-md border border-border-subtle bg-basalt-950 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setCloneProtocol("https")}
+                          className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                            cloneProtocol === "https"
+                              ? "bg-strata-teal text-limestone-50"
+                              : "text-text-muted"
+                          }`}
+                        >
+                          HTTPS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCloneProtocol("ssh")}
+                          className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                            cloneProtocol === "ssh"
+                              ? "bg-strata-teal text-limestone-50"
+                              : "text-text-muted"
+                          }`}
+                        >
+                          SSH
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        aria-label="Clone URL"
+                        value={activeCloneUrl}
+                        className="min-w-0 flex-1 rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 font-mono text-[11px] text-glacier-mint outline-none"
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void copyText(activeCloneUrl, setCopiedClone)}
+                      >
+                        {copiedClone ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    <p className="mt-2 text-[11px] text-text-muted">
+                      {cloneProtocol === "https"
+                        ? "Clone over stravin-edge smart HTTP v2 using a PAT or passkey session."
+                        : "Clone using an SSH key registered in stravin-auth Settings."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Go to file quick filter bar */}
+          {goToFileOpen && (
+            <div className="flex items-center gap-2 rounded-lg border border-strata-teal/60 bg-surface px-3 py-2">
+              <span className="font-mono text-xs text-glacier-mint">Go to file</span>
+              <input
+                ref={fileFilterInputRef}
+                type="search"
+                aria-label="Filter files in current directory"
+                value={fileFilter}
+                onChange={(e) => setFileFilter(e.target.value)}
+                placeholder="Type a file or directory name…"
+                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-limestone-50 outline-none"
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setGoToFileOpen(false);
+                  setFileFilter("");
+                }}
+              >
+                Esc
+              </Button>
+            </div>
+          )}
+
+          {/* Path Breadcrumb (when in subdirectory or blob) */}
+          {pathSegments.length > 0 && (
+            <nav
+              aria-label="Repository path breadcrumb"
+              className="flex flex-wrap items-center gap-1.5 text-xs font-mono"
+            >
+              <button
+                type="button"
+                onClick={() => void openTree("")}
+                className="cursor-pointer font-semibold text-glacier-mint hover:underline"
+              >
+                {repo}
+              </button>
+              {pathSegments.map((seg, idx) => {
+                const segPath = pathSegments.slice(0, idx + 1).join("/");
+                const isLast = idx === pathSegments.length - 1;
+                return (
+                  <span key={segPath} className="inline-flex items-center gap-1.5">
+                    <span className="text-text-muted">/</span>
+                    {isLast ? (
+                      <span className="font-semibold text-limestone-50">{seg}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void openTree(segPath)}
+                        className="cursor-pointer text-glacier-mint hover:underline"
+                      >
+                        {seg}
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </nav>
+          )}
+
+          {/* File Tree OR Inline Blob Viewer */}
+          {mode === "blob" && blob ? (
+            <section
+              aria-label={`File viewer for ${blob.path}`}
+              className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
+            >
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900 px-4 py-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                  <span className="truncate font-mono font-semibold text-limestone-50">
+                    {blob.path}
+                  </span>
+                  <span className="text-text-muted">·</span>
+                  <span className="font-mono text-text-muted">
+                    {formatBytes(blob.size_bytes)}
+                  </span>
+                  {!blob.is_binary && !blob.is_svg && (
+                    <>
+                      <span className="text-text-muted">·</span>
+                      <span className="font-mono text-text-muted">
+                        {blobLines.length} lines
+                      </span>
+                    </>
+                  )}
+                  {blob.truncated && <Badge variant="warning">Truncated</Badge>}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {!blob.is_binary && !blob.is_svg && blob.content !== undefined && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void copyText(blob.content ?? "", setCopiedBlob)}
+                    >
+                      {copiedBlob ? "Copied" : "Copy"}
+                    </Button>
+                  )}
+                  <a
+                    href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
+                    download={blob.name}
+                    className="inline-flex items-center rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-slate-800"
+                  >
+                    Raw
+                  </a>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void openTree(parentPath)}
+                  >
+                    Back to tree
+                  </Button>
+                </div>
+              </header>
+
+              {contentLoading ? (
+                <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
+              ) : blob.is_binary || blob.is_svg ? (
+                <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+                  <Badge variant="neutral">
+                    {blob.is_svg ? "SVG (Sandboxed Download Only)" : "Binary File"}
+                  </Badge>
+                  <p className="text-xs text-text-muted">
+                    {blob.is_svg
+                      ? "Inline SVG rendering is disabled for security. Download the raw file to inspect it locally."
+                      : `Binary file (${blob.content_type || "application/octet-stream"}, ${formatBytes(blob.size_bytes)}) cannot be previewed inline.`}
+                  </p>
+                  <a
+                    href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
+                    download={blob.name}
+                    className="inline-flex items-center rounded-md bg-strata-teal px-3 py-1.5 text-xs font-medium text-limestone-50 hover:bg-abyss-teal"
+                  >
+                    Download raw file
+                  </a>
+                </div>
+              ) : (
+                <div className="overflow-x-auto bg-basalt-950">
+                  <table className="w-full border-collapse font-mono text-xs leading-5">
+                    <tbody>
+                      {blobLines.map((line, idx) => (
+                        <tr key={idx} className="hover:bg-slate-900/70">
+                          <td className="w-12 select-none border-r border-border-subtle/60 px-3 py-0.5 text-right text-text-muted/70">
+                            {idx + 1}
+                          </td>
+                          <td className="whitespace-pre px-4 py-0.5 text-text-primary">
+                            {line || " "}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          ) : (
+            <section
+              aria-label="Repository file tree"
+              className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
+            >
+              {/* Latest Commit Bar */}
+              {treeCommit && (
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900/80 px-4 py-2.5 text-xs">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-basalt-950"
+                      style={{ backgroundColor: avatarBg(treeCommit.author_name || "stravin") }}
+                    >
+                      {initialsFor(treeCommit.author_name || "ST")}
+                    </span>
+                    <span className="shrink-0 font-mono font-semibold text-limestone-50">
+                      {treeCommit.author_name}
+                    </span>
+                    <span className="truncate text-text-muted">{treeCommit.subject}</span>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <VerifiedBadge
+                      status={treeCommit.verification_status}
+                      keyFingerprint={treeCommit.key_fingerprint}
+                      signerEmail={treeCommit.author_email}
+                      compact
+                    />
+                    <span className="rounded border border-border-subtle bg-basalt-950 px-2 py-0.5 font-mono text-[11px] text-glacier-mint">
+                      {treeCommit.short_oid || treeCommit.oid.slice(0, 7)}
+                    </span>
+                    {treeCommit.author_time && (
+                      <span className="text-text-muted">
+                        {formatRelativeTime(treeCommit.author_time)}
+                      </span>
+                    )}
+                    <span className="font-semibold text-limestone-50">
+                      {overview.total_commits} commit{overview.total_commits === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                </header>
+              )}
+
+              {/* File Tree Rows */}
+              {contentLoading ? (
+                <div className="p-6 text-center text-xs text-text-muted">
+                  Loading directory…
+                </div>
+              ) : (
+                <div className="divide-y divide-border-subtle">
+                  {pathSegments.length > 0 && (
+                    <div className="flex items-center px-4 py-2 text-xs hover:bg-slate-800/40">
+                      <button
+                        type="button"
+                        onClick={() => void openTree(parentPath)}
+                        className="cursor-pointer font-mono font-semibold text-glacier-mint hover:underline"
+                      >
+                        ..
+                      </button>
+                    </div>
+                  )}
+
+                  {visibleEntries.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-text-muted">
+                      {fileFilter
+                        ? `No files matching "${fileFilter}".`
+                        : "This directory is empty."}
+                    </div>
+                  ) : (
+                    visibleEntries.map((entry) => {
+                      const isDir = entry.type === "tree";
+                      return (
+                        <div
+                          key={entry.path}
+                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-xs transition-colors hover:bg-slate-800/40 md:grid-cols-[minmax(10rem,1.2fr)_minmax(0,2fr)_auto]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              aria-hidden="true"
+                              className={isDir ? "text-strata-teal" : "text-text-muted"}
+                            >
+                              {isDir ? "▸" : "◦"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isDir
+                                  ? void openTree(entry.path)
+                                  : void openBlob(entry.path)
+                              }
+                              className="cursor-pointer truncate text-left font-mono text-limestone-50 hover:text-glacier-mint hover:underline"
+                            >
+                              {entry.name}
+                            </button>
+                          </div>
+
+                          <span className="hidden truncate text-text-muted md:inline">
+                            {entry.last_commit?.subject ?? ""}
+                          </span>
+
+                          <span className="shrink-0 text-right text-text-muted">
+                            {entry.last_commit?.author_time
+                              ? formatRelativeTime(entry.last_commit.author_time)
+                              : ""}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Sanitized README.md Card (root tree view) */}
+          {mode === "tree" && !currentPath && readme && (
+            <section
+              aria-label="README preview"
+              className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
+            >
+              <header className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
+                <span className="font-mono text-xs font-semibold text-limestone-50">
+                  {readme.path || "README.md"}
+                </span>
+                <Badge variant="neutral">Sanitized Markdown</Badge>
+              </header>
+              <div className="p-5">
+                <SafeHtmlRenderer
+                  html={readme.sanitized_html}
+                  fallbackText={readme.raw_markdown}
+                />
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* Right About Sidebar */}
+        <aside className="space-y-4">
+          {/* About Card */}
+          <section className="rounded-lg border border-border-subtle bg-surface p-4">
+            <h2 className="font-display text-sm font-semibold text-limestone-50">About</h2>
+            <p className="mt-2 text-xs leading-relaxed text-text-muted">
+              {repository.description || "No repository description provided."}
+            </p>
+
+            {safeHomepage && (
+              <a
+                href={safeHomepage}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2.5 block truncate text-xs font-medium text-glacier-mint hover:underline"
+              >
+                {safeHomepage.replace(/^https:\/\//, "")}
+              </a>
+            )}
+
+            {(repository.topics ?? []).length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {repository.topics.map((topic) => (
+                  <Badge key={topic} variant="core">
+                    {topic}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            <ul className="mt-4 space-y-1.5 border-t border-border-subtle pt-3 text-xs text-text-muted">
+              {repository.license_spdx && <li>{repository.license_spdx} license</li>}
+              {overview.readme?.present && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => void openBlob(overview.readme.path || "README.md")}
+                    className="cursor-pointer hover:text-glacier-mint hover:underline"
+                  >
+                    {overview.readme.path || "README.md"}
+                  </button>
+                </li>
+              )}
+              <li>Security policy</li>
+            </ul>
+          </section>
+
+          {/* Releases Card */}
+          <section className="rounded-lg border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-limestone-50">
+                Releases
+              </h2>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-text-muted">
+                {repository.release_count}
+              </span>
+            </div>
+
+            {repository.latest_release_tag ? (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-limestone-50">
+                      {repository.latest_release_tag}
+                    </span>
+                    <Badge variant="success">Latest</Badge>
+                  </div>
+                  {repository.latest_release_published_at && (
+                    <span className="text-[11px] text-text-muted">
+                      {formatRelativeTime(repository.latest_release_published_at)}
+                    </span>
+                  )}
+                </div>
+                {repository.release_count > 1 && (
+                  <p className="text-xs text-glacier-mint">
+                    + {repository.release_count - 1} release
+                    {repository.release_count - 1 === 1 ? "" : "s"}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-text-muted">No releases published yet.</p>
+            )}
+          </section>
+
+          {/* Contributors Card */}
+          <section className="rounded-lg border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-limestone-50">
+                Contributors
+              </h2>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-text-muted">
+                {contributors.length}
+              </span>
+            </div>
+
+            {contributors.length === 0 ? (
+              <p className="mt-2 text-xs text-text-muted">No contributors indexed yet.</p>
+            ) : (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {contributors.map((name) => (
+                  <span
+                    key={name}
+                    title={name}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full font-mono text-[11px] font-semibold text-basalt-950"
+                    style={{ backgroundColor: avatarBg(name) }}
+                  >
+                    {initialsFor(name)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Languages Card */}
+          <section className="rounded-lg border border-border-subtle bg-surface p-4">
+            <h2 className="font-display text-sm font-semibold text-limestone-50">
+              Languages
+            </h2>
+
+            {languages.length === 0 ? (
+              <p className="mt-2 text-xs text-text-muted">No language statistics yet.</p>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                  {languages.map((lang) => (
+                    <div
+                      key={lang.name}
+                      title={`${lang.name} ${lang.percentage.toFixed(1)}%`}
+                      style={{
+                        width: `${lang.percentage}%`,
+                        backgroundColor: languageColor(lang.name),
+                      }}
+                    />
+                  ))}
+                </div>
+                <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                  {languages.map((lang) => (
+                    <li key={lang.name} className="flex items-center justify-between gap-1.5">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-text-primary">
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: languageColor(lang.name) }}
+                        />
+                        <span className="truncate">{lang.name}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                        {lang.percentage.toFixed(1)}%
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}
