@@ -62,18 +62,29 @@ func WithLogger(l *slog.Logger) ServiceOption {
 	}
 }
 
+// WithWebBaseURL sets the optional web origin prepended to transactional invite links
+// (e.g. "https://app.stravin.dev" -> "https://app.stravin.dev/invitations/{token}").
+func WithWebBaseURL(baseURL string) ServiceOption {
+	return func(s *Service) {
+		s.webBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	}
+}
+
 // Service orchestrates user notification preferences, RBAC leak-prevention filtering,
 // quiet-hours & digest batching, in-app inbox state, live SSE fan-out, and ChannelAdapters.
 type Service struct {
-	store    Store
-	access   AccessChecker
-	hub      *SSEHub
-	adapters map[ChannelKind]ChannelAdapter
-	now      func() time.Time
-	logger   *slog.Logger
+	store      Store
+	access     AccessChecker
+	hub        *SSEHub
+	adapters   map[ChannelKind]ChannelAdapter
+	now        func() time.Time
+	logger     *slog.Logger
+	webBaseURL string
 
-	digestMu    sync.Mutex
-	digestQueue map[string][]DigestItem // principalKey(tenant, principal) -> buffered items
+	digestMu       sync.Mutex
+	digestQueue    map[string][]DigestItem // principalKey(tenant, principal) -> buffered items
+	inviteDedupMu  sync.Mutex
+	inviteDedupSet map[string]struct{} // tenantID + ":" + eventID + ":" + inviteID
 }
 
 // NewService constructs a notify Service backed by store.
@@ -84,13 +95,14 @@ func NewService(store Store, opts ...ServiceOption) (*Service, error) {
 	}
 	hub := NewSSEHub()
 	svc := &Service{
-		store:       store,
-		access:      DenyAllAccessChecker{},
-		hub:         hub,
-		adapters:    make(map[ChannelKind]ChannelAdapter),
-		now:         func() time.Time { return time.Now().UTC() },
-		logger:      slog.Default(),
-		digestQueue: make(map[string][]DigestItem),
+		store:          store,
+		access:         DenyAllAccessChecker{},
+		hub:            hub,
+		adapters:       make(map[ChannelKind]ChannelAdapter),
+		now:            func() time.Time { return time.Now().UTC() },
+		logger:         slog.Default(),
+		digestQueue:    make(map[string][]DigestItem),
+		inviteDedupSet: make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		opt(svc)
@@ -358,6 +370,103 @@ func (s *Service) ProcessEvent(ctx context.Context, ev NotificationEvent) (int, 
 	}
 
 	return deliveredUsers, nil
+}
+
+// ProcessOrgInviteEvent delivers an immediate transactional organization invitation email,
+// bypassing quiet hours, digest batching, and repo RBAC checks (the invitee is not yet a member).
+// The raw invitation token is NEVER written to structured logs.
+func (s *Service) ProcessOrgInviteEvent(ctx context.Context, ev OrgInviteEvent) error {
+	if strings.TrimSpace(ev.TenantID) == "" || strings.TrimSpace(ev.Email) == "" || strings.TrimSpace(ev.Token) == "" {
+		return fmt.Errorf("%w: tenant_id, email, and token are required for org invite", ErrInvalidArgument)
+	}
+	dedupKey := ev.TenantID + ":" + ev.EventID + ":" + ev.InviteID
+	if ev.EventID != "" {
+		s.inviteDedupMu.Lock()
+		if _, seen := s.inviteDedupSet[dedupKey]; seen {
+			s.inviteDedupMu.Unlock()
+			return nil
+		}
+		s.inviteDedupSet[dedupKey] = struct{}{}
+		s.inviteDedupMu.Unlock()
+	}
+
+	adapter, ok := s.adapters[ChannelEmail]
+	if !ok {
+		return fmt.Errorf("%w: email channel adapter not configured", ErrInvalidArgument)
+	}
+
+	orgName := strings.TrimSpace(ev.OrgDisplayName)
+	if orgName == "" {
+		orgName = strings.TrimSpace(ev.OrgSlug)
+	}
+	acceptPath := "/invitations/" + strings.TrimSpace(ev.Token)
+	acceptURL := acceptPath
+	if s.webBaseURL != "" {
+		acceptURL = s.webBaseURL + acceptPath
+	}
+	expiryStr := "7 days"
+	if !ev.ExpiresAt.IsZero() {
+		expiryStr = ev.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	occurred := ev.OccurredAt
+	if occurred.IsZero() {
+		occurred = s.now()
+	}
+
+	rendered := RenderedNotification{
+		NotificationID: "inv_" + ev.InviteID,
+		TenantID:       ev.TenantID,
+		PrincipalID:    strings.TrimSpace(ev.Email),
+		EventID:        ev.EventID,
+		ThreadKey:      fmt.Sprintf("%s:org:%s:invite:%s", ev.TenantID, ev.OrgSlug, ev.InviteID),
+		TriggerType:    "auth.org.invite_created",
+		Title:          fmt.Sprintf("You're invited to join %s on Stravin", orgName),
+		BodySnippet: fmt.Sprintf(
+			"%s invited you to join %s (%s) with the %s role. Accept this invitation before %s.",
+			ev.InvitedBy, orgName, ev.OrgSlug, ev.Role, expiryStr,
+		),
+		DeepLinkURL: acceptURL,
+		Silent:      false,
+		Metadata: map[string]string{
+			"org_slug":  ev.OrgSlug,
+			"org_name":  orgName,
+			"invite_id": ev.InviteID,
+			"role":      ev.Role,
+			"inviter":   ev.InvitedBy,
+			"expires":   expiryStr,
+		},
+		OccurredAt: occurred,
+	}
+
+	receipt, err := adapter.Deliver(ctx, rendered)
+	if err != nil {
+		if ev.EventID != "" {
+			s.inviteDedupMu.Lock()
+			delete(s.inviteDedupSet, dedupKey)
+			s.inviteDedupMu.Unlock()
+		}
+		// Never log ev.Token or acceptURL.
+		s.logger.Error("transactional org invite email failed",
+			"tenant_id", ev.TenantID,
+			"org_slug", ev.OrgSlug,
+			"invite_id", ev.InviteID,
+			"role", ev.Role,
+			"token", "[REDACTED]",
+			"err", err,
+		)
+		return err
+	}
+
+	// Never log ev.Token or acceptURL.
+	s.logger.Info("transactional org invite email dispatched",
+		"tenant_id", ev.TenantID,
+		"org_slug", ev.OrgSlug,
+		"invite_id", ev.InviteID,
+		"role", ev.Role,
+		"token", "[REDACTED]",
+		"provider_message_id", receipt.ProviderMessageID,
+	)
+	return nil
 }
 
 // RevokePrincipal immediately closes active SSE streams and purges pending digest items.

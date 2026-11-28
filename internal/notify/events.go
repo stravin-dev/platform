@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
@@ -61,6 +62,19 @@ type eventPayloadFields struct {
 	PrincipalID         string   `json:"principal_id"`
 }
 
+type orgInvitePayloadFields struct {
+	TenantID       string `json:"tenant_id"`
+	OrgID          string `json:"org_id"`
+	OrgSlug        string `json:"org_slug"`
+	OrgDisplayName string `json:"org_display_name"`
+	InviteID       string `json:"invite_id"`
+	Email          string `json:"email"`
+	Role           string `json:"role"`
+	InvitedBy      string `json:"invited_by"`
+	Token          string `json:"token"`
+	ExpiresAt      string `json:"expires_at"`
+}
+
 // HandleMessage validates tenant_id in constant time, parses notification targets, and processes the event.
 func (c *EventConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
 	var env events.Envelope
@@ -78,6 +92,38 @@ func (c *EventConsumer) HandleMessage(ctx context.Context, subject string, raw [
 	if env.Traceparent != "" {
 		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
 		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+
+	if env.EventType == "auth.org.invite_created" {
+		var inv orgInvitePayloadFields
+		if err := json.Unmarshal(env.Payload, &inv); err != nil {
+			return fmt.Errorf("unmarshal org invite payload: %w", err)
+		}
+		if inv.TenantID != "" && !tenant.Match(env.TenantID, inv.TenantID) {
+			return fmt.Errorf("%w: envelope tenant %q != payload tenant %q", ErrTenantMismatch, env.TenantID, inv.TenantID)
+		}
+		var expiresAt time.Time
+		if strings.TrimSpace(inv.ExpiresAt) != "" {
+			parsed, err := time.Parse(time.RFC3339, inv.ExpiresAt)
+			if err != nil {
+				return fmt.Errorf("parse invite expires_at: %w", err)
+			}
+			expiresAt = parsed
+		}
+		return c.svc.ProcessOrgInviteEvent(ctx, OrgInviteEvent{
+			EventID:        env.EventID,
+			TenantID:       env.TenantID,
+			OrgID:          inv.OrgID,
+			OrgSlug:        inv.OrgSlug,
+			OrgDisplayName: inv.OrgDisplayName,
+			InviteID:       inv.InviteID,
+			Email:          inv.Email,
+			Role:           inv.Role,
+			InvitedBy:      inv.InvitedBy,
+			Token:          inv.Token,
+			ExpiresAt:      expiresAt,
+			OccurredAt:     env.OccurredAt,
+		})
 	}
 
 	var fields eventPayloadFields

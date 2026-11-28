@@ -126,12 +126,14 @@ func (s *Service) JWKS() *JWKSManager { return s.jwks }
 // CreatePrincipalRequest creates a new local tenant-scoped principal.
 type CreatePrincipalRequest struct {
 	Username      string `json:"username"`
+	DisplayName   string `json:"display_name,omitempty"`
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
 	Password      string `json:"password,omitempty"`
 }
 
-// CreatePrincipal creates a local principal, hashing any provided password with Argon2id.
+// CreatePrincipal creates a local principal, hashing any provided password with Argon2id,
+// and automatically provisions the user's personal organization (is_personal = true, slug = username).
 func (s *Service) CreatePrincipal(ctx context.Context, req CreatePrincipalRequest) (Principal, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -144,6 +146,12 @@ func (s *Service) CreatePrincipal(ctx context.Context, req CreatePrincipalReques
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if username == "" || email == "" || !strings.Contains(email, "@") {
 		return Principal{}, fmt.Errorf("%w: username and valid email are required", ErrInvalidInput)
+	}
+	personalSlug := strings.ToLower(username)
+	if _, err := s.store.GetOrganizationBySlug(ctx, tenantID, personalSlug); err == nil {
+		return Principal{}, fmt.Errorf("%w: username %q collides with an existing organization slug", ErrConflict, username)
+	} else if !errors.Is(err, ErrNotFound) {
+		return Principal{}, err
 	}
 
 	var pwHash string
@@ -172,6 +180,9 @@ func (s *Service) CreatePrincipal(ctx context.Context, req CreatePrincipalReques
 		UpdatedAt:     now,
 	}
 	if err := s.store.CreatePrincipal(ctx, p); err != nil {
+		return Principal{}, err
+	}
+	if err := s.provisionPersonalOrg(ctx, tenantID, p, req.DisplayName); err != nil {
 		return Principal{}, err
 	}
 	return p, nil

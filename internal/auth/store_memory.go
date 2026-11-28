@@ -35,6 +35,7 @@ type MemoryStore struct {
 	orgMemberships     map[tenantKey]OrgMembership     // key = orgID + ":" + principalID
 	orgTeams           map[tenantKey]OrgTeam           // key = teamID
 	orgTeamMembers     map[tenantKey]OrgTeamMember     // key = teamID + ":" + principalID
+	orgInvitations     map[tenantKey]OrgInvitation     // key = inviteID
 	contributions      map[tenantKey]ContributionDaily // key = principalID + ":" + YYYY-MM-DD + ":" + repoID
 }
 
@@ -62,6 +63,7 @@ func NewMemoryStore() *MemoryStore {
 		orgMemberships:     make(map[tenantKey]OrgMembership),
 		orgTeams:           make(map[tenantKey]OrgTeam),
 		orgTeamMembers:     make(map[tenantKey]OrgTeamMember),
+		orgInvitations:     make(map[tenantKey]OrgInvitation),
 		contributions:      make(map[tenantKey]ContributionDaily),
 	}
 }
@@ -758,6 +760,56 @@ func (s *MemoryStore) CreateOrganization(_ context.Context, org Organization) er
 	return nil
 }
 
+func (s *MemoryStore) CreateOrganizationWithOwner(_ context.Context, org Organization, owner OrgMembership) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.organizations {
+		if tk.tenantID == org.TenantID && strings.EqualFold(existing.Slug, org.Slug) {
+			return ErrConflict
+		}
+	}
+	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+	s.organizations[tenantKey{org.TenantID, org.ID}] = org
+	s.orgMemberships[tenantKey{owner.TenantID, owner.OrgID + ":" + owner.PrincipalID}] = owner
+	return nil
+}
+
+func (s *MemoryStore) DeleteOrganization(_ context.Context, tenantID, orgID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, orgID}
+	if _, ok := s.organizations[tk]; !ok {
+		return ErrNotFound
+	}
+	delete(s.organizations, tk)
+
+	for k, m := range s.orgMemberships {
+		if k.tenantID == tenantID && m.OrgID == orgID {
+			delete(s.orgMemberships, k)
+		}
+	}
+	deletedTeams := make(map[string]struct{})
+	for k, t := range s.orgTeams {
+		if k.tenantID == tenantID && t.OrgID == orgID {
+			deletedTeams[t.ID] = struct{}{}
+			delete(s.orgTeams, k)
+		}
+	}
+	for k, tm := range s.orgTeamMembers {
+		if k.tenantID == tenantID {
+			if _, ok := deletedTeams[tm.TeamID]; ok {
+				delete(s.orgTeamMembers, k)
+			}
+		}
+	}
+	for k, inv := range s.orgInvitations {
+		if k.tenantID == tenantID && inv.OrgID == orgID {
+			delete(s.orgInvitations, k)
+		}
+	}
+	return nil
+}
+
 func (s *MemoryStore) GetOrganizationBySlug(_ context.Context, tenantID, slug string) (Organization, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -819,6 +871,176 @@ func (s *MemoryStore) DeleteOrgMembership(_ context.Context, tenantID, orgID, pr
 	}
 	delete(s.orgMemberships, tk)
 	return nil
+}
+
+func (s *MemoryStore) countOrgOwnersLocked(tenantID, orgID string) int {
+	owners := 0
+	for k, m := range s.orgMemberships {
+		if k.tenantID == tenantID && m.OrgID == orgID && m.Role == RoleOwner {
+			owners++
+		}
+	}
+	return owners
+}
+
+func (s *MemoryStore) UpdateOrgMembershipAtomic(
+	_ context.Context,
+	tenantID, orgID, principalID string,
+	newRole Role,
+	visibility *MembershipVisibility,
+) (OrgMembership, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, orgID + ":" + principalID}
+	m, ok := s.orgMemberships[tk]
+	if !ok {
+		return OrgMembership{}, ErrNotFound
+	}
+	if m.Role == RoleOwner && newRole != RoleOwner {
+		if s.countOrgOwnersLocked(tenantID, orgID) <= 1 {
+			return OrgMembership{}, ErrLastOwnerProtected
+		}
+	}
+	m.Role = newRole
+	if visibility != nil {
+		m.Visibility = *visibility
+	}
+	s.orgMemberships[tk] = m
+	return m, nil
+}
+
+func (s *MemoryStore) RemoveOrgMembershipAtomic(_ context.Context, tenantID, orgID, principalID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, orgID + ":" + principalID}
+	m, ok := s.orgMemberships[tk]
+	if !ok {
+		return ErrNotFound
+	}
+	if m.Role == RoleOwner {
+		if s.countOrgOwnersLocked(tenantID, orgID) <= 1 {
+			return ErrLastOwnerProtected
+		}
+	}
+	delete(s.orgMemberships, tk)
+	return nil
+}
+
+func (s *MemoryStore) CreateOrgInvitation(_ context.Context, inv OrgInvitation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, existing := range s.orgInvitations {
+		if k.tenantID == inv.TenantID && existing.TokenHash == inv.TokenHash {
+			return ErrConflict
+		}
+	}
+	s.orgInvitations[tenantKey{inv.TenantID, inv.ID}] = inv
+	return nil
+}
+
+func (s *MemoryStore) GetOrgInvitationByID(_ context.Context, tenantID, inviteID string) (OrgInvitation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	inv, ok := s.orgInvitations[tenantKey{tenantID, inviteID}]
+	if !ok {
+		return OrgInvitation{}, ErrNotFound
+	}
+	return inv, nil
+}
+
+func (s *MemoryStore) GetOrgInvitationByTokenHash(_ context.Context, tenantID, tokenHash string) (OrgInvitation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k, inv := range s.orgInvitations {
+		if k.tenantID == tenantID && inv.TokenHash == tokenHash {
+			return inv, nil
+		}
+	}
+	return OrgInvitation{}, ErrNotFound
+}
+
+func (s *MemoryStore) ListPendingOrgInvitations(_ context.Context, tenantID, orgID string, now time.Time) ([]OrgInvitation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []OrgInvitation
+	for k, inv := range s.orgInvitations {
+		if k.tenantID == tenantID && inv.OrgID == orgID && inv.Status == OrgInvitationStatusPending && now.Before(inv.ExpiresAt) {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) RevokeOrgInvitation(_ context.Context, tenantID, orgID, inviteID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, inviteID}
+	inv, ok := s.orgInvitations[tk]
+	if !ok || inv.OrgID != orgID {
+		return ErrNotFound
+	}
+	if inv.Status != OrgInvitationStatusPending {
+		return ErrInvitationGone
+	}
+	inv.Status = OrgInvitationStatusRevoked
+	s.orgInvitations[tk] = inv
+	return nil
+}
+
+func (s *MemoryStore) AcceptOrgInvitationAtomic(
+	_ context.Context,
+	tenantID, tokenHash, principalID, principalEmail, membershipID string,
+	now time.Time,
+) (OrgInvitation, OrgMembership, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var foundKey tenantKey
+	var inv OrgInvitation
+	found := false
+	for k, candidate := range s.orgInvitations {
+		if k.tenantID == tenantID && candidate.TokenHash == tokenHash {
+			foundKey = k
+			inv = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return OrgInvitation{}, OrgMembership{}, ErrNotFound
+	}
+	if inv.Status != OrgInvitationStatusPending {
+		return OrgInvitation{}, OrgMembership{}, ErrInvitationGone
+	}
+	if !now.Before(inv.ExpiresAt) {
+		inv.Status = OrgInvitationStatusExpired
+		s.orgInvitations[foundKey] = inv
+		return OrgInvitation{}, OrgMembership{}, ErrInvitationGone
+	}
+	if !strings.EqualFold(strings.TrimSpace(principalEmail), strings.TrimSpace(inv.Email)) {
+		return OrgInvitation{}, OrgMembership{}, ErrForbidden
+	}
+	acceptedAt := now.UTC()
+	inv.Status = OrgInvitationStatusAccepted
+	inv.AcceptedAt = &acceptedAt
+	s.orgInvitations[foundKey] = inv
+
+	memKey := tenantKey{tenantID, inv.OrgID + ":" + principalID}
+	m := OrgMembership{
+		ID:          membershipID,
+		TenantID:    tenantID,
+		OrgID:       inv.OrgID,
+		PrincipalID: principalID,
+		Role:        inv.Role,
+		Visibility:  MembershipVisibilityPrivate,
+		CreatedAt:   acceptedAt,
+	}
+	if existing, ok := s.orgMemberships[memKey]; ok {
+		m.ID = existing.ID
+		m.Visibility = existing.Visibility
+		m.CreatedAt = existing.CreatedAt
+	}
+	s.orgMemberships[memKey] = m
+	return inv, m, nil
 }
 
 func (s *MemoryStore) GetOrgMembership(_ context.Context, tenantID, orgID, principalID string) (OrgMembership, error) {

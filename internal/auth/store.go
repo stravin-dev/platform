@@ -84,13 +84,17 @@ type Store interface {
 	CountFollowers(ctx context.Context, tenantID, principalID string) (int64, error)
 	CountFollowing(ctx context.Context, tenantID, principalID string) (int64, error)
 
-	// Organizations, Memberships & Teams
+	// Organizations, Memberships, Teams & Invitations
 	CreateOrganization(ctx context.Context, org Organization) error
+	CreateOrganizationWithOwner(ctx context.Context, org Organization, owner OrgMembership) error
 	GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error)
 	GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error)
 	UpdateOrganization(ctx context.Context, org Organization) error
+	DeleteOrganization(ctx context.Context, tenantID, orgID string) error
 	UpsertOrgMembership(ctx context.Context, m OrgMembership) error
+	UpdateOrgMembershipAtomic(ctx context.Context, tenantID, orgID, principalID string, newRole Role, visibility *MembershipVisibility) (OrgMembership, error)
 	DeleteOrgMembership(ctx context.Context, tenantID, orgID, principalID string) error
+	RemoveOrgMembershipAtomic(ctx context.Context, tenantID, orgID, principalID string) error
 	GetOrgMembership(ctx context.Context, tenantID, orgID, principalID string) (OrgMembership, error)
 	ListOrgMembershipsByOrg(ctx context.Context, tenantID, orgID string) ([]OrgMembership, error)
 	ListOrgMembershipsByPrincipal(ctx context.Context, tenantID, principalID string) ([]OrgMembership, error)
@@ -100,6 +104,12 @@ type Store interface {
 	AddOrgTeamMember(ctx context.Context, tm OrgTeamMember) error
 	RemoveOrgTeamMember(ctx context.Context, tenantID, teamID, principalID string) error
 	ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error)
+	CreateOrgInvitation(ctx context.Context, inv OrgInvitation) error
+	GetOrgInvitationByID(ctx context.Context, tenantID, inviteID string) (OrgInvitation, error)
+	GetOrgInvitationByTokenHash(ctx context.Context, tenantID, tokenHash string) (OrgInvitation, error)
+	ListPendingOrgInvitations(ctx context.Context, tenantID, orgID string, now time.Time) ([]OrgInvitation, error)
+	RevokeOrgInvitation(ctx context.Context, tenantID, orgID, inviteID string) error
+	AcceptOrgInvitationAtomic(ctx context.Context, tenantID, tokenHash, principalID, principalEmail, membershipID string, now time.Time) (OrgInvitation, OrgMembership, error)
 
 	// Daily Contributions
 	UpsertContributionDaily(ctx context.Context, c ContributionDaily) error

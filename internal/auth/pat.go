@@ -51,6 +51,17 @@ func GenerateSessionSecret() (plaintext, hash string, err error) {
 	return plaintext, HashSecret(plaintext), nil
 }
 
+// GenerateInvitationToken creates a cryptographically random 32-byte single-use invitation token
+// and returns its plaintext (sent only in the invite email event) and SHA-256 hex digest.
+func GenerateInvitationToken() (plaintext, hash string, err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", fmt.Errorf("generate invitation entropy: %w", err)
+	}
+	plaintext = InvitationTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	return plaintext, HashSecret(plaintext), nil
+}
+
 // HashSecret computes the SHA-256 hex digest of a high-entropy bearer secret (PAT or session token).
 func HashSecret(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
