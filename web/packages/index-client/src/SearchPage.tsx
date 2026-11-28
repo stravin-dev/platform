@@ -33,14 +33,14 @@ function HighlightedSnippet({ line }: { line: SearchMatchLine }) {
   );
 }
 
-export function SearchPage({ repoId = "platform" }: SearchPageProps) {
+export function SearchPage({ repoId }: SearchPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [query, setQuery] = useState("");
   const [pathGlob, setPathGlob] = useState("");
   const [language, setLanguage] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [regex, setRegex] = useState(false);
-  const [scopeToRepo, setScopeToRepo] = useState(true);
+  const [scopeToRepo, setScopeToRepo] = useState(Boolean(repoId));
 
   const [hits, setHits] = useState<CodeSearchHit[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
@@ -72,7 +72,7 @@ export function SearchPage({ repoId = "platform" }: SearchPageProps) {
     try {
       const res = await client.searchCode({
         q: trimmed,
-        repo_id: scopeToRepo ? repoId : undefined,
+        repo_id: scopeToRepo && repoId ? repoId : undefined,
         path_glob: pathGlob.trim() || undefined,
         language: language.trim() || undefined,
         case_sensitive: caseSensitive,
@@ -94,7 +94,7 @@ export function SearchPage({ repoId = "platform" }: SearchPageProps) {
     <div className="w-full space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
         <div>
-          <h1 className="font-display text-lg font-semibold text-limestone-50">
+          <h1 className="font-display text-lg font-semibold text-text-primary">
             Code Search
           </h1>
           <p className="text-xs text-text-muted">
@@ -176,17 +176,19 @@ export function SearchPage({ repoId = "platform" }: SearchPageProps) {
               </label>
             </div>
 
-            <div className="flex items-end pb-1">
-              <label className="flex cursor-pointer items-center gap-1.5 text-text-muted">
-                <input
-                  type="checkbox"
-                  checked={scopeToRepo}
-                  onChange={(e) => setScopeToRepo(e.target.checked)}
-                  className="accent-accent-index"
-                />
-                Scope to <code className="font-mono text-accent-index">{repoId}</code>
-              </label>
-            </div>
+            {repoId && (
+              <div className="flex items-end pb-1">
+                <label className="flex cursor-pointer items-center gap-1.5 text-text-muted">
+                  <input
+                    type="checkbox"
+                    checked={scopeToRepo}
+                    onChange={(e) => setScopeToRepo(e.target.checked)}
+                    className="accent-accent-index"
+                  />
+                  Scope to <code className="font-mono text-accent-index">{repoId}</code>
+                </label>
+              </div>
+            )}
           </div>
         </form>
       </Panel>

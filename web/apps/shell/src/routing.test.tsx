@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { parseRoute } from "./router";
 
 describe("Shell URL router", () => {
+  it("routes / to home without any hardcoded org or repo fallback", () => {
+    expect(parseRoute("/")).toEqual({ kind: "home" });
+  });
+
   it("routes /u/:username to User Profile", () => {
     expect(parseRoute("/u/benwart")).toEqual({
       kind: "user",
@@ -9,76 +13,51 @@ describe("Shell URL router", () => {
     });
   });
 
-  it("routes /:org and /o/:org to Org Profile without colliding with reserved tabs", () => {
-    expect(parseRoute("/stravin-dev")).toEqual({
+  it("routes /:org and /o/:org to Org Profile without colliding with reserved routes", () => {
+    expect(parseRoute("/acme")).toEqual({
       kind: "org",
-      org: "stravin-dev",
+      org: "acme",
     });
-    expect(parseRoute("/o/stravin-dev")).toEqual({
+    expect(parseRoute("/o/acme")).toEqual({
       kind: "org",
-      org: "stravin-dev",
+      org: "acme",
     });
 
-    expect(parseRoute("/pulls")).toEqual({
-      kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "platform",
-      tab: "pulls",
-    });
-    expect(parseRoute("/actions")).toEqual({
-      kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "platform",
-      tab: "actions",
-    });
-    expect(parseRoute("/queue")).toEqual({
-      kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "platform",
-      tab: "queue",
-    });
-    expect(parseRoute("/search")).toEqual({
-      kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "platform",
-      tab: "search",
-    });
-    expect(parseRoute("/settings")).toEqual({
-      kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "platform",
-      tab: "settings",
-    });
+    expect(parseRoute("/search")).toEqual({ kind: "search" });
+    expect(parseRoute("/settings")).toEqual({ kind: "settings" });
+    expect(parseRoute("/pulls")).toEqual({ kind: "home" });
+    expect(parseRoute("/actions")).toEqual({ kind: "home" });
+    expect(parseRoute("/queue")).toEqual({ kind: "home" });
   });
 
   it("routes /:org/:repo, tree, blob, and repo-scoped tabs accurately", () => {
-    expect(parseRoute("/stravin-dev/core")).toEqual({
+    expect(parseRoute("/acme/widgets")).toEqual({
       kind: "code",
-      org: "stravin-dev",
-      repo: "core",
+      org: "acme",
+      repo: "widgets",
       mode: "tree",
       path: "",
     });
-    expect(parseRoute("/stravin-dev/core/tree/main/internal/pack")).toEqual({
+    expect(parseRoute("/acme/widgets/tree/main/internal/pack")).toEqual({
       kind: "code",
-      org: "stravin-dev",
-      repo: "core",
+      org: "acme",
+      repo: "widgets",
       mode: "tree",
       ref: "main",
       path: "internal/pack",
     });
-    expect(parseRoute("/stravin-dev/core/blob/v1.12.1/cmd/main.go")).toEqual({
+    expect(parseRoute("/acme/widgets/blob/v1.12.1/cmd/main.go")).toEqual({
       kind: "code",
-      org: "stravin-dev",
-      repo: "core",
+      org: "acme",
+      repo: "widgets",
       mode: "blob",
       ref: "v1.12.1",
       path: "cmd/main.go",
     });
-    expect(parseRoute("/stravin-dev/core/pulls")).toEqual({
+    expect(parseRoute("/acme/widgets/pulls")).toEqual({
       kind: "repo-tab",
-      org: "stravin-dev",
-      repo: "core",
+      org: "acme",
+      repo: "widgets",
       tab: "pulls",
     });
   });
@@ -87,9 +66,9 @@ describe("Shell URL router", () => {
     expect(parseRoute("/new")).toEqual({
       kind: "new-repo",
     });
-    expect(parseRoute("/new?owner=stravin-dev")).toEqual({
+    expect(parseRoute("/new?owner=acme")).toEqual({
       kind: "new-repo",
-      defaultOwner: "stravin-dev",
+      defaultOwner: "acme",
     });
     expect(parseRoute("/orgs/new")).toEqual({
       kind: "new-org",

@@ -118,7 +118,7 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
-        className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-basalt-950 text-text-muted transition-colors hover:border-glacier-mint/60 hover:text-limestone-50"
+        className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-canvas text-text-muted transition-colors hover:border-accent-fg/60 hover:text-text-primary"
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -150,11 +150,11 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
           role="dialog"
           aria-label="Notification inbox"
           data-testid="notification-inbox-dropdown"
-          className="absolute right-0 z-40 mt-2 w-80 max-w-[90vw] rounded-lg border border-border-subtle bg-slate-900 shadow-2xl"
+          className="absolute right-0 z-40 mt-2 w-80 max-w-[90vw] rounded-lg border border-border-subtle bg-surface shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2.5">
             <div className="flex items-center gap-2">
-              <span className="font-display text-xs font-semibold text-limestone-50">
+              <span className="font-display text-xs font-semibold text-text-primary">
                 Inbox
               </span>
               {unreadCount > 0 && <Badge variant="run">{unreadCount} unread</Badge>}
@@ -181,11 +181,11 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
                     <li
                       key={item.notification_id}
                       className={`space-y-1 px-3 py-2.5 text-xs ${
-                        isUnread ? "bg-slate-800/40" : ""
+                        isUnread ? "bg-surface-elevated/60" : ""
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="font-medium text-limestone-50">{item.title}</span>
+                        <span className="font-medium text-text-primary">{item.title}</span>
                         {isUnread && (
                           <Button
                             size="sm"
@@ -222,11 +222,11 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
             <div
               key={toast.notification_id}
               role="status"
-              className="rounded-lg border border-glacier-mint/50 bg-slate-900 p-3 text-xs shadow-2xl"
+              className="rounded-lg border border-link/50 bg-surface p-3 text-xs shadow-2xl"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-semibold text-limestone-50">{toast.title}</p>
+                  <p className="font-semibold text-text-primary">{toast.title}</p>
                   {toast.body_snippet && (
                     <p className="mt-0.5 text-[11px] text-text-muted">{toast.body_snippet}</p>
                   )}

@@ -33,7 +33,7 @@ const NOTIFY_CHANNELS: { id: NotificationChannelKind; label: string; desc: strin
 
 export interface Wave4PanelProps {
   client: StravinApiClient;
-  repoId: string;
+  repoId?: string;
   onError: (msg: string | null) => void;
   onStatus: (msg: string | null) => void;
 }
@@ -57,6 +57,12 @@ export function WebhooksSettingsPanel({
   const [secretOnce, setSecretOnce] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!repoId) {
+      setEndpoints([]);
+      setDlqEntries([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [eps, dlq] = await Promise.all([
@@ -84,6 +90,7 @@ export function WebhooksSettingsPanel({
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
+    if (!repoId) return;
     onError(null);
     onStatus(null);
     setSecretOnce(null);
@@ -136,6 +143,15 @@ export function WebhooksSettingsPanel({
       setReplayingId(null);
     }
   };
+
+  if (!repoId) {
+    return (
+      <EmptyState
+        title="No repository selected"
+        description="Open a repository's Settings tab to manage outbound webhook endpoints and DLQ replays."
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">
