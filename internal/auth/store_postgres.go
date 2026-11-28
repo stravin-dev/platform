@@ -395,7 +395,7 @@ func (s *PostgresStore) CreateGPGKey(ctx context.Context, k GPGPublicKey) error 
 		INSERT INTO auth.gpg_keys
 			(tenant_id, id, principal_id, key_id, fingerprint, algorithm, emails, armored_key, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		k.TenantID, k.ID, k.PrincipalID, k.KeyID, k.Fingerprint, k.Algorithm, k.Emails, k.ArmoredKey, k.CreatedAt,
+		k.TenantID, k.ID, k.PrincipalID, k.KeyID, k.Fingerprint, k.Algorithm, nonNilStringSlice(k.Emails), k.ArmoredKey, k.CreatedAt,
 	)
 	return mapPGError(err)
 }
@@ -458,7 +458,7 @@ func (s *PostgresStore) CreatePAT(ctx context.Context, t PersonalAccessToken) er
 		INSERT INTO auth.personal_access_tokens
 			(tenant_id, id, principal_id, name, token_prefix, token_hash, scopes, expires_at, revoked_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		t.TenantID, t.ID, t.PrincipalID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, t.ExpiresAt, t.RevokedAt, t.CreatedAt,
+		t.TenantID, t.ID, t.PrincipalID, t.Name, t.TokenPrefix, t.TokenHash, nonNilStringSlice(t.Scopes), t.ExpiresAt, t.RevokedAt, t.CreatedAt,
 	)
 	return mapPGError(err)
 }
@@ -841,7 +841,7 @@ func (s *PostgresStore) UpsertSSOProvider(ctx context.Context, p SSOProvider) er
 			enabled = EXCLUDED.enabled,
 			updated_at = EXCLUDED.updated_at`,
 		p.TenantID, p.ID, p.Protocol, p.DisplayName, p.IssuerURL, p.ClientID, p.ClientSecret,
-		p.RedirectURI, p.Scopes, p.HostedDomain, p.WorkOSConnectionID, p.WorkOSOrganizationID,
+		p.RedirectURI, nonNilStringSlice(p.Scopes), p.HostedDomain, p.WorkOSConnectionID, p.WorkOSOrganizationID,
 		p.WorkOSAPIBaseURL, p.WorkOSWebhookSecret, p.AutoProvision, p.Enabled, p.CreatedAt, p.UpdatedAt,
 	)
 	return mapPGError(err)
@@ -1040,7 +1040,7 @@ func (s *PostgresStore) UpsertDirectoryGroup(ctx context.Context, g DirectoryGro
 			mapped_role = EXCLUDED.mapped_role,
 			member_principal_ids = EXCLUDED.member_principal_ids,
 			updated_at = EXCLUDED.updated_at`,
-		g.TenantID, g.ID, g.IdPID, g.ExternalGroupID, g.DisplayName, g.MappedRepoID, string(g.MappedRole), g.MemberPrincipalIDs, g.CreatedAt, g.UpdatedAt,
+		g.TenantID, g.ID, g.IdPID, g.ExternalGroupID, g.DisplayName, g.MappedRepoID, string(g.MappedRole), nonNilStringSlice(g.MemberPrincipalIDs), g.CreatedAt, g.UpdatedAt,
 	)
 	return mapPGError(err)
 }
@@ -1121,10 +1121,7 @@ func (s *PostgresStore) DeleteDirectoryGroup(ctx context.Context, tenantID, grou
 // --- User Profiles & Follows ---
 
 func (s *PostgresStore) UpsertUserProfile(ctx context.Context, p UserProfile) error {
-	pinned := p.PinnedRepoIDs
-	if pinned == nil {
-		pinned = []string{}
-	}
+	pinned := nonNilStringSlice(p.PinnedRepoIDs)
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO auth.user_profiles
 			(tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, updated_at)
@@ -1259,9 +1256,9 @@ func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization
 		INSERT INTO auth.organizations
 			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, org.AncestorIDs,
+		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, nonNilStringSlice(org.AncestorIDs),
 		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, org.PinnedRepoIDs, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -1282,9 +1279,9 @@ func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Org
 		INSERT INTO auth.organizations
 			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, org.AncestorIDs,
+		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, nonNilStringSlice(org.AncestorIDs),
 		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, org.PinnedRepoIDs, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	); err != nil {
 		return mapPGError(err)
 	}
@@ -1557,7 +1554,7 @@ func (s *PostgresStore) MoveOrganizationAtomic(
 		SET parent_id = $3, slug = $4, depth = $5, full_path = $6, ancestor_ids = $7, updated_at = $8
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, updatedRoot.ID, nullableText(updatedRoot.ParentID), updatedRoot.Slug,
-		updatedRoot.Depth, updatedRoot.FullPath, updatedRoot.AncestorIDs, updatedRoot.UpdatedAt,
+		updatedRoot.Depth, updatedRoot.FullPath, nonNilStringSlice(updatedRoot.AncestorIDs), updatedRoot.UpdatedAt,
 	); err != nil {
 		return Organization{}, nil, nil, mapPGError(err)
 	}
@@ -1607,7 +1604,7 @@ func (s *PostgresStore) MoveOrganizationAtomic(
 			UPDATE auth.organizations
 			SET depth = $3, full_path = $4, ancestor_ids = $5, updated_at = $6
 			WHERE tenant_id = $1 AND id = $2`,
-			tenantID, d.ID, d.Depth, d.FullPath, d.AncestorIDs, d.UpdatedAt,
+			tenantID, d.ID, d.Depth, d.FullPath, nonNilStringSlice(d.AncestorIDs), d.UpdatedAt,
 		); err != nil {
 			return Organization{}, nil, nil, mapPGError(err)
 		}
@@ -1677,10 +1674,7 @@ func (s *PostgresStore) DeleteOrgRedirectAliasByPath(ctx context.Context, tenant
 }
 
 func (s *PostgresStore) UpdateOrganization(ctx context.Context, org Organization) error {
-	pinned := org.PinnedRepoIDs
-	if pinned == nil {
-		pinned = []string{}
-	}
+	pinned := nonNilStringSlice(org.PinnedRepoIDs)
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE auth.organizations
 		SET display_name = $3, description = $4, verified_domain = $5, domain_verified = $6,

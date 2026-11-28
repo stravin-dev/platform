@@ -23,6 +23,7 @@ services:
       - ./migrations/review/0003_repo_catalog.sql:/docker-entrypoint-initdb.d/11-review-repo-catalog.sql:ro
       - ./migrations/auth/0005_org_lifecycle_invites.sql:/docker-entrypoint-initdb.d/12-auth-org-lifecycle-invites.sql:ro
       - ./migrations/auth/0006_nested_orgs_team_overlays.sql:/docker-entrypoint-initdb.d/13-auth-nested-orgs-teams.sql:ro
+      - ./migrations/review/0004_immutable_core_ids.sql:/docker-entrypoint-initdb.d/14-review-immutable-core-ids.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s

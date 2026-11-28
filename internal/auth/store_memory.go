@@ -941,18 +941,19 @@ func orgFullPath(org Organization) string {
 	return org.Slug
 }
 
+func nonNilStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
 func cloneOrg(org Organization) Organization {
 	org.FullPath = orgFullPath(org)
-	if org.PinnedRepoIDs == nil {
-		org.PinnedRepoIDs = []string{}
-	} else {
-		org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
-	}
-	if org.AncestorIDs == nil {
-		org.AncestorIDs = []string{}
-	} else {
-		org.AncestorIDs = append([]string(nil), org.AncestorIDs...)
-	}
+	org.PinnedRepoIDs = nonNilStringSlice(org.PinnedRepoIDs)
+	org.AncestorIDs = nonNilStringSlice(org.AncestorIDs)
 	return org
 }
 
