@@ -1101,7 +1101,9 @@ func (s *Service) tryAdvanceReadyHeadLocked(
 			return nil, headErr
 		}
 		if curBase != batch.BaseCommitOID {
-			// Base drifted concurrently; rebuild speculative batches.
+			// Base drifted concurrently; signal workflow and rebuild speculative batches.
+			wfKey := QueueWorkflowKey{TenantID: tenantID, RepoID: repoID, TargetBranch: targetBranch}
+			_, _ = s.orch.SignalQueue(ctx, wfKey, QueueSignal{Type: SignalRefDrift, NewBaseOID: curBase, Reason: "REF_DRIFT"})
 			_ = s.reconcileSpeculativeBatchesLocked(ctx, tenantID, repoID, targetBranch, policy, "REF_DRIFT")
 			break
 		}

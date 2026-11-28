@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
 
 	"stravin.dev/platform/internal/gate"
 	"stravin.dev/platform/pkg/db"
@@ -50,9 +52,37 @@ func run() error {
 	}
 
 	var opts []gate.ServiceOption
+	var coreClient gate.CoreClient = gate.NewLocalCoreClient()
+	var runClient gate.RunClient = gate.NewLocalRunClient()
 	if runURL := os.Getenv("STRAVIN_RUN_URL"); runURL != "" {
-		opts = append(opts, gate.WithRunClient(gate.NewHTTPRunClient(runURL)))
+		runClient = gate.NewHTTPRunClient(runURL)
+		opts = append(opts, gate.WithRunClient(runClient))
 		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
+	}
+
+	var temporalWorker worker.Worker
+	if temporalAddr := resolveTemporalAddr(os.Getenv); temporalAddr != "" {
+		tc, tErr := client.Dial(client.Options{
+			HostPort:  temporalAddr,
+			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
+		})
+		if tErr != nil {
+			return tErr
+		}
+		defer tc.Close()
+
+		opts = append(opts, gate.WithOrchestrator(
+			gate.NewTemporalSDKOrchestrator(tc, gate.TaskQueueGate, coreClient, runClient),
+		))
+
+		w := worker.New(tc, gate.TaskQueueGate, worker.Options{})
+		gate.RegisterTemporalWorker(w, coreClient, runClient)
+		if startErr := w.Start(); startErr != nil {
+			return startErr
+		}
+		temporalWorker = w
+		defer temporalWorker.Stop()
+		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
 	}
 
 	var js jetstream.JetStream
@@ -107,6 +137,13 @@ func run() error {
 		}
 		return nil
 	}
+}
+
+func resolveTemporalAddr(getenv func(string) string) string {
+	if v := getenv("TEMPORAL_ADDRESS"); v != "" {
+		return v
+	}
+	return getenv("TEMPORAL_ADDR")
 }
 
 func envOr(key, fallback string) string {
