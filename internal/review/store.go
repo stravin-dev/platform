@@ -39,4 +39,5 @@ type Store interface {
 	ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error)
 	DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error
 	DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error)
+	MoveRepositoriesByOrg(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) ([]*Repository, error)
 }

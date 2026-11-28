@@ -711,6 +711,10 @@ export interface UserContributionsView {
 export interface OrganizationView {
   id: string;
   tenant_id: string;
+  parent_id?: string;
+  depth?: number;
+  full_path?: string;
+  ancestor_ids?: string[];
   slug: string;
   display_name: string;
   description: string;
@@ -729,11 +733,67 @@ export interface OrganizationView {
 
 export interface CreateOrganizationInput {
   slug: string;
+  parent_id?: string;
+  parent_path?: string;
   display_name: string;
   description?: string;
   verified_domain?: string;
   location?: string;
   website_url?: string;
+}
+
+export interface MoveOrganizationInput {
+  parent_id?: string;
+  parent_path?: string;
+  slug?: string;
+}
+
+export interface OrgResolveResult {
+  organization: OrganizationView;
+  redirect: boolean;
+  canonical_path: string;
+  requested_path: string;
+}
+
+export type TeamTargetType = "repo" | "org";
+
+export interface TeamRoleBinding {
+  id: string;
+  tenant_id: string;
+  team_id: string;
+  target_type: TeamTargetType;
+  target_id: string;
+  role: OrgRole | string;
+  created_at: string;
+}
+
+export interface CreateTeamRoleBindingInput {
+  target_type: TeamTargetType;
+  target_id: string;
+  role: OrgRole;
+}
+
+export interface CreateOrgTeamInput {
+  slug: string;
+  name: string;
+  description?: string;
+}
+
+export interface PermissionProvenanceEntry {
+  source: string;
+  role: OrgRole | string;
+  label: string;
+  org_id?: string;
+  org_full_path?: string;
+  team_id?: string;
+  team_name?: string;
+}
+
+export interface PermissionProvenance {
+  principal_id: string;
+  target: string;
+  effective_role: OrgRole | string;
+  entries: PermissionProvenanceEntry[];
 }
 
 export interface OrgMembership {
@@ -1934,6 +1994,94 @@ export class StravinApiClient {
       `/api/v1/orgs/${encodeURIComponent(org)}/teams`,
     );
     return res.teams ?? [];
+  }
+
+  createOrgTeam(
+    org: string,
+    payload: CreateOrgTeamInput,
+  ): Promise<OrgTeamView> {
+    return this.request<OrgTeamView>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  async listOrgChildren(org: string): Promise<OrganizationView[]> {
+    const res = await this.request<{ organizations: OrganizationView[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/children`,
+    );
+    return res.organizations ?? [];
+  }
+
+  moveOrg(
+    org: string,
+    payload: MoveOrganizationInput,
+  ): Promise<OrganizationView> {
+    return this.request<OrganizationView>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/move`,
+      {
+        method: "PATCH",
+        body: payload,
+      },
+    );
+  }
+
+  resolveOrgPath(path: string): Promise<OrgResolveResult> {
+    const qs = new URLSearchParams({ path });
+    return this.request<OrgResolveResult>(
+      `/api/v1/orgs/resolve?${qs.toString()}`,
+    );
+  }
+
+  async listTeamRoleBindings(
+    org: string,
+    team: string,
+  ): Promise<TeamRoleBinding[]> {
+    const res = await this.request<{ bindings: TeamRoleBinding[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/bindings`,
+    );
+    return res.bindings ?? [];
+  }
+
+  addTeamRoleBinding(
+    org: string,
+    team: string,
+    payload: CreateTeamRoleBindingInput,
+  ): Promise<TeamRoleBinding> {
+    return this.request<TeamRoleBinding>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/bindings`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  deleteTeamRoleBinding(
+    org: string,
+    team: string,
+    bindingId: string,
+  ): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/bindings/${encodeURIComponent(bindingId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  getPermissionProvenance(
+    principalId: string,
+    target: string,
+  ): Promise<PermissionProvenance> {
+    const qs = new URLSearchParams({
+      principal_id: principalId,
+      target,
+    });
+    return this.request<PermissionProvenance>(
+      `/api/v1/rbac/provenance?${qs.toString()}`,
+    );
   }
 
   // --- Repository Overview & GitData Code Browser ---

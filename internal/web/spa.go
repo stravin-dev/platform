@@ -82,10 +82,28 @@ func (h *Handler) readIndexHTML() string {
 	return string(raw)
 }
 
-// parsePRRoute matches /{tenant}/{repo}/pulls/{number}.
+// parsePRRoute matches both legacy /{tenant}/{repo}/pulls/{number}
+// and bounded nested-org /{org_path}/{repo}/-/pulls/{number} routes.
 func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 	trimmed := strings.Trim(path.Clean("/"+urlPath), "/")
 	parts := strings.Split(trimmed, "/")
+	for i, seg := range parts {
+		if seg == "-" {
+			// /{org_path...}/{repo}/-/pulls/{number}
+			if i >= 2 && i <= 6 && len(parts) == i+3 && parts[i+1] == "pulls" {
+				for _, p := range parts[:i] {
+					if !isSafePathSegment(p) {
+						return "", "", "", false
+					}
+				}
+				if !isSafePathSegment(parts[i+2]) {
+					return "", "", "", false
+				}
+				return parts[0], parts[i-1], parts[i+2], true
+			}
+			return "", "", "", false
+		}
+	}
 	if len(parts) != 4 || parts[2] != "pulls" {
 		return "", "", "", false
 	}

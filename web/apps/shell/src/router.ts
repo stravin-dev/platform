@@ -1,13 +1,17 @@
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
+export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
+
+export const MAX_ORG_DEPTH = 3;
+const MAX_ORG_SEGMENTS = MAX_ORG_DEPTH + 1; // depth 0..3 -> 1..4 segments
 
 export type ParsedRoute =
   | { kind: "home" }
   | { kind: "search" }
   | { kind: "settings" }
   | { kind: "user"; username: string }
-  | { kind: "org"; org: string }
+  | { kind: "org"; org: string; initialTab?: OrgTabKind }
   | { kind: "new-repo"; defaultOwner?: string }
-  | { kind: "new-org" }
+  | { kind: "new-org"; parentPath?: string }
   | { kind: "accept-invitation"; token: string }
   | {
       kind: "code";
@@ -43,6 +47,7 @@ const RESERVED_TOP_LEVEL = new Set<string>([
   "new",
   "orgs",
   "invitations",
+  "-",
 ]);
 
 function isRepoTab(seg: string): seg is RepoTabKind {
@@ -61,6 +66,14 @@ function safeDecode(seg: string): string {
   } catch {
     return seg;
   }
+}
+
+export function encodePathSegments(path: string): string {
+  return path
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
 }
 
 export function parseRoute(pathname: string, search = ""): ParsedRoute {
@@ -87,7 +100,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   }
 
   if (first === "orgs" && segments[1] === "new" && segments.length === 2) {
-    return { kind: "new-org" };
+    const params = new URLSearchParams(rawSearch);
+    const parentPath = params.get("parent")?.trim() || undefined;
+    return parentPath ? { kind: "new-org", parentPath } : { kind: "new-org" };
   }
 
   if (first === "invitations" && segments[1]) {
@@ -98,8 +113,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     return { kind: "user", username: segments[1] };
   }
 
-  if (first === "o" && segments[1]) {
-    return { kind: "org", org: segments[1] };
+  if (first === "o" && segments.length >= 2) {
+    const orgSegs = segments.slice(1, 1 + MAX_ORG_SEGMENTS);
+    return { kind: "org", org: orgSegs.join("/") };
   }
 
   if (first === "search" && segments.length === 1) {
@@ -121,6 +137,76 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     return { kind: "home" };
   }
 
+  // Disambiguated `/-/` resource separator routes (ADR-0006):
+  // - /{org_path}/-/settings (1..4 org segments when targeting org settings)
+  // - /{org_path}/-/org[/{tab}]
+  // - /{org_path}/{repo}/-/pulls|actions|queue|search|settings
+  // - /{org_path}/{repo}/-/commits[/{ref}]
+  // - /{org_path}/{repo}/-/(tree|blob)/{ref}/{path...}
+  const dashIdx = segments.indexOf("-");
+  if (dashIdx > 0) {
+    const prefix = segments.slice(0, dashIdx);
+    const rest = segments.slice(dashIdx + 1);
+    const action = rest[0] ?? "";
+
+    // Explicit org sub-route: /{org_path}/-/org or /{org_path}/-/org/settings
+    if (action === "org" && prefix.length <= MAX_ORG_SEGMENTS) {
+      const orgTab = rest[1];
+      if (
+        orgTab === "overview" ||
+        orgTab === "repositories" ||
+        orgTab === "people" ||
+        orgTab === "teams" ||
+        orgTab === "settings"
+      ) {
+        return { kind: "org", org: prefix.join("/"), initialTab: orgTab };
+      }
+      return { kind: "org", org: prefix.join("/") };
+    }
+
+    // Single-segment org settings: /{org}/-/settings
+    if (prefix.length === 1 && action === "settings") {
+      return { kind: "org", org: prefix[0] ?? "", initialTab: "settings" };
+    }
+
+    // Repo resource sub-routes: /{org_path (1..4)}/{repo}/-/{action}
+    if (prefix.length >= 2 && prefix.length <= MAX_ORG_SEGMENTS + 1) {
+      const org = prefix.slice(0, -1).join("/");
+      const repo = prefix[prefix.length - 1] ?? "";
+      if (!action) {
+        return { kind: "code", org, repo, mode: "tree", path: "" };
+      }
+      if (isRepoTab(action)) {
+        return { kind: "repo-tab", org, repo, tab: action };
+      }
+      if (action === "commits") {
+        const ref = rest.length >= 2 ? rest.slice(1).join("/") : undefined;
+        const params = new URLSearchParams(rawSearch);
+        const pathParam = params.get("path")?.trim() || undefined;
+        return {
+          kind: "commits",
+          org,
+          repo,
+          ...(ref ? { ref } : {}),
+          ...(pathParam ? { path: pathParam } : {}),
+        };
+      }
+      if ((action === "tree" || action === "blob") && rest[1]) {
+        return {
+          kind: "code",
+          org,
+          repo,
+          mode: action,
+          ref: rest[1],
+          path: rest.slice(2).join("/"),
+        };
+      }
+      return { kind: "code", org, repo, mode: "tree", path: "" };
+    }
+    return { kind: "home" };
+  }
+
+  // Legacy 2-segment + repo sub-routes (100% backward compatible):
   const org = first;
   const repo = segments[1] ?? "";
   if (!repo) {
@@ -158,6 +244,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       ref: segments[3],
       path: segments.slice(4).join("/"),
     };
+  }
+
+  // Bounded nested org paths (depth 1..3 => 3..4 segments without repo sub-route):
+  if (segments.length <= MAX_ORG_SEGMENTS) {
+    return { kind: "org", org: segments.join("/") };
   }
 
   return { kind: "code", org, repo, mode: "tree", path: "" };

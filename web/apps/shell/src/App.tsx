@@ -24,7 +24,12 @@ import {
   type SessionUser,
   type StravinApiClient,
 } from "@stravin/ui";
-import { parseRoute, type ParsedRoute, type RepoTabKind } from "./router";
+import {
+  encodePathSegments,
+  parseRoute,
+  type ParsedRoute,
+  type RepoTabKind,
+} from "./router";
 
 const RepoOverviewPage = lazy(() =>
   import("@stravin/code").then((m) => ({ default: m.RepoOverviewPage })),
@@ -304,18 +309,50 @@ function ShellLayout() {
     [navigate],
   );
 
+  useEffect(() => {
+    if (parsed.kind !== "org" || typeof client.resolveOrgPath !== "function") {
+      return;
+    }
+    let active = true;
+    client
+      .resolveOrgPath(parsed.org)
+      .then((res) => {
+        if (!active || !res.redirect || !res.canonical_path) return;
+        if (res.canonical_path.toLowerCase() === parsed.org.toLowerCase()) return;
+        const encoded = encodePathSegments(res.canonical_path);
+        const target =
+          parsed.initialTab === "settings"
+            ? res.canonical_path.includes("/")
+              ? `/${encoded}/-/org/settings`
+              : `/${encoded}/-/settings`
+            : `/${encoded}`;
+        window.history.replaceState(null, "", target);
+        setLocationPath(target);
+      })
+      .catch(() => {
+        // Ignore resolution errors; OrgProfilePage will display 404/error state.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, parsed]);
+
   const navigateRepoTab = (tab: "code" | RepoTabKind) => {
     if (!activeOrg || !activeRepo) return;
+    const orgUrl = encodePathSegments(activeOrg);
+    const repoUrl = encodeURIComponent(activeRepo);
     if (tab === "code") {
-      navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}`);
+      navigate(`/${orgUrl}/${repoUrl}`);
+    } else if (activeOrg.includes("/")) {
+      navigate(`/${orgUrl}/${repoUrl}/-/${tab}`);
     } else {
-      navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}/${tab}`);
+      navigate(`/${orgUrl}/${repoUrl}/${tab}`);
     }
   };
 
   const handleSelectRepo = (nextRepo: string) => {
     if (!activeOrg || !nextRepo) return;
-    navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(nextRepo)}`);
+    navigate(`/${encodePathSegments(activeOrg)}/${encodeURIComponent(nextRepo)}`);
   };
 
   const repoOptions = useMemo(() => {
@@ -336,7 +373,9 @@ function ShellLayout() {
       : activeOrg
         ? {
             label: activeOrg,
-            href: `/${encodeURIComponent(activeOrg)}`,
+            href: activeOrg.includes("/")
+              ? `/o/${encodePathSegments(activeOrg)}`
+              : `/${encodePathSegments(activeOrg)}`,
           }
         : null;
 
@@ -731,7 +770,11 @@ function ShellLayout() {
           ) : parsed.kind === "user" ? (
             <UserProfilePage username={parsed.username} onNavigate={navigate} />
           ) : parsed.kind === "org" ? (
-            <OrgProfilePage org={parsed.org} onNavigate={navigate} />
+            <OrgProfilePage
+              org={parsed.org}
+              initialTab={parsed.initialTab}
+              onNavigate={navigate}
+            />
           ) : parsed.kind === "code" ? (
             <RepoOverviewPage
               org={parsed.org}

@@ -376,7 +376,7 @@ func (s *PostgresStore) GetCommitSignature(ctx context.Context, tenantID, repoID
 }
 
 const repoSelectColumns = `
-	tenant_id, id, owner_type, owner_slug, name, description, topics,
+	tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
 	license_spdx, homepage_url, visibility, default_branch, languages_json,
 	latest_release_tag, latest_release_published_at, release_count,
 	star_count, watch_count, open_pr_count, ci_status, updated_at, created_at`
@@ -388,7 +388,7 @@ func scanRepository(row pgx.Row) (*Repository, error) {
 	var relPublishedAt sql.NullTime
 
 	err := row.Scan(
-		&r.TenantID, &r.ID, &ownerType, &r.OwnerSlug, &r.Name, &r.Description, &r.Topics,
+		&r.TenantID, &r.ID, &ownerType, &r.OwnerSlug, &r.Name, &r.CoreTenantID, &r.CoreRepoID, &r.Description, &r.Topics,
 		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw,
 		&r.LatestReleaseTag, &relPublishedAt, &r.ReleaseCount,
 		&r.StarCount, &r.WatchCount, &r.OpenPRCount, &ciStatus, &r.UpdatedAt, &r.CreatedAt,
@@ -428,19 +428,21 @@ func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) err
 	}
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
-			tenant_id, id, owner_type, owner_slug, name, description, topics,
+			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
 			license_spdx, homepage_url, visibility, default_branch, languages_json,
 			latest_release_tag, latest_release_published_at, release_count,
 			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11, $12::jsonb,
-			$13, $14, $15,
-			$16, $17, $18, $19, $20, $21
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			$10, $11, $12, $13, $14::jsonb,
+			$15, $16, $17,
+			$18, $19, $20, $21, $22, $23
 		)
 		ON CONFLICT (tenant_id, owner_slug, name)
 		DO UPDATE SET
 			owner_type = EXCLUDED.owner_type,
+			core_tenant_id = CASE WHEN EXCLUDED.core_tenant_id <> '' THEN EXCLUDED.core_tenant_id ELSE review.repositories.core_tenant_id END,
+			core_repo_id = CASE WHEN EXCLUDED.core_repo_id <> '' THEN EXCLUDED.core_repo_id ELSE review.repositories.core_repo_id END,
 			description = EXCLUDED.description,
 			topics = EXCLUDED.topics,
 			license_spdx = EXCLUDED.license_spdx,
@@ -457,6 +459,7 @@ func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) err
 			ci_status = EXCLUDED.ci_status,
 			updated_at = EXCLUDED.updated_at`,
 		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
+		r.CoreTenantID, r.CoreRepoID,
 		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
 		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
 		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
@@ -478,18 +481,19 @@ func (s *PostgresStore) CreateRepository(ctx context.Context, r *Repository) err
 	}
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
-			tenant_id, id, owner_type, owner_slug, name, description, topics,
+			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
 			license_spdx, homepage_url, visibility, default_branch, languages_json,
 			latest_release_tag, latest_release_published_at, release_count,
 			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11, $12::jsonb,
-			$13, $14, $15,
-			$16, $17, $18, $19, $20, $21
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			$10, $11, $12, $13, $14::jsonb,
+			$15, $16, $17,
+			$18, $19, $20, $21, $22, $23
 		)
 		ON CONFLICT (tenant_id, owner_slug, name) DO NOTHING`,
 		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
+		r.CoreTenantID, r.CoreRepoID,
 		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
 		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
 		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
@@ -528,6 +532,43 @@ func (s *PostgresStore) DeleteRepositoriesByOrg(ctx context.Context, tenantID, o
 		return 0, fmt.Errorf("delete repositories by org: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+func (s *PostgresStore) MoveRepositoriesByOrg(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) ([]*Repository, error) {
+	oldPrefix := strings.ToLower(strings.Trim(strings.TrimSpace(oldOrgPath), "/"))
+	newPrefix := strings.ToLower(strings.Trim(strings.TrimSpace(newOrgPath), "/"))
+	if oldPrefix == "" || newPrefix == "" || oldPrefix == newPrefix {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		UPDATE review.repositories
+		SET owner_slug = CASE
+			WHEN owner_slug = $2 THEN $3
+			ELSE $3 || substring(owner_slug FROM char_length($2) + 1)
+		END,
+		updated_at = NOW()
+		WHERE tenant_id = $1
+		  AND (owner_slug = $2 OR owner_slug LIKE $2 || '/%')
+		RETURNING `+repoSelectColumns,
+		tenantID, oldPrefix, newPrefix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("move repositories by org: %w", err)
+	}
+	defer rows.Close()
+
+	var moved []*Repository
+	for rows.Next() {
+		r, scanErr := scanRepository(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		moved = append(moved, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return moved, nil
 }
 
 func (s *PostgresStore) GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error) {

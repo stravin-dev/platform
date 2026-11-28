@@ -275,7 +275,7 @@ func (s *Service) CreateRepository(
 	if strings.TrimSpace(callerPrincipalID) == "" {
 		return nil, ErrUnauthorized
 	}
-	cleanOrg, err := validateSlugPart("org", orgSlug)
+	cleanOrg, err := ValidateOrgPath(orgSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +331,8 @@ func (s *Service) CreateRepository(
 		OwnerSlug:     cleanOrg,
 		Name:          cleanName,
 		FullName:      cleanOrg + "/" + cleanName,
+		CoreTenantID:  tenantID,
+		CoreRepoID:    repoID,
 		Description:   desc,
 		Topics:        []string{},
 		LicenseSPDX:   licenseSPDX,
@@ -347,13 +349,14 @@ func (s *Service) CreateRepository(
 	if c, cErr := otel.Meter("stravin-review").Int64Counter("stravin_review_repos_created_total"); cErr == nil {
 		c.Add(ctx, 1, metric.WithAttributes(attribute.String("visibility", string(vis))))
 	}
+	coreTenant, coreRepo := repo.CoreKeys()
 	if (in.InitReadme || licenseSPDX != "") && s.gitData != nil {
 		initFiles := buildInitRepoFiles(cleanName, desc, licenseSPDX, in.InitReadme)
 		authorName, authorEmail := initAuthorIdentity(access, cleanOrg, callerPrincipalID)
-		coreCtx := tenant.WithTenant(ctx, cleanOrg)
+		coreCtx := tenant.WithTenant(ctx, coreTenant)
 		_, initErr := s.gitData.InitRepo(coreCtx, &InitRepoRequest{
-			TenantID:      cleanOrg,
-			RepoID:        cleanName,
+			TenantID:      coreTenant,
+			RepoID:        coreRepo,
 			DefaultBranch: defaultBranch,
 			AuthorName:    authorName,
 			AuthorEmail:   authorEmail,
@@ -363,6 +366,12 @@ func (s *Service) CreateRepository(
 		if initErr != nil && status.Code(initErr) != codes.AlreadyExists {
 			_ = s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
 			return nil, fmt.Errorf("initialize repository in core: %w", initErr)
+		}
+	}
+	if s.routeMap != nil {
+		if routeErr := s.routeMap.PublishRepoRoute(ctx, repo.FullName, coreTenant, coreRepo); routeErr != nil {
+			_ = s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
+			return nil, fmt.Errorf("publish repository route map: %w", routeErr)
 		}
 	}
 	created, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
@@ -421,7 +430,7 @@ func (s *Service) DeleteRepository(ctx context.Context, orgSlug, repoName, calle
 	if strings.TrimSpace(callerPrincipalID) == "" {
 		return ErrUnauthorized
 	}
-	cleanOrg, err := validateSlugPart("org", orgSlug)
+	cleanOrg, err := ValidateOrgPath(orgSlug)
 	if err != nil {
 		return err
 	}
@@ -439,7 +448,13 @@ func (s *Service) DeleteRepository(ctx context.Context, orgSlug, repoName, calle
 	if !canDeleteRepoInOrg(access) {
 		return ErrForbidden
 	}
-	return s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
+	if err := s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName); err != nil {
+		return err
+	}
+	if s.routeMap != nil {
+		_ = s.routeMap.DeleteRepoRoute(ctx, cleanOrg+"/"+cleanName)
+	}
+	return nil
 }
 
 // ValidateOrgPath validates a single-segment org slug or bounded nested org path (e.g. "acme/eng/payments").
@@ -481,5 +496,46 @@ func (s *Service) CascadeDeleteOrgRepos(ctx context.Context, tenantID, orgSlug s
 	if err != nil {
 		return 0, err
 	}
+	if s.routeMap != nil {
+		if repos, listErr := s.store.ListRepositories(ctx, tid, ListReposFilter{OwnerSlug: cleanOrg}); listErr == nil {
+			for _, r := range repos {
+				_ = s.routeMap.DeleteRepoRoute(ctx, r.FullName)
+			}
+		}
+	}
 	return s.store.DeleteRepositoriesByOrg(ctx, tid, cleanOrg)
+}
+
+// MoveOrgRepos updates repository owner_slug/full_name prefixes after an org move/rename
+// and republishes Valkey route:repo:{full_path} entries pointing to the same immutable Core keys.
+func (s *Service) MoveOrgRepos(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) (int, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		var err error
+		tid, err = tenant.FromContext(ctx)
+		if err != nil {
+			return 0, err
+		}
+	}
+	cleanOld, err := ValidateOrgPath(oldOrgPath)
+	if err != nil {
+		return 0, err
+	}
+	cleanNew, err := ValidateOrgPath(newOrgPath)
+	if err != nil {
+		return 0, err
+	}
+	moved, err := s.store.MoveRepositoriesByOrg(ctx, tid, cleanOld, cleanNew)
+	if err != nil {
+		return 0, err
+	}
+	if s.routeMap != nil {
+		for _, r := range moved {
+			coreTenant, coreRepo := r.CoreKeys()
+			if err := s.routeMap.PublishRepoRoute(ctx, r.FullName, coreTenant, coreRepo); err != nil {
+				return len(moved), fmt.Errorf("publish moved repo route %s: %w", r.FullName, err)
+			}
+		}
+	}
+	return len(moved), nil
 }

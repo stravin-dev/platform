@@ -66,6 +66,8 @@ type Repository struct {
 	OwnerSlug                string           `json:"owner_slug"`
 	Name                     string           `json:"name"`
 	FullName                 string           `json:"full_name"`
+	CoreTenantID             string           `json:"core_tenant_id,omitempty"`
+	CoreRepoID               string           `json:"core_repo_id,omitempty"`
 	Description              string           `json:"description"`
 	Topics                   []string         `json:"topics"`
 	LicenseSPDX              string           `json:"license_spdx"`
@@ -82,6 +84,18 @@ type Repository struct {
 	CIStatus                 RepoCIStatus     `json:"ci_status"`
 	UpdatedAt                time.Time        `json:"updated_at"`
 	CreatedAt                time.Time        `json:"created_at"`
+}
+
+// CoreKeys returns the immutable (root_tenant_id, repo_id) storage keys for stravin-core
+// when populated, falling back cleanly to legacy (owner_slug, name) for pre-ADR-0006 repos.
+func (r *Repository) CoreKeys() (coreTenant, coreRepo string) {
+	if r == nil {
+		return "", ""
+	}
+	if strings.TrimSpace(r.CoreTenantID) != "" && strings.TrimSpace(r.CoreRepoID) != "" {
+		return r.CoreTenantID, r.CoreRepoID
+	}
+	return r.OwnerSlug, r.Name
 }
 
 // LanguageBreakdown represents one language's byte share in a repository.
@@ -503,7 +517,7 @@ func (s *Service) GetRepository(ctx context.Context, ownerSlug, name string) (*R
 	if err != nil {
 		return nil, err
 	}
-	owner, err := validateSlugPart("owner_slug", ownerSlug)
+	owner, err := ValidateOrgPath(ownerSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +685,7 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 		return out, nil
 	}
 
-	coreTenant, coreRepo := repo.OwnerSlug, repo.Name
+	coreTenant, coreRepo := repo.CoreKeys()
 	coreCtx := tenant.WithTenant(ctx, coreTenant)
 	refsResp, err := s.gitData.ListRefs(coreCtx, &ListRefsRequest{
 		TenantID: coreTenant,
@@ -985,7 +999,7 @@ func (s *Service) GetRepoReadme(ctx context.Context, ownerSlug, name, ref string
 }
 
 func (s *Service) resolveCoreRepoKeyAndBranch(ctx context.Context, ownerSlug, name string) (coreTenant, coreRepo, defaultBranch string, err error) {
-	owner, err := validateSlugPart("owner_slug", ownerSlug)
+	owner, err := ValidateOrgPath(ownerSlug)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -994,14 +1008,16 @@ func (s *Service) resolveCoreRepoKeyAndBranch(ctx context.Context, ownerSlug, na
 		return "", "", "", err
 	}
 	defaultBranch = "main"
+	coreTenant, coreRepo = owner, repoName
 	if tenantID, tErr := tenant.FromContext(ctx); tErr == nil {
 		if repo, rErr := s.store.GetRepositoryByOwnerName(ctx, tenantID, owner, repoName); rErr == nil && repo != nil {
 			if repo.DefaultBranch != "" {
 				defaultBranch = repo.DefaultBranch
 			}
+			coreTenant, coreRepo = repo.CoreKeys()
 		}
 	}
-	return owner, repoName, defaultBranch, nil
+	return coreTenant, coreRepo, defaultBranch, nil
 }
 
 func (s *Service) resolveRefCommitOID(ctx context.Context, coreTenant, coreRepo, ref string) string {

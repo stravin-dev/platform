@@ -119,6 +119,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("POST /v1/orgs", h.handleCreateOrg)
 	api.HandleFunc("GET /v1/orgs/resolve", h.handleResolveOrgPath)
 	api.HandleFunc("GET /v1/orgs/{org}", h.handleGetOrg)
+	api.HandleFunc("GET /v1/orgs/{org}/children", h.handleListOrgChildren)
 	api.HandleFunc("PATCH /v1/orgs/{org}", h.handleUpdateOrg)
 	api.HandleFunc("PATCH /v1/orgs/{org}/move", h.handleMoveOrg)
 	api.HandleFunc("DELETE /v1/orgs/{org}", h.handleDeleteOrg)
@@ -1132,6 +1133,20 @@ func (h *HTTPHandler) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleListOrgChildren(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	children, err := h.svc.ListChildOrganizations(r.Context(), r.PathValue("org"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"organizations": children})
 }
 
 func (h *HTTPHandler) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {

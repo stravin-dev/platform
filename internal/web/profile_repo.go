@@ -43,7 +43,11 @@ func (h *Handler) newProfileAuthProxy(target *url.URL) *httputil.ReverseProxy {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
 			pr.Out.URL.Path = strings.TrimPrefix(pr.In.URL.Path, "/api")
-			pr.Out.URL.RawPath = ""
+			if pr.In.URL.RawPath != "" {
+				pr.Out.URL.RawPath = strings.TrimPrefix(pr.In.URL.RawPath, "/api")
+			} else {
+				pr.Out.URL.RawPath = ""
+			}
 			sanitizeProxyHeaders(pr.Out.Header)
 
 			if sess, ok := SessionFromContext(pr.In.Context()); ok {
@@ -138,7 +142,11 @@ func (h *Handler) handleListOwnerRepos(ownerType, pathParam string) http.Handler
 			return
 		}
 		owner := strings.TrimSpace(r.PathValue(pathParam))
-		if !isSafePathSegment(owner) {
+		validOwner := isSafePathSegment(owner)
+		if ownerType == "org" {
+			validOwner = isSafeOrgPath(owner)
+		}
+		if !validOwner {
 			writeJSONError(w, http.StatusBadRequest, "invalid owner identifier")
 			return
 		}
@@ -389,7 +397,7 @@ func (h *Handler) authorizeRepoAccess(w http.ResponseWriter, r *http.Request) (o
 	}
 	org = strings.TrimSpace(r.PathValue("org"))
 	repo = strings.TrimSpace(r.PathValue("repo"))
-	if !isSafePathSegment(org) || !isSafePathSegment(repo) {
+	if !isSafeOrgPath(org) || !isSafePathSegment(repo) {
 		writeJSONError(w, http.StatusBadRequest, "invalid repository identifier")
 		return "", "", "", nil, false
 	}
@@ -464,7 +472,7 @@ func (h *Handler) forwardReviewJSON(w http.ResponseWriter, ctx context.Context, 
 
 func (h *Handler) callReviewUpstream(ctx context.Context, tenantID string, sess *VerifiedSession, upPath, rawQuery string) ([]byte, int, http.Header, error) {
 	target := *h.reviewUpstream
-	target.Path = strings.TrimRight(target.Path, "/") + upPath
+	setUpstreamPath(&target, upPath)
 	target.RawQuery = rawQuery
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil) //nolint:gosec // URL built from operator-configured reviewUpstream

@@ -25,6 +25,7 @@ type Service struct {
 	commitFetcher  CommitPayloadFetcher
 	publisher      *ReviewEventPublisher
 	orgAuthorizer  OrgAuthorizer
+	routeMap       RouteMapPublisher
 	httpsCloneBase string
 	sshCloneBase   string
 	now            func() time.Time
@@ -56,6 +57,11 @@ func WithEventPublisher(pub events.Publisher) ServiceOption {
 // WithOrgAuthorizer attaches an OrgAuthorizer backed by stravin-auth for repository lifecycle RBAC.
 func WithOrgAuthorizer(a OrgAuthorizer) ServiceOption {
 	return func(s *Service) { s.orgAuthorizer = a }
+}
+
+// WithRouteMapPublisher attaches a Valkey/in-memory route map publisher consumed by stravin-edge.
+func WithRouteMapPublisher(pub RouteMapPublisher) ServiceOption {
+	return func(s *Service) { s.routeMap = pub }
 }
 
 // WithCloneBaseURLs configures the HTTPS and SSH clone base prefixes returned on repository creation.

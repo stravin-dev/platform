@@ -951,6 +951,31 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 	}, nil
 }
 
+// ListChildOrganizations returns direct sub-organizations under orgRef.
+func (s *Service) ListChildOrganizations(ctx context.Context, orgRef, callerPrincipalID string) ([]OrganizationView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
+	if err != nil {
+		return nil, err
+	}
+	children, err := s.store.ListChildOrganizations(ctx, tenantID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]OrganizationView, 0, len(children))
+	for _, child := range children {
+		v, err := s.buildOrganizationView(ctx, tenantID, child, callerPrincipalID)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, v)
+	}
+	return views, nil
+}
+
 // MoveOrganization reparents and/or renames a non-personal organization atomically, recording
 // redirect aliases for changed paths and publishing auth.org.moved + auth.principal.role_changed.
 func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRef string, req MoveOrganizationRequest) (OrganizationView, error) {
