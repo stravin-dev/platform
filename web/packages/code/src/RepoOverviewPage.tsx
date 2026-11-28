@@ -16,6 +16,9 @@ import {
   type VerifiedCommit,
 } from "@stravin/ui";
 import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
+import { CodeBlobViewer } from "./CodeBlobViewer";
+import { FileTreePanel } from "./FileTreePanel";
+import { useResolvedTheme } from "./useResolvedTheme";
 
 export interface RepoOverviewPageProps {
   org: string;
@@ -171,6 +174,50 @@ export function RepoOverviewPage({
   const [goToFileOpen, setGoToFileOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
+  const refMenuContainerRef = useRef<HTMLDivElement>(null);
+  const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
+  const resolvedTheme = useResolvedTheme();
+
+  // Dismiss branch/tag & Clone popovers on outside click, focus-out, or Escape (#58)
+  useEffect(() => {
+    if (!refMenuOpen && !cloneMenuOpen) return;
+
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (refMenuOpen && refMenuContainerRef.current && !refMenuContainerRef.current.contains(target)) {
+        setRefMenuOpen(false);
+      }
+      if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
+        setCloneMenuOpen(false);
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as Node | null;
+      if (refMenuOpen && refMenuContainerRef.current && !refMenuContainerRef.current.contains(target)) {
+        setRefMenuOpen(false);
+      }
+      if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
+        setCloneMenuOpen(false);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRefMenuOpen(false);
+        setCloneMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [refMenuOpen, cloneMenuOpen]);
 
   // Sync props when route changes from shell
   useEffect(() => {
@@ -477,7 +524,16 @@ export function RepoOverviewPage({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-3">
               {/* Branch / Tag Switcher */}
-              <div className="relative">
+              <div
+                ref={refMenuContainerRef}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as Node | null;
+                  if (next && !refMenuContainerRef.current?.contains(next)) {
+                    setRefMenuOpen(false);
+                  }
+                }}
+                className="relative"
+              >
                 <button
                   type="button"
                   aria-haspopup="menu"
@@ -595,7 +651,16 @@ export function RepoOverviewPage({
               </Button>
 
               {/* Strata Teal Clone Popover */}
-              <div className="relative">
+              <div
+                ref={cloneMenuContainerRef}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as Node | null;
+                  if (next && !cloneMenuContainerRef.current?.contains(next)) {
+                    setCloneMenuOpen(false);
+                  }
+                }}
+                className="relative"
+              >
                 <Button
                   size="sm"
                   variant="secondary"
@@ -737,98 +802,82 @@ export function RepoOverviewPage({
             </nav>
           )}
 
-          {/* File Tree OR Inline Blob Viewer */}
+          {/* File Tree OR Persistent File Tree Sidebar + Inline Blob Viewer (#54, #55) */}
           {mode === "blob" && blob ? (
-            <section
-              aria-label={`File viewer for ${blob.path}`}
-              className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
-            >
-              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900 px-4 py-2.5">
-                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                  <span className="truncate font-mono font-semibold text-limestone-50">
-                    {blob.path}
-                  </span>
-                  <span className="text-text-muted">·</span>
-                  <span className="font-mono text-text-muted">
-                    {formatBytes(blob.size_bytes)}
-                  </span>
-                  {!blob.is_binary && !blob.is_svg && (
-                    <>
-                      <span className="text-text-muted">·</span>
-                      <span className="font-mono text-text-muted">
-                        {blobLines.length} lines
-                      </span>
-                    </>
-                  )}
-                  {blob.truncated && <Badge variant="warning">Truncated</Badge>}
-                </div>
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+              <FileTreePanel
+                org={org}
+                repo={repo}
+                activeRef={displayRef}
+                currentPath={blob.path}
+                rootEntries={overview.entries ?? []}
+                resolvedTheme={resolvedTheme}
+                onSelectFile={(nextPath) => void openBlob(nextPath)}
+                client={client}
+              />
 
-                <div className="flex items-center gap-2">
-                  {!blob.is_binary && !blob.is_svg && blob.content !== undefined && (
+              <section
+                aria-label={`File viewer for ${blob.path}`}
+                className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
+              >
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900 px-4 py-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                    <span className="truncate font-mono font-semibold text-limestone-50">
+                      {blob.path}
+                    </span>
+                    <span className="text-text-muted">·</span>
+                    <span className="font-mono text-text-muted">
+                      {formatBytes(blob.size_bytes)}
+                    </span>
+                    {!blob.is_binary && !blob.is_svg && (
+                      <>
+                        <span className="text-text-muted">·</span>
+                        <span className="font-mono text-text-muted">
+                          {blobLines.length} lines
+                        </span>
+                      </>
+                    )}
+                    {blob.truncated && <Badge variant="warning">Truncated</Badge>}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {!blob.is_binary && !blob.is_svg && blob.content !== undefined && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void copyText(blob.content ?? "", setCopiedBlob)}
+                      >
+                        {copiedBlob ? "Copied" : "Copy"}
+                      </Button>
+                    )}
+                    <a
+                      href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
+                      download={blob.name}
+                      className="inline-flex items-center rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-slate-800"
+                    >
+                      Raw
+                    </a>
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => void copyText(blob.content ?? "", setCopiedBlob)}
+                      onClick={() => void openTree(parentPath)}
                     >
-                      {copiedBlob ? "Copied" : "Copy"}
+                      Back to tree
                     </Button>
-                  )}
-                  <a
-                    href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
-                    download={blob.name}
-                    className="inline-flex items-center rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-slate-800"
-                  >
-                    Raw
-                  </a>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void openTree(parentPath)}
-                  >
-                    Back to tree
-                  </Button>
-                </div>
-              </header>
+                  </div>
+                </header>
 
-              {contentLoading ? (
-                <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
-              ) : blob.is_binary || blob.is_svg ? (
-                <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-                  <Badge variant="neutral">
-                    {blob.is_svg ? "SVG (Sandboxed Download Only)" : "Binary File"}
-                  </Badge>
-                  <p className="text-xs text-text-muted">
-                    {blob.is_svg
-                      ? "Inline SVG rendering is disabled for security. Download the raw file to inspect it locally."
-                      : `Binary file (${blob.content_type || "application/octet-stream"}, ${formatBytes(blob.size_bytes)}) cannot be previewed inline.`}
-                  </p>
-                  <a
-                    href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
-                    download={blob.name}
-                    className="inline-flex items-center rounded-md bg-strata-teal px-3 py-1.5 text-xs font-medium text-limestone-50 hover:bg-abyss-teal"
-                  >
-                    Download raw file
-                  </a>
-                </div>
-              ) : (
-                <div className="overflow-x-auto bg-basalt-950">
-                  <table className="w-full border-collapse font-mono text-xs leading-5">
-                    <tbody>
-                      {blobLines.map((line, idx) => (
-                        <tr key={idx} className="hover:bg-slate-900/70">
-                          <td className="w-12 select-none border-r border-border-subtle/60 px-3 py-0.5 text-right text-text-muted/70">
-                            {idx + 1}
-                          </td>
-                          <td className="whitespace-pre px-4 py-0.5 text-text-primary">
-                            {line || " "}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+                {contentLoading ? (
+                  <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
+                ) : (
+                  <CodeBlobViewer
+                    blob={blob}
+                    rawUrl={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
+                    resolvedTheme={resolvedTheme}
+                  />
+                )}
+              </section>
+            </div>
           ) : (
             <section
               aria-label="Repository file tree"
@@ -866,9 +915,20 @@ export function RepoOverviewPage({
                         {formatRelativeTime(treeCommit.author_time)}
                       </span>
                     )}
-                    <span className="font-semibold text-limestone-50">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const commitsUrl = `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(displayRef)}`;
+                        if (onNavigate) {
+                          onNavigate(commitsUrl);
+                        } else if (typeof window !== "undefined") {
+                          window.history.pushState(null, "", commitsUrl);
+                        }
+                      }}
+                      className="cursor-pointer font-semibold text-limestone-50 transition-colors hover:text-glacier-mint hover:underline"
+                    >
                       {overview.total_commits} commit{overview.total_commits === 1 ? "" : "s"}
-                    </span>
+                    </button>
                   </div>
                 </header>
               )}

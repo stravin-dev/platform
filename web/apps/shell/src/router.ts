@@ -18,6 +18,13 @@ export type ParsedRoute =
       path: string;
     }
   | {
+      kind: "commits";
+      org: string;
+      repo: string;
+      ref?: string;
+      path?: string;
+    }
+  | {
       kind: "repo-tab";
       org: string;
       repo: string;
@@ -127,6 +134,19 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (isRepoTab(third)) {
     return { kind: "repo-tab", org, repo, tab: third };
+  }
+
+  if (third === "commits") {
+    const ref = segments.length >= 4 ? segments.slice(3).join("/") : undefined;
+    const params = new URLSearchParams(rawSearch);
+    const pathParam = params.get("path")?.trim() || undefined;
+    return {
+      kind: "commits",
+      org,
+      repo,
+      ...(ref ? { ref } : {}),
+      ...(pathParam ? { path: pathParam } : {}),
+    };
   }
 
   if ((third === "tree" || third === "blob") && segments[3]) {

@@ -128,6 +128,8 @@ export {
   type RepoTreeResponse,
   type RepoBlobResponse,
   type RepoReadmeResponse,
+  type RepoCommitsResponse,
+  type GetRepoCommitsOptions,
 } from "./api";
 
 export {

@@ -62,6 +62,7 @@ func NewHandler(svc *Service) http.Handler {
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.handleGetRepoTree)
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.handleGetRepoBlob)
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.handleGetRepoReadme)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/commits", h.handleGetRepoCommits)
 	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
 	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
 	api.HandleFunc("POST /v1/orgs/{org}/repos", h.handleCreateOrgRepo)
@@ -469,6 +470,25 @@ func (h *Handler) handleGetRepoBlob(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleGetRepoReadme(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.svc.GetRepoReadme(r.Context(), r.PathValue("org"), r.PathValue("repo"), r.URL.Query().Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleGetRepoCommits(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var limit uint32
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || n == 0 {
+			writeError(w, ErrInvalidArgument)
+			return
+		}
+		limit = uint32(n)
+	}
+	resp, err := h.svc.GetRepoCommits(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("ref"), q.Get("path"), limit)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -50,6 +50,10 @@ const (
 	DefaultBlobPreviewMaxBytes uint64 = 512 << 10
 	// DefaultReadmeMaxBytes caps README blob fetches to 1 MiB.
 	DefaultReadmeMaxBytes uint64 = 1 << 20
+	// DefaultCommitLogLimit is the default page size for repository commit history.
+	DefaultCommitLogLimit uint32 = 30
+	// MaxCommitLogLimit caps commit log page size per request.
+	MaxCommitLogLimit uint32 = 100
 )
 
 var reRepoSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
@@ -252,6 +256,15 @@ type RepoReadmeResponse struct {
 	SizeBytes     uint64 `json:"size_bytes"`
 	RawMarkdown   string `json:"raw_markdown"`
 	SanitizedHTML string `json:"sanitized_html"`
+}
+
+// RepoCommitsResponse returns verified commit history for a repository ref and optional path.
+type RepoCommitsResponse struct {
+	Ref          string           `json:"ref"`
+	Path         string           `json:"path,omitempty"`
+	TotalCommits uint64           `json:"total_commits"`
+	Commits      []VerifiedCommit `json:"commits"`
+	HasMore      bool             `json:"has_more"`
 }
 
 // ValidateRepoPath strictly rejects path traversal (".."), NUL bytes, backslashes, and leading "-".
@@ -565,6 +578,66 @@ func (s *Service) GetCommitLog(ctx context.Context, ownerSlug, name, ref, repoPa
 		Limit:                  limit,
 		IncludePathLastCommits: includePathLastCommits,
 	})
+}
+
+// GetRepoCommits returns verified commit history for a repository ref and optional path.
+func (s *Service) GetRepoCommits(ctx context.Context, ownerSlug, name, ref, repoPath string, limit uint32) (*RepoCommitsResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cleanRef, err := ValidateRefName(ref)
+	if err != nil {
+		return nil, err
+	}
+	cleanPath, err := ValidateRepoPath(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	coreTenant, coreRepo, defaultBranch, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
+	if err != nil {
+		return nil, err
+	}
+	if cleanRef == "" {
+		cleanRef = defaultBranch
+	}
+	if limit == 0 {
+		limit = DefaultCommitLogLimit
+	}
+	if limit > MaxCommitLogLimit {
+		limit = MaxCommitLogLimit
+	}
+	if s.gitData == nil {
+		return nil, fmt.Errorf("core gitdata client is not configured")
+	}
+
+	logResp, err := s.GetCommitLog(ctx, ownerSlug, name, cleanRef, cleanPath, limit, false)
+	if err != nil {
+		return nil, err
+	}
+
+	commits := make([]VerifiedCommit, 0)
+	var total uint64
+	if logResp != nil {
+		total = logResp.TotalCommits
+		repoFullName := coreTenant + "/" + coreRepo
+		commits = make([]VerifiedCommit, 0, len(logResp.Commits))
+		for i := range logResp.Commits {
+			c := logResp.Commits[i]
+			vc := s.verifyCommitEntry(ctx, tenantID, repoFullName, &c)
+			if vc != nil {
+				commits = append(commits, *vc)
+			}
+		}
+	}
+	hasMore := total > uint64(len(commits))
+	return &RepoCommitsResponse{
+		Ref:          cleanRef,
+		Path:         cleanPath,
+		TotalCommits: total,
+		Commits:      commits,
+		HasMore:      hasMore,
+	}, nil
 }
 
 // GetRepoOverview aggregates catalog metadata, refs, latest verified commit, root tree, languages, and README hint.

@@ -1,14 +1,42 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+vi.mock("@pierre/diffs/react", () => ({
+  File: ({
+    file,
+    options,
+  }: {
+    file: { name: string; contents: string; lang?: string };
+    options?: { themeType?: string; disableFileHeader?: boolean };
+  }) => (
+    <div
+      data-testid="pierre-diffs-file"
+      data-file-name={file.name}
+      data-lang={file.lang ?? ""}
+      data-theme-type={options?.themeType ?? ""}
+    >
+      <pre>{file.contents}</pre>
+    </div>
+  ),
+}));
+
 import {
   StravinApiClient,
   type RepoBlobResponse,
+  type RepoCommitsResponse,
   type RepoOverviewResponse,
   type RepoReadmeResponse,
   type RepoTreeResponse,
 } from "@stravin/ui";
-import { RepoOverviewPage, SafeHtmlRenderer, sortTreeEntries } from "./index";
+import {
+  CodeBlobViewer,
+  CommitLogPage,
+  RepoOverviewPage,
+  SafeHtmlRenderer,
+  detectCodeLanguage,
+  sortTreeEntries,
+} from "./index";
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
   repository: {
@@ -300,7 +328,9 @@ describe("RepoOverviewPage", () => {
 
     // Open text blob `cmd/main.go`
     fireEvent.click(screen.getByRole("button", { name: "main.go" }));
-    expect(await screen.findByText("package main")).toBeInTheDocument();
+    expect(await screen.findByText(/package main/)).toBeInTheDocument();
+    expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-lang", "go");
+    expect(screen.getByTestId("file-tree-panel")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Raw" })).toHaveAttribute(
       "href",
       expect.stringContaining("raw=true"),
@@ -311,6 +341,94 @@ describe("RepoOverviewPage", () => {
     const svgBtn = await screen.findByRole("button", { name: "icon.svg" });
     fireEvent.click(svgBtn);
     expect(await screen.findByText(/SVG \(Sandboxed Download Only\)/i)).toBeInTheDocument();
+    expect(screen.getByTestId("binary-metadata-renderer")).toBeInTheDocument();
+  });
+
+  it("navigates to commit log page from latest-commit bar (#53)", async () => {
+    const { client } = createMockClient();
+    const onNavigate = vi.fn();
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} onNavigate={onNavigate} />);
+
+    const commitsBtn = await screen.findByRole("button", { name: "412 commits" });
+    fireEvent.click(commitsBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/commits/main");
+  });
+
+  it("collapses and expands persistent file tree sidebar on blob view (#54)", async () => {
+    const { client, fetchMock } = createMockClient();
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    const panel = await screen.findByTestId("file-tree-panel");
+    expect(panel).toHaveAttribute("data-collapsed", "false");
+
+    // Ancestor directory `cmd` is lazy-fetched via getRepoTree
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/core/tree?ref=main&path=cmd"),
+        expect.anything(),
+      );
+    });
+
+    // Collapse and re-expand
+    fireEvent.click(screen.getByLabelText("Collapse file tree"));
+    expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "true");
+    fireEvent.click(screen.getByLabelText("Expand file tree"));
+    expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "false");
+  });
+
+  it("dismisses branch/tag and Clone popovers on outside click, focus-out, and Escape (#58)", async () => {
+    const { client } = createMockClient();
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+    expect(await screen.findByText("a8f31c9")).toBeInTheDocument();
+
+    const refTrigger = screen.getByLabelText(/Switch branch or tag/i);
+    const cloneTrigger = screen.getByRole("button", { name: /Clone/i });
+    const goToFileBtn = screen.getByRole("button", { name: /Go to file/i });
+
+    // 1. Branch/tag switcher closes on outside click
+    fireEvent.click(refTrigger);
+    expect(screen.getByRole("menu", { name: "Branches and tags" })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu", { name: "Branches and tags" })).not.toBeInTheDocument();
+
+    // 2. Branch/tag switcher closes on Escape
+    fireEvent.click(refTrigger);
+    expect(screen.getByRole("menu", { name: "Branches and tags" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Branches and tags" })).not.toBeInTheDocument();
+
+    // 3. Branch/tag switcher closes on focus moving outside
+    fireEvent.click(refTrigger);
+    const refSearchInput = screen.getByLabelText("Filter branches or tags");
+    fireEvent.blur(refSearchInput, { relatedTarget: goToFileBtn });
+    expect(screen.queryByRole("menu", { name: "Branches and tags" })).not.toBeInTheDocument();
+
+    // 4. Clone popover closes on outside click, Escape, and focus-out
+    fireEvent.click(cloneTrigger);
+    expect(screen.getByRole("dialog", { name: "Clone repository" })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Clone repository" })).not.toBeInTheDocument();
+
+    fireEvent.click(cloneTrigger);
+    expect(screen.getByRole("dialog", { name: "Clone repository" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Clone repository" })).not.toBeInTheDocument();
+
+    fireEvent.click(cloneTrigger);
+    const cloneInput = screen.getByLabelText("Clone URL");
+    fireEvent.blur(cloneInput, { relatedTarget: goToFileBtn });
+    expect(screen.queryByRole("dialog", { name: "Clone repository" })).not.toBeInTheDocument();
   });
 
   it("supports branch/tag switcher, Go to file filter, and Clone HTTPS/SSH popover", async () => {
@@ -342,5 +460,143 @@ describe("RepoOverviewPage", () => {
     const treeSection = screen.getByLabelText("Repository file tree");
     expect(within(treeSection).getByRole("button", { name: "README.md" })).toBeInTheDocument();
     expect(within(treeSection).queryByRole("button", { name: "cmd" })).not.toBeInTheDocument();
+  });
+});
+
+describe("CodeBlobViewer & language detection (#55)", () => {
+  it("detects languages from file extensions and well-known filenames", () => {
+    expect(detectCodeLanguage("cmd/main.go")).toBe("go");
+    expect(detectCodeLanguage("web/src/App.tsx")).toBe("tsx");
+    expect(detectCodeLanguage("Makefile")).toBe("makefile");
+    expect(detectCodeLanguage("deploy/Dockerfile")).toBe("dockerfile");
+    expect(detectCodeLanguage("Dockerfile.prod")).toBe("dockerfile");
+    expect(detectCodeLanguage("go.mod")).toBe("go");
+    expect(detectCodeLanguage("Cargo.toml")).toBe("toml");
+    expect(detectCodeLanguage("Jenkinsfile")).toBe("groovy");
+    expect(detectCodeLanguage(".gitignore")).toBe("ini");
+    expect(detectCodeLanguage(".env.local")).toBe("dotenv");
+  });
+
+  it("passes detected language and light/dark theme to @pierre/diffs File", () => {
+    const { rerender } = render(
+      <CodeBlobViewer
+        blob={SAMPLE_TEXT_BLOB}
+        rawUrl="/api/v1/repos/stravin-dev/core/blob?path=cmd/main.go&raw=true"
+        resolvedTheme="light"
+      />,
+    );
+
+    const fileEl = screen.getByTestId("pierre-diffs-file");
+    expect(fileEl).toHaveAttribute("data-lang", "go");
+    expect(fileEl).toHaveAttribute("data-theme-type", "light");
+    expect(fileEl).toHaveTextContent("package main");
+
+    rerender(
+      <CodeBlobViewer
+        blob={SAMPLE_TEXT_BLOB}
+        rawUrl="/api/v1/repos/stravin-dev/core/blob?path=cmd/main.go&raw=true"
+        resolvedTheme="dark"
+      />,
+    );
+    expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-theme-type", "dark");
+  });
+});
+
+describe("CommitLogPage (#53)", () => {
+  const SAMPLE_COMMITS: RepoCommitsResponse = {
+    ref: "main",
+    total_commits: 42,
+    has_more: true,
+    commits: [
+      {
+        oid: "a8f31c9000000000000000000000000000000000",
+        short_oid: "a8f31c9",
+        tree_oid: "t1",
+        parent_oids: ["b9e42d1000000000000000000000000000000000"],
+        author_name: "benwart",
+        author_email: "ben@stravin.dev",
+        author_time: "2026-11-27T10:00:00Z",
+        committer_name: "benwart",
+        committer_email: "ben@stravin.dev",
+        committer_time: "2026-11-27T10:00:00Z",
+        subject: "feat(pack): stream tiered LSM compaction indices",
+        body: "Adds range-GET index streaming for packfiles.",
+        verified: true,
+        verification_status: "VERIFIED",
+        verification_reason: "valid",
+        key_fingerprint: "SHA256:abcdef123456",
+      },
+      {
+        oid: "b9e42d1000000000000000000000000000000000",
+        short_oid: "b9e42d1",
+        tree_oid: "t0",
+        parent_oids: [],
+        author_name: "elena",
+        author_email: "elena@stravin.dev",
+        author_time: "2026-11-26T08:00:00Z",
+        committer_name: "elena",
+        committer_email: "elena@stravin.dev",
+        committer_time: "2026-11-26T08:00:00Z",
+        subject: "chore: bootstrap repository",
+        verified: false,
+        verification_status: "UNVERIFIED",
+        verification_reason: "unsigned",
+      },
+    ],
+  };
+
+  it("renders commits, Verified badge, body toggle, path filter, pagination, and navigation", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(SAMPLE_COMMITS));
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <CommitLogPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        client={client}
+        onNavigate={onNavigate}
+      />,
+    );
+
+    expect(
+      await screen.findByText("feat(pack): stream tiered LSM compaction indices"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    expect(screen.getByText("a8f31c9")).toBeInTheDocument();
+    expect(screen.getByText("42 commits")).toBeInTheDocument();
+
+    // Expand commit body
+    fireEvent.click(screen.getByLabelText("Toggle commit message body for a8f31c9"));
+    expect(screen.getByText("Adds range-GET index streaming for packfiles.")).toBeInTheDocument();
+
+    // Navigate to tree at commit OID
+    const browseButtons = screen.getAllByRole("button", { name: "Browse" });
+    fireEvent.click(browseButtons[0]!);
+    expect(onNavigate).toHaveBeenCalledWith(
+      "/stravin-dev/core/tree/a8f31c9000000000000000000000000000000000",
+    );
+
+    // Filter by path
+    fireEvent.change(screen.getByLabelText("Filter commits by path"), {
+      target: { value: "cmd/main.go" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("path=cmd%2Fmain.go"),
+        expect.anything(),
+      );
+    });
+
+    // Load more pagination
+    fireEvent.click(screen.getByRole("button", { name: "Load more commits" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("limit=60"),
+        expect.anything(),
+      );
+    });
   });
 });

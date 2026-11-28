@@ -244,6 +244,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob/{ref}/{path...}", h.handleRepoBlob)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme", h.handleRepoReadme)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme/{ref}", h.handleRepoReadme)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/commits", h.handleRepoCommits)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/commits/{ref}", h.handleRepoCommits)
 
 	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
