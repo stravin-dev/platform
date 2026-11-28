@@ -362,6 +362,45 @@ func (m *MemoryStore) DeleteRepositoriesByOrg(_ context.Context, tenantID, orgSl
 	return deleted, nil
 }
 
+func (m *MemoryStore) MoveRepositoriesByOrg(_ context.Context, tenantID, oldOrgPath, newOrgPath string) ([]*Repository, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	oldPrefix := strings.ToLower(strings.Trim(strings.TrimSpace(oldOrgPath), "/"))
+	newPrefix := strings.ToLower(strings.Trim(strings.TrimSpace(newOrgPath), "/"))
+	if oldPrefix == "" || newPrefix == "" || oldPrefix == newPrefix {
+		return nil, nil
+	}
+	type moveItem struct {
+		oldKey repoOwnerNameKey
+		repo   *Repository
+	}
+	var toMove []moveItem
+	for k, r := range m.repos {
+		if k.tenantID != tenantID {
+			continue
+		}
+		if k.ownerSlug == oldPrefix || strings.HasPrefix(k.ownerSlug, oldPrefix+"/") {
+			toMove = append(toMove, moveItem{oldKey: k, repo: r})
+		}
+	}
+	moved := make([]*Repository, 0, len(toMove))
+	for _, item := range toMove {
+		delete(m.repos, item.oldKey)
+		suffix := strings.TrimPrefix(item.oldKey.ownerSlug, oldPrefix)
+		updatedOwner := newPrefix + suffix
+		item.repo.OwnerSlug = updatedOwner
+		item.repo.FullName = updatedOwner + "/" + item.repo.Name
+		newKey := repoOwnerNameKey{
+			tenantID:  tenantID,
+			ownerSlug: updatedOwner,
+			name:      item.oldKey.name,
+		}
+		m.repos[newKey] = item.repo
+		moved = append(moved, cloneRepository(item.repo))
+	}
+	return moved, nil
+}
+
 func (m *MemoryStore) GetRepositoryByOwnerName(_ context.Context, tenantID, ownerSlug, name string) (*Repository, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

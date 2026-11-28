@@ -80,6 +80,16 @@ func run() error {
 		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
 	}
 
+	if valkeyAddr := strings.TrimSpace(os.Getenv("VALKEY_ADDR")); valkeyAddr != "" {
+		routePub, routeErr := review.NewValkeyRouteMapPublisher(review.ValkeyRouteMapConfig{Addr: valkeyAddr})
+		if routeErr != nil {
+			return routeErr
+		}
+		defer func() { _ = routePub.Close() }()
+		opts = append(opts, review.WithRouteMapPublisher(routePub))
+		tp.Logger.Info("configured Valkey route map publisher", "addr", valkeyAddr)
+	}
+
 	var js jetstream.JetStream
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		nc, pub, natsErr := events.Connect(natsURL)

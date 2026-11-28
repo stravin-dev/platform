@@ -12,8 +12,11 @@ import {
   type OrgRole,
   type OrgTeamView,
   type OrganizationView,
+  type PermissionProvenanceEntry,
   type RepositoryItem,
   type StravinApiClient,
+  type TeamRoleBinding,
+  type TeamTargetType,
 } from "@stravin/ui";
 import {
   DeleteOrgModal,
@@ -21,7 +24,9 @@ import {
   ORG_ROLES,
   canCreateRepoWithRole,
   countOrgOwners,
+  validateOrgSlug,
 } from "./OrgLifecycleModals";
+import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
 import {
   aggregateLanguages,
   avatarColor,
@@ -36,25 +41,50 @@ import {
 
 export interface OrgProfilePageProps {
   org: string;
+  initialTab?: OrgTab;
   onNavigate?: (path: string) => void;
   client?: StravinApiClient;
 }
 
 type OrgTab = "overview" | "repositories" | "people" | "teams" | "settings";
 
+const MAX_SUBORG_DEPTH = 3;
+
 export function OrgProfilePage({
   org,
+  initialTab = "overview",
   onNavigate,
   client = apiClient,
 }: OrgProfilePageProps) {
   const { session } = useAuth();
-  const [tab, setTab] = useState<OrgTab>("overview");
+  const [tab, setTab] = useState<OrgTab>(initialTab);
   const [profile, setProfile] = useState<OrganizationView | null>(null);
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [teams, setTeams] = useState<OrgTeamView[]>([]);
+  const [childOrgs, setChildOrgs] = useState<OrganizationView[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
   const [teamsRestricted, setTeamsRestricted] = useState(false);
+  const [provenanceByPrincipal, setProvenanceByPrincipal] = useState<
+    Record<string, PermissionProvenanceEntry[]>
+  >({});
+
+  // Sub-organization creation state
+  const [subOrgFormOpen, setSubOrgFormOpen] = useState(false);
+  const [subOrgSlug, setSubOrgSlug] = useState("");
+  const [subOrgName, setSubOrgName] = useState("");
+  const [subOrgDesc, setSubOrgDesc] = useState("");
+  const [subOrgBusy, setSubOrgBusy] = useState(false);
+  const [subOrgError, setSubOrgError] = useState<string | null>(null);
+
+  // Team overlay role bindings state
+  const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
+  const [teamBindings, setTeamBindings] = useState<Record<string, TeamRoleBinding[]>>({});
+  const [bindingTargetType, setBindingTargetType] = useState<TeamTargetType>("repo");
+  const [bindingTargetId, setBindingTargetId] = useState("");
+  const [bindingRole, setBindingRole] = useState<OrgRole>("read");
+  const [bindingBusy, setBindingBusy] = useState(false);
+  const [bindingError, setBindingError] = useState<string | null>(null);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -96,16 +126,44 @@ export function OrgProfilePage({
       setEditDomain(orgProfile.verified_domain);
       setEditWebsite(orgProfile.website_url);
 
-      const [reposRes, membersRes, teamsRes, invitesRes] = await Promise.allSettled([
+      const [reposRes, membersRes, teamsRes, invitesRes, childrenRes] = await Promise.allSettled([
         client.listOrgRepos(org),
         client.listOrgMembers(org),
         client.listOrgTeams(org),
         orgProfile.is_personal ? Promise.resolve([] as OrgInvitation[]) : client.listOrgInvitations(org),
+        typeof client.listOrgChildren === "function"
+          ? client.listOrgChildren(org)
+          : Promise.resolve([] as OrganizationView[]),
       ]);
 
       setRepos(reposRes.status === "fulfilled" ? reposRes.value : []);
-      setMembers(membersRes.status === "fulfilled" ? membersRes.value : []);
+      const loadedMembers = membersRes.status === "fulfilled" ? membersRes.value : [];
+      setMembers(loadedMembers);
       setInvitations(invitesRes.status === "fulfilled" ? invitesRes.value : []);
+      setChildOrgs(childrenRes.status === "fulfilled" ? childrenRes.value : []);
+
+      // Best-effort provenance fetch for each member so badges show Inherited / Via team / Direct.
+      if (
+        loadedMembers.length > 0 &&
+        typeof client.getPermissionProvenance === "function"
+      ) {
+        const targetOrgPath = orgProfile.full_path || orgProfile.slug;
+        const provResults = await Promise.allSettled(
+          loadedMembers.map((m) =>
+            client.getPermissionProvenance(m.principal_id, targetOrgPath),
+          ),
+        );
+        const nextProv: Record<string, PermissionProvenanceEntry[]> = {};
+        loadedMembers.forEach((m, i) => {
+          const r = provResults[i];
+          if (r && r.status === "fulfilled" && r.value.entries.length > 0) {
+            nextProv[m.principal_id] = r.value.entries;
+          }
+        });
+        setProvenanceByPrincipal(nextProv);
+      } else {
+        setProvenanceByPrincipal({});
+      }
       if (teamsRes.status === "fulfilled") {
         setTeams(teamsRes.value);
       } else {
@@ -128,6 +186,10 @@ export function OrgProfilePage({
       setLoading(false);
     }
   }, [client, org]);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, org]);
 
   useEffect(() => {
     void loadData();
@@ -268,6 +330,109 @@ export function OrgProfilePage({
     (isAdmin || canCreateRepoWithRole(callerMember?.role));
   const isPersonalOrg = Boolean(profile.is_personal);
   const ownerCount = countOrgOwners(members);
+
+  const orgFullPath = profile.full_path || profile.slug;
+  const orgPathSegments = orgFullPath.split("/").filter(Boolean);
+  const orgDepth = profile.depth ?? Math.max(0, orgPathSegments.length - 1);
+  const canCreateSubOrg = isAdmin && !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
+
+  const handleCreateSubOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const slugErr = validateOrgSlug(subOrgSlug);
+    if (slugErr) {
+      setSubOrgError(slugErr);
+      return;
+    }
+    const cleanSlug = subOrgSlug.trim().toLowerCase();
+    const cleanName = subOrgName.trim() || cleanSlug;
+    setSubOrgBusy(true);
+    setSubOrgError(null);
+    try {
+      const created = await client.createOrg({
+        slug: cleanSlug,
+        display_name: cleanName,
+        description: subOrgDesc.trim() || undefined,
+        parent_id: profile.id,
+        parent_path: orgFullPath,
+      });
+      setChildOrgs((prev) => [...prev, created]);
+      setSubOrgSlug("");
+      setSubOrgName("");
+      setSubOrgDesc("");
+      setSubOrgFormOpen(false);
+    } catch (err) {
+      setSubOrgError(
+        err instanceof Error ? err.message : "Failed to create sub-organization",
+      );
+    } finally {
+      setSubOrgBusy(false);
+    }
+  };
+
+  const handleToggleTeamBindings = async (teamSlug: string) => {
+    if (expandedTeam === teamSlug) {
+      setExpandedTeam(null);
+      return;
+    }
+    setExpandedTeam(teamSlug);
+    setBindingError(null);
+    if (typeof client.listTeamRoleBindings !== "function") return;
+    try {
+      const bindings = await client.listTeamRoleBindings(orgFullPath, teamSlug);
+      setTeamBindings((prev) => ({ ...prev, [teamSlug]: bindings }));
+    } catch (err) {
+      setBindingError(
+        err instanceof Error ? err.message : "Failed to load team role bindings",
+      );
+    }
+  };
+
+  const handleAddTeamBinding = async (e: React.FormEvent, teamSlug: string) => {
+    e.preventDefault();
+    const targetId = bindingTargetId.trim();
+    if (!targetId) {
+      setBindingError("Target ID (repository or organization) is required.");
+      return;
+    }
+    setBindingBusy(true);
+    setBindingError(null);
+    try {
+      const created = await client.addTeamRoleBinding(orgFullPath, teamSlug, {
+        target_type: bindingTargetType,
+        target_id: targetId,
+        role: bindingRole,
+      });
+      setTeamBindings((prev) => ({
+        ...prev,
+        [teamSlug]: [...(prev[teamSlug] ?? []), created],
+      }));
+      setBindingTargetId("");
+    } catch (err) {
+      setBindingError(
+        err instanceof Error ? err.message : "Failed to add team role binding",
+      );
+    } finally {
+      setBindingBusy(false);
+    }
+  };
+
+  const handleDeleteTeamBinding = async (teamSlug: string, bindingId: string) => {
+    setBindingBusy(true);
+    setBindingError(null);
+    try {
+      await client.deleteTeamRoleBinding(orgFullPath, teamSlug, bindingId);
+      setTeamBindings((prev) => ({
+        ...prev,
+        [teamSlug]: (prev[teamSlug] ?? []).filter((b) => b.id !== bindingId),
+      }));
+    } catch (err) {
+      setBindingError(
+        err instanceof Error ? err.message : "Failed to remove team role binding",
+      );
+    } finally {
+      setBindingBusy(false);
+    }
+  };
 
   const handleRoleChange = async (member: OrgMemberView, nextRole: OrgRole) => {
     setMemberBusy(member.username);
@@ -456,11 +621,39 @@ export function OrgProfilePage({
           </div>
 
           <div className="min-w-0 space-y-1">
+            {orgPathSegments.length > 1 && (
+              <nav
+                aria-label="Organization hierarchy"
+                className="flex flex-wrap items-center gap-1 font-mono text-xs text-text-muted"
+              >
+                {orgPathSegments.map((seg, idx) => {
+                  const ancestorPath = orgPathSegments.slice(0, idx + 1).join("/");
+                  const isCurrent = idx === orgPathSegments.length - 1;
+                  return (
+                    <span key={ancestorPath} className="inline-flex items-center gap-1">
+                      {idx > 0 && <span aria-hidden="true">/</span>}
+                      {isCurrent ? (
+                        <span className="font-semibold text-text-primary">{seg}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => go(`/o/${ancestorPath}`)}
+                          className="cursor-pointer text-glacier-mint hover:underline"
+                        >
+                          {seg}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </nav>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-display text-xl font-bold text-limestone-50">
                 {profile.display_name || profile.slug}
               </h1>
-              <span className="font-mono text-sm text-text-muted">@{profile.slug}</span>
+              <span className="font-mono text-sm text-text-muted">@{orgFullPath}</span>
+              {orgDepth > 0 && <Badge variant="core">Depth {orgDepth}</Badge>}
               {profile.domain_verified && <Badge variant="success">Verified</Badge>}
             </div>
 
@@ -569,6 +762,134 @@ export function OrgProfilePage({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_250px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
           {/* Left Main Column */}
           <div className="min-w-0 space-y-5">
+            {/* Sub-Organizations (Nested Org Hierarchy) */}
+            {!isPersonalOrg && (childOrgs.length > 0 || canCreateSubOrg) && (
+              <section
+                aria-label="Sub-organizations"
+                className="rounded-lg border border-border-subtle bg-surface p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-limestone-50">
+                      Sub-Organizations ({childOrgs.length})
+                    </h2>
+                    <p className="text-xs text-text-muted">
+                      Nested organizations structure repository hierarchy and inherited administration (max depth {MAX_SUBORG_DEPTH}).
+                    </p>
+                  </div>
+                  {canCreateSubOrg && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setSubOrgError(null);
+                        setSubOrgFormOpen((prev) => !prev);
+                      }}
+                    >
+                      + New Sub-Organization
+                    </Button>
+                  )}
+                </div>
+
+                {subOrgFormOpen && canCreateSubOrg && (
+                  <form
+                    onSubmit={(e) => void handleCreateSubOrg(e)}
+                    className="mt-3 space-y-2.5 rounded-md border border-border-subtle bg-canvas p-3"
+                  >
+                    {subOrgError && (
+                      <div
+                        role="alert"
+                        className="rounded border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-1.5 text-xs text-rivet-terracotta"
+                      >
+                        {subOrgError}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="text-xs font-medium text-text-muted">
+                          Sub-org slug ({orgFullPath}/...)
+                        </span>
+                        <input
+                          type="text"
+                          required
+                          value={subOrgSlug}
+                          onChange={(e) => setSubOrgSlug(e.target.value)}
+                          placeholder="payments"
+                          className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-xs font-medium text-text-muted">Display name</span>
+                        <input
+                          type="text"
+                          value={subOrgName}
+                          onChange={(e) => setSubOrgName(e.target.value)}
+                          placeholder="Payments Engineering"
+                          className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                        />
+                      </label>
+                    </div>
+                    <label className="block">
+                      <span className="text-xs font-medium text-text-muted">Description</span>
+                      <input
+                        type="text"
+                        value={subOrgDesc}
+                        onChange={(e) => setSubOrgDesc(e.target.value)}
+                        placeholder="Optional sub-organization description"
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                      />
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <Button type="submit" size="sm" variant="primary" disabled={subOrgBusy}>
+                        {subOrgBusy ? "Creating…" : "Create sub-organization"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setSubOrgFormOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                )}
+
+                {childOrgs.length > 0 && (
+                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {childOrgs.map((child) => {
+                      const childPath = child.full_path || `${orgFullPath}/${child.slug}`;
+                      return (
+                        <article
+                          key={child.id}
+                          className="flex flex-col justify-between rounded-md border border-border-subtle bg-canvas p-3 transition-colors hover:border-strata-teal/60"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => go(`/o/${childPath}`)}
+                              className="cursor-pointer truncate font-mono text-xs font-semibold text-glacier-mint hover:underline"
+                            >
+                              {child.display_name || child.slug}
+                            </button>
+                            <Badge variant="neutral">Depth {child.depth ?? orgDepth + 1}</Badge>
+                          </div>
+                          <div className="mt-1 font-mono text-[11px] text-text-muted">
+                            @{childPath}
+                          </div>
+                          {child.description && (
+                            <p className="mt-1.5 line-clamp-2 text-xs text-text-muted">
+                              {child.description}
+                            </p>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Pinned Repositories Strip */}
             <section aria-label="Pinned Repositories" className="space-y-3">
               <div className="flex items-center justify-between">
@@ -860,6 +1181,9 @@ export function OrgProfilePage({
                             <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
                           )}
                           <Badge variant="neutral">{m.visibility}</Badge>
+                          <PermissionProvenanceBadge
+                            entries={provenanceByPrincipal[m.principal_id]}
+                          />
                         </div>
                         {canManageMember && isSoleOwner && (
                           <p className="text-[11px] text-accent-index">
@@ -936,7 +1260,18 @@ export function OrgProfilePage({
             <h2 className="font-display text-sm font-semibold text-limestone-50">
               Teams ({teams.length})
             </h2>
+            <p className="mt-0.5 text-xs text-text-muted">
+              Cross-cutting people overlays that grant targeted roles on repositories or sub-organizations across org boundaries.
+            </p>
           </div>
+          {bindingError && (
+            <div
+              role="alert"
+              className="mx-4 mt-3 rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-2 text-xs text-rivet-terracotta"
+            >
+              {bindingError}
+            </div>
+          )}
           {teamsRestricted ? (
             <div className="p-6">
               <EmptyState
@@ -948,30 +1283,129 @@ export function OrgProfilePage({
             <div className="p-6">
               <EmptyState
                 title="No teams created yet"
-                description="Organization teams organize review assignments and repository permissions."
+                description="Teams provide cross-cutting role overlays (such as security auditors or release engineers) across repositories and sub-organizations."
               />
             </div>
           ) : (
             <ul className="divide-y divide-border-subtle">
-              {teams.map((team) => (
-                <li
-                  key={team.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                >
-                  <div>
-                    <div className="font-display text-sm font-semibold text-limestone-50">
-                      {team.name}
+              {teams.map((team) => {
+                const isExpanded = expandedTeam === team.slug;
+                const bindings = teamBindings[team.slug] ?? [];
+                return (
+                  <li key={team.id} className="px-4 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-display text-sm font-semibold text-limestone-50">
+                          {team.name}
+                        </div>
+                        <div className="font-mono text-xs text-text-muted">@{team.slug}</div>
+                        {team.description && (
+                          <p className="mt-1 text-xs text-text-muted">{team.description}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="neutral">
+                          {team.member_count} member{team.member_count === 1 ? "" : "s"}
+                        </Badge>
+                        {isAdmin && !isPersonalOrg && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleToggleTeamBindings(team.slug)}
+                          >
+                            {isExpanded ? "Hide role bindings" : "Manage role bindings"}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="font-mono text-xs text-text-muted">@{team.slug}</div>
-                    {team.description && (
-                      <p className="mt-1 text-xs text-text-muted">{team.description}</p>
+
+                    {isExpanded && (
+                      <div className="mt-3 space-y-3 rounded-md border border-border-subtle bg-canvas p-3">
+                        <div className="text-xs font-semibold text-limestone-50">
+                          Team Role Bindings ({bindings.length})
+                        </div>
+                        {bindings.length === 0 ? (
+                          <p className="text-xs text-text-muted">
+                            No cross-cutting role bindings configured for this team yet.
+                          </p>
+                        ) : (
+                          <ul className="divide-y divide-border-subtle">
+                            {bindings.map((b) => (
+                              <li
+                                key={b.id}
+                                className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0 text-xs"
+                              >
+                                <div className="flex items-center gap-2 font-mono">
+                                  <Badge variant="core">{b.target_type}</Badge>
+                                  <span className="text-limestone-50">{b.target_id}</span>
+                                  <Badge variant="review">{b.role}</Badge>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  disabled={bindingBusy}
+                                  onClick={() => void handleDeleteTeamBinding(team.slug, b.id)}
+                                >
+                                  Remove
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+
+                        <form
+                          onSubmit={(e) => void handleAddTeamBinding(e, team.slug)}
+                          className="flex flex-wrap items-end gap-2 border-t border-border-subtle pt-3"
+                        >
+                          <label className="block">
+                            <span className="text-[11px] text-text-muted">Target type</span>
+                            <select
+                              aria-label="Binding target type"
+                              value={bindingTargetType}
+                              onChange={(e) =>
+                                setBindingTargetType(e.target.value as TeamTargetType)
+                              }
+                              className="mt-1 block rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50"
+                            >
+                              <option value="repo">repo</option>
+                              <option value="org">org</option>
+                            </select>
+                          </label>
+                          <label className="min-w-[12rem] flex-1">
+                            <span className="text-[11px] text-text-muted">Target ID / path</span>
+                            <input
+                              type="text"
+                              aria-label="Binding target ID"
+                              value={bindingTargetId}
+                              onChange={(e) => setBindingTargetId(e.target.value)}
+                              placeholder="org_payments or acme/eng/api"
+                              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] text-text-muted">Role</span>
+                            <select
+                              aria-label="Binding role"
+                              value={bindingRole}
+                              onChange={(e) => setBindingRole(e.target.value as OrgRole)}
+                              className="mt-1 block rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50"
+                            >
+                              {ORG_ROLES.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <Button type="submit" size="sm" variant="secondary" disabled={bindingBusy}>
+                            Add binding
+                          </Button>
+                        </form>
+                      </div>
                     )}
-                  </div>
-                  <Badge variant="neutral">
-                    {team.member_count} member{team.member_count === 1 ? "" : "s"}
-                  </Badge>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

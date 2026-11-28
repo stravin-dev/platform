@@ -41,6 +41,39 @@ func (h *Handler) readBoundedBody(w http.ResponseWriter, r *http.Request) ([]byt
 	return body, true
 }
 
+func isSafeOrgPath(org string) bool {
+	trimmed := strings.TrimSpace(org)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") {
+		return false
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) > 5 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "-" || !isSafePathSegment(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func setUpstreamPath(target *url.URL, escapedPath string) {
+	basePath := strings.TrimRight(target.Path, "/")
+	joinedEscaped := basePath + escapedPath
+	if unescaped, err := url.PathUnescape(joinedEscaped); err == nil {
+		target.Path = unescaped
+		if unescaped != joinedEscaped {
+			target.RawPath = joinedEscaped
+		} else {
+			target.RawPath = ""
+		}
+		return
+	}
+	target.Path = joinedEscaped
+	target.RawPath = ""
+}
+
 func (h *Handler) callAuthenticatedUpstream(
 	ctx context.Context,
 	base *url.URL,
@@ -50,7 +83,7 @@ func (h *Handler) callAuthenticatedUpstream(
 	reqBody []byte,
 ) ([]byte, int, error) {
 	target := *base
-	target.Path = strings.TrimRight(target.Path, "/") + upPath
+	setUpstreamPath(&target, upPath)
 	target.RawQuery = ""
 
 	var bodyReader io.Reader
@@ -107,7 +140,7 @@ func (h *Handler) handleDeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	org := strings.TrimSpace(r.PathValue("org"))
-	if !isSafePathSegment(org) {
+	if !isSafeOrgPath(org) {
 		writeJSONError(w, http.StatusBadRequest, "invalid organization identifier")
 		return
 	}
@@ -144,7 +177,7 @@ func (h *Handler) handleCreateOrgRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	org := strings.TrimSpace(r.PathValue("org"))
-	if !isSafePathSegment(org) {
+	if !isSafeOrgPath(org) {
 		writeJSONError(w, http.StatusBadRequest, "invalid organization identifier")
 		return
 	}
@@ -176,7 +209,7 @@ func (h *Handler) handleDeleteOrgRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	org := strings.TrimSpace(r.PathValue("org"))
 	repo := strings.TrimSpace(r.PathValue("repo"))
-	if !isSafePathSegment(org) || !isSafePathSegment(repo) {
+	if !isSafeOrgPath(org) || !isSafePathSegment(repo) {
 		writeJSONError(w, http.StatusBadRequest, "invalid repository identifier")
 		return
 	}

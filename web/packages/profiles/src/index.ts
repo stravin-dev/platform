@@ -24,6 +24,12 @@ export {
   type ContributionHeatmapProps,
 } from "./ContributionHeatmap";
 export {
+  PermissionProvenanceBadge,
+  classifyProvenance,
+  type PermissionProvenanceBadgeProps,
+  type ProvenanceKind,
+} from "./PermissionProvenanceBadge";
+export {
   aggregateLanguages,
   avatarColor,
   displayHost,

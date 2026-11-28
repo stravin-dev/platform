@@ -27,7 +27,7 @@ const (
 	CoreRefConsumerName        = "review-core-refs"
 	CoreRefFilterSubj          = "stravin.core.*.*.ref.updated"
 	AuthOrgDeletedConsumerName = "review-auth-org-deleted"
-	AuthOrgDeletedFilterSubj   = "stravin.auth.*.org.deleted"
+	AuthOrgDeletedFilterSubj   = "stravin.auth.*.org.*"
 
 	EventPROpened       = "pr.opened"
 	EventPRUpdated      = "pr.updated"
@@ -35,6 +35,7 @@ const (
 	EventPRMerged       = "pr.merged"
 	EventPRBaseRetarget = "pr.base_retargeted"
 	EventAuthOrgDeleted = "auth.org.deleted"
+	EventAuthOrgMoved   = "auth.org.moved"
 )
 
 // CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract in core-review.md
@@ -282,6 +283,14 @@ type OrgDeletedPayload struct {
 	DeletedBy       string   `json:"deleted_by"`
 }
 
+// OrgMovedPayload matches the data emitted by stravin-auth on auth.org.moved.
+type OrgMovedPayload struct {
+	TenantID    string `json:"tenant_id"`
+	OrgID       string `json:"org_id"`
+	OldFullPath string `json:"old_full_path"`
+	NewFullPath string `json:"new_full_path"`
+}
+
 // AuthOrgConsumer processes STRAVIN_AUTH org.deleted events to cascade repository deletion.
 type AuthOrgConsumer struct {
 	svc    *Service
@@ -313,6 +322,29 @@ func (c *AuthOrgConsumer) HandleMessage(ctx context.Context, subject string, raw
 	if env.Traceparent != "" {
 		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
 		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+	if env.EventType == EventAuthOrgMoved {
+		var payload OrgMovedPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			return fmt.Errorf("unmarshal auth.org.moved payload: %w", err)
+		}
+		if payload.TenantID != "" && env.TenantID != "" && !tenant.Match(env.TenantID, payload.TenantID) {
+			return fmt.Errorf("%w: envelope tenant %q != payload tenant %q", ErrTenantMismatch, env.TenantID, payload.TenantID)
+		}
+		tid := env.TenantID
+		if tid == "" {
+			tid = payload.TenantID
+		}
+		if tid == "" || strings.TrimSpace(payload.OldFullPath) == "" || strings.TrimSpace(payload.NewFullPath) == "" {
+			return fmt.Errorf("%w: missing tenant_id, old_full_path, or new_full_path in auth.org.moved", ErrInvalidArgument)
+		}
+		ctx = tenant.WithTenant(ctx, tid)
+		movedCount, err := c.svc.MoveOrgRepos(ctx, tid, payload.OldFullPath, payload.NewFullPath)
+		if err != nil {
+			return err
+		}
+		c.logger.Info("republished moved org repository routes", "tenant_id", tid, "old_full_path", payload.OldFullPath, "new_full_path", payload.NewFullPath, "moved_count", movedCount)
+		return nil
 	}
 	if env.EventType != EventAuthOrgDeleted {
 		return nil

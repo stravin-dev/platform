@@ -96,4 +96,74 @@ describe("Shell URL router", () => {
       token: "tok_abc123",
     });
   });
+
+  it("routes bounded nested org paths (depth 0..3) and /-/ resource sub-routes cleanly", () => {
+    expect(parseRoute("/o/acme/eng")).toEqual({
+      kind: "org",
+      org: "acme/eng",
+    });
+    expect(parseRoute("/o/acme/eng/payments/core")).toEqual({
+      kind: "org",
+      org: "acme/eng/payments/core",
+    });
+    expect(parseRoute("/acme/eng/payments")).toEqual({
+      kind: "org",
+      org: "acme/eng/payments",
+    });
+    expect(parseRoute("/acme/-/settings")).toEqual({
+      kind: "org",
+      org: "acme",
+      initialTab: "settings",
+    });
+    expect(parseRoute("/acme/eng/-/org/settings")).toEqual({
+      kind: "org",
+      org: "acme/eng",
+      initialTab: "settings",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/pulls")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "pulls",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/actions")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "actions",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/queue")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "queue",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/settings")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "settings",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/commits/main?path=go.mod")).toEqual({
+      kind: "commits",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      ref: "main",
+      path: "go.mod",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/blob/main/cmd/main.go")).toEqual({
+      kind: "code",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      mode: "blob",
+      ref: "main",
+      path: "cmd/main.go",
+    });
+    expect(parseRoute("/acme/widgets/-/pulls")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+    });
+  });
 });
