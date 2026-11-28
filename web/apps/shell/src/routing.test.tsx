@@ -60,6 +60,24 @@ describe("Shell URL router", () => {
       repo: "widgets",
       tab: "pulls",
     });
+    expect(parseRoute("/acme/widgets/commits")).toEqual({
+      kind: "commits",
+      org: "acme",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/widgets/commits/main")).toEqual({
+      kind: "commits",
+      org: "acme",
+      repo: "widgets",
+      ref: "main",
+    });
+    expect(parseRoute("/acme/widgets/commits/feat%2Flsm-pack?path=cmd/main.go")).toEqual({
+      kind: "commits",
+      org: "acme",
+      repo: "widgets",
+      ref: "feat/lsm-pack",
+      path: "cmd/main.go",
+    });
   });
 
   it("routes /new, /orgs/new, and /invitations/:token without colliding with org slugs", () => {

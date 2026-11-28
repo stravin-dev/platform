@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { FileTreeDirectoryHandle, FileTreeItemHandle } from "@pierre/trees";
+import { FileTree, useFileTree } from "@pierre/trees/react";
+import type { ResolvedTheme, StravinApiClient, TreeEntryWithCommit } from "@stravin/ui";
+
+function isDirectoryHandle(item: FileTreeItemHandle): item is FileTreeDirectoryHandle {
+  return item.isDirectory();
+}
+
+export interface FileTreePanelProps {
+  org: string;
+  repo: string;
+  activeRef: string;
+  currentPath: string;
+  rootEntries: TreeEntryWithCommit[];
+  resolvedTheme: ResolvedTheme;
+  onSelectFile: (filePath: string) => void;
+  client: StravinApiClient;
+}
+
+function ancestorDirsOf(filePath: string): string[] {
+  const parts = filePath.split("/").filter(Boolean);
+  const dirs: string[] = [];
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    dirs.push(parts.slice(0, i + 1).join("/"));
+  }
+  return dirs;
+}
+
+function toTreePath(entry: TreeEntryWithCommit): string {
+  const clean = entry.path.replace(/^\/+|\/+$/g, "");
+  return entry.type === "tree" ? `${clean}/` : clean;
+}
+
+export function FileTreePanel({
+  org,
+  repo,
+  activeRef,
+  currentPath,
+  rootEntries,
+  resolvedTheme,
+  onSelectFile,
+  client,
+}: FileTreePanelProps) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [loadingDir, setLoadingDir] = useState<string | null>(null);
+  const loadedDirsRef = useRef<Set<string>>(new Set([""]));
+  const inFlightDirsRef = useRef<Set<string>>(new Set());
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
+  const onSelectFileRef = useRef(onSelectFile);
+  onSelectFileRef.current = onSelectFile;
+
+  const initialPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of rootEntries) {
+      set.add(toTreePath(entry));
+    }
+    if (currentPath) {
+      set.add(currentPath);
+    }
+    return Array.from(set);
+  }, [rootEntries, currentPath]);
+
+  const initialExpandedPaths = useMemo(
+    () => ancestorDirsOf(currentPath),
+    [currentPath],
+  );
+
+  const loadDirectoryRef = useRef<(dirPath: string) => Promise<void>>(async () => {});
+
+  const handleSelectionChange = useCallback((selectedPaths: readonly string[]) => {
+    const target = selectedPaths[0];
+    if (!target) return;
+    if (target.endsWith("/")) {
+      const cleanDir = target.replace(/\/+$/, "");
+      void loadDirectoryRef.current(cleanDir);
+      return;
+    }
+    if (target !== currentPathRef.current) {
+      onSelectFileRef.current(target);
+    }
+  }, []);
+
+  const { model } = useFileTree({
+    id: `stravin-tree-${org}-${repo}`,
+    paths: initialPaths,
+    initialExpandedPaths,
+    initialSelectedPaths: currentPath ? [currentPath] : [],
+    flattenEmptyDirectories: false,
+    search: true,
+    onSelectionChange: handleSelectionChange,
+  });
+
+  const loadDirectory = useCallback(
+    async (rawDirPath: string) => {
+      const dirPath = rawDirPath.replace(/^\/+|\/+$/g, "");
+      if (!dirPath) return;
+      if (loadedDirsRef.current.has(dirPath) || inFlightDirsRef.current.has(dirPath)) {
+        return;
+      }
+      inFlightDirsRef.current.add(dirPath);
+      setLoadingDir(dirPath);
+      try {
+        const res = await client.getRepoTree(org, repo, activeRef || undefined, dirPath);
+        loadedDirsRef.current.add(dirPath);
+        const ops = (res.entries ?? [])
+          .map((entry) => toTreePath(entry))
+          .filter((p) => !model.getItem(p.replace(/\/+$/, "")))
+          .map((path) => ({ type: "add" as const, path }));
+        if (ops.length > 0) {
+          model.batch(ops);
+        }
+      } catch {
+        // Leave directory retryable if a transient fetch fails
+      } finally {
+        inFlightDirsRef.current.delete(dirPath);
+        setLoadingDir((prev) => (prev === dirPath ? null : prev));
+      }
+    },
+    [activeRef, client, model, org, repo],
+  );
+  loadDirectoryRef.current = loadDirectory;
+
+  // Reset loaded directory cache when repo or ref changes
+  useEffect(() => {
+    loadedDirsRef.current = new Set([""]);
+    inFlightDirsRef.current = new Set();
+    model.resetPaths(initialPaths, {
+      initialExpandedPaths: ancestorDirsOf(currentPath),
+    });
+  }, [org, repo, activeRef]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ensure ancestors of currentPath are expanded, lazy-loaded, and currentPath is selected
+  useEffect(() => {
+    if (!currentPath) return;
+    if (!model.getItem(currentPath)) {
+      model.add(currentPath);
+    }
+    const ancestors = ancestorDirsOf(currentPath);
+    for (const dir of ancestors) {
+      const item = model.getItem(dir);
+      if (item && isDirectoryHandle(item) && !item.isExpanded()) {
+        item.expand();
+      }
+      void loadDirectory(dir);
+    }
+    const fileItem = model.getItem(currentPath);
+    if (fileItem && !fileItem.isSelected()) {
+      fileItem.select();
+    }
+  }, [currentPath, loadDirectory, model]);
+
+  // Lazy-fetch subdirectories when the user expands a folder in the tree
+  useEffect(() => {
+    return model.subscribe(() => {
+      const count = model.getVisibleCount();
+      const rows = model.getVisibleRows(0, count);
+      for (const row of rows) {
+        if (row.kind === "directory" && row.isExpanded) {
+          const cleanDir = row.path.replace(/\/+$/, "");
+          if (cleanDir && !loadedDirsRef.current.has(cleanDir)) {
+            void loadDirectory(cleanDir);
+          }
+        }
+      }
+    });
+  }, [loadDirectory, model]);
+
+  const treeStyle = useMemo<CSSProperties>(
+    () =>
+      ({
+        height: "min(70vh, 640px)",
+        width: "100%",
+        "--trees-bg-override": "var(--color-surface)",
+        "--trees-bg-muted-override": "var(--color-surface-elevated)",
+        "--trees-fg-override": "var(--color-text-primary)",
+        "--trees-fg-muted-override": "var(--color-text-muted)",
+        "--trees-border-color-override": "var(--color-border-subtle)",
+        "--trees-accent-override": "var(--color-link)",
+        "--trees-selected-bg-override":
+          resolvedTheme === "light"
+            ? "rgba(28, 110, 102, 0.14)"
+            : "rgba(42, 157, 143, 0.22)",
+        "--trees-border-radius-override": "0px",
+      }) as CSSProperties,
+    [resolvedTheme],
+  );
+
+  if (collapsed) {
+    return (
+      <div
+        data-testid="file-tree-panel"
+        data-collapsed="true"
+        data-theme={resolvedTheme}
+        className="flex items-start"
+      >
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          aria-label="Expand file tree"
+          title="Show file tree"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 font-mono text-xs text-text-muted transition-colors hover:border-link hover:text-text-primary"
+        >
+          <span aria-hidden="true">▸</span>
+          <span>Files</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <aside
+      aria-label="Repository file tree sidebar"
+      data-testid="file-tree-panel"
+      data-collapsed="false"
+      data-theme={resolvedTheme}
+      className="flex w-full shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:w-64"
+    >
+      <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
+        <span className="truncate font-mono text-xs font-semibold text-text-primary">
+          Files
+        </span>
+        <div className="flex items-center gap-2">
+          {loadingDir && (
+            <span className="font-mono text-[10px] text-text-muted">Loading…</span>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            aria-label="Collapse file tree"
+            title="Hide file tree"
+            className="cursor-pointer rounded px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+          >
+            ◂
+          </button>
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-hidden p-1">
+        <FileTree model={model} style={treeStyle} />
+      </div>
+    </aside>
+  );
+}

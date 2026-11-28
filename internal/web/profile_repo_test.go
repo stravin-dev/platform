@@ -443,6 +443,8 @@ func TestBFF_PrivateOrgAndPersonalRepoInheritance(t *testing.T) {
 		"/api/v1/repos/happy/testing/blob?ref=main&path=README.md",
 		"/api/v1/repos/happy/testing/readme?ref=main",
 		"/api/v1/repos/happy/testing/refs",
+		"/api/v1/repos/happy/testing/commits?ref=main&limit=10",
+		"/api/v1/repos/happy/testing/commits/main",
 	} {
 		if rec := doGET(path, aliceCookies); rec.Code != http.StatusOK {
 			t.Fatalf("org owner Alice GET %s = %d: %s", path, rec.Code, rec.Body.String())
@@ -478,6 +480,9 @@ func TestBFF_PrivateOrgAndPersonalRepoInheritance(t *testing.T) {
 		}
 		if rec := doGET("/api/v1/repos/alice/secret/overview?ref=main", cookies); rec.Code != http.StatusNotFound {
 			t.Fatalf("%s GET alice/secret overview = %d, want 404", name, rec.Code)
+		}
+		if rec := doGET("/api/v1/repos/happy/testing/commits?ref=main", cookies); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s GET happy/testing commits = %d, want 404", name, rec.Code)
 		}
 		if rec := doGET("/api/v1/orgs/happy/repos", cookies); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "testing") {
 			t.Fatalf("%s org repo list leaked private repo: %d %s", name, rec.Code, rec.Body.String())

@@ -29,6 +29,9 @@ import { parseRoute, type ParsedRoute, type RepoTabKind } from "./router";
 const RepoOverviewPage = lazy(() =>
   import("@stravin/code").then((m) => ({ default: m.RepoOverviewPage })),
 );
+const CommitLogPage = lazy(() =>
+  import("@stravin/code").then((m) => ({ default: m.CommitLogPage })),
+);
 const UserProfilePage = lazy(() =>
   import("@stravin/profiles").then((m) => ({ default: m.UserProfilePage })),
 );
@@ -208,15 +211,19 @@ function ShellLayout() {
 
   const parsed: ParsedRoute = parseRoute(locationPath);
 
-  const isRepoSurface = parsed.kind === "code" || parsed.kind === "repo-tab";
+  const isRepoSurface =
+    parsed.kind === "code" || parsed.kind === "commits" || parsed.kind === "repo-tab";
   const activeOrg =
-    parsed.kind === "org" || parsed.kind === "code" || parsed.kind === "repo-tab"
+    parsed.kind === "org" ||
+    parsed.kind === "code" ||
+    parsed.kind === "commits" ||
+    parsed.kind === "repo-tab"
       ? parsed.org
       : null;
   const activeRepo = isRepoSurface ? parsed.repo : null;
 
   const activeRepoTab: "code" | RepoTabKind | null =
-    parsed.kind === "code"
+    parsed.kind === "code" || parsed.kind === "commits"
       ? "code"
       : parsed.kind === "repo-tab"
         ? parsed.tab
@@ -731,6 +738,14 @@ function ShellLayout() {
               repo={parsed.repo}
               initialRef={parsed.ref}
               initialMode={parsed.mode}
+              initialPath={parsed.path}
+              onNavigate={navigate}
+            />
+          ) : parsed.kind === "commits" ? (
+            <CommitLogPage
+              org={parsed.org}
+              repo={parsed.repo}
+              initialRef={parsed.ref}
               initialPath={parsed.path}
               onNavigate={navigate}
             />

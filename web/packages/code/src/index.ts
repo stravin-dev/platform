@@ -4,6 +4,20 @@ export {
   type RepoOverviewPageProps,
 } from "./RepoOverviewPage";
 export {
+  CommitLogPage,
+  type CommitLogPageProps,
+} from "./CommitLogPage";
+export {
+  CodeBlobViewer,
+  detectCodeLanguage,
+  type CodeBlobViewerProps,
+} from "./CodeBlobViewer";
+export {
+  FileTreePanel,
+  type FileTreePanelProps,
+} from "./FileTreePanel";
+export { useResolvedTheme } from "./useResolvedTheme";
+export {
   SafeHtmlRenderer,
   isSafeHref,
   isSafeImgSrc,

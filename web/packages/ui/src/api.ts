@@ -973,6 +973,20 @@ export interface RepoReadmeResponse {
   sanitized_html: string;
 }
 
+export interface RepoCommitsResponse {
+  ref: string;
+  path?: string;
+  total_commits: number;
+  commits: VerifiedCommit[];
+  has_more: boolean;
+}
+
+export interface GetRepoCommitsOptions {
+  ref?: string;
+  path?: string;
+  limit?: number;
+}
+
 /**
  * Reads the non-HttpOnly double-submit CSRF cookie set by stravin-web.
  */
@@ -2002,6 +2016,23 @@ export class StravinApiClient {
     const qs = params.toString();
     return this.request<RepoReadmeResponse>(
       `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/readme${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  getRepoCommits(
+    org: string,
+    repo: string,
+    opts?: GetRepoCommitsOptions,
+  ): Promise<RepoCommitsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.ref) params.set("ref", opts.ref);
+    if (opts?.path) params.set("path", opts.path);
+    if (opts?.limit !== undefined && opts.limit > 0) {
+      params.set("limit", String(opts.limit));
+    }
+    const qs = params.toString();
+    return this.request<RepoCommitsResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/commits${qs ? `?${qs}` : ""}`,
     );
   }
 }

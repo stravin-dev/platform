@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -338,6 +339,43 @@ func (h *Handler) handleRepoReadme(w http.ResponseWriter, r *http.Request) {
 		q.Set("ref", ref)
 	}
 	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/readme"
+	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
+}
+
+func (h *Handler) handleRepoCommits(w http.ResponseWriter, r *http.Request) {
+	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
+	if !ok {
+		return
+	}
+	ref := strings.TrimSpace(r.PathValue("ref"))
+	if ref == "" {
+		ref = strings.TrimSpace(r.URL.Query().Get("ref"))
+	}
+	if _, err := review.ValidateRefName(ref); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cleanPath, err := review.ValidateRepoPath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := url.Values{}
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	if cleanPath != "" {
+		q.Set("path", cleanPath)
+	}
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		n, parseErr := strconv.ParseUint(rawLimit, 10, 32)
+		if parseErr != nil || n == 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid limit")
+			return
+		}
+		q.Set("limit", strconv.FormatUint(n, 10))
+	}
+	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/commits"
 	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
 }
 

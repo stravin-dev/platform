@@ -414,3 +414,109 @@ func TestSanitizeHTML_BlocksAllXSSVectors(t *testing.T) {
 		})
 	}
 }
+
+func TestGetRepoCommits_VerifiesSignaturesAndValidatesInputs(t *testing.T) {
+	store := NewMemoryStore()
+	keys := NewInMemoryPublicKeyProvider()
+
+	signedPayload := "tree abc123\nauthor Alice <alice@stravin.dev> 1700000000 +0000\ncommitter Alice <alice@stravin.dev> 1700000000 +0000\n\nfeat: verified commit\n"
+	pubArmored, sigArmored := generateTestSSHSignature(t, signedPayload)
+	keys.AddKey(PublicKey{
+		KeyID:            "key-1",
+		TenantID:         "acme",
+		PrincipalID:      "usr_alice",
+		KeyType:          KeyTypeSSH,
+		PublicKeyArmored: pubArmored,
+		VerifiedEmails:   []string{"alice@stravin.dev"},
+	})
+
+	gitData := &stubBrowserGitData{
+		commitLogResp: &GetCommitLogResponse{
+			TotalCommits: 5,
+			Commits: []CommitEntry{
+				{
+					OID:            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					ShortOID:       "aaaaaaa",
+					TreeOID:        "tree1",
+					AuthorName:     "Alice",
+					AuthorEmail:    "alice@stravin.dev",
+					AuthorTime:     "2026-11-27T10:00:00Z",
+					CommitterName:  "Alice",
+					CommitterEmail: "alice@stravin.dev",
+					CommitterTime:  "2026-11-27T10:00:00Z",
+					Subject:        "feat: verified commit",
+					RawSignature:   sigArmored,
+					SignedPayload:  signedPayload,
+				},
+				{
+					OID:            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					ShortOID:       "bbbbbbb",
+					TreeOID:        "tree0",
+					AuthorName:     "Bob",
+					AuthorEmail:    "bob@stravin.dev",
+					AuthorTime:     "2026-11-26T10:00:00Z",
+					CommitterName:  "Bob",
+					CommitterEmail: "bob@stravin.dev",
+					CommitterTime:  "2026-11-26T10:00:00Z",
+					Subject:        "chore: unsigned commit",
+				},
+			},
+		},
+	}
+
+	svc := NewService(store, WithGitDataClient(gitData), WithSignatureVerifier(NewSignatureVerifier(keys)))
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := svc.UpsertRepository(ctx, UpsertRepositoryInput{
+		OwnerType:     RepoOwnerTypeOrg,
+		OwnerSlug:     "stravin-dev",
+		Name:          "core",
+		Visibility:    RepoVisibilityPublic,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertRepository: %v", err)
+	}
+
+	h := NewHandler(svc)
+
+	// 1. Valid commits request verifies signatures and sets has_more
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/catalog/repos/stravin-dev/core/commits?ref=main&path=cmd/main.go&limit=2", nil)
+	req.Header.Set(tenant.HeaderName, "acme")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for commits, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp RepoCommitsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal commits: %v", err)
+	}
+	if resp.Ref != "main" || resp.Path != "cmd/main.go" || resp.TotalCommits != 5 || !resp.HasMore {
+		t.Fatalf("unexpected commits metadata: %+v", resp)
+	}
+	if len(resp.Commits) != 2 {
+		t.Fatalf("expected 2 commits, got %d", len(resp.Commits))
+	}
+	if !resp.Commits[0].Verified || resp.Commits[0].VerificationStatus != SignatureStatusVerified {
+		t.Fatalf("expected first commit VERIFIED, got %+v", resp.Commits[0])
+	}
+	if resp.Commits[1].Verified || resp.Commits[1].VerificationStatus != SignatureStatusUnverified {
+		t.Fatalf("expected second commit UNVERIFIED, got %+v", resp.Commits[1])
+	}
+
+	// 2. Rejects path traversal and invalid limit with 400
+	badPathRec := httptest.NewRecorder()
+	badPathReq := httptest.NewRequest(http.MethodGet, "/v1/catalog/repos/stravin-dev/core/commits?path=../etc/passwd", nil)
+	badPathReq.Header.Set(tenant.HeaderName, "acme")
+	h.ServeHTTP(badPathRec, badPathReq)
+	if badPathRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for path traversal, got %d", badPathRec.Code)
+	}
+
+	badLimitRec := httptest.NewRecorder()
+	badLimitReq := httptest.NewRequest(http.MethodGet, "/v1/catalog/repos/stravin-dev/core/commits?limit=0", nil)
+	badLimitReq.Header.Set(tenant.HeaderName, "acme")
+	h.ServeHTTP(badLimitRec, badLimitReq)
+	if badLimitRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for limit=0, got %d", badLimitRec.Code)
+	}
+}

@@ -13,6 +13,8 @@
     "react": "^19.0.0"
   },
   "dependencies": {
+    "@pierre/diffs": "^1.7.2",
+    "@pierre/trees": "^1.0.0",
     "@stravin/ui": "workspace:*"
   },
   "devDependencies": {
