@@ -53,7 +53,7 @@ services:
 
   temporal:
     image: temporalio/temporal:latest
-    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0"]
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0", "--metrics-port", "9091"]
     ports:
       - "${TEMPORAL_GRPC_PORT:-7233}:7233"
       - "${TEMPORAL_UI_PORT:-8233}:8233"

@@ -80,3 +80,22 @@ func TestNewDAGActivities_AllCallbacksWired(t *testing.T) {
 		t.Fatal("expected CompleteRun callback to be non-nil")
 	}
 }
+
+func TestNewTemporalClientOptions_WiresOTel(t *testing.T) {
+	opts, err := newTemporalClientOptions("temporal:7233", "default")
+	if err != nil {
+		t.Fatalf("newTemporalClientOptions() error: %v", err)
+	}
+	if opts.HostPort != "temporal:7233" {
+		t.Fatalf("HostPort = %q, want %q", opts.HostPort, "temporal:7233")
+	}
+	if opts.Namespace != "default" {
+		t.Fatalf("Namespace = %q, want %q", opts.Namespace, "default")
+	}
+	if len(opts.Interceptors) != 1 || opts.Interceptors[0] == nil {
+		t.Fatalf("expected 1 non-nil Temporal OTel interceptor, got %d", len(opts.Interceptors))
+	}
+	if opts.MetricsHandler == nil {
+		t.Fatal("expected non-nil Temporal OTel MetricsHandler")
+	}
+}

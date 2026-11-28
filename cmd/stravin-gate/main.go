@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
 
 	"stravin.dev/platform/internal/gate"
@@ -62,10 +63,11 @@ func run() error {
 
 	var temporalWorker worker.Worker
 	if temporalAddr := resolveTemporalAddr(os.Getenv); temporalAddr != "" {
-		tc, tErr := client.Dial(client.Options{
-			HostPort:  temporalAddr,
-			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
-		})
+		dialOpts, optErr := newTemporalClientOptions(temporalAddr, envOr("TEMPORAL_NAMESPACE", "default"))
+		if optErr != nil {
+			return optErr
+		}
+		tc, tErr := client.Dial(dialOpts)
 		if tErr != nil {
 			return tErr
 		}
@@ -137,6 +139,19 @@ func run() error {
 		}
 		return nil
 	}
+}
+
+func newTemporalClientOptions(hostPort, namespace string) (client.Options, error) {
+	tracingInterceptor, err := telemetry.NewTemporalTracingInterceptor()
+	if err != nil {
+		return client.Options{}, err
+	}
+	return client.Options{
+		HostPort:       hostPort,
+		Namespace:      namespace,
+		Interceptors:   []interceptor.ClientInterceptor{tracingInterceptor},
+		MetricsHandler: telemetry.NewTemporalMetricsHandler(),
+	}, nil
 }
 
 func resolveTemporalAddr(getenv func(string) string) string {
