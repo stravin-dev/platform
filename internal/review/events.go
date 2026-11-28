@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -34,7 +35,8 @@ const (
 	EventAuthOrgDeleted = "auth.org.deleted"
 )
 
-// CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract in core-review.md.
+// CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract in core-review.md
+// and stravin-core's stravin-relay envelope format.
 type CoreRefUpdatedEnvelope struct {
 	EventID        string            `json:"event_id"`
 	EventType      string            `json:"event_type"`
@@ -45,19 +47,36 @@ type CoreRefUpdatedEnvelope struct {
 	Traceparent    string            `json:"traceparent,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key,omitempty"`
 	Data           CoreRefUpdateData `json:"data"`
+	Payload        json.RawMessage   `json:"payload,omitempty"`
 }
 
 // CoreRefUpdateData holds ref advancement fields emitted by stravin-relay.
 type CoreRefUpdateData struct {
 	Ref          string `json:"ref"`
+	RefName      string `json:"ref_name,omitempty"`
 	OID          string `json:"oid"`
+	NewOID       string `json:"new_oid,omitempty"`
 	PrevOID      string `json:"prev_oid"`
+	OldOID       string `json:"old_oid,omitempty"`
 	PackID       string `json:"pack_id"`
 	ULID         string `json:"ulid"`
 	Epoch        uint64 `json:"epoch"`
 	ActorID      string `json:"actor_id"`
 	ObjectFormat string `json:"object_format"`
+	OriginRegion string `json:"origin_region,omitempty"`
 	IsForcePush  bool   `json:"is_force_push"`
+}
+
+func (d *CoreRefUpdateData) normalize() {
+	if d.Ref == "" && d.RefName != "" {
+		d.Ref = d.RefName
+	}
+	if d.OID == "" && d.NewOID != "" {
+		d.OID = d.NewOID
+	}
+	if d.PrevOID == "" && d.OldOID != "" {
+		d.PrevOID = d.OldOID
+	}
 }
 
 // CommitPayloadFetcher optionally loads raw commit data from Core for automatic signature re-verification.
@@ -116,17 +135,61 @@ func NewCoreRefConsumer(svc *Service, logger *slog.Logger) *CoreRefConsumer {
 func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
 	var env CoreRefUpdatedEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("unmarshal core ref.updated: %w", err)
+		return fmt.Errorf("%w: unmarshal core ref.updated: %w", ErrInvalidArgument, err)
 	}
-	if env.TenantID == "" || env.RepoID == "" || env.Data.Ref == "" || env.Data.OID == "" {
-		return fmt.Errorf("%w: missing required ref.updated fields", ErrInvalidArgument)
+	env.Data.normalize()
+	if (env.Data.Ref == "" || env.Data.OID == "") && len(env.Payload) > 0 {
+		var payloadData CoreRefUpdateData
+		if err := json.Unmarshal(env.Payload, &payloadData); err != nil {
+			return fmt.Errorf("%w: unmarshal core ref.updated payload: %w", ErrInvalidArgument, err)
+		}
+		payloadData.normalize()
+		if env.Data.Ref == "" {
+			env.Data.Ref = payloadData.Ref
+		}
+		if env.Data.OID == "" {
+			env.Data.OID = payloadData.OID
+		}
+		if env.Data.PrevOID == "" {
+			env.Data.PrevOID = payloadData.PrevOID
+		}
+		if env.Data.PackID == "" {
+			env.Data.PackID = payloadData.PackID
+		}
+		if env.Data.ULID == "" {
+			env.Data.ULID = payloadData.ULID
+		}
+		if env.Data.Epoch == 0 {
+			env.Data.Epoch = payloadData.Epoch
+		}
+		if env.Data.ActorID == "" {
+			env.Data.ActorID = payloadData.ActorID
+		}
+		if env.Data.ObjectFormat == "" {
+			env.Data.ObjectFormat = payloadData.ObjectFormat
+		}
+		if env.Data.OriginRegion == "" {
+			env.Data.OriginRegion = payloadData.OriginRegion
+		}
+		if !env.Data.IsForcePush {
+			env.Data.IsForcePush = payloadData.IsForcePush
+		}
 	}
 
-	// Verify envelope tenant_id matches subject token (stravin.core.<tenant_id>.<repo_id>.ref.updated).
-	if subjTenant, ok := parseCoreSubjectTenant(subject); ok {
-		if !tenant.Match(subjTenant, env.TenantID) {
+	// Verify or fallback tenant_id and repo_id from subject (stravin.core.<tenant_id>.<repo_id>.ref.updated).
+	if subjTenant, subjRepo, ok := parseCoreSubject(subject); ok {
+		if env.TenantID == "" {
+			env.TenantID = subjTenant
+		} else if !tenant.Match(subjTenant, env.TenantID) {
 			return fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
 		}
+		if env.RepoID == "" {
+			env.RepoID = subjRepo
+		}
+	}
+
+	if env.TenantID == "" || env.RepoID == "" || env.Data.Ref == "" || env.Data.OID == "" {
+		return fmt.Errorf("%w: missing required ref.updated fields", ErrInvalidArgument)
 	}
 
 	if env.Traceparent != "" {
@@ -138,12 +201,40 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 	return c.svc.HandleCoreRefUpdated(ctx, env)
 }
 
-func parseCoreSubjectTenant(subject string) (string, bool) {
+func parseCoreSubject(subject string) (tenantID, repoID string, ok bool) {
 	parts := strings.Split(subject, ".")
 	if len(parts) >= 4 && parts[0] == "stravin" && parts[1] == "core" {
-		return parts[2], true
+		return parts[2], parts[3], true
 	}
-	return "", false
+	return "", "", false
+}
+
+func isPermanentEventError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	var timeErr *time.ParseError
+	return errors.Is(err, ErrInvalidArgument) ||
+		errors.Is(err, ErrTenantMismatch) ||
+		errors.As(err, &syntaxErr) ||
+		errors.As(err, &typeErr) ||
+		errors.As(err, &timeErr)
+}
+
+func (c *CoreRefConsumer) processJetStreamMsg(ctx context.Context, msg jetstream.Msg) {
+	if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+		if isPermanentEventError(handleErr) {
+			c.logger.Error("terminating invalid core ref.updated message", "subject", msg.Subject(), "err", handleErr)
+			_ = msg.Term()
+			return
+		}
+		c.logger.Error("failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
+		_ = msg.Nak()
+		return
+	}
+	_ = msg.Ack()
 }
 
 // StartJetStream binds the durable review-core-refs consumer on STRAVIN_CORE and consumes until ctx is cancelled.
@@ -158,12 +249,7 @@ func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 	}
 
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
-		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
-			c.logger.Error("failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
-			_ = msg.Nak()
-			return
-		}
-		_ = msg.Ack()
+		c.processJetStreamMsg(ctx, msg)
 	})
 	if err != nil {
 		return fmt.Errorf("consume %s: %w", CoreRefConsumerName, err)
@@ -265,6 +351,11 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
 		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+			if isPermanentEventError(handleErr) {
+				c.logger.Error("terminating invalid auth.org.deleted message", "subject", msg.Subject(), "err", handleErr)
+				_ = msg.Term()
+				return
+			}
 			c.logger.Error("failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
 			_ = msg.Nak()
 			return

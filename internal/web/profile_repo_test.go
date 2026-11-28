@@ -362,3 +362,128 @@ func TestBFF_PrivateRepoRBACAndCodeBrowser(t *testing.T) {
 		t.Fatalf("expected SandboxBlobCSP, got %q", svgRec.Header().Get("Content-Security-Policy"))
 	}
 }
+
+func TestBFF_PrivateOrgAndPersonalRepoInheritance(t *testing.T) {
+	gd := &stubCoreGitData{
+		refs: &review.ListRefsResponse{
+			DefaultBranch: "main",
+			HeadOID:       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			BranchCount:   1,
+			Refs:          []review.RefEntry{{Name: "refs/heads/main", ShortName: "main", TargetOID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Kind: "branch", IsDefault: true}},
+		},
+		log: &review.GetCommitLogResponse{
+			TotalCommits: 1,
+			Commits: []review.CommitEntry{{
+				OID:      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				ShortOID: "bbbbbbb",
+				Subject:  "Initial commit",
+			}},
+		},
+		trees: map[string]*review.ListTreeResponse{
+			"": {
+				TreeOID: "t1",
+				Entries: []review.TreeEntry{
+					{Name: "README.md", Path: "README.md", Mode: "100644", Type: "blob", OID: "b_readme", SizeBytes: 12},
+				},
+			},
+		},
+		blobs: map[string][]byte{
+			"b_readme": []byte("# Private\n"),
+		},
+	}
+
+	env := newBrowserTestEnv(t, gd)
+	aliceCookies, _, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	charlieCookies, _, _ := env.createUserAndLogin(t, "acme", "charlie", "StrongPass!789")
+	bobCookies, _, _ := env.createUserAndLogin(t, "acme", "bob", "StrongPass!456")
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "happy",
+		DisplayName: "Happy Org",
+	}); err != nil {
+		t.Fatalf("CreateOrganization(happy): %v", err)
+	}
+	if _, err := env.authSvc.UpsertOrgMembership(ctx, aliceID, "happy", "charlie", auth.RoleRead, auth.MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("UpsertOrgMembership(charlie): %v", err)
+	}
+
+	// Create private org repo happy/testing and private personal repo alice/secret (no explicit SetRoleBinding).
+	if _, err := env.reviewSvc.UpsertRepository(ctx, review.UpsertRepositoryInput{
+		OwnerType:  review.RepoOwnerTypeOrg,
+		OwnerSlug:  "happy",
+		Name:       "testing",
+		Visibility: review.RepoVisibilityPrivate,
+	}); err != nil {
+		t.Fatalf("UpsertRepository(happy/testing): %v", err)
+	}
+	if _, err := env.reviewSvc.UpsertRepository(ctx, review.UpsertRepositoryInput{
+		OwnerType:  review.RepoOwnerTypeUser,
+		OwnerSlug:  "alice",
+		Name:       "secret",
+		Visibility: review.RepoVisibilityPrivate,
+	}); err != nil {
+		t.Fatalf("UpsertRepository(alice/secret): %v", err)
+	}
+
+	doGET := func(path string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		env.bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Org owner Alice can read happy/testing across all repo endpoints and org listing.
+	for _, path := range []string{
+		"/api/v1/repos/happy/testing/overview?ref=main",
+		"/api/v1/repos/happy/testing/tree?ref=main",
+		"/api/v1/repos/happy/testing/blob?ref=main&path=README.md",
+		"/api/v1/repos/happy/testing/readme?ref=main",
+		"/api/v1/repos/happy/testing/refs",
+	} {
+		if rec := doGET(path, aliceCookies); rec.Code != http.StatusOK {
+			t.Fatalf("org owner Alice GET %s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doGET("/api/v1/orgs/happy/repos", aliceCookies); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "testing") {
+		t.Fatalf("org owner Alice org repo list = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Org read member Charlie can read happy/testing and sees it in org listing.
+	if rec := doGET("/api/v1/repos/happy/testing/overview?ref=main", charlieCookies); rec.Code != http.StatusOK {
+		t.Fatalf("org read member Charlie GET overview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doGET("/api/v1/orgs/happy/repos", charlieCookies); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "testing") {
+		t.Fatalf("org read member Charlie org repo list = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Personal-org owner Alice can read alice/secret and sees it in user repo listing.
+	if rec := doGET("/api/v1/repos/alice/secret/overview?ref=main", aliceCookies); rec.Code != http.StatusOK {
+		t.Fatalf("personal owner Alice GET overview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doGET("/api/v1/users/alice/repos", aliceCookies); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("personal owner Alice user repo list = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Non-member Bob and anonymous callers get 404 and do not see private repos in listings.
+	for name, cookies := range map[string][]*http.Cookie{
+		"non-member Bob": bobCookies,
+		"anonymous":      nil,
+	} {
+		if rec := doGET("/api/v1/repos/happy/testing/overview?ref=main", cookies); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s GET happy/testing overview = %d, want 404", name, rec.Code)
+		}
+		if rec := doGET("/api/v1/repos/alice/secret/overview?ref=main", cookies); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s GET alice/secret overview = %d, want 404", name, rec.Code)
+		}
+		if rec := doGET("/api/v1/orgs/happy/repos", cookies); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "testing") {
+			t.Fatalf("%s org repo list leaked private repo: %d %s", name, rec.Code, rec.Body.String())
+		}
+		if rec := doGET("/api/v1/users/alice/repos", cookies); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "secret") {
+			t.Fatalf("%s user repo list leaked private repo: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+}
