@@ -34,6 +34,9 @@ type Store interface {
 	GetCommitSignature(ctx context.Context, tenantID, repoID, commitOID string) (*CommitSignature, error)
 
 	UpsertRepository(ctx context.Context, repo *Repository) error
+	CreateRepository(ctx context.Context, repo *Repository) error
 	GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error)
 	ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error)
+	DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error
+	DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error)
 }

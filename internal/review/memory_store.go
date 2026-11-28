@@ -315,6 +315,53 @@ func (m *MemoryStore) UpsertRepository(_ context.Context, repo *Repository) erro
 	return nil
 }
 
+func (m *MemoryStore) CreateRepository(_ context.Context, repo *Repository) error {
+	if repo == nil || repo.TenantID == "" || repo.ID == "" || repo.OwnerSlug == "" || repo.Name == "" {
+		return fmt.Errorf("%w: tenant_id, id, owner_slug, and name are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := repoOwnerNameKey{
+		tenantID:  repo.TenantID,
+		ownerSlug: strings.ToLower(repo.OwnerSlug),
+		name:      strings.ToLower(repo.Name),
+	}
+	if _, exists := m.repos[k]; exists {
+		return fmt.Errorf("%w: repository %s/%s already exists", ErrConflict, k.ownerSlug, k.name)
+	}
+	m.repos[k] = cloneRepository(repo)
+	return nil
+}
+
+func (m *MemoryStore) DeleteRepository(_ context.Context, tenantID, ownerSlug, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := repoOwnerNameKey{
+		tenantID:  tenantID,
+		ownerSlug: strings.ToLower(ownerSlug),
+		name:      strings.ToLower(name),
+	}
+	if _, ok := m.repos[k]; !ok {
+		return ErrNotFound
+	}
+	delete(m.repos, k)
+	return nil
+}
+
+func (m *MemoryStore) DeleteRepositoriesByOrg(_ context.Context, tenantID, orgSlug string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	targetOrg := strings.ToLower(strings.TrimSpace(orgSlug))
+	deleted := 0
+	for k := range m.repos {
+		if k.tenantID == tenantID && k.ownerSlug == targetOrg {
+			delete(m.repos, k)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 func (m *MemoryStore) GetRepositoryByOwnerName(_ context.Context, tenantID, ownerSlug, name string) (*Repository, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

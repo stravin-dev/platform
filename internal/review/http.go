@@ -64,6 +64,9 @@ func NewHandler(svc *Service) http.Handler {
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.handleGetRepoReadme)
 	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
 	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
+	api.HandleFunc("POST /v1/orgs/{org}/repos", h.handleCreateOrgRepo)
+	api.HandleFunc("DELETE /v1/orgs/{org}/repos", h.handleCascadeDeleteOrgRepos)
+	api.HandleFunc("DELETE /v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -473,6 +476,59 @@ func (h *Handler) handleGetRepoReadme(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (h *Handler) handleCreateOrgRepo(w http.ResponseWriter, r *http.Request) {
+	var in CreateRepositoryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	callerID, bearer := extractCallerIdentity(r)
+	resp, err := h.svc.CreateRepository(r.Context(), r.PathValue("org"), callerID, bearer, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (h *Handler) handleDeleteOrgRepo(w http.ResponseWriter, r *http.Request) {
+	callerID, bearer := extractCallerIdentity(r)
+	if err := h.svc.DeleteRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"), callerID, bearer); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleCascadeDeleteOrgRepos(w http.ResponseWriter, r *http.Request) {
+	tid, err := tenant.FromContext(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	orgSlug := r.PathValue("org")
+	deleted, err := h.svc.CascadeDeleteOrgRepos(r.Context(), tid, orgSlug)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"org_slug":      strings.ToLower(strings.TrimSpace(orgSlug)),
+		"deleted_count": deleted,
+	})
+}
+
+func extractCallerIdentity(r *http.Request) (principalID, bearerToken string) {
+	principalID = strings.TrimSpace(r.Header.Get("X-Stravin-Actor-ID"))
+	if principalID == "" {
+		principalID = strings.TrimSpace(r.Header.Get("X-Stravin-Principal-ID"))
+	}
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		bearerToken = strings.TrimSpace(authz[7:])
+	}
+	return principalID, bearerToken
+}
+
 func decodeJSON(r *http.Request, dst any) error {
 	defer func() { _ = r.Body.Close() }()
 	dec := json.NewDecoder(r.Body)
@@ -503,9 +559,11 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, ErrInvalidArgument), errors.Is(err, tenant.ErrMissingTenant):
 		code = http.StatusBadRequest
-	case errors.Is(err, ErrTenantMismatch):
+	case errors.Is(err, ErrUnauthorized):
+		code = http.StatusUnauthorized
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrTenantMismatch):
 		code = http.StatusForbidden
-	case errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase):
 		code = http.StatusConflict
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})

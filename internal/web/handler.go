@@ -34,6 +34,7 @@ type Handler struct {
 	webhooksProxy    *httputil.ReverseProxy
 	notifyProxy      *httputil.ReverseProxy
 	indexProxy       *httputil.ReverseProxy
+	authUpstream     *url.URL
 	reviewUpstream   *url.URL
 	runUpstream      *url.URL
 	notifyUpstream   *url.URL
@@ -74,6 +75,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("auth upstream: %w", err)
 		}
+		h.authUpstream = authURL
 		h.authProxy = h.newUpstreamProxy(authURL, func(inPath string) string {
 			return strings.TrimPrefix(inPath, "/api")
 		})
@@ -195,11 +197,21 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/users/{username}/contributions", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/users/{username}/repos", h.handleListOwnerRepos("user", "username"))
 
+	mux.HandleFunc("POST /api/v1/orgs", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("PATCH /api/v1/orgs/{org}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("DELETE /api/v1/orgs/{org}", h.handleDeleteOrg)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/members", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("PATCH /api/v1/orgs/{org}/members/{username}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("DELETE /api/v1/orgs/{org}/members/{username}", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/teams", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/repos", h.handleListOwnerRepos("org", "org"))
+	mux.HandleFunc("POST /api/v1/orgs/{org}/repos", h.handleCreateOrgRepo)
+	mux.HandleFunc("DELETE /api/v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
+	mux.HandleFunc("POST /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("DELETE /api/v1/orgs/{org}/invitations/{id}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("POST /api/v1/invitations/{token}/accept", h.handleRequiredAuthProfileProxy)
 
 	// Repository Overview & GitData Code Browser BFF endpoints (RBAC-enforced)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/overview", h.handleRepoOverview)

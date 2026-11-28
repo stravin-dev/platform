@@ -19,15 +19,19 @@ import (
 const (
 	StreamCore   = "STRAVIN_CORE"
 	StreamReview = "STRAVIN_REVIEW"
+	StreamAuth   = "STRAVIN_AUTH"
 
-	CoreRefConsumerName = "review-core-refs"
-	CoreRefFilterSubj   = "stravin.core.*.*.ref.updated"
+	CoreRefConsumerName        = "review-core-refs"
+	CoreRefFilterSubj          = "stravin.core.*.*.ref.updated"
+	AuthOrgDeletedConsumerName = "review-auth-org-deleted"
+	AuthOrgDeletedFilterSubj   = "stravin.auth.*.org.deleted"
 
 	EventPROpened       = "pr.opened"
 	EventPRUpdated      = "pr.updated"
 	EventPRReviewed     = "pr.reviewed"
 	EventPRMerged       = "pr.merged"
 	EventPRBaseRetarget = "pr.base_retargeted"
+	EventAuthOrgDeleted = "auth.org.deleted"
 )
 
 // CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract in core-review.md.
@@ -163,6 +167,109 @@ func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 	})
 	if err != nil {
 		return fmt.Errorf("consume %s: %w", CoreRefConsumerName, err)
+	}
+	defer cc.Stop()
+
+	<-ctx.Done()
+	return nil
+}
+
+// OrgDeletedPayload matches the data emitted by stravin-auth on auth.org.deleted.
+type OrgDeletedPayload struct {
+	TenantID  string `json:"tenant_id"`
+	OrgID     string `json:"org_id"`
+	OrgSlug   string `json:"org_slug"`
+	DeletedBy string `json:"deleted_by"`
+}
+
+// AuthOrgConsumer processes STRAVIN_AUTH org.deleted events to cascade repository deletion.
+type AuthOrgConsumer struct {
+	svc    *Service
+	logger *slog.Logger
+}
+
+// NewAuthOrgConsumer constructs a STRAVIN_AUTH org-delete cascade consumer backed by svc.
+func NewAuthOrgConsumer(svc *Service, logger *slog.Logger) *AuthOrgConsumer {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &AuthOrgConsumer{svc: svc, logger: logger}
+}
+
+// HandleMessage validates tenant isolation and cascades repository deletion on auth.org.deleted.
+func (c *AuthOrgConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
+	var env events.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("unmarshal auth event: %w", err)
+	}
+	if subjTenant, ok := parseAuthSubjectTenant(subject); ok {
+		if env.TenantID != "" && !tenant.Match(subjTenant, env.TenantID) {
+			return fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
+		}
+		if env.TenantID == "" {
+			env.TenantID = subjTenant
+		}
+	}
+	if env.Traceparent != "" {
+		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
+		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+	if env.EventType != EventAuthOrgDeleted {
+		return nil
+	}
+
+	var payload OrgDeletedPayload
+	if err := json.Unmarshal(env.Payload, &payload); err != nil {
+		return fmt.Errorf("unmarshal auth.org.deleted payload: %w", err)
+	}
+	if payload.TenantID != "" && env.TenantID != "" && !tenant.Match(env.TenantID, payload.TenantID) {
+		return fmt.Errorf("%w: envelope tenant %q != payload tenant %q", ErrTenantMismatch, env.TenantID, payload.TenantID)
+	}
+	tid := env.TenantID
+	if tid == "" {
+		tid = payload.TenantID
+	}
+	if tid == "" || strings.TrimSpace(payload.OrgSlug) == "" {
+		return fmt.Errorf("%w: missing tenant_id or org_slug in auth.org.deleted", ErrInvalidArgument)
+	}
+	ctx = tenant.WithTenant(ctx, tid)
+	deleted, err := c.svc.CascadeDeleteOrgRepos(ctx, tid, payload.OrgSlug)
+	if err != nil {
+		return err
+	}
+	c.logger.Info("cascaded org repository deletion", "tenant_id", tid, "org_slug", payload.OrgSlug, "deleted_count", deleted)
+	return nil
+}
+
+func parseAuthSubjectTenant(subject string) (string, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) >= 4 && parts[0] == "stravin" && parts[1] == "auth" {
+		return parts[2], true
+	}
+	return "", false
+}
+
+// StartJetStream binds the durable review-auth-org-deleted consumer on STRAVIN_AUTH until ctx is cancelled.
+func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetStream) error {
+	cons, err := js.CreateOrUpdateConsumer(ctx, StreamAuth, jetstream.ConsumerConfig{
+		Durable:       AuthOrgDeletedConsumerName,
+		FilterSubject: AuthOrgDeletedFilterSubj,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+	})
+	if err != nil {
+		return fmt.Errorf("bind consumer %s: %w", AuthOrgDeletedConsumerName, err)
+	}
+
+	cc, err := cons.Consume(func(msg jetstream.Msg) {
+		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+			c.logger.Error("failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
+			_ = msg.Nak()
+			return
+		}
+		_ = msg.Ack()
+	})
+	if err != nil {
+		return fmt.Errorf("consume %s: %w", AuthOrgDeletedConsumerName, err)
 	}
 	defer cc.Stop()
 
