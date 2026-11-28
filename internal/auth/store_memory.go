@@ -465,6 +465,18 @@ func (s *MemoryStore) GetEffectiveRole(_ context.Context, tenantID, principalID,
 			effective = HigherRole(effective, repoB.Role)
 		}
 	}
+	if orgSlug, ok := extractRepoOrgSlug(repoID); ok {
+		for tk, org := range s.organizations {
+			if tk.tenantID == tenantID && strings.EqualFold(org.Slug, orgSlug) {
+				if mem, ok := s.orgMemberships[tenantKey{tenantID, org.ID + ":" + principalID}]; ok {
+					if r, err := ParseRole(string(mem.Role)); err == nil {
+						effective = HigherRole(effective, r)
+					}
+				}
+				break
+			}
+		}
+	}
 	return effective, nil
 }
 

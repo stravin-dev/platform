@@ -54,6 +54,20 @@ func HigherRole(a, b Role) Role {
 	return b
 }
 
+// extractRepoOrgSlug returns the lowercased, trimmed org slug prefix when repoID
+// has the form "<orgSlug>/<repoName>" with a non-empty org slug.
+func extractRepoOrgSlug(repoID string) (string, bool) {
+	orgSlug, _, ok := strings.Cut(strings.TrimSpace(repoID), "/")
+	if !ok {
+		return "", false
+	}
+	orgSlug = strings.ToLower(strings.TrimSpace(orgSlug))
+	if orgSlug == "" {
+		return "", false
+	}
+	return orgSlug, true
+}
+
 // MinimumRoleForAction maps a canonical RBAC action string to the minimum required coarse role.
 func MinimumRoleForAction(action string) (Role, error) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
