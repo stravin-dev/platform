@@ -1,8 +1,9 @@
 # Per-stack OpenTelemetry Collector for stravin-dev/platform.
 # Receives OTLP traces, metrics, and logs from all 8 platform services plus
-# Prometheus metrics from postgres-exporter, stamps stravin.stack=platform,
-# and forwards to stravin-dev/observability (otel-gateway:4317) via a bounded
-# non-blocking queue so the platform stays healthy even when observability is offline.
+# Prometheus metrics from postgres-exporter and Temporal Server, stamps
+# stravin.stack=platform, and forwards to stravin-dev/observability
+# (otel-gateway:4317) via a bounded non-blocking queue so the platform stays
+# healthy even when observability is offline.
 
 extensions:
   health_check:
@@ -26,6 +27,15 @@ receivers:
                 - postgres-exporter:9187
               labels:
                 service: stravin-postgres
+                stravin_stack: platform
+        - job_name: stravin-platform-temporal
+          scrape_interval: 15s
+          metrics_path: /metrics
+          static_configs:
+            - targets:
+                - temporal:9091
+              labels:
+                service: temporal
                 stravin_stack: platform
 
 processors:

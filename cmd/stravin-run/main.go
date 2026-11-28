@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
 
 	"stravin.dev/platform/internal/run"
@@ -89,10 +90,11 @@ func runServer() error {
 	var temporalClient client.Client
 	temporalAddr := resolveTemporalAddress(os.Getenv)
 	if temporalAddr != "" {
-		tc, tErr := client.Dial(client.Options{
-			HostPort:  temporalAddr,
-			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
-		})
+		dialOpts, optErr := newTemporalClientOptions(temporalAddr, envOr("TEMPORAL_NAMESPACE", "default"))
+		if optErr != nil {
+			return optErr
+		}
+		tc, tErr := client.Dial(dialOpts)
 		if tErr != nil {
 			return tErr
 		}
@@ -140,6 +142,19 @@ func runServer() error {
 		}
 		return nil
 	}
+}
+
+func newTemporalClientOptions(hostPort, namespace string) (client.Options, error) {
+	tracingInterceptor, err := telemetry.NewTemporalTracingInterceptor()
+	if err != nil {
+		return client.Options{}, err
+	}
+	return client.Options{
+		HostPort:       hostPort,
+		Namespace:      namespace,
+		Interceptors:   []interceptor.ClientInterceptor{tracingInterceptor},
+		MetricsHandler: telemetry.NewTemporalMetricsHandler(),
+	}, nil
 }
 
 func resolveTemporalAddress(getenv func(string) string) string {
