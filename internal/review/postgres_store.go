@@ -417,15 +417,21 @@ func scanRepository(row pgx.Row) (*Repository, error) {
 	return &r, nil
 }
 
+func nonNilStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
 func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) error {
 	langsRaw, err := json.Marshal(r.Languages)
 	if err != nil {
 		return fmt.Errorf("marshal languages_json: %w", err)
 	}
-	topics := r.Topics
-	if topics == nil {
-		topics = []string{}
-	}
+	topics := nonNilStringSlice(r.Topics)
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
 			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
@@ -475,10 +481,7 @@ func (s *PostgresStore) CreateRepository(ctx context.Context, r *Repository) err
 	if err != nil {
 		return fmt.Errorf("marshal languages_json: %w", err)
 	}
-	topics := r.Topics
-	if topics == nil {
-		topics = []string{}
-	}
+	topics := nonNilStringSlice(r.Topics)
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
 			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,

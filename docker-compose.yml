@@ -23,6 +23,7 @@ services:
       - ./migrations/review/0003_repo_catalog.sql:/docker-entrypoint-initdb.d/11-review-repo-catalog.sql:ro
       - ./migrations/auth/0005_org_lifecycle_invites.sql:/docker-entrypoint-initdb.d/12-auth-org-lifecycle-invites.sql:ro
       - ./migrations/auth/0006_nested_orgs_team_overlays.sql:/docker-entrypoint-initdb.d/13-auth-nested-orgs-teams.sql:ro
+      - ./migrations/review/0004_immutable_core_ids.sql:/docker-entrypoint-initdb.d/14-review-immutable-core-ids.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
@@ -292,7 +293,7 @@ services:
       STRAVIN_INDEX_URL: "http://stravin-index:8087"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
-      STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
+      STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173,https://stravin-web.platform.orb.local,http://stravin-web.platform.orb.local}"
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
