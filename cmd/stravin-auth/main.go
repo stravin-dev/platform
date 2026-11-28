@@ -107,7 +107,7 @@ func run() error {
 	secureCookies := strings.EqualFold(os.Getenv("STRAVIN_AUTH_SECURE_COOKIES"), "true")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           auth.NewHTTPHandler(svc, secureCookies),
+		Handler:           telemetry.HTTPMiddleware("stravin-auth", auth.NewHTTPHandler(svc, secureCookies)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

@@ -11,7 +11,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/telemetry"
 )
 
 const (
@@ -125,7 +128,10 @@ func BuildMessage(ctx context.Context, subject string, env Envelope) (*nats.Msg,
 	}
 
 	carrier := propagation.MapCarrier{}
-	propagation.TraceContext{}.Inject(ctx, carrier)
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	if carrier.Get(HeaderTraceparent) == "" {
+		propagation.TraceContext{}.Inject(ctx, carrier)
+	}
 	if tp := carrier.Get(HeaderTraceparent); tp != "" && env.Traceparent == "" {
 		env.Traceparent = tp
 	}
@@ -138,7 +144,8 @@ func BuildMessage(ctx context.Context, subject string, env Envelope) (*nats.Msg,
 	msg := nats.NewMsg(subject)
 	msg.Data = body
 	msg.Header.Set(HeaderMsgID, env.EventID)
-	if env.Traceparent != "" {
+	telemetry.InjectNATS(ctx, msg.Header)
+	if env.Traceparent != "" && msg.Header.Get(HeaderTraceparent) == "" {
 		msg.Header.Set(HeaderTraceparent, env.Traceparent)
 	}
 	return msg, nil

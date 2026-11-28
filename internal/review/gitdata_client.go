@@ -10,7 +10,10 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/encoding"
@@ -331,17 +334,44 @@ func (c *CoreGitDataClient) prepareContext(ctx context.Context, tenantID, repoID
 	}
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
-	if tp := carrier.Get(HeaderTraceparent); tp != "" {
-		pairs = append(pairs, HeaderTraceparent, tp)
+	for _, k := range carrier.Keys() {
+		if v := carrier.Get(k); v != "" {
+			pairs = append(pairs, k, v)
+		}
 	}
 	return metadata.AppendToOutgoingContext(ctx, pairs...), nil
 }
 
+func startGitDataSpan(ctx context.Context, method, tenantID, repoID string) (context.Context, trace.Span) {
+	return otel.Tracer("stravin-gitdata-client").Start(
+		ctx,
+		method,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("rpc.system", "grpc"),
+			attribute.String("rpc.service", GitDataServiceName),
+			attribute.String("rpc.method", method),
+			attribute.String("tenant_id", tenantID),
+			attribute.String("repo_id", repoID),
+		),
+	)
+}
+
+func endGitDataSpan(span trace.Span, err error) {
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(otelcodes.Error, err.Error())
+	}
+	span.End()
+}
+
 // InitRepo invokes /stravin.core.v1.GitData/InitRepo to create an initial commit on a new repository.
-func (c *CoreGitDataClient) InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+func (c *CoreGitDataClient) InitRepo(ctx context.Context, req *InitRepoRequest) (resp *InitRepoResponse, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: InitRepo request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataInitRepoMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
@@ -354,10 +384,12 @@ func (c *CoreGitDataClient) InitRepo(ctx context.Context, req *InitRepoRequest) 
 }
 
 // GetDiff invokes /stravin.core.v1.GitData/GetDiff with mandatory tenant metadata.
-func (c *CoreGitDataClient) GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
+func (c *CoreGitDataClient) GetDiff(ctx context.Context, req *GetDiffRequest) (resp *GetDiffResponse, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetDiff request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataGetDiffMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
@@ -370,10 +402,12 @@ func (c *CoreGitDataClient) GetDiff(ctx context.Context, req *GetDiffRequest) (*
 }
 
 // GetBlob invokes /stravin.core.v1.GitData/GetBlob server-streaming RPC and aggregates chunks up to MaxBytes.
-func (c *CoreGitDataClient) GetBlob(ctx context.Context, req *GetBlobRequest) ([]byte, error) {
+func (c *CoreGitDataClient) GetBlob(ctx context.Context, req *GetBlobRequest) (data []byte, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetBlob request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataGetBlobMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
@@ -418,10 +452,12 @@ func (c *CoreGitDataClient) GetBlob(ctx context.Context, req *GetBlobRequest) ([
 }
 
 // ListTree invokes /stravin.core.v1.GitData/ListTree with mandatory tenant metadata.
-func (c *CoreGitDataClient) ListTree(ctx context.Context, req *ListTreeRequest) (*ListTreeResponse, error) {
+func (c *CoreGitDataClient) ListTree(ctx context.Context, req *ListTreeRequest) (resp *ListTreeResponse, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: ListTree request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataListTreeMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
@@ -434,10 +470,12 @@ func (c *CoreGitDataClient) ListTree(ctx context.Context, req *ListTreeRequest) 
 }
 
 // ListRefs invokes /stravin.core.v1.GitData/ListRefs with mandatory tenant metadata.
-func (c *CoreGitDataClient) ListRefs(ctx context.Context, req *ListRefsRequest) (*ListRefsResponse, error) {
+func (c *CoreGitDataClient) ListRefs(ctx context.Context, req *ListRefsRequest) (resp *ListRefsResponse, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: ListRefs request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataListRefsMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
@@ -450,10 +488,12 @@ func (c *CoreGitDataClient) ListRefs(ctx context.Context, req *ListRefsRequest) 
 }
 
 // GetCommitLog invokes /stravin.core.v1.GitData/GetCommitLog with mandatory tenant metadata.
-func (c *CoreGitDataClient) GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+func (c *CoreGitDataClient) GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (resp *GetCommitLogResponse, err error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetCommitLog request is nil", ErrInvalidArgument)
 	}
+	ctx, span := startGitDataSpan(ctx, GitDataGetCommitLogMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
 	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err

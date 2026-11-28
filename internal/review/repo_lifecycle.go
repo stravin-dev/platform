@@ -13,11 +13,14 @@ import (
 	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -107,7 +110,7 @@ type HTTPOrgAuthorizer struct {
 func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgSlug, callerPrincipalID, bearerToken string) (OrgAccessInfo, error) {
 	client := a.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = telemetry.NewHTTPClient(5 * time.Second)
 	}
 	base := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
 	if base == "" {
@@ -340,6 +343,9 @@ func (s *Service) CreateRepository(
 	}
 	if err := s.store.CreateRepository(ctx, repo); err != nil {
 		return nil, err
+	}
+	if c, cErr := otel.Meter("stravin-review").Int64Counter("stravin_review_repos_created_total"); cErr == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.String("visibility", string(vis))))
 	}
 	if (in.InitReadme || licenseSPDX != "") && s.gitData != nil {
 		initFiles := buildInitRepoFiles(cleanName, desc, licenseSPDX, in.InitReadme)

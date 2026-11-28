@@ -10,8 +10,11 @@ import (
 	"sync"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -209,25 +212,33 @@ func (ing *Ingestor) SubscribeJetStream(ctx context.Context, js jetstream.JetStr
 	}
 
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
+		msgCtx := telemetry.ExtractNATS(ctx, msg.Headers())
+		msgCtx, span := otel.Tracer("stravin-index").Start(msgCtx, "nats.consume "+msg.Subject(), trace.WithSpanKind(trace.SpanKindConsumer))
+		defer span.End()
+
 		var env events.Envelope
 		if uErr := json.Unmarshal(msg.Data(), &env); uErr != nil {
 			if logger != nil {
-				logger.Warn("dropping malformed STRAVIN_CORE event", "err", uErr)
+				logger.WarnContext(msgCtx, "dropping malformed STRAVIN_CORE event", "err", uErr)
 			}
+			telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "term")
 			_ = msg.Term()
 			return
 		}
-		if hErr := ing.HandleEnvelope(ctx, env); hErr != nil {
+		if hErr := ing.HandleEnvelope(msgCtx, env); hErr != nil {
 			if logger != nil {
-				logger.Warn("failed to ingest STRAVIN_CORE event", "event_id", env.EventID, "err", hErr)
+				logger.WarnContext(msgCtx, "failed to ingest STRAVIN_CORE event", "event_id", env.EventID, "err", hErr)
 			}
 			if errors.Is(hErr, ErrInvalidArgument) || errors.Is(hErr, ErrNotFound) {
+				telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "term")
 				_ = msg.Term()
 				return
 			}
+			telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "nak")
 			_ = msg.NakWithDelay(events.DefaultNakDelay)
 			return
 		}
+		telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "ack")
 		_ = msg.Ack()
 	})
 	if err != nil {

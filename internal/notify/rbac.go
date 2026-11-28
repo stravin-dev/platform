@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -36,7 +37,7 @@ type HTTPAuthAccessChecker struct {
 // NewHTTPAuthAccessChecker creates an AccessChecker talking to stravin-auth.
 func NewHTTPAuthAccessChecker(baseURL string, client *http.Client) *HTTPAuthAccessChecker {
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = telemetry.NewHTTPClient(5 * time.Second)
 	}
 	return &HTTPAuthAccessChecker{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
@@ -80,6 +81,7 @@ func (c *HTTPAuthAccessChecker) FilterAuthorized(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(tenant.HeaderName, tenantID)
+	telemetry.InjectHTTP(ctx, req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {

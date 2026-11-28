@@ -17,6 +17,7 @@ import (
 
 	"stravin.dev/platform/internal/auth"
 	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -35,7 +36,7 @@ func NewHTTPAuthClient(baseURL string, client *http.Client) (*HTTPAuthClient, er
 		return nil, fmt.Errorf("%w: invalid auth upstream URL %q", ErrInvalidArgument, baseURL)
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = telemetry.NewHTTPClient(10 * time.Second)
 	}
 	return &HTTPAuthClient{baseURL: parsed, client: client}, nil
 }
@@ -211,7 +212,7 @@ func NewHTTPReviewMetaFetcher(baseURL string, client *http.Client) (*HTTPReviewM
 		return nil, fmt.Errorf("%w: invalid review upstream URL %q", ErrInvalidArgument, baseURL)
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
+		client = telemetry.NewHTTPClient(3 * time.Second)
 	}
 	return &HTTPReviewMetaFetcher{baseURL: parsed, client: client}, nil
 }

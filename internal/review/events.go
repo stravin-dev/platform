@@ -12,8 +12,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -224,16 +226,23 @@ func isPermanentEventError(err error) bool {
 }
 
 func (c *CoreRefConsumer) processJetStreamMsg(ctx context.Context, msg jetstream.Msg) {
-	if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+	msgCtx := telemetry.ExtractNATS(ctx, msg.Headers())
+	msgCtx, span := otel.Tracer("stravin-review").Start(msgCtx, "nats.consume "+msg.Subject(), trace.WithSpanKind(trace.SpanKindConsumer))
+	defer span.End()
+
+	if handleErr := c.HandleMessage(msgCtx, msg.Subject(), msg.Data()); handleErr != nil {
 		if isPermanentEventError(handleErr) {
-			c.logger.Error("terminating invalid core ref.updated message", "subject", msg.Subject(), "err", handleErr)
+			c.logger.ErrorContext(msgCtx, "terminating invalid core ref.updated message", "subject", msg.Subject(), "err", handleErr)
+			telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "term")
 			_ = msg.Term()
 			return
 		}
-		c.logger.Error("failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
+		c.logger.ErrorContext(msgCtx, "failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
+		telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "nak")
 		_ = msg.NakWithDelay(events.DefaultNakDelay)
 		return
 	}
+	telemetry.RecordEventConsumed(msgCtx, StreamCore, msg.Subject(), "ack")
 	_ = msg.Ack()
 }
 
@@ -354,16 +363,23 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 	}
 
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
-		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
+		msgCtx := telemetry.ExtractNATS(ctx, msg.Headers())
+		msgCtx, span := otel.Tracer("stravin-review").Start(msgCtx, "nats.consume "+msg.Subject(), trace.WithSpanKind(trace.SpanKindConsumer))
+		defer span.End()
+
+		if handleErr := c.HandleMessage(msgCtx, msg.Subject(), msg.Data()); handleErr != nil {
 			if isPermanentEventError(handleErr) {
-				c.logger.Error("terminating invalid auth.org.deleted message", "subject", msg.Subject(), "err", handleErr)
+				c.logger.ErrorContext(msgCtx, "terminating invalid auth.org.deleted message", "subject", msg.Subject(), "err", handleErr)
+				telemetry.RecordEventConsumed(msgCtx, StreamAuth, msg.Subject(), "term")
 				_ = msg.Term()
 				return
 			}
-			c.logger.Error("failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
+			c.logger.ErrorContext(msgCtx, "failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
+			telemetry.RecordEventConsumed(msgCtx, StreamAuth, msg.Subject(), "nak")
 			_ = msg.NakWithDelay(events.DefaultNakDelay)
 			return
 		}
+		telemetry.RecordEventConsumed(msgCtx, StreamAuth, msg.Subject(), "ack")
 		_ = msg.Ack()
 	})
 	if err != nil {

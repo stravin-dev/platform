@@ -7,6 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/tenant"
@@ -227,6 +231,9 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 
 	eventID := fmt.Sprintf("review:%s:%s:%s", EventPROpened, tenantID, pr.ID)
 	_ = s.publisher.Publish(ctx, EventPROpened, eventID, tenantID, pr.RepoID, pr.AuthorID, pr)
+	if c, cErr := otel.Meter("stravin-review").Int64Counter("stravin_review_prs_total"); cErr == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.String("action", "opened")))
+	}
 	return pr, nil
 }
 

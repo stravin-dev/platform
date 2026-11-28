@@ -30,6 +30,27 @@ services:
     networks:
       - platform-net
 
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable"
+    networks:
+      - platform-net
+
+  platform-otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.123.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./deploy/local/platform-otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    environment:
+      STRAVIN_OBS_OTLP_ENDPOINT: "${STRAVIN_OBS_OTLP_ENDPOINT:-otel-gateway:4317}"
+    networks:
+      - platform-net
+      - stravin-obs
+
   temporal:
     image: temporalio/temporal:latest
     command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0"]
@@ -57,6 +78,7 @@ services:
       DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=auth"
       VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_AUTH_PORT:-8091}:8081"
     healthcheck:
@@ -85,6 +107,7 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_REVIEW_PORT:-8092}:8082"
     healthcheck:
@@ -114,6 +137,7 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_RUN_PORT:-8093}:8083"
     healthcheck:
@@ -146,6 +170,7 @@ services:
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_GATE_PORT:-8094}:8084"
     healthcheck:
@@ -169,6 +194,7 @@ services:
       STRAVIN_WEBHOOKS_ADDR: ":8085"
       DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=webhooks"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_WEBHOOKS_PORT:-8095}:8085"
     healthcheck:
@@ -196,6 +222,7 @@ services:
       VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_NOTIFY_PORT:-8096}:8086"
     healthcheck:
@@ -221,6 +248,7 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_INDEX_PORT:-8097}:8087"
     healthcheck:
@@ -267,6 +295,7 @@ services:
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_WEB_PORT:-3000}:8080"
     healthcheck:
@@ -284,6 +313,8 @@ volumes:
 networks:
   platform-net:
     driver: bridge
+  stravin-obs:
+    name: stravin-obs
   stravin-core:
     external: true
     name: ${STRAVIN_CORE_NETWORK:-core_stravin-net}

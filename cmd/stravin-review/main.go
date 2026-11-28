@@ -126,7 +126,7 @@ func run() error {
 	addr := envOr("STRAVIN_REVIEW_ADDR", ":8082")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           review.NewHandler(svc),
+		Handler:           telemetry.HTTPMiddleware("stravin-review", review.NewHandler(svc)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

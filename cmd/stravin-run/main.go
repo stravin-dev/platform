@@ -111,7 +111,7 @@ func runServer() error {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           run.NewHandler(svc),
+		Handler:           telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
