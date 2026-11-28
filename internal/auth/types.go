@@ -215,3 +215,105 @@ type DirectoryGroup struct {
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
+
+// MembershipVisibility controls whether an organization membership is visible to external viewers.
+type MembershipVisibility string
+
+const (
+	MembershipVisibilityPublic  MembershipVisibility = "public"
+	MembershipVisibilityPrivate MembershipVisibility = "private"
+)
+
+// ContributionVisibility marks whether a contribution row belongs to a public or private repository.
+type ContributionVisibility string
+
+const (
+	ContributionVisibilityPublic  ContributionVisibility = "public"
+	ContributionVisibilityPrivate ContributionVisibility = "private"
+)
+
+// UserProfile stores mutable profile metadata for a principal.
+type UserProfile struct {
+	ID            string    `json:"id"`
+	TenantID      string    `json:"tenant_id"`
+	PrincipalID   string    `json:"principal_id"`
+	DisplayName   string    `json:"display_name"`
+	Bio           string    `json:"bio"`
+	Company       string    `json:"company"`
+	Location      string    `json:"location"`
+	WebsiteURL    string    `json:"website_url"`
+	AvatarURL     string    `json:"avatar_url"`
+	PinnedRepoIDs []string  `json:"pinned_repo_ids"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// UserFollow represents a directed follower -> following relationship within a tenant.
+type UserFollow struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	FollowerID  string    `json:"follower_id"`
+	FollowingID string    `json:"following_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Organization represents a tenant-scoped organization profile.
+type Organization struct {
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	Slug           string    `json:"slug"`
+	DisplayName    string    `json:"display_name"`
+	Description    string    `json:"description"`
+	VerifiedDomain string    `json:"verified_domain"`
+	DomainVerified bool      `json:"domain_verified"`
+	Location       string    `json:"location"`
+	WebsiteURL     string    `json:"website_url"`
+	AvatarURL      string    `json:"avatar_url"`
+	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// OrgMembership binds a principal to an organization with a role and public/private visibility.
+type OrgMembership struct {
+	ID          string               `json:"id"`
+	TenantID    string               `json:"tenant_id"`
+	OrgID       string               `json:"org_id"`
+	PrincipalID string               `json:"principal_id"`
+	Role        Role                 `json:"role"`
+	Visibility  MembershipVisibility `json:"visibility"`
+	CreatedAt   time.Time            `json:"created_at"`
+}
+
+// OrgTeam represents a named team inside an organization.
+type OrgTeam struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	OrgID       string    `json:"org_id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// OrgTeamMember binds a principal to an organization team.
+type OrgTeamMember struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	TeamID      string    `json:"team_id"`
+	PrincipalID string    `json:"principal_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ContributionDaily tracks a principal's daily activity counts for a single repository.
+type ContributionDaily struct {
+	ID          string                 `json:"id"`
+	TenantID    string                 `json:"tenant_id"`
+	PrincipalID string                 `json:"principal_id"`
+	Day         time.Time              `json:"day"`
+	RepoID      string                 `json:"repo_id"`
+	Visibility  ContributionVisibility `json:"visibility"`
+	CommitCount int                    `json:"commit_count"`
+	PRCount     int                    `json:"pr_count"`
+	ReviewCount int                    `json:"review_count"`
+	MergeCount  int                    `json:"merge_count"`
+}

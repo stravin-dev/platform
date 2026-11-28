@@ -138,7 +138,190 @@ message CheckPermissionResponse {
   Role effective_role = 2;
 }
 
-// AuthService manages standalone principals, signing keys, PATs, and coarse RBAC.
+// MembershipVisibility controls whether an organization membership is visible to external viewers.
+enum MembershipVisibility {
+  MEMBERSHIP_VISIBILITY_UNSPECIFIED = 0;
+  MEMBERSHIP_VISIBILITY_PUBLIC = 1;
+  MEMBERSHIP_VISIBILITY_PRIVATE = 2;
+}
+
+message UserProfile {
+  string principal_id = 1;
+  string tenant_id = 2;
+  string username = 3;
+  string display_name = 4;
+  string bio = 5;
+  string company = 6;
+  string location = 7;
+  string website_url = 8;
+  string avatar_url = 9;
+  repeated string pinned_repo_ids = 10;
+  int64 follower_count = 11;
+  int64 following_count = 12;
+  bool ssh_signing_verified = 13;
+  bool gpg_signing_verified = 14;
+  repeated Organization organizations = 15;
+  google.protobuf.Timestamp updated_at = 16;
+}
+
+message Organization {
+  string id = 1;
+  string tenant_id = 2;
+  string slug = 3;
+  string display_name = 4;
+  string description = 5;
+  string verified_domain = 6;
+  bool domain_verified = 7;
+  string location = 8;
+  string website_url = 9;
+  string avatar_url = 10;
+  repeated string pinned_repo_ids = 11;
+  int64 member_count = 12;
+  int64 team_count = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message OrgMember {
+  string org_id = 1;
+  string tenant_id = 2;
+  string principal_id = 3;
+  string username = 4;
+  string display_name = 5;
+  string avatar_url = 6;
+  Role role = 7;
+  MembershipVisibility visibility = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message OrgTeam {
+  string id = 1;
+  string tenant_id = 2;
+  string org_id = 3;
+  string slug = 4;
+  string name = 5;
+  string description = 6;
+  int64 member_count = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ContributionDay {
+  string day = 1;
+  int32 commit_count = 2;
+  int32 pr_count = 3;
+  int32 review_count = 4;
+  int32 merge_count = 5;
+  int32 total_count = 6;
+}
+
+message GetUserProfileRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string username = 2;
+  string caller_principal_id = 3;
+}
+
+message GetUserProfileResponse {
+  UserProfile profile = 1;
+}
+
+message UpdateUserProfileRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string username = 2;
+  string caller_principal_id = 3;
+  string display_name = 4;
+  string bio = 5;
+  string company = 6;
+  string location = 7;
+  string website_url = 8;
+  string avatar_url = 9;
+  repeated string pinned_repo_ids = 10;
+}
+
+message UpdateUserProfileResponse {
+  UserProfile profile = 1;
+}
+
+message FollowUserRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string username = 2;
+  string caller_principal_id = 3;
+}
+
+message FollowUserResponse {
+  bool following = 1;
+  int64 follower_count = 2;
+}
+
+message UnfollowUserRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string username = 2;
+  string caller_principal_id = 3;
+}
+
+message UnfollowUserResponse {
+  bool following = 1;
+  int64 follower_count = 2;
+}
+
+message GetUserContributionsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string username = 2;
+  string caller_principal_id = 3;
+}
+
+message GetUserContributionsResponse {
+  repeated ContributionDay days = 1;
+  int64 total_contributions = 2;
+}
+
+message GetOrganizationRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string slug = 2;
+  string caller_principal_id = 3;
+}
+
+message GetOrganizationResponse {
+  Organization organization = 1;
+}
+
+message UpdateOrganizationRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string slug = 2;
+  string caller_principal_id = 3;
+  string display_name = 4;
+  string description = 5;
+  string verified_domain = 6;
+  string location = 7;
+  string website_url = 8;
+  string avatar_url = 9;
+  repeated string pinned_repo_ids = 10;
+}
+
+message UpdateOrganizationResponse {
+  Organization organization = 1;
+}
+
+message ListOrganizationMembersRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string slug = 2;
+  string caller_principal_id = 3;
+}
+
+message ListOrganizationMembersResponse {
+  repeated OrgMember members = 1;
+}
+
+message ListOrganizationTeamsRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string slug = 2;
+  string caller_principal_id = 3;
+}
+
+message ListOrganizationTeamsResponse {
+  repeated OrgTeam teams = 1;
+}
+
+// AuthService manages standalone principals, signing keys, PATs, coarse RBAC, and user/org profiles.
 service AuthService {
   rpc GetPrincipal(GetPrincipalRequest) returns (GetPrincipalResponse);
   rpc ListPublicKeys(ListPublicKeysRequest) returns (ListPublicKeysResponse);
@@ -146,4 +329,13 @@ service AuthService {
   rpc CreatePersonalAccessToken(CreatePersonalAccessTokenRequest) returns (CreatePersonalAccessTokenResponse);
   rpc RevokePersonalAccessToken(RevokePersonalAccessTokenRequest) returns (RevokePersonalAccessTokenResponse);
   rpc CheckPermission(CheckPermissionRequest) returns (CheckPermissionResponse);
+  rpc GetUserProfile(GetUserProfileRequest) returns (GetUserProfileResponse);
+  rpc UpdateUserProfile(UpdateUserProfileRequest) returns (UpdateUserProfileResponse);
+  rpc FollowUser(FollowUserRequest) returns (FollowUserResponse);
+  rpc UnfollowUser(UnfollowUserRequest) returns (UnfollowUserResponse);
+  rpc GetUserContributions(GetUserContributionsRequest) returns (GetUserContributionsResponse);
+  rpc GetOrganization(GetOrganizationRequest) returns (GetOrganizationResponse);
+  rpc UpdateOrganization(UpdateOrganizationRequest) returns (UpdateOrganizationResponse);
+  rpc ListOrganizationMembers(ListOrganizationMembersRequest) returns (ListOrganizationMembersResponse);
+  rpc ListOrganizationTeams(ListOrganizationTeamsRequest) returns (ListOrganizationTeamsResponse);
 }

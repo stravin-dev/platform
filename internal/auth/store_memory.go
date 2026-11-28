@@ -29,6 +29,13 @@ type MemoryStore struct {
 	externalIdentities map[tenantKey]ExternalIdentity
 	scimTokens         map[tenantKey]SCIMToken
 	directoryGroups    map[tenantKey]DirectoryGroup
+	userProfiles       map[tenantKey]UserProfile       // key = principalID
+	userFollows        map[tenantKey]UserFollow        // key = followerID + ":" + followingID
+	organizations      map[tenantKey]Organization      // key = orgID
+	orgMemberships     map[tenantKey]OrgMembership     // key = orgID + ":" + principalID
+	orgTeams           map[tenantKey]OrgTeam           // key = teamID
+	orgTeamMembers     map[tenantKey]OrgTeamMember     // key = teamID + ":" + principalID
+	contributions      map[tenantKey]ContributionDaily // key = principalID + ":" + YYYY-MM-DD + ":" + repoID
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -49,6 +56,13 @@ func NewMemoryStore() *MemoryStore {
 		externalIdentities: make(map[tenantKey]ExternalIdentity),
 		scimTokens:         make(map[tenantKey]SCIMToken),
 		directoryGroups:    make(map[tenantKey]DirectoryGroup),
+		userProfiles:       make(map[tenantKey]UserProfile),
+		userFollows:        make(map[tenantKey]UserFollow),
+		organizations:      make(map[tenantKey]Organization),
+		orgMemberships:     make(map[tenantKey]OrgMembership),
+		orgTeams:           make(map[tenantKey]OrgTeam),
+		orgTeamMembers:     make(map[tenantKey]OrgTeamMember),
+		contributions:      make(map[tenantKey]ContributionDaily),
 	}
 }
 
@@ -653,4 +667,297 @@ func (s *MemoryStore) DeleteDirectoryGroup(_ context.Context, tenantID, groupID 
 	}
 	delete(s.directoryGroups, tk)
 	return nil
+}
+
+// --- User Profiles & Follows ---
+
+func (s *MemoryStore) UpsertUserProfile(_ context.Context, p UserProfile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{p.TenantID, p.PrincipalID}
+	if existing, ok := s.userProfiles[tk]; ok && existing.ID != "" {
+		p.ID = existing.ID
+	}
+	p.PinnedRepoIDs = append([]string(nil), p.PinnedRepoIDs...)
+	s.userProfiles[tk] = p
+	return nil
+}
+
+func (s *MemoryStore) GetUserProfile(_ context.Context, tenantID, principalID string) (UserProfile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.userProfiles[tenantKey{tenantID, principalID}]
+	if !ok {
+		return UserProfile{}, ErrNotFound
+	}
+	p.PinnedRepoIDs = append([]string(nil), p.PinnedRepoIDs...)
+	return p, nil
+}
+
+func (s *MemoryStore) CreateUserFollow(_ context.Context, f UserFollow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{f.TenantID, f.FollowerID + ":" + f.FollowingID}
+	if _, exists := s.userFollows[tk]; exists {
+		return nil
+	}
+	s.userFollows[tk] = f
+	return nil
+}
+
+func (s *MemoryStore) DeleteUserFollow(_ context.Context, tenantID, followerID, followingID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.userFollows, tenantKey{tenantID, followerID + ":" + followingID})
+	return nil
+}
+
+func (s *MemoryStore) IsFollowing(_ context.Context, tenantID, followerID, followingID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.userFollows[tenantKey{tenantID, followerID + ":" + followingID}]
+	return ok, nil
+}
+
+func (s *MemoryStore) CountFollowers(_ context.Context, tenantID, principalID string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int64
+	for tk, f := range s.userFollows {
+		if tk.tenantID == tenantID && f.FollowingID == principalID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *MemoryStore) CountFollowing(_ context.Context, tenantID, principalID string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var n int64
+	for tk, f := range s.userFollows {
+		if tk.tenantID == tenantID && f.FollowerID == principalID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// --- Organizations, Memberships & Teams ---
+
+func (s *MemoryStore) CreateOrganization(_ context.Context, org Organization) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.organizations {
+		if tk.tenantID == org.TenantID && strings.EqualFold(existing.Slug, org.Slug) {
+			return ErrConflict
+		}
+	}
+	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+	s.organizations[tenantKey{org.TenantID, org.ID}] = org
+	return nil
+}
+
+func (s *MemoryStore) GetOrganizationBySlug(_ context.Context, tenantID, slug string) (Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && strings.EqualFold(org.Slug, slug) {
+			org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+			return org, nil
+		}
+	}
+	return Organization{}, ErrNotFound
+}
+
+func (s *MemoryStore) GetOrganizationByID(_ context.Context, tenantID, orgID string) (Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	org, ok := s.organizations[tenantKey{tenantID, orgID}]
+	if !ok {
+		return Organization{}, ErrNotFound
+	}
+	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+	return org, nil
+}
+
+func (s *MemoryStore) UpdateOrganization(_ context.Context, org Organization) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{org.TenantID, org.ID}
+	if _, ok := s.organizations[tk]; !ok {
+		return ErrNotFound
+	}
+	for k, existing := range s.organizations {
+		if k.tenantID == org.TenantID && existing.ID != org.ID && strings.EqualFold(existing.Slug, org.Slug) {
+			return ErrConflict
+		}
+	}
+	org.PinnedRepoIDs = append([]string(nil), org.PinnedRepoIDs...)
+	s.organizations[tk] = org
+	return nil
+}
+
+func (s *MemoryStore) UpsertOrgMembership(_ context.Context, m OrgMembership) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{m.TenantID, m.OrgID + ":" + m.PrincipalID}
+	if existing, ok := s.orgMemberships[tk]; ok && existing.ID != "" {
+		m.ID = existing.ID
+		m.CreatedAt = existing.CreatedAt
+	}
+	s.orgMemberships[tk] = m
+	return nil
+}
+
+func (s *MemoryStore) DeleteOrgMembership(_ context.Context, tenantID, orgID, principalID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, orgID + ":" + principalID}
+	if _, ok := s.orgMemberships[tk]; !ok {
+		return ErrNotFound
+	}
+	delete(s.orgMemberships, tk)
+	return nil
+}
+
+func (s *MemoryStore) GetOrgMembership(_ context.Context, tenantID, orgID, principalID string) (OrgMembership, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.orgMemberships[tenantKey{tenantID, orgID + ":" + principalID}]
+	if !ok {
+		return OrgMembership{}, ErrNotFound
+	}
+	return m, nil
+}
+
+func (s *MemoryStore) ListOrgMembershipsByOrg(_ context.Context, tenantID, orgID string) ([]OrgMembership, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []OrgMembership
+	for tk, m := range s.orgMemberships {
+		if tk.tenantID == tenantID && m.OrgID == orgID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) ListOrgMembershipsByPrincipal(_ context.Context, tenantID, principalID string) ([]OrgMembership, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []OrgMembership
+	for tk, m := range s.orgMemberships {
+		if tk.tenantID == tenantID && m.PrincipalID == principalID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) CreateOrgTeam(_ context.Context, team OrgTeam) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.orgTeams {
+		if tk.tenantID == team.TenantID && existing.OrgID == team.OrgID && strings.EqualFold(existing.Slug, team.Slug) {
+			return ErrConflict
+		}
+	}
+	s.orgTeams[tenantKey{team.TenantID, team.ID}] = team
+	return nil
+}
+
+func (s *MemoryStore) GetOrgTeamBySlug(_ context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for tk, team := range s.orgTeams {
+		if tk.tenantID == tenantID && team.OrgID == orgID && strings.EqualFold(team.Slug, slug) {
+			return team, nil
+		}
+	}
+	return OrgTeam{}, ErrNotFound
+}
+
+func (s *MemoryStore) ListOrgTeams(_ context.Context, tenantID, orgID string) ([]OrgTeam, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []OrgTeam
+	for tk, team := range s.orgTeams {
+		if tk.tenantID == tenantID && team.OrgID == orgID {
+			out = append(out, team)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) AddOrgTeamMember(_ context.Context, tm OrgTeamMember) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tm.TenantID, tm.TeamID + ":" + tm.PrincipalID}
+	if _, exists := s.orgTeamMembers[tk]; exists {
+		return nil
+	}
+	s.orgTeamMembers[tk] = tm
+	return nil
+}
+
+func (s *MemoryStore) RemoveOrgTeamMember(_ context.Context, tenantID, teamID, principalID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, teamID + ":" + principalID}
+	if _, ok := s.orgTeamMembers[tk]; !ok {
+		return ErrNotFound
+	}
+	delete(s.orgTeamMembers, tk)
+	return nil
+}
+
+func (s *MemoryStore) ListOrgTeamMembers(_ context.Context, tenantID, teamID string) ([]OrgTeamMember, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []OrgTeamMember
+	for tk, tm := range s.orgTeamMembers {
+		if tk.tenantID == tenantID && tm.TeamID == teamID {
+			out = append(out, tm)
+		}
+	}
+	return out, nil
+}
+
+// --- Daily Contributions ---
+
+func (s *MemoryStore) UpsertContributionDaily(_ context.Context, c ContributionDaily) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dayUTC := time.Date(c.Day.Year(), c.Day.Month(), c.Day.Day(), 0, 0, 0, 0, time.UTC)
+	c.Day = dayUTC
+	key := c.PrincipalID + ":" + dayUTC.Format("2006-01-02") + ":" + c.RepoID
+	tk := tenantKey{c.TenantID, key}
+	if existing, ok := s.contributions[tk]; ok {
+		c.ID = existing.ID
+		c.CommitCount += existing.CommitCount
+		c.PRCount += existing.PRCount
+		c.ReviewCount += existing.ReviewCount
+		c.MergeCount += existing.MergeCount
+	}
+	s.contributions[tk] = c
+	return nil
+}
+
+func (s *MemoryStore) ListContributionsDaily(_ context.Context, tenantID, principalID string, since, until time.Time) ([]ContributionDaily, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sinceDay := time.Date(since.Year(), since.Month(), since.Day(), 0, 0, 0, 0, time.UTC)
+	untilDay := time.Date(until.Year(), until.Month(), until.Day(), 0, 0, 0, 0, time.UTC)
+	var out []ContributionDaily
+	for tk, c := range s.contributions {
+		if tk.tenantID != tenantID || c.PrincipalID != principalID {
+			continue
+		}
+		if c.Day.Before(sinceDay) || c.Day.After(untilDay) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }

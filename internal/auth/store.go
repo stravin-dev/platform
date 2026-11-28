@@ -74,4 +74,34 @@ type Store interface {
 	GetDirectoryGroupByExternalID(ctx context.Context, tenantID, idpID, externalGroupID string) (DirectoryGroup, error)
 	ListDirectoryGroups(ctx context.Context, tenantID string) ([]DirectoryGroup, error)
 	DeleteDirectoryGroup(ctx context.Context, tenantID, groupID string) error
+
+	// User Profiles & Follows
+	UpsertUserProfile(ctx context.Context, p UserProfile) error
+	GetUserProfile(ctx context.Context, tenantID, principalID string) (UserProfile, error)
+	CreateUserFollow(ctx context.Context, f UserFollow) error
+	DeleteUserFollow(ctx context.Context, tenantID, followerID, followingID string) error
+	IsFollowing(ctx context.Context, tenantID, followerID, followingID string) (bool, error)
+	CountFollowers(ctx context.Context, tenantID, principalID string) (int64, error)
+	CountFollowing(ctx context.Context, tenantID, principalID string) (int64, error)
+
+	// Organizations, Memberships & Teams
+	CreateOrganization(ctx context.Context, org Organization) error
+	GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error)
+	GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error)
+	UpdateOrganization(ctx context.Context, org Organization) error
+	UpsertOrgMembership(ctx context.Context, m OrgMembership) error
+	DeleteOrgMembership(ctx context.Context, tenantID, orgID, principalID string) error
+	GetOrgMembership(ctx context.Context, tenantID, orgID, principalID string) (OrgMembership, error)
+	ListOrgMembershipsByOrg(ctx context.Context, tenantID, orgID string) ([]OrgMembership, error)
+	ListOrgMembershipsByPrincipal(ctx context.Context, tenantID, principalID string) ([]OrgMembership, error)
+	CreateOrgTeam(ctx context.Context, team OrgTeam) error
+	GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error)
+	ListOrgTeams(ctx context.Context, tenantID, orgID string) ([]OrgTeam, error)
+	AddOrgTeamMember(ctx context.Context, tm OrgTeamMember) error
+	RemoveOrgTeamMember(ctx context.Context, tenantID, teamID, principalID string) error
+	ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error)
+
+	// Daily Contributions
+	UpsertContributionDaily(ctx context.Context, c ContributionDaily) error
+	ListContributionsDaily(ctx context.Context, tenantID, principalID string, since, until time.Time) ([]ContributionDaily, error)
 }

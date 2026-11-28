@@ -873,3 +873,419 @@ func (s *PostgresStore) DeleteDirectoryGroup(ctx context.Context, tenantID, grou
 	}
 	return nil
 }
+
+// --- User Profiles & Follows ---
+
+func (s *PostgresStore) UpsertUserProfile(ctx context.Context, p UserProfile) error {
+	pinned := p.PinnedRepoIDs
+	if pinned == nil {
+		pinned = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.user_profiles
+			(tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		ON CONFLICT (tenant_id, principal_id) DO UPDATE SET
+			display_name = EXCLUDED.display_name,
+			bio = EXCLUDED.bio,
+			company = EXCLUDED.company,
+			location = EXCLUDED.location,
+			website_url = EXCLUDED.website_url,
+			avatar_url = EXCLUDED.avatar_url,
+			pinned_repo_ids = EXCLUDED.pinned_repo_ids,
+			updated_at = EXCLUDED.updated_at`,
+		p.TenantID, p.ID, p.PrincipalID, p.DisplayName, p.Bio, p.Company, p.Location, p.WebsiteURL, p.AvatarURL, pinned, p.UpdatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetUserProfile(ctx context.Context, tenantID, principalID string) (UserProfile, error) {
+	var p UserProfile
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, updated_at
+		FROM auth.user_profiles
+		WHERE tenant_id = $1 AND principal_id = $2`,
+		tenantID, principalID,
+	).Scan(&p.TenantID, &p.ID, &p.PrincipalID, &p.DisplayName, &p.Bio, &p.Company, &p.Location, &p.WebsiteURL, &p.AvatarURL, &p.PinnedRepoIDs, &p.UpdatedAt)
+	if err != nil {
+		return UserProfile{}, mapPGError(err)
+	}
+	return p, nil
+}
+
+func (s *PostgresStore) CreateUserFollow(ctx context.Context, f UserFollow) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.user_follows (tenant_id, id, follower_id, following_id, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id, follower_id, following_id) DO NOTHING`,
+		f.TenantID, f.ID, f.FollowerID, f.FollowingID, f.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) DeleteUserFollow(ctx context.Context, tenantID, followerID, followingID string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.user_follows
+		WHERE tenant_id = $1 AND follower_id = $2 AND following_id = $3`,
+		tenantID, followerID, followingID,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) IsFollowing(ctx context.Context, tenantID, followerID, followingID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM auth.user_follows
+			WHERE tenant_id = $1 AND follower_id = $2 AND following_id = $3
+		)`,
+		tenantID, followerID, followingID,
+	).Scan(&exists)
+	if err != nil {
+		return false, mapPGError(err)
+	}
+	return exists, nil
+}
+
+func (s *PostgresStore) CountFollowers(ctx context.Context, tenantID, principalID string) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM auth.user_follows
+		WHERE tenant_id = $1 AND following_id = $2`,
+		tenantID, principalID,
+	).Scan(&n)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	return n, nil
+}
+
+func (s *PostgresStore) CountFollowing(ctx context.Context, tenantID, principalID string) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM auth.user_follows
+		WHERE tenant_id = $1 AND follower_id = $2`,
+		tenantID, principalID,
+	).Scan(&n)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	return n, nil
+}
+
+// --- Organizations, Memberships & Teams ---
+
+func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization) error {
+	pinned := org.PinnedRepoIDs
+	if pinned == nil {
+		pinned = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.organizations
+			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		org.TenantID, org.ID, org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
+		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.CreatedAt, org.UpdatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error) {
+	var org Organization
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND slug = $2`,
+		tenantID, slug,
+	).Scan(
+		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.CreatedAt, &org.UpdatedAt,
+	)
+	if err != nil {
+		return Organization{}, mapPGError(err)
+	}
+	return org, nil
+}
+
+func (s *PostgresStore) GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error) {
+	var org Organization
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, created_at, updated_at
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, orgID,
+	).Scan(
+		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.CreatedAt, &org.UpdatedAt,
+	)
+	if err != nil {
+		return Organization{}, mapPGError(err)
+	}
+	return org, nil
+}
+
+func (s *PostgresStore) UpdateOrganization(ctx context.Context, org Organization) error {
+	pinned := org.PinnedRepoIDs
+	if pinned == nil {
+		pinned = []string{}
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth.organizations
+		SET display_name = $3, description = $4, verified_domain = $5, domain_verified = $6,
+		    location = $7, website_url = $8, avatar_url = $9, pinned_repo_ids = $10, updated_at = $11
+		WHERE tenant_id = $1 AND id = $2`,
+		org.TenantID, org.ID, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
+		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.UpdatedAt,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpsertOrgMembership(ctx context.Context, m OrgMembership) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.org_memberships (tenant_id, id, org_id, principal_id, role, visibility, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (tenant_id, org_id, principal_id) DO UPDATE SET
+			role = EXCLUDED.role,
+			visibility = EXCLUDED.visibility`,
+		m.TenantID, m.ID, m.OrgID, m.PrincipalID, string(m.Role), string(m.Visibility), m.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) DeleteOrgMembership(ctx context.Context, tenantID, orgID, principalID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3`,
+		tenantID, orgID, principalID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) GetOrgMembership(ctx context.Context, tenantID, orgID, principalID string) (OrgMembership, error) {
+	var m OrgMembership
+	var roleStr, visStr string
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, principal_id, role, visibility, created_at
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2 AND principal_id = $3`,
+		tenantID, orgID, principalID,
+	).Scan(&m.TenantID, &m.ID, &m.OrgID, &m.PrincipalID, &roleStr, &visStr, &m.CreatedAt)
+	if err != nil {
+		return OrgMembership{}, mapPGError(err)
+	}
+	m.Role = Role(roleStr)
+	m.Visibility = MembershipVisibility(visStr)
+	return m, nil
+}
+
+func (s *PostgresStore) ListOrgMembershipsByOrg(ctx context.Context, tenantID, orgID string) ([]OrgMembership, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, org_id, principal_id, role, visibility, created_at
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND org_id = $2
+		ORDER BY created_at ASC`,
+		tenantID, orgID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []OrgMembership
+	for rows.Next() {
+		var m OrgMembership
+		var roleStr, visStr string
+		if err := rows.Scan(&m.TenantID, &m.ID, &m.OrgID, &m.PrincipalID, &roleStr, &visStr, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		m.Role = Role(roleStr)
+		m.Visibility = MembershipVisibility(visStr)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListOrgMembershipsByPrincipal(ctx context.Context, tenantID, principalID string) ([]OrgMembership, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, org_id, principal_id, role, visibility, created_at
+		FROM auth.org_memberships
+		WHERE tenant_id = $1 AND principal_id = $2
+		ORDER BY created_at ASC`,
+		tenantID, principalID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []OrgMembership
+	for rows.Next() {
+		var m OrgMembership
+		var roleStr, visStr string
+		if err := rows.Scan(&m.TenantID, &m.ID, &m.OrgID, &m.PrincipalID, &roleStr, &visStr, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		m.Role = Role(roleStr)
+		m.Visibility = MembershipVisibility(visStr)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) CreateOrgTeam(ctx context.Context, team OrgTeam) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.org_teams (tenant_id, id, org_id, slug, name, description, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		team.TenantID, team.ID, team.OrgID, team.Slug, team.Name, team.Description, team.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
+	var team OrgTeam
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		FROM auth.org_teams
+		WHERE tenant_id = $1 AND org_id = $2 AND slug = $3`,
+		tenantID, orgID, slug,
+	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt)
+	if err != nil {
+		return OrgTeam{}, mapPGError(err)
+	}
+	return team, nil
+}
+
+func (s *PostgresStore) ListOrgTeams(ctx context.Context, tenantID, orgID string) ([]OrgTeam, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		FROM auth.org_teams
+		WHERE tenant_id = $1 AND org_id = $2
+		ORDER BY created_at ASC`,
+		tenantID, orgID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []OrgTeam
+	for rows.Next() {
+		var team OrgTeam
+		if err := rows.Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, team)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) AddOrgTeamMember(ctx context.Context, tm OrgTeamMember) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.org_team_members (tenant_id, id, team_id, principal_id, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id, team_id, principal_id) DO NOTHING`,
+		tm.TenantID, tm.ID, tm.TeamID, tm.PrincipalID, tm.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) RemoveOrgTeamMember(ctx context.Context, tenantID, teamID, principalID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.org_team_members
+		WHERE tenant_id = $1 AND team_id = $2 AND principal_id = $3`,
+		tenantID, teamID, principalID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, team_id, principal_id, created_at
+		FROM auth.org_team_members
+		WHERE tenant_id = $1 AND team_id = $2
+		ORDER BY created_at ASC`,
+		tenantID, teamID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []OrgTeamMember
+	for rows.Next() {
+		var tm OrgTeamMember
+		if err := rows.Scan(&tm.TenantID, &tm.ID, &tm.TeamID, &tm.PrincipalID, &tm.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, tm)
+	}
+	return out, rows.Err()
+}
+
+// --- Daily Contributions ---
+
+func (s *PostgresStore) UpsertContributionDaily(ctx context.Context, c ContributionDaily) error {
+	dayUTC := time.Date(c.Day.Year(), c.Day.Month(), c.Day.Day(), 0, 0, 0, 0, time.UTC)
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.contribution_daily
+			(tenant_id, id, principal_id, day, repo_id, visibility, commit_count, pr_count, review_count, merge_count)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		ON CONFLICT (tenant_id, principal_id, day, repo_id) DO UPDATE SET
+			visibility = EXCLUDED.visibility,
+			commit_count = auth.contribution_daily.commit_count + EXCLUDED.commit_count,
+			pr_count = auth.contribution_daily.pr_count + EXCLUDED.pr_count,
+			review_count = auth.contribution_daily.review_count + EXCLUDED.review_count,
+			merge_count = auth.contribution_daily.merge_count + EXCLUDED.merge_count`,
+		c.TenantID, c.ID, c.PrincipalID, dayUTC, c.RepoID, string(c.Visibility),
+		c.CommitCount, c.PRCount, c.ReviewCount, c.MergeCount,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) ListContributionsDaily(ctx context.Context, tenantID, principalID string, since, until time.Time) ([]ContributionDaily, error) {
+	sinceDay := time.Date(since.Year(), since.Month(), since.Day(), 0, 0, 0, 0, time.UTC)
+	untilDay := time.Date(until.Year(), until.Month(), until.Day(), 0, 0, 0, 0, time.UTC)
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, principal_id, day, repo_id, visibility, commit_count, pr_count, review_count, merge_count
+		FROM auth.contribution_daily
+		WHERE tenant_id = $1 AND principal_id = $2 AND day >= $3 AND day <= $4
+		ORDER BY day ASC`,
+		tenantID, principalID, sinceDay, untilDay,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []ContributionDaily
+	for rows.Next() {
+		var c ContributionDaily
+		var visStr string
+		if err := rows.Scan(&c.TenantID, &c.ID, &c.PrincipalID, &c.Day, &c.RepoID, &visStr, &c.CommitCount, &c.PRCount, &c.ReviewCount, &c.MergeCount); err != nil {
+			return nil, err
+		}
+		c.Visibility = ContributionVisibility(visStr)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

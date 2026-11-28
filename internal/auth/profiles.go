@@ -1,0 +1,1270 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+const (
+	maxBioRunes            = 500
+	maxShortFieldRunes     = 120
+	maxPinnedRepos         = 6
+	contributionWindowDays = 364 // 365 days inclusive (52 weeks + 1 day)
+)
+
+var reSlug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
+
+// UserOrgSummary summarizes a user's visible membership in an organization.
+type UserOrgSummary struct {
+	OrgID          string               `json:"org_id"`
+	Slug           string               `json:"slug"`
+	DisplayName    string               `json:"display_name"`
+	AvatarURL      string               `json:"avatar_url,omitempty"`
+	VerifiedDomain string               `json:"verified_domain,omitempty"`
+	DomainVerified bool                 `json:"domain_verified"`
+	Role           Role                 `json:"role,omitempty"`
+	Visibility     MembershipVisibility `json:"visibility"`
+}
+
+// UserProfileView is the API response for GET/PATCH /v1/users/{username}.
+type UserProfileView struct {
+	PrincipalID         string           `json:"principal_id"`
+	TenantID            string           `json:"tenant_id"`
+	Username            string           `json:"username"`
+	DisplayName         string           `json:"display_name"`
+	Bio                 string           `json:"bio"`
+	Company             string           `json:"company"`
+	Location            string           `json:"location"`
+	WebsiteURL          string           `json:"website_url"`
+	AvatarURL           string           `json:"avatar_url"`
+	PinnedRepoIDs       []string         `json:"pinned_repo_ids"`
+	FollowerCount       int64            `json:"follower_count"`
+	FollowingCount      int64            `json:"following_count"`
+	IsFollowing         bool             `json:"is_following"`
+	SSHSigningVerified  bool             `json:"ssh_signing_verified"`
+	GPGSigningVerified  bool             `json:"gpg_signing_verified"`
+	CommitSigningActive bool             `json:"commit_signing_verified"`
+	Organizations       []UserOrgSummary `json:"organizations"`
+	UpdatedAt           time.Time        `json:"updated_at"`
+}
+
+// UpdateUserProfileRequest carries partial-update fields for PATCH /v1/users/{username}.
+type UpdateUserProfileRequest struct {
+	DisplayName   *string   `json:"display_name,omitempty"`
+	Bio           *string   `json:"bio,omitempty"`
+	Company       *string   `json:"company,omitempty"`
+	Location      *string   `json:"location,omitempty"`
+	WebsiteURL    *string   `json:"website_url,omitempty"`
+	AvatarURL     *string   `json:"avatar_url,omitempty"`
+	PinnedRepoIDs *[]string `json:"pinned_repo_ids,omitempty"`
+}
+
+// FollowResult is returned by follow/unfollow operations.
+type FollowResult struct {
+	Following     bool  `json:"following"`
+	FollowerCount int64 `json:"follower_count"`
+}
+
+// ContributionDayView represents aggregated daily contribution counts for the 52-week heatmap.
+type ContributionDayView struct {
+	Day         string `json:"day"`
+	CommitCount int    `json:"commit_count"`
+	PRCount     int    `json:"pr_count"`
+	ReviewCount int    `json:"review_count"`
+	MergeCount  int    `json:"merge_count"`
+	TotalCount  int    `json:"total_count"`
+}
+
+// UserContributionsView is returned by GET /v1/users/{username}/contributions.
+type UserContributionsView struct {
+	Username           string                `json:"username"`
+	From               string                `json:"from"`
+	To                 string                `json:"to"`
+	TotalContributions int64                 `json:"total_contributions"`
+	Days               []ContributionDayView `json:"days"`
+}
+
+// RecordContributionRequest records daily activity counts for a principal and repository.
+type RecordContributionRequest struct {
+	PrincipalID string                 `json:"principal_id"`
+	Day         time.Time              `json:"day"`
+	RepoID      string                 `json:"repo_id"`
+	Visibility  ContributionVisibility `json:"visibility"`
+	CommitCount int                    `json:"commit_count"`
+	PRCount     int                    `json:"pr_count"`
+	ReviewCount int                    `json:"review_count"`
+	MergeCount  int                    `json:"merge_count"`
+}
+
+// OrganizationView is returned by GET/PATCH /v1/orgs/{org}.
+type OrganizationView struct {
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	Slug           string    `json:"slug"`
+	DisplayName    string    `json:"display_name"`
+	Description    string    `json:"description"`
+	VerifiedDomain string    `json:"verified_domain"`
+	DomainVerified bool      `json:"domain_verified"`
+	Location       string    `json:"location"`
+	WebsiteURL     string    `json:"website_url"`
+	AvatarURL      string    `json:"avatar_url"`
+	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
+	MemberCount    int64     `json:"member_count"`
+	TeamCount      int64     `json:"team_count"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// CreateOrganizationRequest creates a new tenant-scoped organization.
+type CreateOrganizationRequest struct {
+	Slug           string   `json:"slug"`
+	DisplayName    string   `json:"display_name"`
+	Description    string   `json:"description,omitempty"`
+	VerifiedDomain string   `json:"verified_domain,omitempty"`
+	DomainVerified bool     `json:"domain_verified,omitempty"`
+	Location       string   `json:"location,omitempty"`
+	WebsiteURL     string   `json:"website_url,omitempty"`
+	AvatarURL      string   `json:"avatar_url,omitempty"`
+	PinnedRepoIDs  []string `json:"pinned_repo_ids,omitempty"`
+}
+
+// UpdateOrganizationRequest carries partial-update fields for PATCH /v1/orgs/{org}.
+type UpdateOrganizationRequest struct {
+	DisplayName    *string   `json:"display_name,omitempty"`
+	Description    *string   `json:"description,omitempty"`
+	VerifiedDomain *string   `json:"verified_domain,omitempty"`
+	DomainVerified *bool     `json:"domain_verified,omitempty"`
+	Location       *string   `json:"location,omitempty"`
+	WebsiteURL     *string   `json:"website_url,omitempty"`
+	AvatarURL      *string   `json:"avatar_url,omitempty"`
+	PinnedRepoIDs  *[]string `json:"pinned_repo_ids,omitempty"`
+}
+
+// OrgMemberView represents an organization member returned by GET /v1/orgs/{org}/members.
+type OrgMemberView struct {
+	OrgID       string               `json:"org_id"`
+	PrincipalID string               `json:"principal_id"`
+	Username    string               `json:"username"`
+	DisplayName string               `json:"display_name"`
+	AvatarURL   string               `json:"avatar_url,omitempty"`
+	Role        Role                 `json:"role,omitempty"`
+	Visibility  MembershipVisibility `json:"visibility"`
+	CreatedAt   time.Time            `json:"created_at"`
+}
+
+// OrgTeamView represents a team returned by GET /v1/orgs/{org}/teams.
+type OrgTeamView struct {
+	ID          string    `json:"id"`
+	OrgID       string    `json:"org_id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	MemberCount int64     `json:"member_count"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// CreateOrgTeamRequest creates a new team inside an organization.
+type CreateOrgTeamRequest struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// --- Validation Helpers ---
+
+// ParseMembershipVisibility validates and normalizes a membership visibility value.
+func ParseMembershipVisibility(raw string) (MembershipVisibility, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(MembershipVisibilityPublic):
+		return MembershipVisibilityPublic, nil
+	case string(MembershipVisibilityPrivate):
+		return MembershipVisibilityPrivate, nil
+	default:
+		return "", fmt.Errorf("%w: visibility must be public or private", ErrInvalidInput)
+	}
+}
+
+func validateHTTPSURL(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", fmt.Errorf("%w: %s must not contain whitespace", ErrInvalidInput, field)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return "", fmt.Errorf("%w: %s must use https:// scheme with a valid host", ErrInvalidInput, field)
+	}
+	return trimmed, nil
+}
+
+func validatePinnedRepos(repos []string) ([]string, error) {
+	if len(repos) > maxPinnedRepos {
+		return nil, fmt.Errorf("%w: at most %d pinned repositories allowed", ErrInvalidInput, maxPinnedRepos)
+	}
+	seen := make(map[string]struct{}, len(repos))
+	out := make([]string, 0, len(repos))
+	for _, r := range repos {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			return nil, fmt.Errorf("%w: pinned repository ID cannot be empty", ErrInvalidInput)
+		}
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		seen[r] = struct{}{}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func validateLongText(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(trimmed) > maxBioRunes {
+		return "", fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidInput, field, maxBioRunes)
+	}
+	return trimmed, nil
+}
+
+func validateShortText(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(trimmed) > maxShortFieldRunes {
+		return "", fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidInput, field, maxShortFieldRunes)
+	}
+	return trimmed, nil
+}
+
+func validateSlug(field, raw string) (string, error) {
+	slug := strings.ToLower(strings.TrimSpace(raw))
+	if !reSlug.MatchString(slug) {
+		return "", fmt.Errorf("%w: invalid %s %q", ErrInvalidInput, field, raw)
+	}
+	return slug, nil
+}
+
+func validateDomain(raw string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	if d == "" {
+		return "", nil
+	}
+	if strings.Contains(d, "://") || strings.ContainsAny(d, "/ \t\r\n") || !strings.Contains(d, ".") {
+		return "", fmt.Errorf("%w: invalid verified_domain %q", ErrInvalidInput, raw)
+	}
+	return d, nil
+}
+
+// --- User Profile Service Methods ---
+
+// GetUserProfile returns the RBAC-filtered user profile for username.
+func (s *Service) GetUserProfile(ctx context.Context, username, callerPrincipalID string) (UserProfileView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return UserProfileView{}, err
+	}
+
+	profile, err := s.store.GetUserProfile(ctx, tenantID, target.ID)
+	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			return UserProfileView{}, err
+		}
+		profile = UserProfile{
+			TenantID:      tenantID,
+			PrincipalID:   target.ID,
+			DisplayName:   target.Username,
+			PinnedRepoIDs: []string{},
+			UpdatedAt:     target.UpdatedAt,
+		}
+	}
+	if profile.PinnedRepoIDs == nil {
+		profile.PinnedRepoIDs = []string{}
+	}
+
+	followers, err := s.store.CountFollowers(ctx, tenantID, target.ID)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+	following, err := s.store.CountFollowing(ctx, tenantID, target.ID)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+	var isFollowing bool
+	if callerPrincipalID != "" && callerPrincipalID != target.ID {
+		isFollowing, err = s.store.IsFollowing(ctx, tenantID, callerPrincipalID, target.ID)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+	}
+
+	sshVerified, gpgVerified, err := s.signingStatus(ctx, tenantID, target.ID)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+
+	orgs, err := s.visibleUserOrgs(ctx, tenantID, target.ID, callerPrincipalID)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+
+	return UserProfileView{
+		PrincipalID:         target.ID,
+		TenantID:            tenantID,
+		Username:            target.Username,
+		DisplayName:         profile.DisplayName,
+		Bio:                 profile.Bio,
+		Company:             profile.Company,
+		Location:            profile.Location,
+		WebsiteURL:          profile.WebsiteURL,
+		AvatarURL:           profile.AvatarURL,
+		PinnedRepoIDs:       profile.PinnedRepoIDs,
+		FollowerCount:       followers,
+		FollowingCount:      following,
+		IsFollowing:         isFollowing,
+		SSHSigningVerified:  sshVerified,
+		GPGSigningVerified:  gpgVerified,
+		CommitSigningActive: sshVerified || gpgVerified,
+		Organizations:       orgs,
+		UpdatedAt:           profile.UpdatedAt,
+	}, nil
+}
+
+// GetUserOrganizations returns the RBAC-filtered organization memberships for username.
+func (s *Service) GetUserOrganizations(ctx context.Context, username, callerPrincipalID string) ([]UserOrgSummary, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return nil, err
+	}
+	return s.visibleUserOrgs(ctx, tenantID, target.ID, callerPrincipalID)
+}
+
+func (s *Service) signingStatus(ctx context.Context, tenantID, principalID string) (sshVerified, gpgVerified bool, err error) {
+	sshKeys, err := s.store.ListSSHKeys(ctx, tenantID, principalID)
+	if err != nil {
+		return false, false, err
+	}
+	for _, k := range sshKeys {
+		if k.SigningEnabled {
+			sshVerified = true
+			break
+		}
+	}
+	gpgKeys, err := s.store.ListGPGKeys(ctx, tenantID, principalID)
+	if err != nil {
+		return false, false, err
+	}
+	gpgVerified = len(gpgKeys) > 0
+	return sshVerified, gpgVerified, nil
+}
+
+func (s *Service) visibleUserOrgs(ctx context.Context, tenantID, targetPrincipalID, callerPrincipalID string) ([]UserOrgSummary, error) {
+	memberships, err := s.store.ListOrgMembershipsByPrincipal(ctx, tenantID, targetPrincipalID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UserOrgSummary, 0, len(memberships))
+	for _, m := range memberships {
+		if m.Visibility != MembershipVisibilityPublic {
+			if callerPrincipalID == "" {
+				continue
+			}
+			if callerPrincipalID != targetPrincipalID {
+				if _, err := s.store.GetOrgMembership(ctx, tenantID, m.OrgID, callerPrincipalID); err != nil {
+					if errors.Is(err, ErrNotFound) {
+						continue
+					}
+					return nil, err
+				}
+			}
+		}
+		org, err := s.store.GetOrganizationByID(ctx, tenantID, m.OrgID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		role := m.Role
+		if callerPrincipalID == "" || (callerPrincipalID != targetPrincipalID && !s.isOrgMember(ctx, tenantID, m.OrgID, callerPrincipalID)) {
+			role = RoleNone
+		}
+		out = append(out, UserOrgSummary{
+			OrgID:          org.ID,
+			Slug:           org.Slug,
+			DisplayName:    org.DisplayName,
+			AvatarURL:      org.AvatarURL,
+			VerifiedDomain: org.VerifiedDomain,
+			DomainVerified: org.DomainVerified,
+			Role:           role,
+			Visibility:     m.Visibility,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out, nil
+}
+
+func (s *Service) isOrgMember(ctx context.Context, tenantID, orgID, principalID string) bool {
+	if principalID == "" {
+		return false
+	}
+	_, err := s.store.GetOrgMembership(ctx, tenantID, orgID, principalID)
+	return err == nil
+}
+
+// UpdateUserProfile updates a user's own profile metadata with strict input validation.
+func (s *Service) UpdateUserProfile(ctx context.Context, username, callerPrincipalID string, req UpdateUserProfileRequest) (UserProfileView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return UserProfileView{}, err
+	}
+	if callerPrincipalID == "" {
+		return UserProfileView{}, ErrUnauthorized
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return UserProfileView{}, err
+	}
+	if callerPrincipalID != target.ID {
+		return UserProfileView{}, ErrForbidden
+	}
+
+	profile, err := s.store.GetUserProfile(ctx, tenantID, target.ID)
+	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			return UserProfileView{}, err
+		}
+		rawID, idErr := id.NewID()
+		if idErr != nil {
+			return UserProfileView{}, idErr
+		}
+		profile = UserProfile{
+			ID:            "prf_" + rawID,
+			TenantID:      tenantID,
+			PrincipalID:   target.ID,
+			DisplayName:   target.Username,
+			PinnedRepoIDs: []string{},
+		}
+	}
+
+	if req.DisplayName != nil {
+		v, err := validateShortText("display_name", *req.DisplayName)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.DisplayName = v
+	}
+	if req.Bio != nil {
+		v, err := validateLongText("bio", *req.Bio)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.Bio = v
+	}
+	if req.Company != nil {
+		v, err := validateShortText("company", *req.Company)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.Company = v
+	}
+	if req.Location != nil {
+		v, err := validateShortText("location", *req.Location)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.Location = v
+	}
+	if req.WebsiteURL != nil {
+		v, err := validateHTTPSURL("website_url", *req.WebsiteURL)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.WebsiteURL = v
+	}
+	if req.AvatarURL != nil {
+		v, err := validateHTTPSURL("avatar_url", *req.AvatarURL)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.AvatarURL = v
+	}
+	if req.PinnedRepoIDs != nil {
+		v, err := validatePinnedRepos(*req.PinnedRepoIDs)
+		if err != nil {
+			return UserProfileView{}, err
+		}
+		profile.PinnedRepoIDs = v
+	}
+	profile.UpdatedAt = s.now().UTC()
+
+	if err := s.store.UpsertUserProfile(ctx, profile); err != nil {
+		return UserProfileView{}, err
+	}
+	return s.GetUserProfile(ctx, target.Username, callerPrincipalID)
+}
+
+// FollowUser creates a follow relationship from callerPrincipalID to username.
+func (s *Service) FollowUser(ctx context.Context, username, callerPrincipalID string) (FollowResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return FollowResult{}, err
+	}
+	if callerPrincipalID == "" {
+		return FollowResult{}, ErrUnauthorized
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return FollowResult{}, err
+	}
+	if callerPrincipalID == target.ID {
+		return FollowResult{}, fmt.Errorf("%w: cannot follow yourself", ErrInvalidInput)
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return FollowResult{}, err
+	}
+	if err := s.store.CreateUserFollow(ctx, UserFollow{
+		ID:          "flw_" + rawID,
+		TenantID:    tenantID,
+		FollowerID:  callerPrincipalID,
+		FollowingID: target.ID,
+		CreatedAt:   s.now().UTC(),
+	}); err != nil {
+		return FollowResult{}, err
+	}
+	count, err := s.store.CountFollowers(ctx, tenantID, target.ID)
+	if err != nil {
+		return FollowResult{}, err
+	}
+	return FollowResult{Following: true, FollowerCount: count}, nil
+}
+
+// UnfollowUser removes a follow relationship from callerPrincipalID to username.
+func (s *Service) UnfollowUser(ctx context.Context, username, callerPrincipalID string) (FollowResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return FollowResult{}, err
+	}
+	if callerPrincipalID == "" {
+		return FollowResult{}, ErrUnauthorized
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return FollowResult{}, err
+	}
+	if err := s.store.DeleteUserFollow(ctx, tenantID, callerPrincipalID, target.ID); err != nil {
+		return FollowResult{}, err
+	}
+	count, err := s.store.CountFollowers(ctx, tenantID, target.ID)
+	if err != nil {
+		return FollowResult{}, err
+	}
+	return FollowResult{Following: false, FollowerCount: count}, nil
+}
+
+// --- Contribution Heatmap Service Methods ---
+
+// RecordContribution increments daily contribution counters for a principal and repository.
+func (s *Service) RecordContribution(ctx context.Context, req RecordContributionRequest) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.PrincipalID) == "" || strings.TrimSpace(req.RepoID) == "" {
+		return fmt.Errorf("%w: principal_id and repo_id are required", ErrInvalidInput)
+	}
+	if req.CommitCount < 0 || req.PRCount < 0 || req.ReviewCount < 0 || req.MergeCount < 0 {
+		return fmt.Errorf("%w: contribution counts must be non-negative", ErrInvalidInput)
+	}
+	vis := ContributionVisibility(strings.ToLower(strings.TrimSpace(string(req.Visibility))))
+	if vis == "" {
+		vis = ContributionVisibilityPrivate
+	}
+	if vis != ContributionVisibilityPublic && vis != ContributionVisibilityPrivate {
+		return fmt.Errorf("%w: visibility must be public or private", ErrInvalidInput)
+	}
+	day := req.Day
+	if day.IsZero() {
+		day = s.now().UTC()
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return err
+	}
+	return s.store.UpsertContributionDaily(ctx, ContributionDaily{
+		ID:          "ctr_" + rawID,
+		TenantID:    tenantID,
+		PrincipalID: strings.TrimSpace(req.PrincipalID),
+		Day:         time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC),
+		RepoID:      strings.TrimSpace(req.RepoID),
+		Visibility:  vis,
+		CommitCount: req.CommitCount,
+		PRCount:     req.PRCount,
+		ReviewCount: req.ReviewCount,
+		MergeCount:  req.MergeCount,
+	})
+}
+
+// GetUserContributions returns 52-week daily heatmap counts strictly filtered by RBAC visibility.
+func (s *Service) GetUserContributions(ctx context.Context, username, callerPrincipalID string) (UserContributionsView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return UserContributionsView{}, err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(username))
+	if err != nil {
+		return UserContributionsView{}, err
+	}
+
+	nowUTC := s.now().UTC()
+	until := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	since := until.AddDate(0, 0, -contributionWindowDays)
+
+	rows, err := s.store.ListContributionsDaily(ctx, tenantID, target.ID, since, until)
+	if err != nil {
+		return UserContributionsView{}, err
+	}
+
+	repoReadCache := make(map[string]bool)
+	byDay := make(map[string]*ContributionDayView)
+	var total int64
+
+	for _, row := range rows {
+		if row.Visibility != ContributionVisibilityPublic {
+			if callerPrincipalID == "" {
+				continue
+			}
+			if callerPrincipalID != target.ID {
+				allowed, cached := repoReadCache[row.RepoID]
+				if !cached {
+					eff, err := s.store.GetEffectiveRole(ctx, tenantID, callerPrincipalID, row.RepoID)
+					if err != nil {
+						return UserContributionsView{}, err
+					}
+					allowed = eff.Satisfies(RoleRead)
+					repoReadCache[row.RepoID] = allowed
+				}
+				if !allowed {
+					continue
+				}
+			}
+		}
+
+		dayKey := row.Day.UTC().Format("2006-01-02")
+		agg, ok := byDay[dayKey]
+		if !ok {
+			agg = &ContributionDayView{Day: dayKey}
+			byDay[dayKey] = agg
+		}
+		agg.CommitCount += row.CommitCount
+		agg.PRCount += row.PRCount
+		agg.ReviewCount += row.ReviewCount
+		agg.MergeCount += row.MergeCount
+		rowTotal := row.CommitCount + row.PRCount + row.ReviewCount + row.MergeCount
+		agg.TotalCount += rowTotal
+		total += int64(rowTotal)
+	}
+
+	days := make([]ContributionDayView, 0, len(byDay))
+	for _, agg := range byDay {
+		days = append(days, *agg)
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i].Day < days[j].Day })
+
+	return UserContributionsView{
+		Username:           target.Username,
+		From:               since.Format("2006-01-02"),
+		To:                 until.Format("2006-01-02"),
+		TotalContributions: total,
+		Days:               days,
+	}, nil
+}
+
+// --- Organization Profile, Membership & Team Service Methods ---
+
+// CreateOrganization creates an organization and assigns callerPrincipalID as its initial owner.
+func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID string, req CreateOrganizationRequest) (OrganizationView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrganizationView{}, ErrUnauthorized
+	}
+	slug, err := validateSlug("org slug", req.Slug)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	displayName, err := validateShortText("display_name", req.DisplayName)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if displayName == "" {
+		displayName = slug
+	}
+	desc, err := validateLongText("description", req.Description)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	domain, err := validateDomain(req.VerifiedDomain)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	location, err := validateShortText("location", req.Location)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	website, err := validateHTTPSURL("website_url", req.WebsiteURL)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	avatar, err := validateHTTPSURL("avatar_url", req.AvatarURL)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	pinned, err := validatePinnedRepos(req.PinnedRepoIDs)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+
+	orgID, err := id.NewID()
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	memID, err := id.NewID()
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	now := s.now().UTC()
+	org := Organization{
+		ID:             orgID,
+		TenantID:       tenantID,
+		Slug:           slug,
+		DisplayName:    displayName,
+		Description:    desc,
+		VerifiedDomain: domain,
+		DomainVerified: req.DomainVerified && domain != "",
+		Location:       location,
+		WebsiteURL:     website,
+		AvatarURL:      avatar,
+		PinnedRepoIDs:  pinned,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := s.store.CreateOrganization(ctx, org); err != nil {
+		return OrganizationView{}, err
+	}
+	if err := s.store.UpsertOrgMembership(ctx, OrgMembership{
+		ID:          "mem_" + memID,
+		TenantID:    tenantID,
+		OrgID:       org.ID,
+		PrincipalID: callerPrincipalID,
+		Role:        RoleOwner,
+		Visibility:  MembershipVisibilityPublic,
+		CreatedAt:   now,
+	}); err != nil {
+		return OrganizationView{}, err
+	}
+	return s.GetOrganization(ctx, org.Slug, callerPrincipalID)
+}
+
+// GetOrganization returns an organization profile with RBAC-scoped member and team counts.
+func (s *Service) GetOrganization(ctx context.Context, slug, callerPrincipalID string) (OrganizationView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if org.PinnedRepoIDs == nil {
+		org.PinnedRepoIDs = []string{}
+	}
+
+	isMember := s.isOrgMember(ctx, tenantID, org.ID, callerPrincipalID)
+	members, err := s.store.ListOrgMembershipsByOrg(ctx, tenantID, org.ID)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	var memberCount int64
+	if isMember {
+		memberCount = int64(len(members))
+	} else {
+		for _, m := range members {
+			if m.Visibility == MembershipVisibilityPublic {
+				memberCount++
+			}
+		}
+	}
+
+	var teamCount int64
+	if isMember {
+		teams, err := s.store.ListOrgTeams(ctx, tenantID, org.ID)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		teamCount = int64(len(teams))
+	}
+
+	return OrganizationView{
+		ID:             org.ID,
+		TenantID:       org.TenantID,
+		Slug:           org.Slug,
+		DisplayName:    org.DisplayName,
+		Description:    org.Description,
+		VerifiedDomain: org.VerifiedDomain,
+		DomainVerified: org.DomainVerified,
+		Location:       org.Location,
+		WebsiteURL:     org.WebsiteURL,
+		AvatarURL:      org.AvatarURL,
+		PinnedRepoIDs:  org.PinnedRepoIDs,
+		MemberCount:    memberCount,
+		TeamCount:      teamCount,
+		CreatedAt:      org.CreatedAt,
+		UpdatedAt:      org.UpdatedAt,
+	}, nil
+}
+
+// UpdateOrganization updates organization metadata; requires org Admin or Owner role.
+func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalID string, req UpdateOrganizationRequest) (OrganizationView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrganizationView{}, ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return OrganizationView{}, err
+	}
+
+	if req.DisplayName != nil {
+		v, err := validateShortText("display_name", *req.DisplayName)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		if v == "" {
+			return OrganizationView{}, fmt.Errorf("%w: display_name cannot be empty", ErrInvalidInput)
+		}
+		org.DisplayName = v
+	}
+	if req.Description != nil {
+		v, err := validateLongText("description", *req.Description)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		org.Description = v
+	}
+	if req.VerifiedDomain != nil {
+		v, err := validateDomain(*req.VerifiedDomain)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		if v != org.VerifiedDomain {
+			org.DomainVerified = false
+		}
+		org.VerifiedDomain = v
+	}
+	if req.DomainVerified != nil {
+		org.DomainVerified = *req.DomainVerified && org.VerifiedDomain != ""
+	}
+	if req.Location != nil {
+		v, err := validateShortText("location", *req.Location)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		org.Location = v
+	}
+	if req.WebsiteURL != nil {
+		v, err := validateHTTPSURL("website_url", *req.WebsiteURL)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		org.WebsiteURL = v
+	}
+	if req.AvatarURL != nil {
+		v, err := validateHTTPSURL("avatar_url", *req.AvatarURL)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		org.AvatarURL = v
+	}
+	if req.PinnedRepoIDs != nil {
+		v, err := validatePinnedRepos(*req.PinnedRepoIDs)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		org.PinnedRepoIDs = v
+	}
+	org.UpdatedAt = s.now().UTC()
+
+	if err := s.store.UpdateOrganization(ctx, org); err != nil {
+		return OrganizationView{}, err
+	}
+	return s.GetOrganization(ctx, org.Slug, callerPrincipalID)
+}
+
+func (s *Service) requireOrgAdmin(ctx context.Context, tenantID, orgID, callerPrincipalID string) error {
+	m, err := s.store.GetOrgMembership(ctx, tenantID, orgID, callerPrincipalID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrForbidden
+		}
+		return err
+	}
+	if !m.Role.Satisfies(RoleAdmin) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// UpsertOrgMembership adds or updates an organization member (requires org Admin/Owner).
+func (s *Service) UpsertOrgMembership(
+	ctx context.Context,
+	callerPrincipalID, orgSlug, targetUsername string,
+	role Role,
+	visibility MembershipVisibility,
+) (OrgMembership, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrgMembership{}, ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return OrgMembership{}, err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	parsedRole, err := ParseRole(string(role))
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	parsedVis, err := ParseMembershipVisibility(string(visibility))
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return OrgMembership{}, err
+	}
+	m := OrgMembership{
+		ID:          "mem_" + rawID,
+		TenantID:    tenantID,
+		OrgID:       org.ID,
+		PrincipalID: target.ID,
+		Role:        parsedRole,
+		Visibility:  parsedVis,
+		CreatedAt:   s.now().UTC(),
+	}
+	if err := s.store.UpsertOrgMembership(ctx, m); err != nil {
+		return OrgMembership{}, err
+	}
+	return m, nil
+}
+
+// RemoveOrgMembership removes a member from an organization (allowed for org Admin/Owner or self).
+func (s *Service) RemoveOrgMembership(ctx context.Context, callerPrincipalID, orgSlug, targetUsername string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID == "" {
+		return ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	if err != nil {
+		return err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID != target.ID {
+		if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+			return err
+		}
+	}
+	return s.store.DeleteOrgMembership(ctx, tenantID, org.ID, target.ID)
+}
+
+// ListOrganizationMembers returns public members to external callers and all members (with roles) to org members.
+func (s *Service) ListOrganizationMembers(ctx context.Context, slug, callerPrincipalID string) ([]OrgMemberView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	if err != nil {
+		return nil, err
+	}
+	isMember := s.isOrgMember(ctx, tenantID, org.ID, callerPrincipalID)
+	memberships, err := s.store.ListOrgMembershipsByOrg(ctx, tenantID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrgMemberView, 0, len(memberships))
+	for _, m := range memberships {
+		if !isMember && m.Visibility != MembershipVisibilityPublic {
+			continue
+		}
+		p, err := s.store.GetPrincipalByID(ctx, tenantID, m.PrincipalID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		displayName := p.Username
+		var avatarURL string
+		if prof, err := s.store.GetUserProfile(ctx, tenantID, p.ID); err == nil {
+			if prof.DisplayName != "" {
+				displayName = prof.DisplayName
+			}
+			avatarURL = prof.AvatarURL
+		}
+		role := RoleNone
+		if isMember {
+			role = m.Role
+		}
+		out = append(out, OrgMemberView{
+			OrgID:       org.ID,
+			PrincipalID: p.ID,
+			Username:    p.Username,
+			DisplayName: displayName,
+			AvatarURL:   avatarURL,
+			Role:        role,
+			Visibility:  m.Visibility,
+			CreatedAt:   m.CreatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+// CreateOrgTeam creates a team inside an organization (requires org Admin/Owner).
+func (s *Service) CreateOrgTeam(ctx context.Context, callerPrincipalID, orgSlug string, req CreateOrgTeamRequest) (OrgTeamView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrgTeamView{}, ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return OrgTeamView{}, err
+	}
+	slug, err := validateSlug("team slug", req.Slug)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	name, err := validateShortText("name", req.Name)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if name == "" {
+		return OrgTeamView{}, fmt.Errorf("%w: team name is required", ErrInvalidInput)
+	}
+	desc, err := validateLongText("description", req.Description)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	teamID, err := id.NewID()
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	team := OrgTeam{
+		ID:          teamID,
+		TenantID:    tenantID,
+		OrgID:       org.ID,
+		Slug:        slug,
+		Name:        name,
+		Description: desc,
+		CreatedAt:   s.now().UTC(),
+	}
+	if err := s.store.CreateOrgTeam(ctx, team); err != nil {
+		return OrgTeamView{}, err
+	}
+	return OrgTeamView{
+		ID:          team.ID,
+		OrgID:       team.OrgID,
+		Slug:        team.Slug,
+		Name:        team.Name,
+		Description: team.Description,
+		MemberCount: 0,
+		CreatedAt:   team.CreatedAt,
+	}, nil
+}
+
+// AddOrgTeamMember adds an existing org member to an org team (requires org Admin/Owner).
+func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID == "" {
+		return ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	if err != nil {
+		return err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
+	if err != nil {
+		return err
+	}
+	if !s.isOrgMember(ctx, tenantID, org.ID, target.ID) {
+		return fmt.Errorf("%w: user must be an organization member first", ErrInvalidInput)
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return err
+	}
+	return s.store.AddOrgTeamMember(ctx, OrgTeamMember{
+		ID:          "tmm_" + rawID,
+		TenantID:    tenantID,
+		TeamID:      team.ID,
+		PrincipalID: target.ID,
+		CreatedAt:   s.now().UTC(),
+	})
+}
+
+// ListOrganizationTeams returns teams in an organization, strictly gated to org members.
+func (s *Service) ListOrganizationTeams(ctx context.Context, slug, callerPrincipalID string) ([]OrgTeamView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if callerPrincipalID == "" {
+		return nil, ErrUnauthorized
+	}
+	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	if err != nil {
+		return nil, err
+	}
+	if !s.isOrgMember(ctx, tenantID, org.ID, callerPrincipalID) {
+		return nil, ErrForbidden
+	}
+	teams, err := s.store.ListOrgTeams(ctx, tenantID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrgTeamView, 0, len(teams))
+	for _, t := range teams {
+		members, err := s.store.ListOrgTeamMembers(ctx, tenantID, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, OrgTeamView{
+			ID:          t.ID,
+			OrgID:       t.OrgID,
+			Slug:        t.Slug,
+			Name:        t.Name,
+			Description: t.Description,
+			MemberCount: int64(len(members)),
+			CreatedAt:   t.CreatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out, nil
+}
+
+// SeedDevProfiles idempotently populates demo user/org profiles for local dev when STRAVIN_DEV_SEED=true.
+func (s *Service) SeedDevProfiles(ctx context.Context) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	devUser, err := s.store.GetPrincipalByUsername(ctx, tenantID, "stravin-dev")
+	if errors.Is(err, ErrNotFound) {
+		devUser, err = s.CreatePrincipal(ctx, CreatePrincipalRequest{
+			Username:      "stravin-dev",
+			Email:         "dev@stravin.dev",
+			EmailVerified: true,
+		})
+	}
+	if err != nil {
+		return err
+	}
+
+	displayName := "Stravin Developer"
+	bio := "Building the Stravin Git platform."
+	company := "@stravin-dev"
+	location := "San Francisco, CA"
+	website := "https://stravin.dev"
+	pinned := []string{"stravin-dev/core", "stravin-dev/platform"}
+	if _, err := s.UpdateUserProfile(ctx, devUser.Username, devUser.ID, UpdateUserProfileRequest{
+		DisplayName:   &displayName,
+		Bio:           &bio,
+		Company:       &company,
+		Location:      &location,
+		WebsiteURL:    &website,
+		PinnedRepoIDs: &pinned,
+	}); err != nil {
+		return err
+	}
+
+	if _, err := s.store.GetOrganizationBySlug(ctx, tenantID, "stravin-dev"); errors.Is(err, ErrNotFound) {
+		if _, err := s.CreateOrganization(ctx, devUser.ID, CreateOrganizationRequest{
+			Slug:           "stravin-dev",
+			DisplayName:    "Stravin",
+			Description:    "High-throughput Git forge and platform stack.",
+			VerifiedDomain: "stravin.dev",
+			DomainVerified: true,
+			Location:       "San Francisco, CA",
+			WebsiteURL:     "https://stravin.dev",
+			PinnedRepoIDs:  []string{"stravin-dev/core", "stravin-dev/platform", "stravin-dev/architecture"},
+		}); err != nil && !errors.Is(err, ErrConflict) {
+			return err
+		}
+		if _, err := s.CreateOrgTeam(ctx, devUser.ID, "stravin-dev", CreateOrgTeamRequest{
+			Slug:        "platform-eng",
+			Name:        "Platform Engineering",
+			Description: "Core auth, review, run, and gate maintainers.",
+		}); err != nil && !errors.Is(err, ErrConflict) {
+			return err
+		}
+		_ = s.AddOrgTeamMember(ctx, devUser.ID, "stravin-dev", "platform-eng", devUser.Username)
+	}
+	return nil
+}
