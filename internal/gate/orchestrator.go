@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -460,7 +461,7 @@ type HTTPRunClient struct {
 func NewHTTPRunClient(baseURL string) *HTTPRunClient {
 	return &HTTPRunClient{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		Client:  &http.Client{Timeout: 5 * time.Second},
+		Client:  telemetry.NewHTTPClient(5 * time.Second),
 	}
 }
 
@@ -476,6 +477,7 @@ func (c *HTTPRunClient) TriggerGateBuild(ctx context.Context, req GateBuildReque
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set(tenant.HeaderName, req.TenantID)
 	httpReq.Header.Set("Idempotency-Key", req.IdempotencyKey)
+	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq)
 	if err != nil {
@@ -504,6 +506,7 @@ func (c *HTTPRunClient) CancelGateBuild(ctx context.Context, req CancelGateBuild
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set(tenant.HeaderName, req.TenantID)
+	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq)
 	if err != nil {
@@ -523,6 +526,7 @@ func (c *HTTPRunClient) GetGateBuild(ctx context.Context, tenantID, batchRunID s
 		return nil, err
 	}
 	httpReq.Header.Set(tenant.HeaderName, tenantID)
+	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq)
 	if err != nil {

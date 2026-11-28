@@ -17,6 +17,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"golang.org/x/crypto/ssh"
 
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -87,7 +88,7 @@ type HTTPPublicKeyProvider struct {
 func (p *HTTPPublicKeyProvider) ListPublicKeys(ctx context.Context, tenantID string) ([]PublicKey, error) {
 	client := p.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = telemetry.NewHTTPClient(5 * time.Second)
 	}
 	endpoint := strings.TrimRight(p.BaseURL, "/") + "/v1/signing-keys"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil) //nolint:gosec // BaseURL is service-configured stravin-auth address
@@ -95,6 +96,7 @@ func (p *HTTPPublicKeyProvider) ListPublicKeys(ctx context.Context, tenantID str
 		return nil, fmt.Errorf("build signing-keys request: %w", err)
 	}
 	req.Header.Set(tenant.HeaderName, tenantID)
+	telemetry.InjectHTTP(ctx, req)
 
 	resp, err := client.Do(req) //nolint:gosec // BaseURL is service-configured stravin-auth address
 	if err != nil {

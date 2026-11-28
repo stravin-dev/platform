@@ -86,7 +86,7 @@ func run() error {
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           gate.NewHandler(svc),
+		Handler:           telemetry.HTTPMiddleware("stravin-gate", gate.NewHandler(svc)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

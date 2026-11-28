@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"stravin.dev/platform/pkg/events"
@@ -16,16 +17,18 @@ type fakeJetStreamMsg struct {
 	jetstream.Msg
 	subject  string
 	data     []byte
+	headers  nats.Header
 	acked    int
 	naked    int
 	nakDelay time.Duration
 	termed   int
 }
 
-func (m *fakeJetStreamMsg) Subject() string { return m.subject }
-func (m *fakeJetStreamMsg) Data() []byte    { return m.data }
-func (m *fakeJetStreamMsg) Ack() error      { m.acked++; return nil }
-func (m *fakeJetStreamMsg) Nak() error      { m.naked++; return nil }
+func (m *fakeJetStreamMsg) Subject() string      { return m.subject }
+func (m *fakeJetStreamMsg) Data() []byte         { return m.data }
+func (m *fakeJetStreamMsg) Headers() nats.Header { return m.headers }
+func (m *fakeJetStreamMsg) Ack() error           { m.acked++; return nil }
+func (m *fakeJetStreamMsg) Nak() error           { m.naked++; return nil }
 func (m *fakeJetStreamMsg) NakWithDelay(delay time.Duration) error {
 	m.naked++
 	m.nakDelay = delay

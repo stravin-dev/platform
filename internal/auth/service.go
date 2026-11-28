@@ -228,6 +228,9 @@ func (s *Service) LoginWithPassword(ctx context.Context, username, password stri
 		return LoginResult{}, ErrUnauthorized
 	}
 	s.loginAttempts.Add(ctx, 1, metric.WithAttributes(attribute.String("method", "password"), attribute.String("outcome", "ok")))
+	if c, cErr := otel.Meter(tracerName).Int64Counter("stravin_auth_logins_total"); cErr == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.String("method", "password"), attribute.String("outcome", "ok")))
+	}
 	return s.issueSession(ctx, tenantID, p, ttl)
 }
 
@@ -436,6 +439,9 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, challenge string, payl
 		return LoginResult{}, ErrPrincipalInactive
 	}
 	s.loginAttempts.Add(ctx, 1, metric.WithAttributes(attribute.String("method", "passkey"), attribute.String("outcome", "ok")))
+	if c, cErr := otel.Meter(tracerName).Int64Counter("stravin_auth_logins_total"); cErr == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.String("method", "passkey"), attribute.String("outcome", "ok")))
+	}
 	return s.issueSession(ctx, tenantID, p, ttl)
 }
 

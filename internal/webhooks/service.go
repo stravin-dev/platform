@@ -14,6 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"stravin.dev/platform/pkg/events"
@@ -564,6 +567,7 @@ func (s *Service) deliverRawPayload(ctx context.Context, ep Endpoint, eventID, e
 			delivery.CompletedAt = &done
 			_ = s.store.SaveDelivery(ctx, delivery)
 			s.recordEndpointSuccess(ctx, ep)
+			recordWebhookDeliveryMetric(ctx, delivery.Status)
 			return delivery, nil
 		}
 
@@ -589,6 +593,7 @@ func (s *Service) deliverRawPayload(ctx context.Context, ep Endpoint, eventID, e
 	}
 	_ = s.store.SaveDelivery(ctx, delivery)
 	s.recordEndpointFailure(ctx, ep)
+	recordWebhookDeliveryMetric(ctx, delivery.Status)
 
 	dlqRawID, _ := id.NewID()
 	reason := delivery.ErrorMessage
@@ -608,6 +613,12 @@ func (s *Service) deliverRawPayload(ctx context.Context, ep Endpoint, eventID, e
 		DeadLetteredAt: done,
 	})
 	return delivery, lastErr
+}
+
+func recordWebhookDeliveryMetric(ctx context.Context, status DeliveryStatus) {
+	if c, err := otel.Meter("stravin-webhooks").Int64Counter("stravin_webhooks_deliveries_total"); err == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.String("status", string(status))))
+	}
 }
 
 func (s *Service) recordEndpointSuccess(ctx context.Context, ep Endpoint) {

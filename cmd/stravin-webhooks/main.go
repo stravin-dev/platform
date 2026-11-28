@@ -97,7 +97,7 @@ func run() error {
 	addr := envOr("STRAVIN_WEBHOOKS_ADDR", ":8085")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           webhooks.NewHandler(svc),
+		Handler:           telemetry.HTTPMiddleware("stravin-webhooks", webhooks.NewHandler(svc)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

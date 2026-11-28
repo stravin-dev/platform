@@ -11,8 +11,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -164,11 +166,17 @@ func (c *RunVerdictConsumer) StartJetStream(ctx context.Context, js jetstream.Je
 	}
 
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
-		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
-			c.logger.Error("failed to process run verdict event", "subject", msg.Subject(), "err", handleErr)
+		msgCtx := telemetry.ExtractNATS(ctx, msg.Headers())
+		msgCtx, span := otel.Tracer("stravin-gate").Start(msgCtx, "nats.consume "+msg.Subject(), trace.WithSpanKind(trace.SpanKindConsumer))
+		defer span.End()
+
+		if handleErr := c.HandleMessage(msgCtx, msg.Subject(), msg.Data()); handleErr != nil {
+			c.logger.ErrorContext(msgCtx, "failed to process run verdict event", "subject", msg.Subject(), "err", handleErr)
+			telemetry.RecordEventConsumed(msgCtx, StreamRun, msg.Subject(), "nak")
 			_ = msg.Nak()
 			return
 		}
+		telemetry.RecordEventConsumed(msgCtx, StreamRun, msg.Subject(), "ack")
 		_ = msg.Ack()
 	})
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
+
+	"stravin.dev/platform/pkg/telemetry"
 )
 
 // DefaultAllowedOrigins permits local Docker Compose and Vite dev origins by default.
@@ -110,7 +112,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	if cfg.HTTPClient != nil {
 		h.upstreamClient = cfg.HTTPClient
 	} else {
-		h.upstreamClient = &http.Client{Timeout: defaultUpstreamTimeout}
+		h.upstreamClient = telemetry.NewHTTPClient(defaultUpstreamTimeout)
 	}
 
 	var sseTransport http.RoundTripper
@@ -118,7 +120,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		sseTransport = cfg.HTTPClient.Transport
 	}
 	h.sseClient = &http.Client{
-		Transport: sseTransport,
+		Transport: telemetry.NewTracingTransport(sseTransport),
 		Timeout:   0, // SSE streams stay open until EOF or client disconnect.
 	}
 

@@ -12,6 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -151,6 +155,9 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 	query := req.Query
 	if strings.TrimSpace(query) == "" {
 		return SearchResponse{}, fmt.Errorf("%w: query is required", ErrInvalidArgument)
+	}
+	if c, cErr := otel.Meter("stravin-index").Int64Counter("stravin_index_searches_total"); cErr == nil {
+		c.Add(ctx, 1, metric.WithAttributes(attribute.Bool("regex", req.Regex)))
 	}
 
 	limit := req.Limit

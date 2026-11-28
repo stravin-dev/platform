@@ -10,6 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/tenant"
 )
@@ -574,6 +578,12 @@ func (s *Service) recordDelivery(ctx context.Context, item InboxItem, ch Channel
 		d.DeliveredAt = &now
 	}
 	_ = s.store.SaveChannelDelivery(ctx, d)
+	if c, err := otel.Meter("stravin-notify").Int64Counter("stravin_notify_dispatches_total"); err == nil {
+		c.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("channel", string(ch)),
+			attribute.String("status", string(status)),
+		))
+	}
 }
 
 func shouldNotifyForLevel(level NotificationLevel, ev NotificationEvent, principalID string) bool {

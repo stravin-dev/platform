@@ -76,7 +76,7 @@ func run() error {
 	addr := envOr("STRAVIN_WEB_ADDR", ":8080")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler,
+		Handler:           telemetry.HTTPMiddleware("stravin-web", handler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

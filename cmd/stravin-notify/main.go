@@ -100,7 +100,7 @@ func run() error {
 	addr := envOr("STRAVIN_NOTIFY_ADDR", ":8086")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           notify.NewHandler(svc),
+		Handler:           telemetry.HTTPMiddleware("stravin-notify", notify.NewHandler(svc)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
