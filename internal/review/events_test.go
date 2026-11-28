@@ -4,26 +4,34 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/tenant"
 )
 
 type fakeJetStreamMsg struct {
 	jetstream.Msg
-	subject string
-	data    []byte
-	acked   int
-	naked   int
-	termed  int
+	subject  string
+	data     []byte
+	acked    int
+	naked    int
+	nakDelay time.Duration
+	termed   int
 }
 
 func (m *fakeJetStreamMsg) Subject() string { return m.subject }
 func (m *fakeJetStreamMsg) Data() []byte    { return m.data }
 func (m *fakeJetStreamMsg) Ack() error      { m.acked++; return nil }
 func (m *fakeJetStreamMsg) Nak() error      { m.naked++; return nil }
-func (m *fakeJetStreamMsg) Term() error     { m.termed++; return nil }
+func (m *fakeJetStreamMsg) NakWithDelay(delay time.Duration) error {
+	m.naked++
+	m.nakDelay = delay
+	return nil
+}
+func (m *fakeJetStreamMsg) Term() error { m.termed++; return nil }
 
 type failingListStore struct {
 	Store
@@ -154,7 +162,8 @@ func TestCoreRefConsumer_TermsPermanentErrorsAndNaksTransientErrors(t *testing.T
 		data:    []byte(`{"tenant_id":"happy","repo_id":"testing","data":{"ref_name":"refs/heads/main","oid":"4444"}}`),
 	}
 	transientConsumer.processJetStreamMsg(context.Background(), transientMsg)
-	if transientMsg.naked != 1 || transientMsg.termed != 0 || transientMsg.acked != 0 {
-		t.Fatalf("transient error: ack/nak/term = %d/%d/%d, want 0/1/0", transientMsg.acked, transientMsg.naked, transientMsg.termed)
+	if transientMsg.naked != 1 || transientMsg.nakDelay != events.DefaultNakDelay || transientMsg.termed != 0 || transientMsg.acked != 0 {
+		t.Fatalf("transient error: ack/nak/term = %d/%d/%d (delay=%v), want 0/1/0 (delay=%v)",
+			transientMsg.acked, transientMsg.naked, transientMsg.termed, transientMsg.nakDelay, events.DefaultNakDelay)
 	}
 }

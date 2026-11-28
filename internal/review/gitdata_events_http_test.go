@@ -459,6 +459,51 @@ func TestCoreRefConsumer_UpdatesHeadStackRebaseAndSignature(t *testing.T) {
 	}
 }
 
+func TestCoreRefConsumer_AcceptsCoreRelayRefNameField(t *testing.T) {
+	store := NewMemoryStore()
+	svc := NewService(store)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	pr, err := svc.OpenPR(ctx, OpenPRInput{
+		RepoID:        "platform",
+		Title:         "Relay RefName PR",
+		AuthorID:      "usr_alice",
+		SourceBranch:  "feat/relay",
+		TargetBranch:  "main",
+		HeadCommitOID: "1111111111111111111111111111111111111111",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+
+	consumer := NewCoreRefConsumer(svc, nil)
+	relayRaw := []byte(`{
+		"event_id": "evt_01JDF8Z7Q2K9M4N6P8R0T2V4W9",
+		"event_type": "core.ref.updated",
+		"schema_version": "1.0",
+		"occurred_at": "2026-11-28T04:00:00Z",
+		"tenant_id": "acme",
+		"repo_id": "platform",
+		"data": {
+			"ref_name": "refs/heads/feat/relay",
+			"oid": "9999999999999999999999999999999999999999",
+			"prev_oid": "1111111111111111111111111111111111111111",
+			"ulid": "01JDF8Z7Q2K9M4N6P8R0T2V4W9",
+			"epoch": 1
+		}
+	}`)
+	if err := consumer.HandleMessage(context.Background(), "stravin.core.acme.platform.ref.updated", relayRaw); err != nil {
+		t.Fatalf("HandleMessage(relay ref_name) error: %v", err)
+	}
+	got, err := svc.GetPR(ctx, pr.ID)
+	if err != nil {
+		t.Fatalf("GetPR: %v", err)
+	}
+	if got.HeadCommitOID != "9999999999999999999999999999999999999999" {
+		t.Fatalf("HeadCommitOID = %q, want 9999...", got.HeadCommitOID)
+	}
+}
+
 func TestHTTPHandler_EndToEnd(t *testing.T) {
 	_, addr, cleanup := startFakeCoreGRPCServer(t)
 	defer cleanup()

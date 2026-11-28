@@ -38,7 +38,7 @@ func run() error {
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
 	engine := index.NewEngine()
-	ingestor := index.NewIngestor(engine, index.NewMemoryCoreSource())
+	ingestor := index.NewIngestor(engine, nil)
 
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		nc, nErr := nats.Connect(natsURL)

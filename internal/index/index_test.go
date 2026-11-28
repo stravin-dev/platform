@@ -416,6 +416,41 @@ func TestIngestor_JetStreamRefUpdatedFailoverAndTombstone(t *testing.T) {
 	}
 }
 
+func TestIngestor_HandleCoreRelayEnvelopeWithDataAndRefName(t *testing.T) {
+	eng := index.NewEngine()
+	ing := index.NewIngestor(eng, nil)
+
+	raw := []byte(`{
+		"event_id": "evt_01M8G5EK4J40QWFJPVMVVX8BQ7",
+		"event_type": "core.ref.updated",
+		"schema_version": "1.0",
+		"occurred_at": "2026-11-28T04:00:00Z",
+		"tenant_id": "acme",
+		"repo_id": "demo",
+		"data": {
+			"ref_name": "refs/heads/main",
+			"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"prev_oid": "0000000000000000000000000000000000000000",
+			"ulid": "01M8G5EK4J40QWFJPVMVVX8BQ7",
+			"epoch": 3
+		}
+	}`)
+	var env events.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal relay envelope: %v", err)
+	}
+	if err := ing.HandleEnvelope(context.Background(), env); err != nil {
+		t.Fatalf("HandleEnvelope(core relay) error: %v", err)
+	}
+	status, err := eng.GetStatus(tenant.WithTenant(context.Background(), "acme"), "demo", "refs/heads/main")
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if status.IndexedCommitOID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || status.FailoverEpoch != 3 {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+}
+
 func TestHTTPHandler_ReindexSearchHoverDefinitionAndTenantGuard(t *testing.T) {
 	eng := index.NewEngine()
 	h := index.NewHandler(eng)

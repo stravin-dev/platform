@@ -56,3 +56,23 @@ func TestBuildMessage_RejectsMissingFields(t *testing.T) {
 		t.Fatal("expected error for missing tenant_id")
 	}
 }
+
+func TestEnvelope_EffectivePayload_SupportsDataAndPayload(t *testing.T) {
+	rawCore := []byte(`{"event_id":"evt_1","event_type":"core.ref.updated","tenant_id":"acme","repo_id":"demo","data":{"ref_name":"refs/heads/main","oid":"abc123"}}`)
+	var coreEnv Envelope
+	if err := json.Unmarshal(rawCore, &coreEnv); err != nil {
+		t.Fatalf("unmarshal core envelope: %v", err)
+	}
+	if string(coreEnv.EffectivePayload()) != `{"ref_name":"refs/heads/main","oid":"abc123"}` {
+		t.Fatalf("EffectivePayload() = %q, want core data json", string(coreEnv.EffectivePayload()))
+	}
+
+	rawPlatform := []byte(`{"event_id":"evt_2","event_type":"pr.opened","tenant_id":"acme","payload":{"pr":42}}`)
+	var platEnv Envelope
+	if err := json.Unmarshal(rawPlatform, &platEnv); err != nil {
+		t.Fatalf("unmarshal platform envelope: %v", err)
+	}
+	if string(platEnv.EffectivePayload()) != `{"pr":42}` {
+		t.Fatalf("EffectivePayload() = %q, want platform payload json", string(platEnv.EffectivePayload()))
+	}
+}

@@ -231,7 +231,7 @@ func (c *CoreRefConsumer) processJetStreamMsg(ctx context.Context, msg jetstream
 			return
 		}
 		c.logger.Error("failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
-		_ = msg.Nak()
+		_ = msg.NakWithDelay(events.DefaultNakDelay)
 		return
 	}
 	_ = msg.Ack()
@@ -243,6 +243,8 @@ func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 		Durable:       CoreRefConsumerName,
 		FilterSubject: CoreRefFilterSubj,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		MaxDeliver:    events.DefaultConsumerMaxDeliver,
+		BackOff:       events.DefaultConsumerBackOff(),
 	})
 	if err != nil {
 		return fmt.Errorf("bind consumer %s: %w", CoreRefConsumerName, err)
@@ -344,6 +346,8 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 		Durable:       AuthOrgDeletedConsumerName,
 		FilterSubject: AuthOrgDeletedFilterSubj,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		MaxDeliver:    events.DefaultConsumerMaxDeliver,
+		BackOff:       events.DefaultConsumerBackOff(),
 	})
 	if err != nil {
 		return fmt.Errorf("bind consumer %s: %w", AuthOrgDeletedConsumerName, err)
@@ -357,7 +361,7 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 				return
 			}
 			c.logger.Error("failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
-			_ = msg.Nak()
+			_ = msg.NakWithDelay(events.DefaultNakDelay)
 			return
 		}
 		_ = msg.Ack()
