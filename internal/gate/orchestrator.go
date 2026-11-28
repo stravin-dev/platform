@@ -154,9 +154,14 @@ const (
 
 // QueueSignal carries an idempotent signal into the queue orchestrator.
 type QueueSignal struct {
-	Type         QueueSignalType
-	QueueEntryID string
-	Reason       string
+	Type         QueueSignalType         `json:"type"`
+	QueueEntryID string                  `json:"queue_entry_id,omitempty"`
+	Reason       string                  `json:"reason,omitempty"`
+	BatchPlan    *SpeculativeBatchPlan   `json:"batch_plan,omitempty"`
+	CancelReq    *CancelGateBuildRequest `json:"cancel_req,omitempty"`
+	Verdict      *GateVerdict            `json:"verdict,omitempty"`
+	MergeInput   *MergeExecutionInput    `json:"merge_input,omitempty"`
+	NewBaseOID   string                  `json:"new_base_oid,omitempty"`
 }
 
 // SpeculativeBatchPlan is the input to the speculative batch execution activity.
