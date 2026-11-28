@@ -1,17 +1,21 @@
 @theme {
-  /* Core Neutral & Brand Palette (BRANDING.md) */
+  /* Core Neutral & Brand Palette (architecture/docs/assets/stylesheets/extra.css) */
   --color-basalt-950: #0E1116;
   --color-slate-900: #161B22;
   --color-slate-800: #252D38;
+  --color-slate-400: #93A0B0;
   --color-limestone-50: #F7F6F2;
   --color-limestone-100: #EAE7DF;
+  --color-limestone-200: #D5D0C5;
   --color-ink-900: #14181F;
+  --color-ink-500: #525C68;
 
   /* Isometric Mineral Teal & Focal Accent */
   --color-glacier-mint: #64C5B9;
   --color-strata-teal: #2A9D8F;
   --color-abyss-teal: #1C6E66;
   --color-rivet-terracotta: #E06D53;
+  --color-rivet-terracotta-dark: #B0422A;
 
   /* Multi-Layer Product Accents */
   --color-accent-core: #2A9D8F;
@@ -20,17 +24,94 @@
   --color-accent-index: #D4A34B;
   --color-accent-gate: #7A8B99;
 
-  /* Semantic Dark Defaults */
+  /* Semantic Theme Tokens (Dark defaults — aligned to Zensical slate scheme) */
   --color-canvas: #0E1116;
   --color-surface: #161B22;
+  --color-surface-elevated: #252D38;
   --color-border-subtle: #252D38;
   --color-text-primary: #F7F6F2;
   --color-text-muted: #93A0B0;
+  --color-link: #64C5B9;
+  --color-accent-fg: #E06D53;
+  --color-accent-fg-subtle: rgba(224, 109, 83, 0.22);
+  --color-btn-primary-bg: #E06D53;
+  --color-btn-primary-fg: #14181F;
+  --color-btn-primary-hover-bg: #64C5B9;
+  --color-btn-primary-hover-fg: #14181F;
 
   /* Typography */
   --font-display: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  accent-color: var(--color-glacier-mint);
+
+  --color-canvas: #0E1116;
+  --color-surface: #161B22;
+  --color-surface-elevated: #252D38;
+  --color-border-subtle: #252D38;
+  --color-text-primary: #F7F6F2;
+  --color-text-muted: #93A0B0;
+  --color-link: #64C5B9;
+  --color-accent-fg: #E06D53;
+  --color-accent-fg-subtle: rgba(224, 109, 83, 0.22);
+  --color-btn-primary-bg: #E06D53;
+  --color-btn-primary-fg: #14181F;
+  --color-btn-primary-hover-bg: #64C5B9;
+  --color-btn-primary-hover-fg: #14181F;
+}
+
+/* Light mode tokens — aligned to Zensical default scheme (extra.css) */
+:root[data-theme="light"] {
+  color-scheme: light;
+  accent-color: var(--color-abyss-teal);
+
+  --color-canvas: #F7F6F2;
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #EAE7DF;
+  --color-border-subtle: #E5E3DC;
+  --color-text-primary: #161B22;
+  --color-text-muted: #525C68;
+  --color-link: #1C6E66;
+  --color-accent-fg: #B0422A;
+  --color-accent-fg-subtle: rgba(176, 66, 42, 0.14);
+  --color-btn-primary-bg: #B0422A;
+  --color-btn-primary-fg: #F7F6F2;
+  --color-btn-primary-hover-bg: #1C6E66;
+  --color-btn-primary-hover-fg: #F7F6F2;
+}
+
+/* Pre-paint system light preference before JS hydrates data-theme */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    accent-color: var(--color-abyss-teal);
+
+    --color-canvas: #F7F6F2;
+    --color-surface: #FFFFFF;
+    --color-surface-elevated: #EAE7DF;
+    --color-border-subtle: #E5E3DC;
+    --color-text-primary: #161B22;
+    --color-text-muted: #525C68;
+    --color-link: #1C6E66;
+    --color-accent-fg: #B0422A;
+    --color-accent-fg-subtle: rgba(176, 66, 42, 0.14);
+    --color-btn-primary-bg: #B0422A;
+    --color-btn-primary-fg: #F7F6F2;
+    --color-btn-primary-hover-bg: #1C6E66;
+    --color-btn-primary-hover-fg: #F7F6F2;
+  }
+}
+
+/* Light-mode surface adaptation for AuthModal dialog preserving slate utility classes */
+:root[data-theme="light"] dialog.bg-slate-900 {
+  background-color: var(--color-surface);
+  border-color: var(--color-border-subtle);
+  color: var(--color-text-primary);
 }
 
 /* Native modal dialog scroll containment (prevents backdrop scroll chaining) */
@@ -43,4 +124,8 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+:root[data-theme="light"] dialog::backdrop {
+  background: rgb(20 24 31 / 48%);
 }

@@ -1,0 +1,186 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StravinApiClient, type RepositoryItem } from "@stravin/ui";
+import { App } from "./App";
+
+function mockRepos(owner: string, names: string[]): RepositoryItem[] {
+  return names.map((name, idx) => ({
+    id: `repo-${idx + 1}`,
+    tenant_id: owner,
+    owner_type: "org",
+    owner_slug: owner,
+    name,
+    full_name: `${owner}/${name}`,
+    description: `${name} repository`,
+    visibility: "public",
+    default_branch: "main",
+    languages: { Go: 1000 },
+    topics: [],
+    license_spdx: "Apache-2.0",
+    homepage_url: "",
+    release_count: 0,
+    watch_count: 0,
+    star_count: 0,
+    open_pr_count: 0,
+    ci_status: "passing",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+  }));
+}
+
+function createStubClient(orgRepos: Record<string, RepositoryItem[]> = {}) {
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const matchOrgRepos = url.match(/\/api\/v1\/orgs\/([^/?]+)\/repos/);
+    if (matchOrgRepos) {
+      const org = decodeURIComponent(matchOrgRepos[1] ?? "");
+      return new Response(
+        JSON.stringify({ repositories: orgRepos[org] ?? [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    const matchUserRepos = url.match(/\/api\/v1\/users\/([^/?]+)\/repos/);
+    if (matchUserRepos) {
+      return new Response(
+        JSON.stringify({ repositories: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  return new StravinApiClient({ baseUrl: "", fetchImpl });
+}
+
+describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#57)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    window.history.pushState(null, "", "/");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("unifies header org and username link styling, formatting, and navigation (#52)", async () => {
+    const client = createStubClient({ acme: mockRepos("acme", ["widgets"]) });
+
+    // Render on user profile route /u/alice
+    window.history.pushState(null, "", "/u/alice");
+    const { unmount } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
+
+    const header = screen.getByRole("banner");
+    const userLink = within(header).getByRole("link", { name: "alice" });
+    expect(userLink).toHaveAttribute("href", "/u/alice");
+    const userClassName = userLink.className;
+
+    // Clicking user link keeps SPA navigation on /u/alice
+    fireEvent.click(userLink);
+    expect(window.location.pathname).toBe("/u/alice");
+    unmount();
+
+    // Render on org route /acme
+    window.history.pushState(null, "", "/acme");
+    const { unmount: unmountOrg } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
+    const orgHeader = screen.getByRole("banner");
+    const orgLink = within(orgHeader).getByRole("link", { name: "acme" });
+    expect(orgLink).toHaveAttribute("href", "/acme");
+    expect(orgLink.className).toBe(userClassName);
+    unmountOrg();
+
+    // Render on repo route /acme/widgets and click org link -> navigates to /acme
+    window.history.pushState(null, "", "/acme/widgets");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+    const repoHeader = screen.getByRole("banner");
+    const repoOrgLink = within(repoHeader).getByRole("link", { name: "acme" });
+    expect(repoOrgLink).toHaveAttribute("href", "/acme");
+    expect(repoOrgLink.className).toBe(userClassName);
+
+    fireEvent.click(repoOrgLink);
+    expect(window.location.pathname).toBe("/acme");
+  });
+
+  it("hides org/repo navigation and selectors outside user/org/repo routes (#56)", () => {
+    const client = createStubClient();
+    const nonOwnerRoutes = ["/", "/new", "/orgs/new", "/invitations/tok_123", "/search", "/settings"];
+
+    for (const route of nonOwnerRoutes) {
+      window.history.pushState(null, "", route);
+      const { unmount } = render(
+        <App client={client} initialSession={{ authenticated: false }} />,
+      );
+
+      const header = screen.getByRole("banner");
+      expect(
+        within(header).queryByRole("combobox", { name: "Repository selector" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(header).queryByRole("navigation", { name: "Primary" }),
+      ).not.toBeInTheDocument();
+      expect(within(header).queryByText("stravin-dev")).not.toBeInTheDocument();
+      expect(within(header).queryByText("platform")).not.toBeInTheDocument();
+
+      // Open mobile navigation drawer and verify no repo selector or org link exists
+      fireEvent.click(
+        within(header).getByRole("button", { name: "Open navigation menu" }),
+      );
+      expect(screen.queryByLabelText("Repository")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Org:/i)).not.toBeInTheDocument();
+
+      unmount();
+    }
+  });
+
+  it("populates repo selector strictly from real fetched repos for the active owner (#56)", async () => {
+    const client = createStubClient({
+      acme: mockRepos("acme", ["widgets", "gadgets"]),
+    });
+
+    window.history.pushState(null, "", "/acme/widgets");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const selector = screen.getByRole("combobox", { name: "Repository selector" });
+    await waitFor(() => {
+      const options = Array.from(selector.querySelectorAll("option")).map(
+        (opt) => opt.textContent,
+      );
+      expect(options).toEqual(["widgets", "gadgets"]);
+    });
+
+    const optionTexts = Array.from(selector.querySelectorAll("option")).map(
+      (opt) => opt.textContent,
+    );
+    expect(optionTexts).not.toContain("platform");
+    expect(optionTexts).not.toContain("core");
+    expect(optionTexts).not.toContain("architecture");
+  });
+
+  it("renders the 3-state theme toggle in the top header and updates html data-theme (#57)", () => {
+    const client = createStubClient();
+    window.history.pushState(null, "", "/");
+
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const header = screen.getByRole("banner");
+    const toggle = within(header).getByRole("button", {
+      name: "Switch to light mode",
+    });
+    fireEvent.click(toggle);
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+
+    const toDark = within(header).getByRole("button", {
+      name: "Switch to dark mode",
+    });
+    fireEvent.click(toDark);
+    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  });
+});

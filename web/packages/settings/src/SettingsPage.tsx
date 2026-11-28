@@ -56,7 +56,7 @@ export interface SettingsPageProps {
   repoId?: string;
 }
 
-export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
+export function SettingsPage({ repoId }: SettingsPageProps) {
   const { session, client, openAuthModal, signOut } = useAuth();
   const [section, setSection] = useState<SettingsSection>("ssh");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -114,6 +114,7 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
       } else if (section === "pats") {
         setPats(await client.listPats(principalId));
       } else if (section === "branches") {
+        if (!repoId) return;
         const policies = await client.listBranchPolicies(repoId).catch(() => []);
         const current = policies.find((p) => p.branch_pattern === branchPattern) ?? policies[0];
         if (current) {
@@ -290,6 +291,7 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
 
   const handleSaveBranchPolicy = async (event: FormEvent) => {
     event.preventDefault();
+    if (!repoId) return;
     setError(null);
     setStatusMsg(null);
     try {
@@ -382,7 +384,7 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
 
       <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
         <aside className="hidden lg:block" aria-label="Settings navigation">
-          <div className="sticky top-4 rounded-lg border border-border-subtle bg-slate-900 p-3">
+          <div className="sticky top-4 rounded-lg border border-border-subtle bg-surface p-3">
             <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
               Account Settings
             </p>
@@ -393,7 +395,7 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
         <div className="min-w-0 space-y-4">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
             <div>
-              <h1 className="font-display text-lg font-semibold text-limestone-50">
+              <h1 className="font-display text-lg font-semibold text-text-primary">
                 {activeSectionMeta?.label}
               </h1>
               <p className="text-xs text-text-muted">{activeSectionMeta?.blurb}</p>
@@ -668,7 +670,14 @@ export function SettingsPage({ repoId = "platform" }: SettingsPageProps) {
             </>
           )}
 
-          {section === "branches" && (
+          {section === "branches" && !repoId && (
+            <EmptyState
+              title="No repository selected"
+              description="Open a repository's Settings tab to configure branch protection rules and Merge Queue policies."
+            />
+          )}
+
+          {section === "branches" && repoId && (
             <form onSubmit={handleSaveBranchPolicy} className="space-y-4">
               <Panel
                 title={`Branch Protection Rule · ${branchPattern}`}

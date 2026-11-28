@@ -1,12 +1,28 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   AuthProvider,
   Badge,
   Button,
+  EmptyState,
   NotificationBell,
+  Panel,
   ResponsiveDrawer,
   StravinMark,
+  ThemeProvider,
+  ThemeToggle,
   useAuth,
+  type RepositoryItem,
+  type SessionUser,
+  type StravinApiClient,
 } from "@stravin/ui";
 import { parseRoute, type ParsedRoute, type RepoTabKind } from "./router";
 
@@ -34,38 +50,203 @@ const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SearchPage = lazy(() => import("@stravin/index-client"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
 
-const DEFAULT_REPOS = ["platform", "core", "architecture"];
+const OWNER_LINK_CLASS =
+  "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
+
+function HomePage({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const { session, loading, client, openAuthModal } = useAuth();
+  const [repos, setRepos] = useState<RepositoryItem[]>([]);
+  const [reposLoading, setReposLoading] = useState(false);
+
+  useEffect(() => {
+    if (!session.authenticated || !session.username) {
+      setRepos([]);
+      return;
+    }
+    let active = true;
+    setReposLoading(true);
+    client
+      .listUserRepos(session.username)
+      .then((list) => {
+        if (active) setRepos(list);
+      })
+      .catch(() => {
+        if (active) setRepos([]);
+      })
+      .finally(() => {
+        if (active) setReposLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, session.authenticated, session.username]);
+
+  if (loading) {
+    return (
+      <div className="w-full py-12 text-center text-sm text-text-muted">
+        Loading workspace…
+      </div>
+    );
+  }
+
+  if (!session.authenticated) {
+    return (
+      <div className="mx-auto max-w-2xl py-10">
+        <EmptyState
+          title="Welcome to Stravin"
+          description="Sign in or create an account to browse your repositories, open pull requests, run workflows, and search code."
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => openAuthModal("signup")}>
+                Sign up
+              </Button>
+              <Button variant="ghost" onClick={() => openAuthModal("signin")}>
+                Sign in
+              </Button>
+            </div>
+          }
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-4">
+        <div>
+          <h1 className="font-display text-lg font-semibold text-text-primary">
+            Repositories
+          </h1>
+          <p className="text-xs text-text-muted">
+            Signed in as <span className="font-mono text-text-primary">{session.username}</span>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="primary" onClick={() => onNavigate("/new")}>
+            New repository
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate("/orgs/new")}>
+            New organization
+          </Button>
+          {session.username && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onNavigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
+            >
+              View profile
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <Panel
+        title="Your Repositories"
+        actions={<Badge variant="neutral">{repos.length}</Badge>}
+      >
+        {reposLoading ? (
+          <p className="text-xs text-text-muted">Loading repositories…</p>
+        ) : repos.length === 0 ? (
+          <EmptyState
+            title="No repositories yet"
+            description="Create your first repository or organization to get started."
+            action={
+              <Button size="sm" variant="primary" onClick={() => onNavigate("/new")}>
+                Create repository
+              </Button>
+            }
+          />
+        ) : (
+          <ul className="divide-y divide-border-subtle">
+            {repos.map((repo) => {
+              const ownerSlug = repo.owner_slug || session.username || "";
+              const path = `/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(repo.name)}`;
+              return (
+                <li
+                  key={repo.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <a
+                      href={path}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                          e.preventDefault();
+                          onNavigate(path);
+                        }
+                      }}
+                      className="font-mono text-sm font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                    >
+                      {repo.full_name || `${ownerSlug}/${repo.name}`}
+                    </a>
+                    {repo.description && (
+                      <p className="mt-0.5 text-xs text-text-muted">{repo.description}</p>
+                    )}
+                  </div>
+                  <Badge variant="neutral">
+                    {repo.visibility === "private" ? "Private" : "Public"}
+                  </Badge>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
 
 function ShellLayout() {
-  const { session, loading, signOut, openAuthModal } = useAuth();
-  const defaultOrg = session.tenant_id ?? "stravin-dev";
-  const [selectedRepo, setSelectedRepo] = useState<string>(DEFAULT_REPOS[0] ?? "platform");
+  const { session, loading, client, signOut, openAuthModal } = useAuth();
   const [locationPath, setLocationPath] = useState<string>(
     () => window.location.pathname + window.location.search,
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
   const createMenuRef = useRef<HTMLDivElement>(null);
 
-  const parsed: ParsedRoute = parseRoute(locationPath, defaultOrg, selectedRepo);
+  const parsed: ParsedRoute = parseRoute(locationPath);
 
+  const isRepoSurface = parsed.kind === "code" || parsed.kind === "repo-tab";
   const activeOrg =
-    parsed.kind === "org"
+    parsed.kind === "org" || parsed.kind === "code" || parsed.kind === "repo-tab"
       ? parsed.org
-      : parsed.kind === "code" || parsed.kind === "repo-tab"
-        ? parsed.org
-        : defaultOrg;
+      : null;
+  const activeRepo = isRepoSurface ? parsed.repo : null;
 
-  const activeRepo =
-    parsed.kind === "code" || parsed.kind === "repo-tab"
-      ? parsed.repo
-      : selectedRepo;
+  const activeRepoTab: "code" | RepoTabKind | null =
+    parsed.kind === "code"
+      ? "code"
+      : parsed.kind === "repo-tab"
+        ? parsed.tab
+        : null;
 
   useEffect(() => {
-    if (parsed.kind === "code" || parsed.kind === "repo-tab") {
-      setSelectedRepo(parsed.repo);
+    if (!isRepoSurface || !activeOrg) {
+      setOwnerRepos([]);
+      return;
     }
-  }, [parsed]);
+    let active = true;
+    client
+      .listOrgRepos(activeOrg)
+      .then((list) => {
+        if (active) setOwnerRepos(list);
+      })
+      .catch(() =>
+        client
+          .listUserRepos(activeOrg)
+          .then((list) => {
+            if (active) setOwnerRepos(list);
+          })
+          .catch(() => {
+            if (active) setOwnerRepos([]);
+          }),
+      );
+    return () => {
+      active = false;
+    };
+  }, [activeOrg, client, isRepoSurface]);
 
   useEffect(() => {
     const onPopState = () =>
@@ -105,7 +286,19 @@ function ShellLayout() {
     setLocationPath(nextPath);
   }, []);
 
+  const handleLinkClick = useCallback(
+    (e: ReactMouseEvent<HTMLAnchorElement>, path: string) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+        return;
+      }
+      e.preventDefault();
+      navigate(path);
+    },
+    [navigate],
+  );
+
   const navigateRepoTab = (tab: "code" | RepoTabKind) => {
+    if (!activeOrg || !activeRepo) return;
     if (tab === "code") {
       navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}`);
     } else {
@@ -114,27 +307,38 @@ function ShellLayout() {
   };
 
   const handleSelectRepo = (nextRepo: string) => {
-    setSelectedRepo(nextRepo);
+    if (!activeOrg || !nextRepo) return;
     navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(nextRepo)}`);
   };
 
-  const initials = (session.username ?? "ST").slice(0, 2).toUpperCase();
-  const isRepoSurface = parsed.kind === "code" || parsed.kind === "repo-tab";
-  const activeRepoTab: "code" | RepoTabKind | null =
-    parsed.kind === "code"
-      ? "code"
-      : parsed.kind === "repo-tab"
-        ? parsed.tab
+  const repoOptions = useMemo(() => {
+    if (!isRepoSurface || !activeRepo) return [];
+    const names = ownerRepos.map((r) => r.name);
+    if (!names.includes(activeRepo)) {
+      return [activeRepo, ...names];
+    }
+    return names;
+  }, [activeRepo, isRepoSurface, ownerRepos]);
+
+  const ownerSegment =
+    parsed.kind === "user"
+      ? {
+          label: parsed.username,
+          href: `/u/${encodeURIComponent(parsed.username)}`,
+        }
+      : activeOrg
+        ? {
+            label: activeOrg,
+            href: `/${encodeURIComponent(activeOrg)}`,
+          }
         : null;
 
-  const repoOptions = DEFAULT_REPOS.includes(activeRepo)
-    ? DEFAULT_REPOS
-    : [activeRepo, ...DEFAULT_REPOS];
+  const initials = (session.username ?? "ST").slice(0, 2).toUpperCase();
 
   return (
     <div className="min-h-screen w-full bg-canvas text-text-primary">
       {/* 4-tier full-width responsive header: <768px (px-3), 768-1023px (md:px-4), 1024-1439px (lg:px-5), >=1440px (2xl:px-6) */}
-      <header className="sticky top-0 z-30 w-full border-b border-border-subtle bg-slate-900/95 backdrop-blur">
+      <header className="sticky top-0 z-30 w-full border-b border-border-subtle bg-surface/95 backdrop-blur">
         <div className="flex w-full items-center justify-between gap-3 px-3 py-2.5 md:px-4 lg:px-5 2xl:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -146,68 +350,59 @@ function ShellLayout() {
               ☰
             </button>
 
-            <button
-              type="button"
-              onClick={() => navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}`)}
+            <a
+              href="/"
+              onClick={(e) => handleLinkClick(e, "/")}
               className="flex cursor-pointer items-center gap-2 text-left"
             >
               <StravinMark className="h-6 w-6 shrink-0" />
-              <span className="font-display text-base font-semibold tracking-tight text-limestone-50">
+              <span className="font-display text-base font-semibold tracking-tight text-text-primary">
                 Stravin
               </span>
-            </button>
+            </a>
 
-            {parsed.kind === "user" ? (
+            {ownerSegment && (
               <>
                 <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
                   /
                 </span>
-                <span className="hidden font-mono text-xs font-semibold text-limestone-50 sm:inline">
-                  @{parsed.username}
-                </span>
-              </>
-            ) : (
-              <>
-                <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
-                  /
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
-                  className="hidden cursor-pointer font-mono text-xs text-text-muted transition-colors hover:text-glacier-mint sm:inline"
+                <a
+                  href={ownerSegment.href}
+                  onClick={(e) => handleLinkClick(e, ownerSegment.href)}
+                  className={OWNER_LINK_CLASS}
                 >
-                  {activeOrg}
-                </button>
+                  {ownerSegment.label}
+                </a>
+              </>
+            )}
 
-                {isRepoSurface && (
-                  <>
-                    <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
-                      /
-                    </span>
+            {isRepoSurface && activeRepo && (
+              <>
+                <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
+                  /
+                </span>
 
-                    <label className="hidden items-center gap-1.5 sm:flex">
-                      <span className="sr-only">Select repository</span>
-                      <select
-                        aria-label="Repository selector"
-                        value={activeRepo}
-                        onChange={(e) => handleSelectRepo(e.target.value)}
-                        className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-xs font-semibold text-limestone-50 outline-none focus:border-glacier-mint"
-                      >
-                        {repoOptions.map((repo) => (
-                          <option key={repo} value={repo}>
-                            {repo}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                )}
+                <label className="hidden items-center gap-1.5 sm:flex">
+                  <span className="sr-only">Select repository</span>
+                  <select
+                    aria-label="Repository selector"
+                    value={activeRepo}
+                    onChange={(e) => handleSelectRepo(e.target.value)}
+                    className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-text-primary outline-none focus:border-link"
+                  >
+                    {repoOptions.map((repo) => (
+                      <option key={repo} value={repo}>
+                        {repo}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <ThemeToggle />
             {loading ? (
               <span className="text-xs text-text-muted">Checking session…</span>
             ) : session.authenticated ? (
@@ -219,7 +414,7 @@ function ShellLayout() {
                     aria-haspopup="menu"
                     aria-expanded={createMenuOpen}
                     onClick={() => setCreateMenuOpen((prev) => !prev)}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-surface px-2 font-mono text-xs font-semibold text-limestone-50 transition-colors hover:border-glacier-mint/60 hover:bg-slate-800"
+                    className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-accent-fg/60 hover:bg-surface-elevated"
                     title="Create new repository or organization"
                   >
                     <span aria-hidden="true">+</span>
@@ -231,13 +426,13 @@ function ShellLayout() {
                     <div
                       role="menu"
                       aria-label="Create new menu"
-                      className="absolute right-0 z-40 mt-1.5 w-48 rounded-lg border border-border-subtle bg-slate-900 py-1 shadow-xl"
+                      className="absolute right-0 z-40 mt-1.5 w-48 rounded-lg border border-border-subtle bg-surface py-1 shadow-xl"
                     >
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => navigate("/new")}
-                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-limestone-50 hover:bg-slate-800"
+                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-elevated"
                       >
                         New repository
                       </button>
@@ -245,7 +440,7 @@ function ShellLayout() {
                         type="button"
                         role="menuitem"
                         onClick={() => navigate("/orgs/new")}
-                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-limestone-50 hover:bg-slate-800"
+                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-elevated"
                       >
                         New organization
                       </button>
@@ -260,16 +455,16 @@ function ShellLayout() {
                       navigate(`/u/${encodeURIComponent(session.username)}`);
                     }
                   }}
-                  className="hidden cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-slate-800/70 sm:flex"
+                  className="hidden cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-surface-elevated sm:flex"
                   title="Open user profile"
                 >
                   <span
                     aria-hidden="true"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-glacier-mint/50 bg-abyss-teal/40 font-mono text-[11px] font-semibold text-limestone-50"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-strata-teal/50 bg-strata-teal/20 font-mono text-[11px] font-semibold text-text-primary"
                   >
                     {initials}
                   </span>
-                  <span className="font-mono text-xs text-limestone-50">
+                  <span className="font-mono text-xs text-text-primary">
                     {session.username}
                   </span>
                   {session.role && <Badge variant="gate">{session.role}</Badge>}
@@ -303,8 +498,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "code" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "code"
-                  ? "border-strata-teal text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-strata-teal text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Code
@@ -315,8 +510,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "pulls" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "pulls"
-                  ? "border-accent-review text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-accent-review text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Pull Requests
@@ -327,8 +522,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "actions" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "actions"
-                  ? "border-accent-run text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-accent-run text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Actions
@@ -339,8 +534,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "queue" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "queue"
-                  ? "border-accent-gate text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-accent-gate text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Merge Queue
@@ -351,8 +546,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "search" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "search"
-                  ? "border-accent-index text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-accent-index text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Code Search
@@ -363,8 +558,8 @@ function ShellLayout() {
               aria-current={activeRepoTab === "settings" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 activeRepoTab === "settings"
-                  ? "border-strata-teal text-limestone-50"
-                  : "border-transparent text-text-muted hover:text-text-primary"
+                  ? "border-strata-teal text-text-primary"
+                  : "border-transparent text-text-muted hover:text-accent-fg"
               }`}
             >
               Settings
@@ -379,73 +574,103 @@ function ShellLayout() {
         title="Stravin Navigation"
       >
         <div className="space-y-4">
-          <div>
-            <label htmlFor="mobile-repo" className="block text-xs font-medium text-text-muted">
-              Repository
-            </label>
-            <select
-              id="mobile-repo"
-              value={activeRepo}
-              onChange={(e) => handleSelectRepo(e.target.value)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-2 font-mono text-xs text-glacier-mint"
-            >
-              {repoOptions.map((repo) => (
-                <option key={repo} value={repo}>
-                  {activeOrg}/{repo}
-                </option>
-              ))}
-            </select>
-          </div>
+          {isRepoSurface && activeOrg && activeRepo && (
+            <>
+              <div>
+                <label htmlFor="mobile-repo" className="block text-xs font-medium text-text-muted">
+                  Repository
+                </label>
+                <select
+                  id="mobile-repo"
+                  value={activeRepo}
+                  onChange={(e) => handleSelectRepo(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-2 font-mono text-xs text-link"
+                >
+                  {repoOptions.map((repo) => (
+                    <option key={repo} value={repo}>
+                      {activeOrg}/{repo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <Button
+                  variant={activeRepoTab === "code" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("code")}
+                  className="justify-start"
+                >
+                  Code
+                </Button>
+                <Button
+                  variant={activeRepoTab === "pulls" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("pulls")}
+                  className="justify-start"
+                >
+                  Pull Requests
+                </Button>
+                <Button
+                  variant={activeRepoTab === "actions" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("actions")}
+                  className="justify-start"
+                >
+                  Actions
+                </Button>
+                <Button
+                  variant={activeRepoTab === "queue" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("queue")}
+                  className="justify-start"
+                >
+                  Merge Queue
+                </Button>
+                <Button
+                  variant={activeRepoTab === "search" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("search")}
+                  className="justify-start"
+                >
+                  Code Search
+                </Button>
+                <Button
+                  variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
+                  onClick={() => navigateRepoTab("settings")}
+                  className="justify-start"
+                >
+                  Settings
+                </Button>
+              </div>
+              <hr className="my-2 border-border-subtle" />
+            </>
+          )}
+
           <div className="flex flex-col gap-1">
+            {activeOrg && (
+              <Button
+                variant={parsed.kind === "org" ? "secondary" : "ghost"}
+                onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
+                className="justify-start"
+              >
+                Org: {activeOrg}
+              </Button>
+            )}
             <Button
-              variant={activeRepoTab === "code" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("code")}
+              variant={parsed.kind === "home" ? "secondary" : "ghost"}
+              onClick={() => navigate("/")}
               className="justify-start"
             >
-              Code
+              Home
             </Button>
             <Button
-              variant={activeRepoTab === "pulls" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("pulls")}
-              className="justify-start"
-            >
-              Pull Requests
-            </Button>
-            <Button
-              variant={activeRepoTab === "actions" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("actions")}
-              className="justify-start"
-            >
-              Actions
-            </Button>
-            <Button
-              variant={activeRepoTab === "queue" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("queue")}
-              className="justify-start"
-            >
-              Merge Queue
-            </Button>
-            <Button
-              variant={activeRepoTab === "search" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("search")}
+              variant={parsed.kind === "search" ? "secondary" : "ghost"}
+              onClick={() => navigate("/search")}
               className="justify-start"
             >
               Code Search
             </Button>
             <Button
-              variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
-              onClick={() => navigateRepoTab("settings")}
+              variant={parsed.kind === "settings" ? "secondary" : "ghost"}
+              onClick={() => navigate("/settings")}
               className="justify-start"
             >
               Settings
-            </Button>
-            <hr className="my-2 border-border-subtle" />
-            <Button
-              variant={parsed.kind === "org" ? "secondary" : "ghost"}
-              onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
-              className="justify-start"
-            >
-              Org: @{activeOrg}
             </Button>
             {session.authenticated && session.username && (
               <>
@@ -454,7 +679,7 @@ function ShellLayout() {
                   onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
                   className="justify-start"
                 >
-                  Profile: @{session.username}
+                  Profile: {session.username}
                 </Button>
                 <Button
                   variant={parsed.kind === "new-repo" ? "secondary" : "ghost"}
@@ -484,7 +709,13 @@ function ShellLayout() {
             </div>
           }
         >
-          {parsed.kind === "new-repo" ? (
+          {parsed.kind === "home" ? (
+            <HomePage onNavigate={navigate} />
+          ) : parsed.kind === "search" ? (
+            <SearchPage />
+          ) : parsed.kind === "settings" ? (
+            <SettingsPage />
+          ) : parsed.kind === "new-repo" ? (
             <CreateRepoPage defaultOwner={parsed.defaultOwner} onNavigate={navigate} />
           ) : parsed.kind === "new-org" ? (
             <CreateOrgPage onNavigate={navigate} />
@@ -520,10 +751,17 @@ function ShellLayout() {
   );
 }
 
-export function App() {
+export interface AppProps {
+  client?: StravinApiClient;
+  initialSession?: SessionUser;
+}
+
+export function App({ client, initialSession }: AppProps = {}) {
   return (
-    <AuthProvider>
-      <ShellLayout />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider client={client} initialSession={initialSession}>
+        <ShellLayout />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

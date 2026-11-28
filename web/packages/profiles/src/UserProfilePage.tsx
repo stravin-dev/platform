@@ -388,8 +388,8 @@ export function UserProfilePage({
         title={`User @${username} not found`}
         description="This profile does not exist yet or has no public data seeded in stravin-auth."
         action={
-          <Button variant="secondary" size="sm" onClick={() => go("/stravin-dev/platform")}>
-            Return to repository
+          <Button variant="secondary" size="sm" onClick={() => go("/")}>
+            Return home
           </Button>
         }
       />

@@ -240,8 +240,8 @@ export function OrgProfilePage({
         title={`Organization @${org} not found`}
         description="This organization does not exist yet or has no public profile seeded in stravin-auth."
         action={
-          <Button variant="secondary" size="sm" onClick={() => go("/stravin-dev/platform")}>
-            Return to repository
+          <Button variant="secondary" size="sm" onClick={() => go("/")}>
+            Return home
           </Button>
         }
       />

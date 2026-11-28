@@ -41,15 +41,15 @@ export type BadgeVariant =
   | "danger";
 
 const BADGE_CLASSES: Record<BadgeVariant, string> = {
-  neutral: "border-border-subtle bg-slate-800/70 text-text-muted",
-  core: "border-strata-teal/40 bg-strata-teal/15 text-glacier-mint",
+  neutral: "border-border-subtle bg-surface-elevated/70 text-text-muted",
+  core: "border-strata-teal/40 bg-strata-teal/15 text-link",
   review: "border-accent-review/40 bg-accent-review/15 text-accent-review",
-  run: "border-rivet-terracotta/40 bg-rivet-terracotta/15 text-rivet-terracotta",
+  run: "border-accent-fg/40 bg-accent-fg-subtle text-accent-fg",
   index: "border-accent-index/40 bg-accent-index/15 text-accent-index",
   gate: "border-accent-gate/40 bg-accent-gate/15 text-accent-gate",
-  success: "border-glacier-mint/40 bg-abyss-teal/35 text-glacier-mint",
+  success: "border-strata-teal/40 bg-strata-teal/15 text-link",
   warning: "border-accent-index/50 bg-accent-index/15 text-accent-index",
-  danger: "border-rivet-terracotta/50 bg-rivet-terracotta/15 text-rivet-terracotta",
+  danger: "border-accent-fg/50 bg-accent-fg-subtle text-accent-fg",
 };
 
 export interface BadgeProps {
@@ -153,13 +153,13 @@ export type ButtonSize = "sm" | "md";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-rivet-terracotta text-basalt-950 font-semibold hover:bg-rivet-terracotta/90 focus-visible:ring-2 focus-visible:ring-glacier-mint",
+    "bg-btn-primary-bg text-btn-primary-fg font-semibold hover:bg-btn-primary-hover-bg hover:text-btn-primary-hover-fg focus-visible:ring-2 focus-visible:ring-link",
   secondary:
-    "bg-strata-teal text-limestone-50 font-medium hover:bg-abyss-teal focus-visible:ring-2 focus-visible:ring-glacier-mint",
+    "bg-strata-teal text-limestone-50 font-medium hover:bg-abyss-teal focus-visible:ring-2 focus-visible:ring-link",
   ghost:
-    "border border-border-subtle bg-surface text-text-primary hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-glacier-mint",
+    "border border-border-subtle bg-surface text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-link",
   danger:
-    "border border-rivet-terracotta/50 bg-rivet-terracotta/15 text-rivet-terracotta hover:bg-rivet-terracotta/25 focus-visible:ring-2 focus-visible:ring-rivet-terracotta",
+    "border border-accent-fg/50 bg-accent-fg-subtle text-accent-fg hover:bg-accent-fg/25 focus-visible:ring-2 focus-visible:ring-accent-fg",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {

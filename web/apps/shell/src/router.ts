@@ -1,6 +1,9 @@
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
 
 export type ParsedRoute =
+  | { kind: "home" }
+  | { kind: "search" }
+  | { kind: "settings" }
   | { kind: "user"; username: string }
   | { kind: "org"; org: string }
   | { kind: "new-repo"; defaultOwner?: string }
@@ -53,24 +56,13 @@ function safeDecode(seg: string): string {
   }
 }
 
-export function parseRoute(
-  pathname: string,
-  defaultOrg = "stravin-dev",
-  defaultRepo = "platform",
-  search = "",
-): ParsedRoute {
+export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const qIdx = pathname.indexOf("?");
   const rawPath = qIdx >= 0 ? pathname.slice(0, qIdx) : pathname;
   const rawSearch = qIdx >= 0 ? pathname.slice(qIdx) : search;
   const cleaned = rawPath.replace(/\/+$/, "") || "/";
   if (cleaned === "/") {
-    return {
-      kind: "code",
-      org: defaultOrg,
-      repo: defaultRepo,
-      mode: "tree",
-      path: "",
-    };
+    return { kind: "home" };
   }
 
   const segments = cleaned
@@ -103,30 +95,30 @@ export function parseRoute(
     return { kind: "org", org: segments[1] };
   }
 
-  if (isRepoTab(first)) {
-    return {
-      kind: "repo-tab",
-      org: defaultOrg,
-      repo: defaultRepo,
-      tab: first,
-    };
+  if (first === "search" && segments.length === 1) {
+    return { kind: "search" };
+  }
+
+  if (first === "settings" && segments.length === 1) {
+    return { kind: "settings" };
   }
 
   if (segments.length === 1) {
     if (!RESERVED_TOP_LEVEL.has(first.toLowerCase())) {
       return { kind: "org", org: first };
     }
-    return {
-      kind: "code",
-      org: defaultOrg,
-      repo: defaultRepo,
-      mode: "tree",
-      path: "",
-    };
+    return { kind: "home" };
+  }
+
+  if (RESERVED_TOP_LEVEL.has(first.toLowerCase())) {
+    return { kind: "home" };
   }
 
   const org = first;
-  const repo = segments[1] ?? defaultRepo;
+  const repo = segments[1] ?? "";
+  if (!repo) {
+    return { kind: "org", org };
+  }
   const third = segments[2];
 
   if (!third) {
