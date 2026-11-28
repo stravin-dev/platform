@@ -641,6 +641,7 @@ export interface CreateSCIMTokenResponse {
 // --- User Profile, Organization Profile & Repository Overview Types (Wave 5) ---
 
 export type MembershipVisibility = "public" | "private";
+export type OrgRole = "read" | "write" | "maintainer" | "admin" | "owner";
 
 export interface UserOrgSummary {
   org_id: string;
@@ -649,6 +650,7 @@ export interface UserOrgSummary {
   avatar_url?: string;
   verified_domain?: string;
   domain_verified: boolean;
+  is_personal?: boolean;
   role?: string;
   visibility: MembershipVisibility;
 }
@@ -718,10 +720,73 @@ export interface OrganizationView {
   website_url: string;
   avatar_url: string;
   pinned_repo_ids: string[];
+  is_personal?: boolean;
   member_count: number;
   team_count: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface CreateOrganizationInput {
+  slug: string;
+  display_name: string;
+  description?: string;
+  verified_domain?: string;
+  location?: string;
+  website_url?: string;
+}
+
+export interface OrgMembership {
+  id: string;
+  tenant_id: string;
+  org_id: string;
+  principal_id: string;
+  role: OrgRole | string;
+  visibility: MembershipVisibility;
+  created_at: string;
+}
+
+export type OrgInvitationStatus = "pending" | "accepted" | "revoked" | "expired";
+
+export interface OrgInvitation {
+  id: string;
+  tenant_id: string;
+  org_id: string;
+  email: string;
+  role: OrgRole | string;
+  invited_by: string;
+  status: OrgInvitationStatus;
+  expires_at: string;
+  created_at: string;
+  accepted_at?: string;
+}
+
+export interface CreateOrgInvitationInput {
+  email: string;
+  role: OrgRole;
+}
+
+export interface AcceptOrgInvitationResult {
+  invitation: OrgInvitation;
+  membership: OrgMembership;
+}
+
+export interface CreateRepositoryInput {
+  name: string;
+  description?: string;
+  visibility?: RepoVisibility;
+  default_branch?: string;
+  license_spdx?: string;
+  init_readme?: boolean;
+}
+
+export interface CloneURLs {
+  https: string;
+  ssh: string;
+}
+
+export interface CreateRepositoryResponse extends RepositoryItem {
+  clone_urls?: CloneURLs;
 }
 
 export interface UpdateOrganizationInput {
@@ -1711,7 +1776,14 @@ export class StravinApiClient {
     return res.repositories ?? [];
   }
 
-  // --- Organization Profiles ---
+  // --- Organization Profiles & Lifecycle ---
+
+  createOrg(payload: CreateOrganizationInput): Promise<OrganizationView> {
+    return this.request<OrganizationView>("/api/v1/orgs", {
+      method: "POST",
+      body: payload,
+    });
+  }
 
   getOrgProfile(org: string): Promise<OrganizationView> {
     return this.request<OrganizationView>(
@@ -1732,6 +1804,13 @@ export class StravinApiClient {
     );
   }
 
+  deleteOrg(org: string, confirmOrgSlug: string): Promise<void> {
+    return this.request<void>(`/api/v1/orgs/${encodeURIComponent(org)}`, {
+      method: "DELETE",
+      body: { confirm_org_slug: confirmOrgSlug },
+    });
+  }
+
   async listOrgRepos(
     org: string,
     opts?: ListReposOptions,
@@ -1744,11 +1823,96 @@ export class StravinApiClient {
     return res.repositories ?? [];
   }
 
+  createRepo(
+    org: string,
+    payload: CreateRepositoryInput,
+  ): Promise<CreateRepositoryResponse> {
+    return this.request<CreateRepositoryResponse>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/repos`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  deleteRepo(org: string, repo: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(repo)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
   async listOrgMembers(org: string): Promise<OrgMemberView[]> {
     const res = await this.request<{ members: OrgMemberView[] | null }>(
       `/api/v1/orgs/${encodeURIComponent(org)}/members`,
     );
     return res.members ?? [];
+  }
+
+  updateOrgMemberRole(
+    org: string,
+    username: string,
+    role: OrgRole,
+    visibility?: MembershipVisibility,
+  ): Promise<OrgMembership> {
+    return this.request<OrgMembership>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`,
+      {
+        method: "PATCH",
+        body: visibility ? { role, visibility } : { role },
+      },
+    );
+  }
+
+  removeOrgMember(org: string, username: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  async listOrgInvitations(org: string): Promise<OrgInvitation[]> {
+    const res = await this.request<{ invitations: OrgInvitation[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/invitations`,
+    );
+    return res.invitations ?? [];
+  }
+
+  createOrgInvitation(
+    org: string,
+    payload: CreateOrgInvitationInput,
+  ): Promise<OrgInvitation> {
+    return this.request<OrgInvitation>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/invitations`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  revokeOrgInvitation(org: string, inviteId: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/invitations/${encodeURIComponent(inviteId)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  acceptOrgInvitation(token: string): Promise<AcceptOrgInvitationResult> {
+    return this.request<AcceptOrgInvitationResult>(
+      `/api/v1/invitations/${encodeURIComponent(token)}/accept`,
+      {
+        method: "POST",
+        body: {},
+      },
+    );
   }
 
   async listOrgTeams(org: string): Promise<OrgTeamView[]> {
