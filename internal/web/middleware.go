@@ -47,7 +47,7 @@ func CSRFMiddleware(allowedOrigins []string, _ bool) func(http.Handler) http.Han
 	allowed := normalizeOrigins(allowedOrigins)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !isStateChangingMethod(r.Method) {
+			if !isStateChangingMethod(r.Method) || r.URL.Path == TelemetryTracesPath {
 				next.ServeHTTP(w, r)
 				return
 			}

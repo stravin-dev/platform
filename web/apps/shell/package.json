@@ -9,6 +9,14 @@
     "build": "vite build && node scripts/verify-css.mjs"
   },
   "dependencies": {
+    "@opentelemetry/api": "~1.9.1",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.2",
+    "@opentelemetry/instrumentation": "0.223.2",
+    "@opentelemetry/instrumentation-document-load": "0.68.0",
+    "@opentelemetry/instrumentation-fetch": "0.223.2",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-trace-web": "2.12.1",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "@stravin/code": "workspace:*",
     "@stravin/gate": "workspace:*",
     "@stravin/index-client": "workspace:*",
