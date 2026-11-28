@@ -112,7 +112,7 @@ export function MergeQueuePage({
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="font-display text-lg font-semibold text-limestone-50">
+            <h1 className="font-display text-lg font-semibold text-text-primary">
               Merge Queue
             </h1>
             <Badge variant="gate">Stravin Gate</Badge>
@@ -130,7 +130,7 @@ export function MergeQueuePage({
               aria-label="Target branch"
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-32 rounded-md border border-border-subtle bg-slate-900 px-2.5 py-1 font-mono text-xs text-glacier-mint outline-none focus:border-glacier-mint"
+              className="w-32 rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-link outline-none focus:border-link"
             />
           </label>
           <Button size="sm" variant="ghost" disabled={loading} onClick={() => void loadQueue()}>
@@ -156,7 +156,7 @@ export function MergeQueuePage({
       {error && (
         <p
           role="alert"
-          className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta"
+          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
         >
           {error}
         </p>
@@ -165,7 +165,7 @@ export function MergeQueuePage({
       {/* Speculative Batch Grouping Cards */}
       <section aria-label="Speculative Batches" className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-sm font-semibold text-limestone-50">
+          <h2 className="font-display text-sm font-semibold text-text-primary">
             Speculative Batches
           </h2>
           <Badge variant="gate">{batches.length} active</Badge>
@@ -173,7 +173,7 @@ export function MergeQueuePage({
 
         {batches.length === 0 ? (
           <div className="rounded-lg border border-border-subtle bg-surface p-4 text-xs text-text-muted">
-            No active speculative batches for <span className="font-mono text-glacier-mint">{branch}</span>.
+            No active speculative batches for <span className="font-mono text-link">{branch}</span>.
           </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -188,7 +188,7 @@ export function MergeQueuePage({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-limestone-50">
+                      <span className="font-mono font-semibold text-text-primary">
                         {batch.id}
                       </span>
                       <Badge variant={BATCH_BADGE[batch.state] ?? "neutral"}>
@@ -202,7 +202,7 @@ export function MergeQueuePage({
 
                   <div className="space-y-1 font-mono text-[11px] text-text-muted">
                     <p>
-                      Ref: <span className="text-glacier-mint">{batch.speculative_ref}</span>
+                      Ref: <span className="text-link">{batch.speculative_ref}</span>
                     </p>
                     <p>
                       tree_oid:{" "}
@@ -255,10 +255,10 @@ export function MergeQueuePage({
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-semibold text-glacier-mint">
+                    <span className="font-mono font-semibold text-link">
                       #{entry.position}
                     </span>
-                    <span className="font-mono font-semibold text-limestone-50">
+                    <span className="font-mono font-semibold text-text-primary">
                       {entry.pull_request_id}
                     </span>
                     <Badge variant={PRIORITY_BADGE[entry.priority] ?? "gate"}>

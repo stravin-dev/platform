@@ -107,13 +107,6 @@
   }
 }
 
-/* Light-mode surface adaptation for AuthModal dialog preserving slate utility classes */
-:root[data-theme="light"] dialog.bg-slate-900 {
-  background-color: var(--color-surface);
-  border-color: var(--color-border-subtle);
-  color: var(--color-text-primary);
-}
-
 /* Native modal dialog scroll containment (prevents backdrop scroll chaining) */
 dialog:modal {
   overscroll-behavior: contain;

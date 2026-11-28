@@ -151,7 +151,7 @@ export function DagCanvas({
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5 text-xs">
         <div className="flex items-center gap-2">
-          <span className="font-display font-semibold text-limestone-50">
+          <span className="font-display font-semibold text-text-primary">
             Temporal Workflow DAG
           </span>
           {temporalWorkflowId && (
@@ -221,8 +221,8 @@ export function DagCanvas({
                       aria-pressed={selected}
                       className={`flex h-24 w-full cursor-pointer flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
                         selected
-                          ? "border-rivet-terracotta bg-rivet-terracotta/10"
-                          : "border-border-subtle bg-basalt-950/75 hover:border-slate-800 hover:bg-slate-900"
+                          ? "border-accent-fg bg-accent-fg-subtle"
+                          : "border-border-subtle bg-canvas/75 hover:border-border-subtle hover:bg-surface-elevated"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -231,7 +231,7 @@ export function DagCanvas({
                             aria-hidden="true"
                             className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(job)}`}
                           />
-                          <span className="truncate font-mono text-xs font-semibold text-limestone-50">
+                          <span className="truncate font-mono text-xs font-semibold text-text-primary">
                             {job.name || job.job_key}
                           </span>
                         </div>

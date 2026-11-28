@@ -496,13 +496,13 @@ export function OrgProfilePage({
           value={repoQuery}
           onChange={(e) => setRepoQuery(e.target.value)}
           placeholder={`Find a repository in ${profile.slug}…`}
-          className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-basalt-950 px-3 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+          className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         />
         <select
           aria-label="Filter by type"
           value={repoType}
           onChange={(e) => setRepoType(e.target.value as "" | "public" | "private")}
-          className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         >
           <option value="">Type: All</option>
           <option value="public">Public</option>
@@ -512,7 +512,7 @@ export function OrgProfilePage({
           aria-label="Filter by language"
           value={repoLang}
           onChange={(e) => setRepoLang(e.target.value)}
-          className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         >
           <option value="">Language: All</option>
           {availableLanguages.map((lang) => (
@@ -525,7 +525,7 @@ export function OrgProfilePage({
           aria-label="Sort repositories"
           value={repoSort}
           onChange={(e) => setRepoSort(e.target.value as "updated" | "name" | "stars")}
-          className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         >
           <option value="updated">Sort: Updated</option>
           <option value="name">Sort: Name</option>
@@ -608,7 +608,7 @@ export function OrgProfilePage({
       {/* Organization Header Band */}
       <header className="flex flex-col justify-between gap-4 rounded-xl border border-border-subtle bg-surface p-5 md:flex-row md:items-center">
         <div className="flex min-w-0 items-start gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-basalt-950 p-2.5">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-canvas p-2.5">
             {safeAvatar ? (
               <img
                 src={safeAvatar}
@@ -649,7 +649,7 @@ export function OrgProfilePage({
               </nav>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl font-bold text-limestone-50">
+              <h1 className="font-display text-xl font-bold text-text-primary">
                 {profile.display_name || profile.slug}
               </h1>
               <span className="font-mono text-sm text-text-muted">@{orgFullPath}</span>
@@ -735,13 +735,13 @@ export function OrgProfilePage({
             aria-current={tab === item.id ? "page" : undefined}
             className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
               tab === item.id
-                ? "border-strata-teal text-limestone-50"
+                ? "border-strata-teal text-text-primary"
                 : "border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
             <span>{item.label}</span>
             {item.count !== undefined && (
-              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+              <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
                 {item.count}
               </span>
             )}
@@ -752,7 +752,7 @@ export function OrgProfilePage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
         >
           {error}
         </div>
@@ -770,7 +770,7 @@ export function OrgProfilePage({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="font-display text-sm font-semibold text-limestone-50">
+                    <h2 className="font-display text-sm font-semibold text-text-primary">
                       Sub-Organizations ({childOrgs.length})
                     </h2>
                     <p className="text-xs text-text-muted">
@@ -799,7 +799,7 @@ export function OrgProfilePage({
                     {subOrgError && (
                       <div
                         role="alert"
-                        className="rounded border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-1.5 text-xs text-rivet-terracotta"
+                        className="rounded border border-accent-fg/40 bg-accent-fg-subtle px-3 py-1.5 text-xs text-accent-fg"
                       >
                         {subOrgError}
                       </div>
@@ -815,7 +815,7 @@ export function OrgProfilePage({
                           value={subOrgSlug}
                           onChange={(e) => setSubOrgSlug(e.target.value)}
                           placeholder="payments"
-                          className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
                         />
                       </label>
                       <label className="block">
@@ -825,7 +825,7 @@ export function OrgProfilePage({
                           value={subOrgName}
                           onChange={(e) => setSubOrgName(e.target.value)}
                           placeholder="Payments Engineering"
-                          className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                         />
                       </label>
                     </div>
@@ -836,7 +836,7 @@ export function OrgProfilePage({
                         value={subOrgDesc}
                         onChange={(e) => setSubOrgDesc(e.target.value)}
                         placeholder="Optional sub-organization description"
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                       />
                     </label>
                     <div className="flex items-center gap-2">
@@ -893,7 +893,7 @@ export function OrgProfilePage({
             {/* Pinned Repositories Strip */}
             <section aria-label="Pinned Repositories" className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-limestone-50">
+                <h2 className="font-display text-sm font-semibold text-text-primary">
                   Pinned Repositories
                 </h2>
                 <span className="text-xs text-text-muted">{pinnedRepos.length} pinned</span>
@@ -961,7 +961,7 @@ export function OrgProfilePage({
             {/* People Card */}
             <section className="rounded-lg border border-border-subtle bg-surface p-4">
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-limestone-50">
+                <h2 className="font-display text-sm font-semibold text-text-primary">
                   People
                 </h2>
                 <button
@@ -1001,14 +1001,14 @@ export function OrgProfilePage({
 
             {/* Top Languages Card */}
             <section className="rounded-lg border border-border-subtle bg-surface p-4">
-              <h2 className="mb-3 font-display text-sm font-semibold text-limestone-50">
+              <h2 className="mb-3 font-display text-sm font-semibold text-text-primary">
                 Top Languages
               </h2>
               {topLanguages.length === 0 ? (
                 <p className="text-xs text-text-muted">No language statistics yet.</p>
               ) : (
                 <div className="space-y-3">
-                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
                     {topLanguages.map((lang) => (
                       <div
                         key={lang.name}
@@ -1043,11 +1043,11 @@ export function OrgProfilePage({
 
             {/* Verified Domain & Auth Card */}
             <section className="rounded-lg border border-border-subtle bg-surface p-4 md:col-span-2 lg:col-span-1">
-              <h2 className="mb-2.5 font-display text-sm font-semibold text-limestone-50">
+              <h2 className="mb-2.5 font-display text-sm font-semibold text-text-primary">
                 Verified Domain &amp; Auth
               </h2>
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-xs text-limestone-50">
+                <span className="truncate font-mono text-xs text-text-primary">
                   {profile.verified_domain || "No domain configured"}
                 </span>
                 {profile.domain_verified ? (
@@ -1072,7 +1072,7 @@ export function OrgProfilePage({
           {memberError && (
             <div
               role="alert"
-              className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
             >
               {memberError}
             </div>
@@ -1080,7 +1080,7 @@ export function OrgProfilePage({
 
           <section className="rounded-lg border border-border-subtle bg-surface">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
-              <h2 className="font-display text-sm font-semibold text-limestone-50">
+              <h2 className="font-display text-sm font-semibold text-text-primary">
                 Organization Members ({members.length})
               </h2>
               {isAdmin && !isPersonalOrg && (
@@ -1132,7 +1132,7 @@ export function OrgProfilePage({
                           {initialsFor(m.display_name || m.username)}
                         </span>
                         <div>
-                          <div className="text-sm font-medium text-limestone-50 hover:text-glacier-mint">
+                          <div className="text-sm font-medium text-text-primary hover:text-link">
                             {m.display_name || m.username}
                           </div>
                           <div className="font-mono text-xs text-text-muted">@{m.username}</div>
@@ -1155,7 +1155,7 @@ export function OrgProfilePage({
                                 onChange={(e) =>
                                   void handleRoleChange(m, e.target.value as OrgRole)
                                 }
-                                className="rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint disabled:cursor-not-allowed disabled:opacity-50"
+                                className="rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary outline-none focus:border-link disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {(isSoleOwner ? ORG_ROLES : roleOptions).map((r) => (
                                   <option key={r} value={r}>
@@ -1201,7 +1201,7 @@ export function OrgProfilePage({
           {isAdmin && !isPersonalOrg && (
             <section className="rounded-lg border border-border-subtle bg-surface">
               <div className="border-b border-border-subtle px-4 py-3">
-                <h2 className="font-display text-sm font-semibold text-limestone-50">
+                <h2 className="font-display text-sm font-semibold text-text-primary">
                   Pending Invitations ({invitations.length})
                 </h2>
               </div>
@@ -1226,7 +1226,7 @@ export function OrgProfilePage({
                     <tbody className="divide-y divide-border-subtle">
                       {invitations.map((inv) => (
                         <tr key={inv.id}>
-                          <td className="px-4 py-3 font-mono text-limestone-50">{inv.email}</td>
+                          <td className="px-4 py-3 font-mono text-text-primary">{inv.email}</td>
                           <td className="px-4 py-3">
                             <Badge variant="core">{inv.role}</Badge>
                           </td>
@@ -1257,7 +1257,7 @@ export function OrgProfilePage({
       {tab === "teams" && (
         <section className="rounded-lg border border-border-subtle bg-surface">
           <div className="border-b border-border-subtle px-4 py-3">
-            <h2 className="font-display text-sm font-semibold text-limestone-50">
+            <h2 className="font-display text-sm font-semibold text-text-primary">
               Teams ({teams.length})
             </h2>
             <p className="mt-0.5 text-xs text-text-muted">
@@ -1267,7 +1267,7 @@ export function OrgProfilePage({
           {bindingError && (
             <div
               role="alert"
-              className="mx-4 mt-3 rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-2 text-xs text-rivet-terracotta"
+              className="mx-4 mt-3 rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
             >
               {bindingError}
             </div>
@@ -1295,7 +1295,7 @@ export function OrgProfilePage({
                   <li key={team.id} className="px-4 py-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <div className="font-display text-sm font-semibold text-limestone-50">
+                        <div className="font-display text-sm font-semibold text-text-primary">
                           {team.name}
                         </div>
                         <div className="font-mono text-xs text-text-muted">@{team.slug}</div>
@@ -1321,7 +1321,7 @@ export function OrgProfilePage({
 
                     {isExpanded && (
                       <div className="mt-3 space-y-3 rounded-md border border-border-subtle bg-canvas p-3">
-                        <div className="text-xs font-semibold text-limestone-50">
+                        <div className="text-xs font-semibold text-text-primary">
                           Team Role Bindings ({bindings.length})
                         </div>
                         {bindings.length === 0 ? (
@@ -1337,7 +1337,7 @@ export function OrgProfilePage({
                               >
                                 <div className="flex items-center gap-2 font-mono">
                                   <Badge variant="core">{b.target_type}</Badge>
-                                  <span className="text-limestone-50">{b.target_id}</span>
+                                  <span className="text-text-primary">{b.target_id}</span>
                                   <Badge variant="review">{b.role}</Badge>
                                 </div>
                                 <Button
@@ -1365,7 +1365,7 @@ export function OrgProfilePage({
                               onChange={(e) =>
                                 setBindingTargetType(e.target.value as TeamTargetType)
                               }
-                              className="mt-1 block rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50"
+                              className="mt-1 block rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary"
                             >
                               <option value="repo">repo</option>
                               <option value="org">org</option>
@@ -1379,7 +1379,7 @@ export function OrgProfilePage({
                               value={bindingTargetId}
                               onChange={(e) => setBindingTargetId(e.target.value)}
                               placeholder="org_payments or acme/eng/api"
-                              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-text-primary outline-none focus:border-link"
                             />
                           </label>
                           <label className="block">
@@ -1388,7 +1388,7 @@ export function OrgProfilePage({
                               aria-label="Binding role"
                               value={bindingRole}
                               onChange={(e) => setBindingRole(e.target.value as OrgRole)}
-                              className="mt-1 block rounded-md border border-border-subtle bg-basalt-950 px-2 py-1 font-mono text-xs text-limestone-50"
+                              className="mt-1 block rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary"
                             >
                               {ORG_ROLES.map((r) => (
                                 <option key={r} value={r}>
@@ -1414,7 +1414,7 @@ export function OrgProfilePage({
       {tab === "settings" && (
         <div className="space-y-5">
           <section className="rounded-lg border border-border-subtle bg-surface p-5">
-            <h2 className="font-display text-sm font-semibold text-limestone-50">
+            <h2 className="font-display text-sm font-semibold text-text-primary">
               Organization Settings
             </h2>
             <p className="mt-1 text-xs text-text-muted">
@@ -1422,7 +1422,7 @@ export function OrgProfilePage({
             </p>
 
             {settingsMsg && (
-              <div className="mt-3 rounded-md border border-glacier-mint/40 bg-abyss-teal/30 px-3 py-2 text-xs text-glacier-mint">
+              <div className="mt-3 rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link">
                 {settingsMsg}
               </div>
             )}
@@ -1434,7 +1434,7 @@ export function OrgProfilePage({
                   type="text"
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                 />
               </label>
               <label className="block">
@@ -1443,7 +1443,7 @@ export function OrgProfilePage({
                   rows={3}
                   value={editDesc}
                   onChange={(e) => setEditDesc(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                 />
               </label>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1453,7 +1453,7 @@ export function OrgProfilePage({
                     type="text"
                     value={editLocation}
                     onChange={(e) => setEditLocation(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                   />
                 </label>
                 <label className="block">
@@ -1463,7 +1463,7 @@ export function OrgProfilePage({
                     value={editDomain}
                     onChange={(e) => setEditDomain(e.target.value)}
                     placeholder="stravin.dev"
-                    className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                   />
                 </label>
               </div>
@@ -1473,7 +1473,7 @@ export function OrgProfilePage({
                   type="url"
                   value={editWebsite}
                   onChange={(e) => setEditWebsite(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                 />
               </label>
               <div className="pt-1">
@@ -1487,20 +1487,20 @@ export function OrgProfilePage({
           {isOwner && !isPersonalOrg && (
             <section
               aria-label="Danger Zone"
-              className="rounded-lg border border-rivet-terracotta/50 bg-surface p-5"
+              className="rounded-lg border border-accent-fg/50 bg-surface p-5"
             >
-              <h2 className="font-display text-sm font-semibold text-rivet-terracotta">
+              <h2 className="font-display text-sm font-semibold text-accent-fg">
                 Danger Zone
               </h2>
               <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold text-limestone-50">
+                  <p className="text-xs font-semibold text-text-primary">
                     Delete this organization
                   </p>
                   <p className="text-xs text-text-muted">
                     Permanently deletes{" "}
-                    <strong className="text-limestone-50">@{profile.slug}</strong> and all{" "}
-                    <strong className="text-limestone-50">
+                    <strong className="text-text-primary">@{profile.slug}</strong> and all{" "}
+                    <strong className="text-text-primary">
                       {repos.length} repositor{repos.length === 1 ? "y" : "ies"}
                     </strong>{" "}
                     inside it. This action cannot be undone.

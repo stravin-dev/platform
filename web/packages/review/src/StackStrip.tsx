@@ -39,7 +39,7 @@ export function StackStrip({
     <nav
       aria-label="Stacked Pull Requests"
       data-testid="stack-strip"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-slate-900 px-3 py-2"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-2"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
         <Badge variant="review" className="shrink-0">
@@ -61,8 +61,8 @@ export function StackStrip({
                   onClick={() => onSelectPr(member.id)}
                   className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-xs transition-colors ${
                     isCurrent
-                      ? "border-accent-review bg-accent-review/15 text-limestone-50"
-                      : "border-border-subtle bg-canvas text-text-muted hover:border-slate-700 hover:text-text-primary"
+                      ? "border-accent-review bg-accent-review/15 text-text-primary"
+                      : "border-border-subtle bg-canvas text-text-muted hover:border-link hover:text-text-primary"
                   }`}
                 >
                   <span className="opacity-70">
@@ -91,7 +91,7 @@ export function StackStrip({
               aria-label="Stack merge mode"
               value={mergeMode}
               onChange={(e) => onMergeModeChange(e.target.value as StackMergeMode)}
-              className="rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-[11px] text-text-primary outline-none focus:border-glacier-mint"
+              className="rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-[11px] text-text-primary outline-none focus:border-link"
             >
               <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
               <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>

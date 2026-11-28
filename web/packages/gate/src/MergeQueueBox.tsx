@@ -165,7 +165,7 @@ export function MergeQueueBox({
                   {policy.required_checks.map((chk) => (
                     <li
                       key={`${chk.app_id}:${chk.check_name}`}
-                      className="flex items-center justify-between gap-2 rounded border border-border-subtle bg-basalt-950/60 px-2 py-1 font-mono text-[11px]"
+                      className="flex items-center justify-between gap-2 rounded border border-border-subtle bg-canvas/60 px-2 py-1 font-mono text-[11px]"
                     >
                       <span className="truncate text-text-primary">{chk.check_name}</span>
                       <span className="shrink-0 text-text-muted">{chk.app_id}</span>

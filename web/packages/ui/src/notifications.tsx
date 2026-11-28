@@ -247,7 +247,7 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
                         prev.filter((t) => t.notification_id !== toast.notification_id),
                       )
                     }
-                    className="cursor-pointer px-1 text-text-muted hover:text-limestone-50"
+                    className="cursor-pointer px-1 text-text-muted hover:text-text-primary"
                   >
                     ×
                   </button>
