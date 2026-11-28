@@ -67,6 +67,9 @@ func run() error {
 			tp.Logger.Warn("nats connection failed; continuing without event publishing", "url", natsURL, "err", err)
 		} else {
 			defer nc.Close()
+			if streamErr := events.EnsureStream(ctx, jsPub.JetStream(), "STRAVIN_AUTH", []string{"stravin.auth.>"}); streamErr != nil {
+				tp.Logger.Warn("failed to ensure STRAVIN_AUTH jetstream stream; continuing", "err", streamErr)
+			}
 			pub = jsPub
 			tp.Logger.Info("connected to nats jetstream", "url", natsURL)
 		}

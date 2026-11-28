@@ -47,7 +47,10 @@ func run() error {
 			return dialErr
 		}
 		defer func() { _ = conn.Close() }()
-		blobFetcher = web.NewGitDataBlobFetcher(review.NewCoreGitDataClient(conn))
+		blobFetcher = web.NewGitDataBlobFetcher(review.NewCoreGitDataClient(
+			conn,
+			review.WithInternalGRPCToken(os.Getenv(review.EnvInternalGRPCToken)),
+		))
 		tp.Logger.Info("configured Core GitData blob fetcher", "addr", coreAddr)
 	}
 

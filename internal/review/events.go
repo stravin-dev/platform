@@ -251,6 +251,9 @@ func parseAuthSubjectTenant(subject string) (string, bool) {
 
 // StartJetStream binds the durable review-auth-org-deleted consumer on STRAVIN_AUTH until ctx is cancelled.
 func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetStream) error {
+	if err := events.EnsureStream(ctx, js, StreamAuth, []string{"stravin.auth.>"}); err != nil {
+		return err
+	}
 	cons, err := js.CreateOrUpdateConsumer(ctx, StreamAuth, jetstream.ConsumerConfig{
 		Durable:       AuthOrgDeletedConsumerName,
 		FilterSubject: AuthOrgDeletedFilterSubj,

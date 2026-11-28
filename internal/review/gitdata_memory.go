@@ -1,0 +1,284 @@
+package review
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type inMemoryGitRepo struct {
+	defaultBranch string
+	headOID       string
+	treeOID       string
+	refs          []RefEntry
+	commits       []CommitEntry
+	pathCommits   map[string]CommitSummary
+	rootEntries   []TreeEntry
+	blobs         map[string][]byte
+}
+
+// InMemoryGitDataClient is a thread-safe in-memory GitDataClient supporting InitRepo and read RPCs for tests.
+type InMemoryGitDataClient struct {
+	mu    sync.RWMutex
+	repos map[string]*inMemoryGitRepo
+}
+
+// NewInMemoryGitDataClient creates an empty InMemoryGitDataClient.
+func NewInMemoryGitDataClient() *InMemoryGitDataClient {
+	return &InMemoryGitDataClient{
+		repos: make(map[string]*inMemoryGitRepo),
+	}
+}
+
+func validateInMemoryKey(tenantID, repoID string) (string, error) {
+	if tenantID == "" || repoID == "" {
+		return "", status.Error(codes.InvalidArgument, "gitdata: tenant_id and repo_id are required")
+	}
+	if strings.Contains(tenantID, "/") || strings.Contains(repoID, "/") {
+		return "", status.Error(codes.InvalidArgument, "gitdata: tenant_id and repo_id must not contain '/'")
+	}
+	return tenantID + "/" + repoID, nil
+}
+
+func shortHexHash(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:40]
+}
+
+// InitRepo creates an initial commit with the requested files if the repository is uninitialized.
+func (m *InMemoryGitDataClient) InitRepo(_ context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: InitRepo request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.repos[key]; exists {
+		return nil, status.Error(codes.AlreadyExists, "repository already initialized")
+	}
+
+	branch := strings.TrimSpace(req.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	authorName := strings.TrimSpace(req.AuthorName)
+	if authorName == "" {
+		authorName = "Stravin"
+	}
+	authorEmail := strings.TrimSpace(req.AuthorEmail)
+	if authorEmail == "" {
+		authorEmail = "noreply@stravin.local"
+	}
+	commitMsg := strings.TrimSpace(req.CommitMessage)
+	if commitMsg == "" {
+		commitMsg = "Initial commit"
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	blobs := make(map[string][]byte, len(req.Files))
+	entries := make([]TreeEntry, 0, len(req.Files))
+	treeParts := []string{key, branch}
+
+	for _, f := range req.Files {
+		cleanPath := strings.TrimPrefix(path.Clean(f.Path), "/")
+		if cleanPath == "" || cleanPath == "." {
+			continue
+		}
+		blobOID := shortHexHash("blob", cleanPath, string(f.Content))
+		blobs[blobOID] = append([]byte(nil), f.Content...)
+		entries = append(entries, TreeEntry{
+			Name:      path.Base(cleanPath),
+			Path:      cleanPath,
+			Mode:      "100644",
+			Type:      "blob",
+			OID:       blobOID,
+			SizeBytes: uint64(len(f.Content)),
+		})
+		treeParts = append(treeParts, cleanPath, blobOID)
+	}
+
+	treeOID := shortHexHash(append([]string{"tree"}, treeParts...)...)
+	commitOID := shortHexHash("commit", treeOID, authorName, authorEmail, commitMsg)
+	shortOID := commitOID[:7]
+
+	pathCommits := make(map[string]CommitSummary, len(entries))
+	summary := CommitSummary{
+		OID:        commitOID,
+		ShortOID:   shortOID,
+		Subject:    commitMsg,
+		AuthorName: authorName,
+		AuthorTime: nowStr,
+	}
+	for _, e := range entries {
+		pathCommits[e.Path] = summary
+	}
+
+	m.repos[key] = &inMemoryGitRepo{
+		defaultBranch: branch,
+		headOID:       commitOID,
+		treeOID:       treeOID,
+		refs: []RefEntry{{
+			Name:      "refs/heads/" + branch,
+			ShortName: branch,
+			TargetOID: commitOID,
+			Kind:      "branch",
+			IsDefault: true,
+		}},
+		commits: []CommitEntry{{
+			OID:            commitOID,
+			ShortOID:       shortOID,
+			TreeOID:        treeOID,
+			ParentOIDs:     []string{},
+			AuthorName:     authorName,
+			AuthorEmail:    authorEmail,
+			AuthorTime:     nowStr,
+			CommitterName:  authorName,
+			CommitterEmail: authorEmail,
+			CommitterTime:  nowStr,
+			Subject:        commitMsg,
+		}},
+		pathCommits: pathCommits,
+		rootEntries: entries,
+		blobs:       blobs,
+	}
+
+	return &InitRepoResponse{
+		DefaultBranch: branch,
+		CommitOID:     commitOID,
+		TreeOID:       treeOID,
+	}, nil
+}
+
+// GetDiff returns an empty diff response for in-memory tests.
+func (m *InMemoryGitDataClient) GetDiff(_ context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: GetDiff request is nil")
+	}
+	if _, err := validateInMemoryKey(req.TenantID, req.RepoID); err != nil {
+		return nil, err
+	}
+	return &GetDiffResponse{BaseOID: req.BaseOID, HeadOID: req.HeadOID}, nil
+}
+
+// GetBlob returns stored blob bytes for (TenantID, RepoID, BlobOID).
+func (m *InMemoryGitDataClient) GetBlob(_ context.Context, req *GetBlobRequest) ([]byte, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: GetBlob request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	raw, ok := repo.blobs[req.BlobOID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if req.MaxBytes > 0 && uint64(len(raw)) > req.MaxBytes {
+		return nil, fmt.Errorf("gitdata GetBlob: stream exceeded max_bytes (%d)", req.MaxBytes)
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+// ListTree returns stored tree entries for (TenantID, RepoID).
+func (m *InMemoryGitDataClient) ListTree(_ context.Context, req *ListTreeRequest) (*ListTreeResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: ListTree request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		return &ListTreeResponse{Entries: []TreeEntry{}}, nil
+	}
+	if req.Path != "" {
+		return &ListTreeResponse{TreeOID: repo.treeOID, Entries: []TreeEntry{}}, nil
+	}
+	entries := append([]TreeEntry(nil), repo.rootEntries...)
+	return &ListTreeResponse{
+		TreeOID: repo.treeOID,
+		Entries: entries,
+	}, nil
+}
+
+// ListRefs returns stored refs for (TenantID, RepoID).
+func (m *InMemoryGitDataClient) ListRefs(_ context.Context, req *ListRefsRequest) (*ListRefsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: ListRefs request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		return &ListRefsResponse{DefaultBranch: "main", Refs: []RefEntry{}}, nil
+	}
+	refs := append([]RefEntry(nil), repo.refs...)
+	return &ListRefsResponse{
+		DefaultBranch: repo.defaultBranch,
+		HeadOID:       repo.headOID,
+		Refs:          refs,
+		BranchCount:   uint32(len(refs)),
+	}, nil
+}
+
+// GetCommitLog returns stored commits for (TenantID, RepoID).
+func (m *InMemoryGitDataClient) GetCommitLog(_ context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: GetCommitLog request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		return &GetCommitLogResponse{Commits: []CommitEntry{}}, nil
+	}
+	commits := append([]CommitEntry(nil), repo.commits...)
+	if req.Limit > 0 && uint32(len(commits)) > req.Limit {
+		commits = commits[:req.Limit]
+	}
+	resp := &GetCommitLogResponse{
+		TotalCommits: uint64(len(repo.commits)),
+		Commits:      commits,
+	}
+	if req.IncludePathLastCommits {
+		cp := make(map[string]CommitSummary, len(repo.pathCommits))
+		for k, v := range repo.pathCommits {
+			cp[k] = v
+		}
+		resp.TreePathCommits = cp
+	}
+	return resp, nil
+}

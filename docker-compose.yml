@@ -84,6 +84,7 @@ services:
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
     ports:
       - "${STRAVIN_REVIEW_PORT:-8092}:8082"
     healthcheck:
@@ -112,6 +113,7 @@ services:
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
     ports:
       - "${STRAVIN_RUN_PORT:-8093}:8083"
     healthcheck:
@@ -143,6 +145,7 @@ services:
       STRAVIN_RUN_URL: "http://stravin-run:8083"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
     ports:
       - "${STRAVIN_GATE_PORT:-8094}:8084"
     healthcheck:
@@ -217,6 +220,7 @@ services:
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
     ports:
       - "${STRAVIN_INDEX_PORT:-8097}:8087"
     healthcheck:
@@ -258,6 +262,7 @@ services:
       STRAVIN_NOTIFY_URL: "http://stravin-notify:8086"
       STRAVIN_INDEX_URL: "http://stravin-index:8087"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}"
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"

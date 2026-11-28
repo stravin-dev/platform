@@ -754,6 +754,13 @@ func (s *Service) GetCommitSignature(ctx context.Context, repoID, commitOID stri
 	return s.store.GetCommitSignature(ctx, tenantID, repoID, commitOID)
 }
 
+func splitCoreRepoKey(fallbackTenant, rawRepoID string) (coreTenant, coreRepo string) {
+	if owner, name, ok := strings.Cut(strings.TrimSpace(rawRepoID), "/"); ok && owner != "" && name != "" {
+		return owner, name
+	}
+	return fallbackTenant, rawRepoID
+}
+
 // GetPRDiff fetches the incremental diff for a PR from Core's GitData gRPC service.
 // When stacked, base_oid is automatically the parent PR's head_commit_oid.
 func (s *Service) GetPRDiff(ctx context.Context, prID string) (*GetDiffResponse, error) {
@@ -774,9 +781,10 @@ func (s *Service) GetPRDiff(ctx context.Context, prID string) (*GetDiffResponse,
 			baseOID = parent.HeadCommitOID
 		}
 	}
-	return s.gitData.GetDiff(ctx, &GetDiffRequest{
-		TenantID: tenantID,
-		RepoID:   pr.RepoID,
+	coreTenant, coreRepo := splitCoreRepoKey(tenantID, pr.RepoID)
+	return s.gitData.GetDiff(tenant.WithTenant(ctx, coreTenant), &GetDiffRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		BaseOID:  baseOID,
 		HeadOID:  pr.HeadCommitOID,
 		ThreeDot: true,
@@ -792,9 +800,10 @@ func (s *Service) GetBlob(ctx context.Context, repoID, blobOID string, maxBytes 
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
-	return s.gitData.GetBlob(ctx, &GetBlobRequest{
-		TenantID: tenantID,
-		RepoID:   repoID,
+	coreTenant, coreRepo := splitCoreRepoKey(tenantID, repoID)
+	return s.gitData.GetBlob(tenant.WithTenant(ctx, coreTenant), &GetBlobRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		BlobOID:  blobOID,
 		MaxBytes: maxBytes,
 	})
@@ -813,8 +822,10 @@ func (s *Service) ListTree(ctx context.Context, req *ListTreeRequest) (*ListTree
 		return nil, fmt.Errorf("%w: ListTree request is nil", ErrInvalidArgument)
 	}
 	reqCopy := *req
-	reqCopy.TenantID = tenantID
-	return s.gitData.ListTree(ctx, &reqCopy)
+	coreTenant, coreRepo := splitCoreRepoKey(tenantID, reqCopy.RepoID)
+	reqCopy.TenantID = coreTenant
+	reqCopy.RepoID = coreRepo
+	return s.gitData.ListTree(tenant.WithTenant(ctx, coreTenant), &reqCopy)
 }
 
 // HandleCoreRefUpdated processes a STRAVIN_CORE ref.updated event:

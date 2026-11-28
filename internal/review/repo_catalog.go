@@ -516,20 +516,20 @@ func (s *Service) ListRepositories(ctx context.Context, filter ListReposFilter) 
 
 // ListRefs queries Core GitData.ListRefs for a repository.
 func (s *Service) ListRefs(ctx context.Context, ownerSlug, name, prefix string, limit uint32, cursor string) (*ListRefsResponse, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
+	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, err
 	}
-	repoKey, err := s.resolveCoreRepoID(ctx, ownerSlug, name)
+	coreTenant, coreRepo, _, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
 	if err != nil {
 		return nil, err
 	}
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
-	return s.gitData.ListRefs(ctx, &ListRefsRequest{
-		TenantID: tenantID,
-		RepoID:   repoKey,
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	return s.gitData.ListRefs(coreCtx, &ListRefsRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		Prefix:   strings.TrimSpace(prefix),
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(cursor),
@@ -538,11 +538,10 @@ func (s *Service) ListRefs(ctx context.Context, ownerSlug, name, prefix string, 
 
 // GetCommitLog queries Core GitData.GetCommitLog for a repository.
 func (s *Service) GetCommitLog(ctx context.Context, ownerSlug, name, ref, repoPath string, limit uint32, includePathLastCommits bool) (*GetCommitLogResponse, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
+	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, err
 	}
-	repoKey, err := s.resolveCoreRepoID(ctx, ownerSlug, name)
+	coreTenant, coreRepo, _, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
 	if err != nil {
 		return nil, err
 	}
@@ -557,9 +556,10 @@ func (s *Service) GetCommitLog(ctx context.Context, ownerSlug, name, ref, repoPa
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
-	return s.gitData.GetCommitLog(ctx, &GetCommitLogRequest{
-		TenantID:               tenantID,
-		RepoID:                 repoKey,
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	return s.gitData.GetCommitLog(coreCtx, &GetCommitLogRequest{
+		TenantID:               coreTenant,
+		RepoID:                 coreRepo,
 		Ref:                    cleanRef,
 		Path:                   cleanPath,
 		Limit:                  limit,
@@ -598,10 +598,11 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 		return out, nil
 	}
 
-	repoKey := repo.FullName
-	refsResp, err := s.gitData.ListRefs(ctx, &ListRefsRequest{
-		TenantID: tenantID,
-		RepoID:   repoKey,
+	coreTenant, coreRepo := repo.OwnerSlug, repo.Name
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	refsResp, err := s.gitData.ListRefs(coreCtx, &ListRefsRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 	})
 	if err != nil {
 		return nil, err
@@ -621,9 +622,9 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 		}
 	}
 
-	commitLog, err := s.gitData.GetCommitLog(ctx, &GetCommitLogRequest{
-		TenantID:               tenantID,
-		RepoID:                 repoKey,
+	commitLog, err := s.gitData.GetCommitLog(coreCtx, &GetCommitLogRequest{
+		TenantID:               coreTenant,
+		RepoID:                 coreRepo,
 		Ref:                    out.Ref,
 		Limit:                  1,
 		IncludePathLastCommits: true,
@@ -641,7 +642,7 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 			latest := commitLog.Commits[0]
 			commitOID = latest.OID
 			out.HeadOID = latest.OID
-			out.LatestCommit = s.verifyCommitEntry(ctx, tenantID, repoKey, &latest)
+			out.LatestCommit = s.verifyCommitEntry(ctx, tenantID, repo.FullName, &latest)
 		}
 	}
 
@@ -649,9 +650,9 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 		commitOID = out.HeadOID
 	}
 
-	treeResp, err := s.gitData.ListTree(ctx, &ListTreeRequest{
-		TenantID:  tenantID,
-		RepoID:    repoKey,
+	treeResp, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+		TenantID:  coreTenant,
+		RepoID:    coreRepo,
 		CommitOID: commitOID,
 	})
 	if err != nil {
@@ -685,7 +686,7 @@ func (s *Service) GetRepoTree(ctx context.Context, ownerSlug, name, ref, repoPat
 	if err != nil {
 		return nil, err
 	}
-	repoKey, defaultBranch, err := s.resolveCoreRepoIDAndBranch(ctx, ownerSlug, name)
+	coreTenant, coreRepo, defaultBranch, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
 	if err != nil {
 		return nil, err
 	}
@@ -696,9 +697,10 @@ func (s *Service) GetRepoTree(ctx context.Context, ownerSlug, name, ref, repoPat
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
 
-	commitLog, err := s.gitData.GetCommitLog(ctx, &GetCommitLogRequest{
-		TenantID:               tenantID,
-		RepoID:                 repoKey,
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	commitLog, err := s.gitData.GetCommitLog(coreCtx, &GetCommitLogRequest{
+		TenantID:               coreTenant,
+		RepoID:                 coreRepo,
 		Ref:                    cleanRef,
 		Path:                   cleanPath,
 		Limit:                  1,
@@ -716,16 +718,16 @@ func (s *Service) GetRepoTree(ctx context.Context, ownerSlug, name, ref, repoPat
 		if len(commitLog.Commits) > 0 {
 			latest := commitLog.Commits[0]
 			commitOID = latest.OID
-			latestVerified = s.verifyCommitEntry(ctx, tenantID, repoKey, &latest)
+			latestVerified = s.verifyCommitEntry(ctx, tenantID, coreTenant+"/"+coreRepo, &latest)
 		}
 	}
 	if commitOID == "" {
 		commitOID = cleanRef
 	}
 
-	treeResp, err := s.gitData.ListTree(ctx, &ListTreeRequest{
-		TenantID:  tenantID,
-		RepoID:    repoKey,
+	treeResp, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+		TenantID:  coreTenant,
+		RepoID:    coreRepo,
 		CommitOID: commitOID,
 		Path:      cleanPath,
 	})
@@ -749,8 +751,7 @@ func (s *Service) GetRepoTree(ctx context.Context, ownerSlug, name, ref, repoPat
 
 // GetRepoBlob resolves a file path at ref via ListTree and fetches its bytes via GetBlob.
 func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPath string, maxBytes uint64) (*RepoBlobResponse, []byte, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
+	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, nil, err
 	}
 	cleanRef, err := ValidateRefName(ref)
@@ -764,7 +765,7 @@ func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPat
 	if cleanPath == "" {
 		return nil, nil, fmt.Errorf("%w: blob path is required", ErrInvalidArgument)
 	}
-	repoKey, defaultBranch, err := s.resolveCoreRepoIDAndBranch(ctx, ownerSlug, name)
+	coreTenant, coreRepo, defaultBranch, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -775,16 +776,17 @@ func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPat
 		return nil, nil, fmt.Errorf("core gitdata client is not configured")
 	}
 
-	commitOID := s.resolveRefCommitOID(ctx, tenantID, repoKey, cleanRef)
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	commitOID := s.resolveRefCommitOID(coreCtx, coreTenant, coreRepo, cleanRef)
 	parentDir := path.Dir(cleanPath)
 	if parentDir == "." {
 		parentDir = ""
 	}
 	baseName := path.Base(cleanPath)
 
-	treeResp, err := s.gitData.ListTree(ctx, &ListTreeRequest{
-		TenantID:  tenantID,
-		RepoID:    repoKey,
+	treeResp, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+		TenantID:  coreTenant,
+		RepoID:    coreRepo,
 		CommitOID: commitOID,
 		Path:      parentDir,
 	})
@@ -809,9 +811,9 @@ func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPat
 	if maxBytes == 0 {
 		maxBytes = DefaultBlobPreviewMaxBytes
 	}
-	raw, err := s.gitData.GetBlob(ctx, &GetBlobRequest{
-		TenantID: tenantID,
-		RepoID:   repoKey,
+	raw, err := s.gitData.GetBlob(coreCtx, &GetBlobRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		BlobOID:  matched.OID,
 		MaxBytes: maxBytes,
 	})
@@ -852,15 +854,14 @@ func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPat
 // GetRepoReadme locates README.md/README.MD/readme.md at ref, fetches it via GitData.GetBlob,
 // and returns strictly XSS-sanitized HTML alongside raw Markdown metadata.
 func (s *Service) GetRepoReadme(ctx context.Context, ownerSlug, name, ref string) (*RepoReadmeResponse, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
+	if _, err := tenant.FromContext(ctx); err != nil {
 		return nil, err
 	}
 	cleanRef, err := ValidateRefName(ref)
 	if err != nil {
 		return nil, err
 	}
-	repoKey, defaultBranch, err := s.resolveCoreRepoIDAndBranch(ctx, ownerSlug, name)
+	coreTenant, coreRepo, defaultBranch, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
 	if err != nil {
 		return nil, err
 	}
@@ -871,10 +872,11 @@ func (s *Service) GetRepoReadme(ctx context.Context, ownerSlug, name, ref string
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
 
-	commitOID := s.resolveRefCommitOID(ctx, tenantID, repoKey, cleanRef)
-	treeResp, err := s.gitData.ListTree(ctx, &ListTreeRequest{
-		TenantID:  tenantID,
-		RepoID:    repoKey,
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	commitOID := s.resolveRefCommitOID(coreCtx, coreTenant, coreRepo, cleanRef)
+	treeResp, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+		TenantID:  coreTenant,
+		RepoID:    coreRepo,
 		CommitOID: commitOID,
 	})
 	if err != nil {
@@ -888,9 +890,9 @@ func (s *Service) GetRepoReadme(ctx context.Context, ownerSlug, name, ref string
 		return nil, ErrNotFound
 	}
 
-	raw, err := s.gitData.GetBlob(ctx, &GetBlobRequest{
-		TenantID: tenantID,
-		RepoID:   repoKey,
+	raw, err := s.gitData.GetBlob(coreCtx, &GetBlobRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		BlobOID:  readmeEntry.OID,
 		MaxBytes: DefaultReadmeMaxBytes,
 	})
@@ -909,19 +911,14 @@ func (s *Service) GetRepoReadme(ctx context.Context, ownerSlug, name, ref string
 	}, nil
 }
 
-func (s *Service) resolveCoreRepoID(ctx context.Context, ownerSlug, name string) (string, error) {
-	repoID, _, err := s.resolveCoreRepoIDAndBranch(ctx, ownerSlug, name)
-	return repoID, err
-}
-
-func (s *Service) resolveCoreRepoIDAndBranch(ctx context.Context, ownerSlug, name string) (repoKey, defaultBranch string, err error) {
+func (s *Service) resolveCoreRepoKeyAndBranch(ctx context.Context, ownerSlug, name string) (coreTenant, coreRepo, defaultBranch string, err error) {
 	owner, err := validateSlugPart("owner_slug", ownerSlug)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	repoName, err := validateSlugPart("name", name)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defaultBranch = "main"
 	if tenantID, tErr := tenant.FromContext(ctx); tErr == nil {
@@ -931,13 +928,13 @@ func (s *Service) resolveCoreRepoIDAndBranch(ctx context.Context, ownerSlug, nam
 			}
 		}
 	}
-	return owner + "/" + repoName, defaultBranch, nil
+	return owner, repoName, defaultBranch, nil
 }
 
-func (s *Service) resolveRefCommitOID(ctx context.Context, tenantID, repoKey, ref string) string {
+func (s *Service) resolveRefCommitOID(ctx context.Context, coreTenant, coreRepo, ref string) string {
 	logResp, err := s.gitData.GetCommitLog(ctx, &GetCommitLogRequest{
-		TenantID: tenantID,
-		RepoID:   repoKey,
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
 		Ref:      ref,
 		Limit:    1,
 	})

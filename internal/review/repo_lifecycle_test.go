@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/tenant"
 )
@@ -242,5 +245,97 @@ func TestAuthOrgDeletedConsumer_CascadeDeletesOnlyTargetOrgAndTenant(t *testing.
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &cascadeResp); err != nil || cascadeResp.DeletedCount != 1 {
 		t.Fatalf("expected deleted_count=1, got %s (err=%v)", rec.Body.String(), err)
+	}
+}
+
+type failingInitGitData struct {
+	*InMemoryGitDataClient
+	initErr error
+}
+
+func (f *failingInitGitData) InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	if f.initErr != nil {
+		return nil, f.initErr
+	}
+	return f.InMemoryGitDataClient.InitRepo(ctx, req)
+}
+
+func TestRepoLifecycle_InitReadmeAndLicensePopulatesOverviewAndReadme(t *testing.T) {
+	store := NewMemoryStore()
+	authz := NewInMemoryOrgAuthorizer()
+	authz.SetOrg("default", "benwart", true, map[string]string{
+		"usr_benwart": "owner",
+	})
+	gitData := NewInMemoryGitDataClient()
+	svc := NewService(store, WithOrgAuthorizer(authz), WithGitDataClient(gitData))
+	ctx := tenant.WithTenant(context.Background(), "default")
+
+	created, err := svc.CreateRepository(ctx, "benwart", "usr_benwart", "", CreateRepositoryInput{
+		Name:        "my-repo",
+		Description: "Fast Git engine",
+		Visibility:  RepoVisibilityPublic,
+		LicenseSPDX: "Apache-2.0",
+		InitReadme:  true,
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository() error: %v", err)
+	}
+	if created.FullName != "benwart/my-repo" {
+		t.Fatalf("expected full_name benwart/my-repo, got %q", created.FullName)
+	}
+
+	overview, err := svc.GetRepoOverview(ctx, "benwart", "my-repo", "")
+	if err != nil {
+		t.Fatalf("GetRepoOverview() error: %v", err)
+	}
+	if overview.DefaultBranch != "main" || overview.TotalCommits != 1 || overview.LatestCommit == nil {
+		t.Fatalf("expected initialized repo with 1 commit on main, got branch=%q commits=%d latest=%+v",
+			overview.DefaultBranch, overview.TotalCommits, overview.LatestCommit)
+	}
+	if !overview.Readme.Present || overview.Readme.Path != "README.md" {
+		t.Fatalf("expected README.md hint present, got %+v", overview.Readme)
+	}
+	if len(overview.Entries) != 2 {
+		t.Fatalf("expected 2 root entries (LICENSE and README.md), got %+v", overview.Entries)
+	}
+
+	readme, err := svc.GetRepoReadme(ctx, "benwart", "my-repo", "")
+	if err != nil {
+		t.Fatalf("GetRepoReadme() error: %v", err)
+	}
+	if !strings.Contains(readme.RawMarkdown, "# my-repo") || !strings.Contains(readme.RawMarkdown, "Fast Git engine") {
+		t.Fatalf("unexpected README markdown: %q", readme.RawMarkdown)
+	}
+	if !strings.Contains(readme.SanitizedHTML, "<h1>my-repo</h1>") {
+		t.Fatalf("unexpected README HTML: %q", readme.SanitizedHTML)
+	}
+
+	// Verify InitRepo failure returns an error and rolls back the catalog record.
+	failGitData := &failingInitGitData{
+		InMemoryGitDataClient: NewInMemoryGitDataClient(),
+		initErr:               errors.New("core unavailable"),
+	}
+	failSvc := NewService(store, WithOrgAuthorizer(authz), WithGitDataClient(failGitData))
+	if _, err := failSvc.CreateRepository(ctx, "benwart", "usr_benwart", "", CreateRepositoryInput{
+		Name:       "broken-init",
+		InitReadme: true,
+	}); err == nil {
+		t.Fatalf("expected CreateRepository to fail when InitRepo fails")
+	}
+	if _, err := failSvc.GetRepository(ctx, "benwart", "broken-init"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected rolled-back repo not found, got %v", err)
+	}
+
+	// Verify codes.AlreadyExists from Core InitRepo is treated idempotently.
+	alreadyGitData := &failingInitGitData{
+		InMemoryGitDataClient: NewInMemoryGitDataClient(),
+		initErr:               status.Error(codes.AlreadyExists, "already initialized"),
+	}
+	alreadySvc := NewService(store, WithOrgAuthorizer(authz), WithGitDataClient(alreadyGitData))
+	if _, err := alreadySvc.CreateRepository(ctx, "benwart", "usr_benwart", "", CreateRepositoryInput{
+		Name:       "already-in-core",
+		InitReadme: true,
+	}); err != nil {
+		t.Fatalf("expected CreateRepository to ignore AlreadyExists from InitRepo, got %v", err)
 	}
 }

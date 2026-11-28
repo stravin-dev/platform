@@ -14,6 +14,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/tenant"
@@ -319,7 +321,6 @@ func (s *Service) CreateRepository(
 		return nil, err
 	}
 	now := s.now().UTC()
-	// shortcut: init_readme flag accepted on input; Core GitData gRPC is read-only today, wire initial commit push when Core write RPC lands.
 	repo := &Repository{
 		ID:            repoID,
 		TenantID:      tenantID,
@@ -340,6 +341,24 @@ func (s *Service) CreateRepository(
 	if err := s.store.CreateRepository(ctx, repo); err != nil {
 		return nil, err
 	}
+	if (in.InitReadme || licenseSPDX != "") && s.gitData != nil {
+		initFiles := buildInitRepoFiles(cleanName, desc, licenseSPDX, in.InitReadme)
+		authorName, authorEmail := initAuthorIdentity(access, cleanOrg, callerPrincipalID)
+		coreCtx := tenant.WithTenant(ctx, cleanOrg)
+		_, initErr := s.gitData.InitRepo(coreCtx, &InitRepoRequest{
+			TenantID:      cleanOrg,
+			RepoID:        cleanName,
+			DefaultBranch: defaultBranch,
+			AuthorName:    authorName,
+			AuthorEmail:   authorEmail,
+			CommitMessage: "Initial commit",
+			Files:         initFiles,
+		})
+		if initErr != nil && status.Code(initErr) != codes.AlreadyExists {
+			_ = s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
+			return nil, fmt.Errorf("initialize repository in core: %w", initErr)
+		}
+	}
 	created, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
 	if err != nil {
 		return nil, err
@@ -351,6 +370,40 @@ func (s *Service) CreateRepository(
 			SSH:   s.sshCloneBase + ":" + created.FullName + ".git",
 		},
 	}, nil
+}
+
+func buildInitRepoFiles(repoName, description, licenseSPDX string, initReadme bool) []InitFile {
+	var files []InitFile
+	if initReadme {
+		readme := "# " + repoName + "\n"
+		if description != "" {
+			readme += "\n" + description + "\n"
+		}
+		files = append(files, InitFile{
+			Path:    "README.md",
+			Content: []byte(readme),
+		})
+	}
+	if licenseSPDX != "" {
+		files = append(files, InitFile{
+			Path:    "LICENSE",
+			Content: []byte(fmt.Sprintf("SPDX-License-Identifier: %s\n", licenseSPDX)),
+		})
+	}
+	return files
+}
+
+func initAuthorIdentity(access OrgAccessInfo, orgSlug, callerPrincipalID string) (name, email string) {
+	switch {
+	case access.IsPersonal && orgSlug != "":
+		name = orgSlug
+	case strings.TrimSpace(callerPrincipalID) != "":
+		name = strings.TrimSpace(callerPrincipalID)
+	default:
+		name = "Stravin"
+	}
+	email = name + "@users.noreply.stravin.local"
+	return name, email
 }
 
 // DeleteRepository deletes a single repository after verifying caller holds owner/admin permission.
