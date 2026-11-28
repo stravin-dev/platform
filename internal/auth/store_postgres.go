@@ -550,12 +550,31 @@ func (s *PostgresStore) DeleteRoleBinding(ctx context.Context, tenantID, princip
 }
 
 func (s *PostgresStore) GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT role
-		FROM auth.role_bindings
-		WHERE tenant_id = $1 AND principal_id = $2 AND (repo_id = $3 OR repo_id = $4)`,
-		tenantID, principalID, repoID, OrgWildcardRepo,
+	var (
+		rows pgx.Rows
+		err  error
 	)
+	if orgSlug, ok := extractRepoOrgSlug(repoID); ok {
+		rows, err = s.pool.Query(ctx, `
+			SELECT role
+			FROM auth.role_bindings
+			WHERE tenant_id = $1 AND principal_id = $2 AND (repo_id = $3 OR repo_id = $4)
+			UNION ALL
+			SELECT m.role
+			FROM auth.org_memberships m
+			INNER JOIN auth.organizations o
+				ON o.tenant_id = m.tenant_id AND o.id = m.org_id
+			WHERE m.tenant_id = $1 AND m.principal_id = $2 AND LOWER(o.slug) = $5`,
+			tenantID, principalID, repoID, OrgWildcardRepo, orgSlug,
+		)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT role
+			FROM auth.role_bindings
+			WHERE tenant_id = $1 AND principal_id = $2 AND (repo_id = $3 OR repo_id = $4)`,
+			tenantID, principalID, repoID, OrgWildcardRepo,
+		)
+	}
 	if err != nil {
 		return RoleNone, fmt.Errorf("query effective role: %w", mapPGError(err))
 	}
