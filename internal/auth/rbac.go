@@ -54,18 +54,83 @@ func HigherRole(a, b Role) Role {
 	return b
 }
 
-// extractRepoOrgSlug returns the lowercased, trimmed org slug prefix when repoID
-// has the form "<orgSlug>/<repoName>" with a non-empty org slug.
-func extractRepoOrgSlug(repoID string) (string, bool) {
-	orgSlug, _, ok := strings.Cut(strings.TrimSpace(repoID), "/")
-	if !ok {
+// roleFromRank maps a numeric monotonic role rank (0..5) back to its canonical Role.
+func roleFromRank(rank int) Role {
+	switch rank {
+	case 1:
+		return RoleRead
+	case 2:
+		return RoleWrite
+	case 3:
+		return RoleMaintainer
+	case 4:
+		return RoleAdmin
+	case 5:
+		return RoleOwner
+	default:
+		return RoleNone
+	}
+}
+
+// ParseTeamTargetType validates a cross-cutting team role binding target type ("repo" or "org").
+func ParseTeamTargetType(raw string) (TeamTargetType, error) {
+	switch TeamTargetType(strings.ToLower(strings.TrimSpace(raw))) {
+	case TeamTargetTypeRepo:
+		return TeamTargetTypeRepo, nil
+	case TeamTargetTypeOrg:
+		return TeamTargetTypeOrg, nil
+	default:
+		return "", fmt.Errorf("%w: target_type must be repo or org", ErrInvalidInput)
+	}
+}
+
+// extractRepoOrgPath returns the lowercased, trimmed org full_path prefix when target
+// has the form "<org_full_path>/<repo_name>" (e.g. "acme/eng/payments/ledger" -> "acme/eng/payments").
+func extractRepoOrgPath(target string) (string, bool) {
+	trimmed := strings.TrimSpace(target)
+	idx := strings.LastIndex(trimmed, "/")
+	if idx <= 0 {
 		return "", false
 	}
-	orgSlug = strings.ToLower(strings.TrimSpace(orgSlug))
-	if orgSlug == "" {
+	orgPath := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+	if orgPath == "" {
 		return "", false
 	}
-	return orgSlug, true
+	return orgPath, true
+}
+
+// NormalizeOrgPath normalizes a slash-delimited organization path (e.g. "Acme/Eng/Payments" -> "acme/eng/payments")
+// and rejects path traversal, empty segments, control characters, or reserved "-" segments.
+func NormalizeOrgPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: organization path is required", ErrInvalidInput)
+	}
+	if strings.Contains(trimmed, "\\") {
+		return "", fmt.Errorf("%w: invalid organization path %q", ErrInvalidInput, raw)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", fmt.Errorf("%w: invalid control character in organization path", ErrInvalidInput)
+		}
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) > MaxConfigurableOrgDepth+1 {
+		return "", fmt.Errorf("%w: organization path exceeds maximum nesting depth", ErrMaxDepthExceeded)
+	}
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || p == "-" {
+			return "", fmt.Errorf("%w: invalid organization path segment %q", ErrInvalidInput, p)
+		}
+		seg, err := validateSlug("org slug", p)
+		if err != nil {
+			return "", err
+		}
+		clean = append(clean, seg)
+	}
+	return strings.Join(clean, "/"), nil
 }
 
 // MinimumRoleForAction maps a canonical RBAC action string to the minimum required coarse role.

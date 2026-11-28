@@ -273,10 +273,13 @@ func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 
 // OrgDeletedPayload matches the data emitted by stravin-auth on auth.org.deleted.
 type OrgDeletedPayload struct {
-	TenantID  string `json:"tenant_id"`
-	OrgID     string `json:"org_id"`
-	OrgSlug   string `json:"org_slug"`
-	DeletedBy string `json:"deleted_by"`
+	TenantID        string   `json:"tenant_id"`
+	OrgID           string   `json:"org_id"`
+	OrgSlug         string   `json:"org_slug"`
+	OrgFullPath     string   `json:"org_full_path,omitempty"`
+	DeletedOrgIDs   []string `json:"deleted_org_ids,omitempty"`
+	DeletedOrgPaths []string `json:"deleted_org_paths,omitempty"`
+	DeletedBy       string   `json:"deleted_by"`
 }
 
 // AuthOrgConsumer processes STRAVIN_AUTH org.deleted events to cascade repository deletion.
@@ -326,15 +329,27 @@ func (c *AuthOrgConsumer) HandleMessage(ctx context.Context, subject string, raw
 	if tid == "" {
 		tid = payload.TenantID
 	}
-	if tid == "" || strings.TrimSpace(payload.OrgSlug) == "" {
+	paths := payload.DeletedOrgPaths
+	if len(paths) == 0 {
+		if p := strings.TrimSpace(payload.OrgFullPath); p != "" {
+			paths = []string{p}
+		} else if s := strings.TrimSpace(payload.OrgSlug); s != "" {
+			paths = []string{s}
+		}
+	}
+	if tid == "" || len(paths) == 0 {
 		return fmt.Errorf("%w: missing tenant_id or org_slug in auth.org.deleted", ErrInvalidArgument)
 	}
 	ctx = tenant.WithTenant(ctx, tid)
-	deleted, err := c.svc.CascadeDeleteOrgRepos(ctx, tid, payload.OrgSlug)
-	if err != nil {
-		return err
+	totalDeleted := 0
+	for _, orgPath := range paths {
+		deleted, err := c.svc.CascadeDeleteOrgRepos(ctx, tid, orgPath)
+		if err != nil {
+			return err
+		}
+		totalDeleted += deleted
 	}
-	c.logger.Info("cascaded org repository deletion", "tenant_id", tid, "org_slug", payload.OrgSlug, "deleted_count", deleted)
+	c.logger.Info("cascaded org repository deletion", "tenant_id", tid, "org_paths", paths, "deleted_count", totalDeleted)
 	return nil
 }
 

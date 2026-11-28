@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"stravin.dev/platform/pkg/id"
 )
 
 const pgUniqueViolation = "23505"
@@ -550,47 +554,267 @@ func (s *PostgresStore) DeleteRoleBinding(ctx context.Context, tenantID, princip
 }
 
 func (s *PostgresStore) GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error) {
-	var (
-		rows pgx.Rows
-		err  error
-	)
-	if orgSlug, ok := extractRepoOrgSlug(repoID); ok {
-		rows, err = s.pool.Query(ctx, `
+	trimmed := strings.TrimSpace(repoID)
+	lowerTarget := strings.ToLower(trimmed)
+	orgPrefix, _ := extractRepoOrgPath(trimmed)
+
+	var maxRank int
+	err := s.pool.QueryRow(ctx, `
+		WITH target_orgs AS (
+			SELECT id, full_path, ancestor_ids
+			FROM auth.organizations
+			WHERE tenant_id = $1
+			  AND (($5 <> '' AND LOWER(full_path) = $5) OR LOWER(full_path) = $6 OR id = $3)
+		),
+		grants AS (
 			SELECT role
 			FROM auth.role_bindings
-			WHERE tenant_id = $1 AND principal_id = $2 AND (repo_id = $3 OR repo_id = $4)
+			WHERE tenant_id = $1 AND principal_id = $2
+			  AND (LOWER(repo_id) = $6 OR repo_id = $4)
 			UNION ALL
 			SELECT m.role
 			FROM auth.org_memberships m
-			INNER JOIN auth.organizations o
-				ON o.tenant_id = m.tenant_id AND o.id = m.org_id
-			WHERE m.tenant_id = $1 AND m.principal_id = $2 AND LOWER(o.slug) = $5`,
-			tenantID, principalID, repoID, OrgWildcardRepo, orgSlug,
+			INNER JOIN target_orgs o
+				ON (o.id = m.org_id OR m.org_id = ANY(o.ancestor_ids))
+			WHERE m.tenant_id = $1 AND m.principal_id = $2
+			UNION ALL
+			SELECT b.role
+			FROM auth.team_role_bindings b
+			INNER JOIN auth.org_team_members tm
+				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			WHERE b.tenant_id = $1 AND tm.principal_id = $2
+			  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+			UNION ALL
+			SELECT b.role
+			FROM auth.team_role_bindings b
+			INNER JOIN auth.org_team_members tm
+				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN target_orgs o
+				ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+			WHERE b.tenant_id = $1 AND tm.principal_id = $2
+			  AND b.target_type = 'org'
 		)
-	} else {
-		rows, err = s.pool.Query(ctx, `
-			SELECT role
-			FROM auth.role_bindings
-			WHERE tenant_id = $1 AND principal_id = $2 AND (repo_id = $3 OR repo_id = $4)`,
-			tenantID, principalID, repoID, OrgWildcardRepo,
-		)
-	}
+		SELECT COALESCE(MAX(
+			CASE LOWER(role)
+				WHEN 'owner' THEN 5
+				WHEN 'admin' THEN 4
+				WHEN 'maintainer' THEN 3
+				WHEN 'write' THEN 2
+				WHEN 'read' THEN 1
+				ELSE 0
+			END
+		), 0)
+		FROM grants`,
+		tenantID, principalID, trimmed, OrgWildcardRepo, orgPrefix, lowerTarget,
+	).Scan(&maxRank)
 	if err != nil {
 		return RoleNone, fmt.Errorf("query effective role: %w", mapPGError(err))
 	}
+	return roleFromRank(maxRank), nil
+}
+
+func (s *PostgresStore) GetEffectiveRolesBatch(ctx context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error) {
+	out := make(map[string]Role, len(principalIDs))
+	if len(principalIDs) == 0 {
+		return out, nil
+	}
+	trimmed := strings.TrimSpace(repoID)
+	lowerTarget := strings.ToLower(trimmed)
+	orgPrefix, _ := extractRepoOrgPath(trimmed)
+
+	rows, err := s.pool.Query(ctx, `
+		WITH target_orgs AS (
+			SELECT id, full_path, ancestor_ids
+			FROM auth.organizations
+			WHERE tenant_id = $1
+			  AND (($5 <> '' AND LOWER(full_path) = $5) OR LOWER(full_path) = $6 OR id = $3)
+		),
+		grants AS (
+			SELECT principal_id, role
+			FROM auth.role_bindings
+			WHERE tenant_id = $1 AND principal_id = ANY($2)
+			  AND (LOWER(repo_id) = $6 OR repo_id = $4)
+			UNION ALL
+			SELECT m.principal_id, m.role
+			FROM auth.org_memberships m
+			INNER JOIN target_orgs o
+				ON (o.id = m.org_id OR m.org_id = ANY(o.ancestor_ids))
+			WHERE m.tenant_id = $1 AND m.principal_id = ANY($2)
+			UNION ALL
+			SELECT tm.principal_id, b.role
+			FROM auth.team_role_bindings b
+			INNER JOIN auth.org_team_members tm
+				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			WHERE b.tenant_id = $1 AND tm.principal_id = ANY($2)
+			  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+			UNION ALL
+			SELECT tm.principal_id, b.role
+			FROM auth.team_role_bindings b
+			INNER JOIN auth.org_team_members tm
+				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN target_orgs o
+				ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+			WHERE b.tenant_id = $1 AND tm.principal_id = ANY($2)
+			  AND b.target_type = 'org'
+		)
+		SELECT g.principal_id,
+		       COALESCE(MAX(
+		           CASE LOWER(g.role)
+		               WHEN 'owner' THEN 5
+		               WHEN 'admin' THEN 4
+		               WHEN 'maintainer' THEN 3
+		               WHEN 'write' THEN 2
+		               WHEN 'read' THEN 1
+		               ELSE 0
+		           END
+		       ), 0)
+		FROM grants g
+		INNER JOIN auth.principals p
+			ON p.tenant_id = $1 AND p.id = g.principal_id AND p.active = TRUE
+		GROUP BY g.principal_id`,
+		tenantID, principalIDs, trimmed, OrgWildcardRepo, orgPrefix, lowerTarget,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query effective roles batch: %w", mapPGError(err))
+	}
 	defer rows.Close()
 
-	var effective Role
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return RoleNone, err
+		var pid string
+		var rank int
+		if err := rows.Scan(&pid, &rank); err != nil {
+			return nil, err
 		}
-		if r, err := ParseRole(raw); err == nil {
-			effective = HigherRole(effective, r)
-		}
+		out[pid] = roleFromRank(rank)
 	}
-	return effective, rows.Err()
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetPermissionProvenance(ctx context.Context, tenantID, principalID, target string) (PermissionProvenance, error) {
+	trimmed := strings.TrimSpace(target)
+	lowerTarget := strings.ToLower(trimmed)
+	orgPrefix, _ := extractRepoOrgPath(trimmed)
+
+	rows, err := s.pool.Query(ctx, `
+		WITH target_orgs AS (
+			SELECT id, full_path, ancestor_ids
+			FROM auth.organizations
+			WHERE tenant_id = $1
+			  AND (($5 <> '' AND LOWER(full_path) = $5) OR LOWER(full_path) = $6 OR id = $3)
+		)
+		SELECT CASE WHEN repo_id = $4 THEN 'wildcard' ELSE 'direct_repo' END AS source,
+		       role,
+		       '' AS org_id,
+		       '' AS org_full_path,
+		       '' AS team_id,
+		       '' AS team_name
+		FROM auth.role_bindings
+		WHERE tenant_id = $1 AND principal_id = $2
+		  AND (LOWER(repo_id) = $6 OR repo_id = $4)
+		UNION ALL
+		SELECT CASE WHEN m.org_id = o.id THEN 'direct_org' ELSE 'inherited_org' END AS source,
+		       m.role,
+		       src_org.id AS org_id,
+		       src_org.full_path AS org_full_path,
+		       '' AS team_id,
+		       '' AS team_name
+		FROM auth.org_memberships m
+		INNER JOIN target_orgs o
+			ON (o.id = m.org_id OR m.org_id = ANY(o.ancestor_ids))
+		INNER JOIN auth.organizations src_org
+			ON src_org.tenant_id = m.tenant_id AND src_org.id = m.org_id
+		WHERE m.tenant_id = $1 AND m.principal_id = $2
+		UNION ALL
+		SELECT 'team_overlay' AS source,
+		       b.role,
+		       '' AS org_id,
+		       '' AS org_full_path,
+		       t.id AS team_id,
+		       t.name AS team_name
+		FROM auth.team_role_bindings b
+		INNER JOIN auth.org_team_members tm
+			ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+		INNER JOIN auth.org_teams t
+			ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+		WHERE b.tenant_id = $1 AND tm.principal_id = $2
+		  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+		UNION ALL
+		SELECT 'team_overlay' AS source,
+		       b.role,
+		       '' AS org_id,
+		       '' AS org_full_path,
+		       t.id AS team_id,
+		       t.name AS team_name
+		FROM auth.team_role_bindings b
+		INNER JOIN auth.org_team_members tm
+			ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+		INNER JOIN auth.org_teams t
+			ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+		INNER JOIN target_orgs o
+			ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+		WHERE b.tenant_id = $1 AND tm.principal_id = $2
+		  AND b.target_type = 'org'`,
+		tenantID, principalID, trimmed, OrgWildcardRepo, orgPrefix, lowerTarget,
+	)
+	if err != nil {
+		return PermissionProvenance{}, fmt.Errorf("query permission provenance: %w", mapPGError(err))
+	}
+	defer rows.Close()
+
+	prov := PermissionProvenance{
+		PrincipalID: principalID,
+		Target:      trimmed,
+		Entries:     []PermissionProvenanceEntry{},
+	}
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var source, rawRole, orgID, orgPath, teamID, teamName string
+		if err := rows.Scan(&source, &rawRole, &orgID, &orgPath, &teamID, &teamName); err != nil {
+			return PermissionProvenance{}, err
+		}
+		r, err := ParseRole(rawRole)
+		if err != nil {
+			continue
+		}
+		prov.EffectiveRole = HigherRole(prov.EffectiveRole, r)
+		var label string
+		switch source {
+		case "wildcard":
+			label = "Direct tenant-wide role"
+		case "direct_repo":
+			label = "Direct repo role"
+		case "direct_org":
+			label = "Direct org role"
+		case "inherited_org":
+			label = "Inherited from " + orgPath
+		case "team_overlay":
+			label = "Via team " + teamName
+		}
+		dedupKey := source + "|" + string(r) + "|" + orgID + "|" + teamID
+		if _, dup := seen[dedupKey]; dup {
+			continue
+		}
+		seen[dedupKey] = struct{}{}
+		prov.Entries = append(prov.Entries, PermissionProvenanceEntry{
+			Source:      source,
+			Role:        r,
+			Label:       label,
+			OrgID:       orgID,
+			OrgFullPath: orgPath,
+			TeamID:      teamID,
+			TeamName:    teamName,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return PermissionProvenance{}, err
+	}
+	sort.Slice(prov.Entries, func(i, j int) bool {
+		if roleRank[prov.Entries[i].Role] != roleRank[prov.Entries[j].Role] {
+			return roleRank[prov.Entries[i].Role] > roleRank[prov.Entries[j].Role]
+		}
+		return prov.Entries[i].Label < prov.Entries[j].Label
+	})
+	return prov, nil
 }
 
 func (s *PostgresStore) UpsertSSOProvider(ctx context.Context, p SSOProvider) error {
@@ -997,26 +1221,57 @@ func (s *PostgresStore) CountFollowing(ctx context.Context, tenantID, principalI
 
 // --- Organizations, Memberships & Teams ---
 
-func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization) error {
-	pinned := org.PinnedRepoIDs
-	if pinned == nil {
-		pinned = []string{}
+func nullableText(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
 	}
+	return s
+}
+
+const orgSelectColumns = `tenant_id, id, COALESCE(parent_id, ''), depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at`
+
+func scanOrganization(row pgx.Row) (Organization, error) {
+	var org Organization
+	err := row.Scan(
+		&org.TenantID, &org.ID, &org.ParentID, &org.Depth, &org.FullPath, &org.AncestorIDs,
+		&org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal,
+		&org.CreatedAt, &org.UpdatedAt,
+	)
+	if err != nil {
+		return Organization{}, mapPGError(err)
+	}
+	if org.FullPath == "" {
+		org.FullPath = org.Slug
+	}
+	if org.AncestorIDs == nil {
+		org.AncestorIDs = []string{}
+	}
+	if org.PinnedRepoIDs == nil {
+		org.PinnedRepoIDs = []string{}
+	}
+	return org, nil
+}
+
+func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization) error {
+	org = cloneOrg(org)
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO auth.organizations
-			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		org.TenantID, org.ID, org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, org.AncestorIDs,
+		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
+		org.Location, org.WebsiteURL, org.AvatarURL, org.PinnedRepoIDs, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	)
-	return mapPGError(err)
+	if err != nil {
+		return mapPGError(err)
+	}
+	_, _ = s.pool.Exec(ctx, `DELETE FROM auth.org_redirect_aliases WHERE tenant_id = $1 AND old_full_path = $2`, org.TenantID, strings.ToLower(org.FullPath))
+	return nil
 }
 
 func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Organization, owner OrgMembership) error {
-	pinned := org.PinnedRepoIDs
-	if pinned == nil {
-		pinned = []string{}
-	}
+	org = cloneOrg(org)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return mapPGError(err)
@@ -1025,10 +1280,11 @@ func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Org
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO auth.organizations
-			(tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		org.TenantID, org.ID, org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, org.AncestorIDs,
+		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
+		org.Location, org.WebsiteURL, org.AvatarURL, org.PinnedRepoIDs, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	); err != nil {
 		return mapPGError(err)
 	}
@@ -1039,56 +1295,385 @@ func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Org
 	); err != nil {
 		return mapPGError(err)
 	}
+	_, _ = tx.Exec(ctx, `DELETE FROM auth.org_redirect_aliases WHERE tenant_id = $1 AND old_full_path = $2`, org.TenantID, strings.ToLower(org.FullPath))
 	return mapPGError(tx.Commit(ctx))
 }
 
 func (s *PostgresStore) GetOrganizationBySlug(ctx context.Context, tenantID, slug string) (Organization, error) {
-	var org Organization
-	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at
+	org, err := scanOrganization(s.pool.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
 		FROM auth.organizations
-		WHERE tenant_id = $1 AND slug = $2`,
+		WHERE tenant_id = $1 AND LOWER(full_path) = LOWER($2)`,
 		tenantID, slug,
-	).Scan(
-		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
-		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal, &org.CreatedAt, &org.UpdatedAt,
-	)
-	if err != nil {
-		return Organization{}, mapPGError(err)
+	))
+	if err == nil || !errors.Is(err, ErrNotFound) {
+		return org, err
 	}
-	return org, nil
+	return scanOrganization(s.pool.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND parent_id IS NULL AND LOWER(slug) = LOWER($2)`,
+		tenantID, slug,
+	))
+}
+
+func (s *PostgresStore) GetOrganizationByFullPath(ctx context.Context, tenantID, fullPath string) (Organization, error) {
+	return scanOrganization(s.pool.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND LOWER(full_path) = LOWER($2)`,
+		tenantID, fullPath,
+	))
 }
 
 func (s *PostgresStore) GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error) {
-	var org Organization
-	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at
+	return scanOrganization(s.pool.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
 		FROM auth.organizations
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, orgID,
-	).Scan(
-		&org.TenantID, &org.ID, &org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
-		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal, &org.CreatedAt, &org.UpdatedAt,
-	)
-	if err != nil {
-		return Organization{}, mapPGError(err)
-	}
-	return org, nil
+	))
 }
 
-func (s *PostgresStore) DeleteOrganization(ctx context.Context, tenantID, orgID string) error {
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM auth.organizations
-		WHERE tenant_id = $1 AND id = $2`,
+func (s *PostgresStore) ListChildOrganizations(ctx context.Context, tenantID, parentID string) ([]Organization, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND parent_id = $2
+		ORDER BY full_path ASC`,
+		tenantID, parentID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	var out []Organization
+	for rows.Next() {
+		org, err := scanOrganization(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, org)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListDescendantOrganizations(ctx context.Context, tenantID, orgID string) ([]Organization, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND $2 = ANY(ancestor_ids)
+		ORDER BY depth ASC, full_path ASC`,
 		tenantID, orgID,
 	)
 	if err != nil {
-		return mapPGError(err)
+		return nil, mapPGError(err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	defer rows.Close()
+	var out []Organization
+	for rows.Next() {
+		org, err := scanOrganization(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, org)
 	}
-	return nil
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) DeleteOrganization(ctx context.Context, tenantID, orgID string) error {
+	_, err := s.DeleteOrganizationCascade(ctx, tenantID, orgID)
+	return err
+}
+
+func (s *PostgresStore) DeleteOrganizationCascade(ctx context.Context, tenantID, orgID string) ([]Organization, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND (id = $2 OR $2 = ANY(ancestor_ids))
+		ORDER BY depth ASC, full_path ASC
+		FOR UPDATE`,
+		tenantID, orgID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	var affected []Organization
+	for rows.Next() {
+		org, err := scanOrganization(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		affected = append(affected, org)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(affected) == 0 {
+		return nil, ErrNotFound
+	}
+
+	deletedIDs := make([]string, 0, len(affected))
+	for _, o := range affected {
+		deletedIDs = append(deletedIDs, o.ID)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM auth.team_role_bindings
+		WHERE tenant_id = $1 AND target_type = 'org' AND target_id = ANY($2)`,
+		tenantID, deletedIDs,
+	); err != nil {
+		return nil, mapPGError(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM auth.organizations
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, orgID,
+	); err != nil {
+		return nil, mapPGError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapPGError(err)
+	}
+	return affected, nil
+}
+
+func (s *PostgresStore) MoveOrganizationAtomic(
+	ctx context.Context,
+	tenantID, orgID, newParentID, newSlug string,
+	maxDepth int,
+	now time.Time,
+) (Organization, []Organization, []OrgRedirectAlias, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Organization{}, nil, nil, mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	org, err := scanOrganization(tx.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND id = $2
+		FOR UPDATE`,
+		tenantID, orgID,
+	))
+	if err != nil {
+		return Organization{}, nil, nil, err
+	}
+	if org.IsPersonal {
+		return Organization{}, nil, nil, ErrPersonalOrgProtected
+	}
+
+	var (
+		newDepth     int
+		newAncestors = []string{}
+		parentPath   string
+	)
+	if newParentID != "" {
+		if newParentID == org.ID {
+			return Organization{}, nil, nil, ErrOrgCycle
+		}
+		parent, err := scanOrganization(tx.QueryRow(ctx, `
+			SELECT `+orgSelectColumns+`
+			FROM auth.organizations
+			WHERE tenant_id = $1 AND id = $2
+			FOR UPDATE`,
+			tenantID, newParentID,
+		))
+		if err != nil {
+			return Organization{}, nil, nil, err
+		}
+		if parent.IsPersonal {
+			return Organization{}, nil, nil, ErrPersonalOrgProtected
+		}
+		if slices.Contains(parent.AncestorIDs, org.ID) {
+			return Organization{}, nil, nil, ErrOrgCycle
+		}
+		newDepth = parent.Depth + 1
+		newAncestors = append(append([]string(nil), parent.AncestorIDs...), parent.ID)
+		parentPath = parent.FullPath
+	}
+
+	descRows, err := tx.Query(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND $2 = ANY(ancestor_ids)
+		ORDER BY depth ASC, full_path ASC
+		FOR UPDATE`,
+		tenantID, org.ID,
+	)
+	if err != nil {
+		return Organization{}, nil, nil, mapPGError(err)
+	}
+	var descendants []Organization
+	maxDescOffset := 0
+	for descRows.Next() {
+		d, err := scanOrganization(descRows)
+		if err != nil {
+			descRows.Close()
+			return Organization{}, nil, nil, err
+		}
+		if offset := d.Depth - org.Depth; offset > maxDescOffset {
+			maxDescOffset = offset
+		}
+		descendants = append(descendants, d)
+	}
+	descRows.Close()
+	if err := descRows.Err(); err != nil {
+		return Organization{}, nil, nil, err
+	}
+	if newDepth+maxDescOffset > maxDepth {
+		return Organization{}, nil, nil, ErrMaxDepthExceeded
+	}
+
+	slug := org.Slug
+	if newSlug != "" {
+		slug = newSlug
+	}
+	newFullPath := slug
+	if parentPath != "" {
+		newFullPath = parentPath + "/" + slug
+	}
+
+	oldRootPath := org.FullPath
+	depthDelta := newDepth - org.Depth
+	updatedRoot := org
+	updatedRoot.ParentID = newParentID
+	updatedRoot.Slug = slug
+	updatedRoot.Depth = newDepth
+	updatedRoot.FullPath = newFullPath
+	updatedRoot.AncestorIDs = newAncestors
+	updatedRoot.UpdatedAt = now.UTC()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE auth.organizations
+		SET parent_id = $3, slug = $4, depth = $5, full_path = $6, ancestor_ids = $7, updated_at = $8
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, updatedRoot.ID, nullableText(updatedRoot.ParentID), updatedRoot.Slug,
+		updatedRoot.Depth, updatedRoot.FullPath, updatedRoot.AncestorIDs, updatedRoot.UpdatedAt,
+	); err != nil {
+		return Organization{}, nil, nil, mapPGError(err)
+	}
+
+	var aliases []OrgRedirectAlias
+	if !strings.EqualFold(oldRootPath, updatedRoot.FullPath) {
+		rawID, err := id.NewID()
+		if err != nil {
+			return Organization{}, nil, nil, err
+		}
+		alias := OrgRedirectAlias{
+			ID:          "ora_" + rawID,
+			TenantID:    tenantID,
+			OldFullPath: strings.ToLower(oldRootPath),
+			OrgID:       updatedRoot.ID,
+			CreatedAt:   now.UTC(),
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO auth.org_redirect_aliases (tenant_id, id, old_full_path, org_id, created_at)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (tenant_id, old_full_path) DO UPDATE SET org_id = EXCLUDED.org_id, created_at = EXCLUDED.created_at`,
+			alias.TenantID, alias.ID, alias.OldFullPath, alias.OrgID, alias.CreatedAt,
+		); err != nil {
+			return Organization{}, nil, nil, mapPGError(err)
+		}
+		_, _ = tx.Exec(ctx, `DELETE FROM auth.org_redirect_aliases WHERE tenant_id = $1 AND old_full_path = $2`, tenantID, strings.ToLower(updatedRoot.FullPath))
+		aliases = append(aliases, alias)
+	}
+
+	updatedDesc := make([]Organization, 0, len(descendants))
+	for _, d := range descendants {
+		oldDPath := d.FullPath
+		suffix := strings.TrimPrefix(d.FullPath, oldRootPath+"/")
+		d.FullPath = newFullPath + "/" + suffix
+		d.Depth += depthDelta
+		idx := slices.Index(d.AncestorIDs, org.ID)
+		var dAnc []string
+		dAnc = append(dAnc, newAncestors...)
+		if idx >= 0 {
+			dAnc = append(dAnc, d.AncestorIDs[idx:]...)
+		} else {
+			dAnc = append(dAnc, org.ID)
+		}
+		d.AncestorIDs = dAnc
+		d.UpdatedAt = now.UTC()
+		if _, err := tx.Exec(ctx, `
+			UPDATE auth.organizations
+			SET depth = $3, full_path = $4, ancestor_ids = $5, updated_at = $6
+			WHERE tenant_id = $1 AND id = $2`,
+			tenantID, d.ID, d.Depth, d.FullPath, d.AncestorIDs, d.UpdatedAt,
+		); err != nil {
+			return Organization{}, nil, nil, mapPGError(err)
+		}
+		if !strings.EqualFold(oldDPath, d.FullPath) {
+			rawID, err := id.NewID()
+			if err != nil {
+				return Organization{}, nil, nil, err
+			}
+			alias := OrgRedirectAlias{
+				ID:          "ora_" + rawID,
+				TenantID:    tenantID,
+				OldFullPath: strings.ToLower(oldDPath),
+				OrgID:       d.ID,
+				CreatedAt:   now.UTC(),
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO auth.org_redirect_aliases (tenant_id, id, old_full_path, org_id, created_at)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (tenant_id, old_full_path) DO UPDATE SET org_id = EXCLUDED.org_id, created_at = EXCLUDED.created_at`,
+				alias.TenantID, alias.ID, alias.OldFullPath, alias.OrgID, alias.CreatedAt,
+			); err != nil {
+				return Organization{}, nil, nil, mapPGError(err)
+			}
+			_, _ = tx.Exec(ctx, `DELETE FROM auth.org_redirect_aliases WHERE tenant_id = $1 AND old_full_path = $2`, tenantID, strings.ToLower(d.FullPath))
+			aliases = append(aliases, alias)
+		}
+		updatedDesc = append(updatedDesc, d)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Organization{}, nil, nil, mapPGError(err)
+	}
+	return updatedRoot, updatedDesc, aliases, nil
+}
+
+func (s *PostgresStore) UpsertOrgRedirectAlias(ctx context.Context, alias OrgRedirectAlias) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.org_redirect_aliases (tenant_id, id, old_full_path, org_id, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id, old_full_path) DO UPDATE SET org_id = EXCLUDED.org_id, created_at = EXCLUDED.created_at`,
+		alias.TenantID, alias.ID, strings.ToLower(strings.TrimSpace(alias.OldFullPath)), alias.OrgID, alias.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) GetOrgRedirectAlias(ctx context.Context, tenantID, oldFullPath string) (OrgRedirectAlias, error) {
+	var alias OrgRedirectAlias
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, old_full_path, org_id, created_at
+		FROM auth.org_redirect_aliases
+		WHERE tenant_id = $1 AND old_full_path = $2`,
+		tenantID, strings.ToLower(strings.TrimSpace(oldFullPath)),
+	).Scan(&alias.TenantID, &alias.ID, &alias.OldFullPath, &alias.OrgID, &alias.CreatedAt)
+	if err != nil {
+		return OrgRedirectAlias{}, mapPGError(err)
+	}
+	return alias, nil
+}
+
+func (s *PostgresStore) DeleteOrgRedirectAliasByPath(ctx context.Context, tenantID, oldFullPath string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.org_redirect_aliases
+		WHERE tenant_id = $1 AND old_full_path = $2`,
+		tenantID, strings.ToLower(strings.TrimSpace(oldFullPath)),
+	)
+	return mapPGError(err)
 }
 
 func (s *PostgresStore) UpdateOrganization(ctx context.Context, org Organization) error {
@@ -1523,6 +2108,20 @@ func (s *PostgresStore) CreateOrgTeam(ctx context.Context, team OrgTeam) error {
 	return mapPGError(err)
 }
 
+func (s *PostgresStore) GetOrgTeamByID(ctx context.Context, tenantID, teamID string) (OrgTeam, error) {
+	var team OrgTeam
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		FROM auth.org_teams
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, teamID,
+	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt)
+	if err != nil {
+		return OrgTeam{}, mapPGError(err)
+	}
+	return team, nil
+}
+
 func (s *PostgresStore) GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
 	var team OrgTeam
 	err := s.pool.QueryRow(ctx, `
@@ -1576,6 +2175,59 @@ func (s *PostgresStore) RemoveOrgTeamMember(ctx context.Context, tenantID, teamI
 		DELETE FROM auth.org_team_members
 		WHERE tenant_id = $1 AND team_id = $2 AND principal_id = $3`,
 		tenantID, teamID, principalID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpsertTeamRoleBinding(ctx context.Context, b TeamRoleBinding) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.team_role_bindings (tenant_id, id, team_id, target_type, target_id, role, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (tenant_id, team_id, target_type, target_id)
+		DO UPDATE SET role = EXCLUDED.role`,
+		b.TenantID, b.ID, b.TeamID, string(b.TargetType), b.TargetID, string(b.Role), b.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) ListTeamRoleBindings(ctx context.Context, tenantID, teamID string) ([]TeamRoleBinding, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, team_id, target_type, target_id, role, created_at
+		FROM auth.team_role_bindings
+		WHERE tenant_id = $1 AND team_id = $2
+		ORDER BY created_at ASC`,
+		tenantID, teamID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var out []TeamRoleBinding
+	for rows.Next() {
+		var b TeamRoleBinding
+		var targetType, roleStr string
+		if err := rows.Scan(&b.TenantID, &b.ID, &b.TeamID, &targetType, &b.TargetID, &roleStr, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.TargetType = TeamTargetType(targetType)
+		b.Role = Role(roleStr)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) DeleteTeamRoleBinding(ctx context.Context, tenantID, teamID, bindingID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.team_role_bindings
+		WHERE tenant_id = $1 AND team_id = $2 AND id = $3`,
+		tenantID, teamID, bindingID,
 	)
 	if err != nil {
 		return mapPGError(err)

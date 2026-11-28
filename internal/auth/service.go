@@ -40,6 +40,7 @@ type ServiceConfig struct {
 	Events       events.Publisher
 	EgressClient *http.Client
 	Now          func() time.Time
+	MaxOrgDepth  int
 }
 
 // Service is the GoF Facade implementing standalone stravin-auth operations.
@@ -52,6 +53,7 @@ type Service struct {
 	events       events.Publisher
 	egressClient *http.Client
 	now          func() time.Time
+	maxOrgDepth  int
 
 	idpCacheMu   sync.RWMutex
 	idpCache     map[tenantKey]IdentityProvider
@@ -92,6 +94,13 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	maxOrgDepth := cfg.MaxOrgDepth
+	if maxOrgDepth <= 0 {
+		maxOrgDepth = DefaultMaxOrgDepth
+	}
+	if maxOrgDepth > MaxConfigurableOrgDepth {
+		maxOrgDepth = MaxConfigurableOrgDepth
+	}
 
 	meter := otel.Meter(tracerName)
 	tokensMinted, _ := meter.Int64Counter("stravin_auth_tokens_minted_total")
@@ -108,6 +117,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		events:          cfg.Events,
 		egressClient:    cfg.EgressClient,
 		now:             cfg.Now,
+		maxOrgDepth:     maxOrgDepth,
 		idpCache:        make(map[tenantKey]IdentityProvider),
 		activeJTIs:      make(map[tenantKey][]trackedJTI),
 		tracer:          otel.Tracer(tracerName),
@@ -1042,26 +1052,68 @@ func (s *Service) CheckPermission(ctx context.Context, principalID, repoID strin
 }
 
 // FilterPrincipals partitions principalIDs into allowed and denied lists for action on repoID
-// per platform-auth.md §4.4.
+// per platform-auth.md §4.4 using a single batched monotonic RBAC evaluation.
 func (s *Service) FilterPrincipals(ctx context.Context, repoID, action string, principalIDs []string) (allowed, denied []string, err error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	minRole, err := MinimumRoleForAction(action)
+	if err != nil {
+		return nil, nil, err
+	}
+	rolesByPrincipal, err := s.store.GetEffectiveRolesBatch(ctx, tenantID, principalIDs, strings.TrimSpace(repoID))
 	if err != nil {
 		return nil, nil, err
 	}
 	allowed = make([]string, 0, len(principalIDs))
 	denied = make([]string, 0)
 	for _, pid := range principalIDs {
-		ok, _, err := s.CheckPermission(ctx, pid, repoID, minRole)
-		if err != nil {
-			return nil, nil, err
-		}
-		if ok {
+		eff := rolesByPrincipal[pid]
+		if eff.Satisfies(minRole) {
+			s.rbacChecksTotal.Add(ctx, 1, metric.WithAttributes(attribute.String("decision", "allow")))
 			allowed = append(allowed, pid)
 		} else {
+			s.rbacChecksTotal.Add(ctx, 1, metric.WithAttributes(attribute.String("decision", "deny")))
 			denied = append(denied, pid)
 		}
 	}
 	return allowed, denied, nil
+}
+
+// GetPermissionProvenance returns the monotonic effective role and all contributing grants
+// (direct repo/org, inherited ancestor orgs, and cross-cutting team overlays) for a principal.
+func (s *Service) GetPermissionProvenance(ctx context.Context, principalID, target string) (PermissionProvenance, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return PermissionProvenance{}, err
+	}
+	pid := strings.TrimSpace(principalID)
+	tgt := strings.TrimSpace(target)
+	if pid == "" || tgt == "" {
+		return PermissionProvenance{}, fmt.Errorf("%w: principal_id and target are required", ErrInvalidInput)
+	}
+	p, err := s.store.GetPrincipalByID(ctx, tenantID, pid)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return PermissionProvenance{
+				PrincipalID:   pid,
+				Target:        tgt,
+				EffectiveRole: RoleNone,
+				Entries:       []PermissionProvenanceEntry{},
+			}, nil
+		}
+		return PermissionProvenance{}, err
+	}
+	if !p.Active {
+		return PermissionProvenance{
+			PrincipalID:   p.ID,
+			Target:        tgt,
+			EffectiveRole: RoleNone,
+			Entries:       []PermissionProvenanceEntry{},
+		}, nil
+	}
+	return s.store.GetPermissionProvenance(ctx, tenantID, p.ID, tgt)
 }
 
 func (s *Service) publishAuthEvent(ctx context.Context, tenantID, actorID, subjectSuffix, eventType string, payload map[string]any) error {

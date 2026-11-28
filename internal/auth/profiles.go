@@ -28,6 +28,7 @@ var reSlug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 type UserOrgSummary struct {
 	OrgID          string               `json:"org_id"`
 	Slug           string               `json:"slug"`
+	FullPath       string               `json:"full_path"`
 	DisplayName    string               `json:"display_name"`
 	AvatarURL      string               `json:"avatar_url,omitempty"`
 	VerifiedDomain string               `json:"verified_domain,omitempty"`
@@ -110,6 +111,10 @@ type RecordContributionRequest struct {
 type OrganizationView struct {
 	ID             string    `json:"id"`
 	TenantID       string    `json:"tenant_id"`
+	ParentID       string    `json:"parent_id,omitempty"`
+	Depth          int       `json:"depth"`
+	FullPath       string    `json:"full_path"`
+	AncestorIDs    []string  `json:"ancestor_ids"`
 	Slug           string    `json:"slug"`
 	DisplayName    string    `json:"display_name"`
 	Description    string    `json:"description"`
@@ -126,9 +131,11 @@ type OrganizationView struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
-// CreateOrganizationRequest creates a new tenant-scoped organization.
+// CreateOrganizationRequest creates a new tenant-scoped organization or bounded sub-organization.
 type CreateOrganizationRequest struct {
 	Slug           string   `json:"slug"`
+	ParentID       string   `json:"parent_id,omitempty"`
+	ParentPath     string   `json:"parent_path,omitempty"`
 	DisplayName    string   `json:"display_name"`
 	Description    string   `json:"description,omitempty"`
 	VerifiedDomain string   `json:"verified_domain,omitempty"`
@@ -137,6 +144,28 @@ type CreateOrganizationRequest struct {
 	WebsiteURL     string   `json:"website_url,omitempty"`
 	AvatarURL      string   `json:"avatar_url,omitempty"`
 	PinnedRepoIDs  []string `json:"pinned_repo_ids,omitempty"`
+}
+
+// MoveOrganizationRequest moves and/or renames a non-personal organization within the bounded tree.
+type MoveOrganizationRequest struct {
+	ParentID   *string `json:"parent_id,omitempty"`
+	ParentPath *string `json:"parent_path,omitempty"`
+	Slug       *string `json:"slug,omitempty"`
+}
+
+// OrgResolveResult is returned by GET /v1/orgs/resolve?path=...
+type OrgResolveResult struct {
+	Organization  OrganizationView `json:"organization"`
+	Redirect      bool             `json:"redirect"`
+	CanonicalPath string           `json:"canonical_path"`
+	RequestedPath string           `json:"requested_path"`
+}
+
+// CreateTeamRoleBindingRequest binds a cross-cutting team to a repository or organization with a role.
+type CreateTeamRoleBindingRequest struct {
+	TargetType TeamTargetType `json:"target_type"`
+	TargetID   string         `json:"target_id"`
+	Role       Role           `json:"role"`
 }
 
 // UpdateOrganizationRequest carries partial-update fields for PATCH /v1/orgs/{org}.
@@ -412,6 +441,7 @@ func (s *Service) visibleUserOrgs(ctx context.Context, tenantID, targetPrincipal
 		out = append(out, UserOrgSummary{
 			OrgID:          org.ID,
 			Slug:           org.Slug,
+			FullPath:       orgFullPath(org),
 			DisplayName:    org.DisplayName,
 			AvatarURL:      org.AvatarURL,
 			VerifiedDomain: org.VerifiedDomain,
@@ -703,7 +733,34 @@ func (s *Service) GetUserContributions(ctx context.Context, username, callerPrin
 
 // --- Organization Profile, Membership & Team Service Methods ---
 
-// CreateOrganization creates an organization and assigns callerPrincipalID as its initial owner.
+func (s *Service) resolveOrganization(ctx context.Context, tenantID, ref string) (Organization, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return Organization{}, fmt.Errorf("%w: organization identifier is required", ErrInvalidInput)
+	}
+	if strings.Contains(trimmed, "/") {
+		cleanPath, err := NormalizeOrgPath(trimmed)
+		if err != nil {
+			return Organization{}, err
+		}
+		return s.store.GetOrganizationByFullPath(ctx, tenantID, cleanPath)
+	}
+	if org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(trimmed)); err == nil {
+		return org, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return Organization{}, err
+	}
+	return s.store.GetOrganizationByID(ctx, tenantID, trimmed)
+}
+
+func (s *Service) effectiveOrgRole(ctx context.Context, tenantID, orgID, principalID string) (Role, error) {
+	if principalID == "" {
+		return RoleNone, nil
+	}
+	return s.store.GetEffectiveRole(ctx, tenantID, principalID, orgID)
+}
+
+// CreateOrganization creates a root or bounded sub-organization and assigns callerPrincipalID as owner.
 func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID string, req CreateOrganizationRequest) (OrganizationView, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -716,11 +773,43 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 	if err != nil {
 		return OrganizationView{}, err
 	}
-	if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, slug); err == nil {
-		return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, slug)
-	} else if !errors.Is(err, ErrNotFound) {
-		return OrganizationView{}, err
+
+	var (
+		parentID    string
+		depth       int
+		fullPath    = slug
+		ancestorIDs = []string{}
+	)
+	parentRef := strings.TrimSpace(req.ParentID)
+	if parentRef == "" {
+		parentRef = strings.TrimSpace(req.ParentPath)
 	}
+	if parentRef != "" {
+		parent, err := s.resolveOrganization(ctx, tenantID, parentRef)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		if parent.IsPersonal {
+			return OrganizationView{}, fmt.Errorf("%w: cannot create sub-organization under personal organization", ErrPersonalOrgProtected)
+		}
+		if err := s.requireOrgAdmin(ctx, tenantID, parent.ID, callerPrincipalID); err != nil {
+			return OrganizationView{}, err
+		}
+		if parent.Depth+1 > s.maxOrgDepth {
+			return OrganizationView{}, fmt.Errorf("%w: maximum organization nesting depth is %d", ErrMaxDepthExceeded, s.maxOrgDepth)
+		}
+		parentID = parent.ID
+		depth = parent.Depth + 1
+		fullPath = orgFullPath(parent) + "/" + slug
+		ancestorIDs = append(append([]string(nil), parent.AncestorIDs...), parent.ID)
+	} else {
+		if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, slug); err == nil {
+			return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, slug)
+		} else if !errors.Is(err, ErrNotFound) {
+			return OrganizationView{}, err
+		}
+	}
+
 	displayName, err := validateShortText("display_name", req.DisplayName)
 	if err != nil {
 		return OrganizationView{}, err
@@ -765,6 +854,10 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 	org := Organization{
 		ID:             orgID,
 		TenantID:       tenantID,
+		ParentID:       parentID,
+		Depth:          depth,
+		FullPath:       fullPath,
+		AncestorIDs:    ancestorIDs,
 		Slug:           slug,
 		DisplayName:    displayName,
 		Description:    desc,
@@ -790,7 +883,7 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 	if err := s.store.CreateOrganizationWithOwner(ctx, org, ownerMembership); err != nil {
 		return OrganizationView{}, err
 	}
-	return s.GetOrganization(ctx, org.Slug, callerPrincipalID)
+	return s.GetOrganization(ctx, org.FullPath, callerPrincipalID)
 }
 
 // GetOrganization returns an organization profile with RBAC-scoped member and team counts.
@@ -799,15 +892,17 @@ func (s *Service) GetOrganization(ctx context.Context, slug, callerPrincipalID s
 	if err != nil {
 		return OrganizationView{}, err
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	org, err := s.resolveOrganization(ctx, tenantID, slug)
 	if err != nil {
 		return OrganizationView{}, err
 	}
-	if org.PinnedRepoIDs == nil {
-		org.PinnedRepoIDs = []string{}
-	}
+	return s.buildOrganizationView(ctx, tenantID, org, callerPrincipalID)
+}
 
-	isMember := s.isOrgMember(ctx, tenantID, org.ID, callerPrincipalID)
+func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, org Organization, callerPrincipalID string) (OrganizationView, error) {
+	org = cloneOrg(org)
+	effRole, _ := s.effectiveOrgRole(ctx, tenantID, org.ID, callerPrincipalID)
+	isMember := effRole.Satisfies(RoleRead)
 	members, err := s.store.ListOrgMembershipsByOrg(ctx, tenantID, org.ID)
 	if err != nil {
 		return OrganizationView{}, err
@@ -835,6 +930,10 @@ func (s *Service) GetOrganization(ctx context.Context, slug, callerPrincipalID s
 	return OrganizationView{
 		ID:             org.ID,
 		TenantID:       org.TenantID,
+		ParentID:       org.ParentID,
+		Depth:          org.Depth,
+		FullPath:       org.FullPath,
+		AncestorIDs:    org.AncestorIDs,
 		Slug:           org.Slug,
 		DisplayName:    org.DisplayName,
 		Description:    org.Description,
@@ -849,6 +948,158 @@ func (s *Service) GetOrganization(ctx context.Context, slug, callerPrincipalID s
 		TeamCount:      teamCount,
 		CreatedAt:      org.CreatedAt,
 		UpdatedAt:      org.UpdatedAt,
+	}, nil
+}
+
+// MoveOrganization reparents and/or renames a non-personal organization atomically, recording
+// redirect aliases for changed paths and publishing auth.org.moved + auth.principal.role_changed.
+func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRef string, req MoveOrganizationRequest) (OrganizationView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrganizationView{}, ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
+	if err != nil {
+		return OrganizationView{}, err
+	}
+	if org.IsPersonal {
+		return OrganizationView{}, fmt.Errorf("%w: personal organizations cannot be moved or renamed", ErrPersonalOrgProtected)
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return OrganizationView{}, err
+	}
+
+	newParentID := org.ParentID
+	switch {
+	case req.ParentID != nil:
+		trimmed := strings.TrimSpace(*req.ParentID)
+		if trimmed == "" {
+			newParentID = ""
+		} else {
+			parent, err := s.resolveOrganization(ctx, tenantID, trimmed)
+			if err != nil {
+				return OrganizationView{}, err
+			}
+			if parent.IsPersonal {
+				return OrganizationView{}, fmt.Errorf("%w: cannot move organization under personal organization", ErrPersonalOrgProtected)
+			}
+			if err := s.requireOrgAdmin(ctx, tenantID, parent.ID, callerPrincipalID); err != nil {
+				return OrganizationView{}, err
+			}
+			newParentID = parent.ID
+		}
+	case req.ParentPath != nil:
+		trimmed := strings.TrimSpace(*req.ParentPath)
+		if trimmed == "" {
+			newParentID = ""
+		} else {
+			parent, err := s.resolveOrganization(ctx, tenantID, trimmed)
+			if err != nil {
+				return OrganizationView{}, err
+			}
+			if parent.IsPersonal {
+				return OrganizationView{}, fmt.Errorf("%w: cannot move organization under personal organization", ErrPersonalOrgProtected)
+			}
+			if err := s.requireOrgAdmin(ctx, tenantID, parent.ID, callerPrincipalID); err != nil {
+				return OrganizationView{}, err
+			}
+			newParentID = parent.ID
+		}
+	}
+
+	newSlug := ""
+	if req.Slug != nil {
+		parsed, err := validateSlug("org slug", *req.Slug)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		newSlug = parsed
+	}
+	if newParentID == "" {
+		checkSlug := org.Slug
+		if newSlug != "" {
+			checkSlug = newSlug
+		}
+		if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, checkSlug); err == nil {
+			return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, checkSlug)
+		} else if !errors.Is(err, ErrNotFound) {
+			return OrganizationView{}, err
+		}
+	}
+
+	oldFullPath := orgFullPath(org)
+	updated, descendants, aliases, err := s.store.MoveOrganizationAtomic(ctx, tenantID, org.ID, newParentID, newSlug, s.maxOrgDepth, s.now().UTC())
+	if err != nil {
+		return OrganizationView{}, err
+	}
+
+	affectedPaths := make([]string, 0, 1+len(descendants))
+	affectedPaths = append(affectedPaths, updated.FullPath)
+	for _, d := range descendants {
+		affectedPaths = append(affectedPaths, d.FullPath)
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "org.moved", "auth.org.moved", map[string]any{
+		"tenant_id":      tenantID,
+		"org_id":         updated.ID,
+		"old_full_path":  oldFullPath,
+		"new_full_path":  updated.FullPath,
+		"parent_id":      updated.ParentID,
+		"affected_paths": affectedPaths,
+		"alias_count":    len(aliases),
+	})
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"org_id":        updated.ID,
+		"org_full_path": updated.FullPath,
+		"reason":        "org_moved",
+	})
+	return s.buildOrganizationView(ctx, tenantID, updated, callerPrincipalID)
+}
+
+// ResolveOrganizationPath resolves a current organization full_path or historical redirect alias.
+func (s *Service) ResolveOrganizationPath(ctx context.Context, rawPath, callerPrincipalID string) (OrgResolveResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrgResolveResult{}, err
+	}
+	cleanPath, err := NormalizeOrgPath(rawPath)
+	if err != nil {
+		return OrgResolveResult{}, err
+	}
+	if org, err := s.store.GetOrganizationByFullPath(ctx, tenantID, cleanPath); err == nil {
+		view, err := s.buildOrganizationView(ctx, tenantID, org, callerPrincipalID)
+		if err != nil {
+			return OrgResolveResult{}, err
+		}
+		return OrgResolveResult{
+			Organization:  view,
+			Redirect:      false,
+			CanonicalPath: view.FullPath,
+			RequestedPath: cleanPath,
+		}, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return OrgResolveResult{}, err
+	}
+
+	alias, err := s.store.GetOrgRedirectAlias(ctx, tenantID, cleanPath)
+	if err != nil {
+		return OrgResolveResult{}, err
+	}
+	org, err := s.store.GetOrganizationByID(ctx, tenantID, alias.OrgID)
+	if err != nil {
+		return OrgResolveResult{}, err
+	}
+	view, err := s.buildOrganizationView(ctx, tenantID, org, callerPrincipalID)
+	if err != nil {
+		return OrgResolveResult{}, err
+	}
+	return OrgResolveResult{
+		Organization:  view,
+		Redirect:      true,
+		CanonicalPath: view.FullPath,
+		RequestedPath: cleanPath,
 	}, nil
 }
 
@@ -936,14 +1187,11 @@ func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalI
 }
 
 func (s *Service) requireOrgAdmin(ctx context.Context, tenantID, orgID, callerPrincipalID string) error {
-	m, err := s.store.GetOrgMembership(ctx, tenantID, orgID, callerPrincipalID)
+	eff, err := s.effectiveOrgRole(ctx, tenantID, orgID, callerPrincipalID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrForbidden
-		}
 		return err
 	}
-	if !m.Role.Satisfies(RoleAdmin) {
+	if !eff.Satisfies(RoleAdmin) {
 		return ErrForbidden
 	}
 	return nil
@@ -1212,7 +1460,7 @@ func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSl
 	if callerPrincipalID == "" {
 		return ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return err
 	}
@@ -1227,20 +1475,206 @@ func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSl
 	if err != nil {
 		return err
 	}
-	if !s.isOrgMember(ctx, tenantID, org.ID, target.ID) {
+	targetRole, err := s.effectiveOrgRole(ctx, tenantID, org.ID, target.ID)
+	if err != nil {
+		return err
+	}
+	if !targetRole.Satisfies(RoleRead) {
 		return fmt.Errorf("%w: user must be an organization member first", ErrInvalidInput)
 	}
 	rawID, err := id.NewID()
 	if err != nil {
 		return err
 	}
-	return s.store.AddOrgTeamMember(ctx, OrgTeamMember{
+	if err := s.store.AddOrgTeamMember(ctx, OrgTeamMember{
 		ID:          "tmm_" + rawID,
 		TenantID:    tenantID,
 		TeamID:      team.ID,
 		PrincipalID: target.ID,
 		CreatedAt:   s.now().UTC(),
+	}); err != nil {
+		return err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"principal_id": target.ID,
+		"org_id":       org.ID,
+		"team_id":      team.ID,
+		"action":       "team_member_added",
 	})
+	return nil
+}
+
+// RemoveOrgTeamMember removes a principal from an org team (requires org Admin/Owner)
+// and emits auth.principal.role_changed.
+func (s *Service) RemoveOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID == "" {
+		return ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
+	if err != nil {
+		return err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return err
+	}
+	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
+	if err != nil {
+		return err
+	}
+	if err := s.store.RemoveOrgTeamMember(ctx, tenantID, team.ID, target.ID); err != nil {
+		return err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"principal_id": target.ID,
+		"org_id":       org.ID,
+		"team_id":      team.ID,
+		"action":       "team_member_removed",
+	})
+	return nil
+}
+
+// AddTeamRoleBinding binds a cross-cutting team to a target repository or organization with a monotonic role.
+func (s *Service) AddTeamRoleBinding(
+	ctx context.Context,
+	callerPrincipalID, orgRef, teamSlug string,
+	req CreateTeamRoleBindingRequest,
+) (TeamRoleBinding, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	if callerPrincipalID == "" {
+		return TeamRoleBinding{}, ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return TeamRoleBinding{}, err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	targetType, err := ParseTeamTargetType(string(req.TargetType))
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	targetID := strings.TrimSpace(req.TargetID)
+	if targetID == "" {
+		return TeamRoleBinding{}, fmt.Errorf("%w: target_id is required", ErrInvalidInput)
+	}
+	if targetType == TeamTargetTypeOrg {
+		if targetOrg, err := s.resolveOrganization(ctx, tenantID, targetID); err == nil {
+			targetID = targetOrg.ID
+		} else if !errors.Is(err, ErrNotFound) {
+			return TeamRoleBinding{}, err
+		}
+	}
+	role, err := ParseRole(string(req.Role))
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	b := TeamRoleBinding{
+		ID:         "trb_" + rawID,
+		TenantID:   tenantID,
+		TeamID:     team.ID,
+		TargetType: targetType,
+		TargetID:   targetID,
+		Role:       role,
+		CreatedAt:  s.now().UTC(),
+	}
+	if err := s.store.UpsertTeamRoleBinding(ctx, b); err != nil {
+		return TeamRoleBinding{}, err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"org_id":      org.ID,
+		"team_id":     team.ID,
+		"binding_id":  b.ID,
+		"target_type": b.TargetType,
+		"target_id":   b.TargetID,
+		"role":        b.Role,
+	})
+	return b, nil
+}
+
+// ListTeamRoleBindings lists cross-cutting role bindings for a team (requires org read/membership).
+func (s *Service) ListTeamRoleBindings(ctx context.Context, callerPrincipalID, orgRef, teamSlug string) ([]TeamRoleBinding, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if callerPrincipalID == "" {
+		return nil, ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
+	if err != nil {
+		return nil, err
+	}
+	eff, err := s.effectiveOrgRole(ctx, tenantID, org.ID, callerPrincipalID)
+	if err != nil {
+		return nil, err
+	}
+	if !eff.Satisfies(RoleRead) {
+		return nil, ErrForbidden
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := s.store.ListTeamRoleBindings(ctx, tenantID, team.ID)
+	if err != nil {
+		return nil, err
+	}
+	if bindings == nil {
+		bindings = []TeamRoleBinding{}
+	}
+	return bindings, nil
+}
+
+// DeleteTeamRoleBinding deletes a cross-cutting team role binding and emits auth.principal.role_changed.
+func (s *Service) DeleteTeamRoleBinding(ctx context.Context, callerPrincipalID, orgRef, teamSlug, bindingID string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID == "" {
+		return ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
+	if err != nil {
+		return err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteTeamRoleBinding(ctx, tenantID, team.ID, strings.TrimSpace(bindingID)); err != nil {
+		return err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "principal.role_changed", "auth.principal.role_changed", map[string]any{
+		"org_id":     org.ID,
+		"team_id":    team.ID,
+		"binding_id": strings.TrimSpace(bindingID),
+		"role":       "",
+	})
+	return nil
 }
 
 // ListOrganizationTeams returns teams in an organization, strictly gated to org members.

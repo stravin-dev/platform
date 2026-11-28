@@ -24,6 +24,14 @@ var (
 	ErrPersonalOrgProtected = errors.New("auth: personal_org_protected")
 	ErrConfirmationMismatch = errors.New("auth: confirmation_mismatch")
 	ErrInvitationGone       = errors.New("auth: invitation expired or revoked")
+	ErrMaxDepthExceeded     = errors.New("auth: max_org_depth_exceeded")
+	ErrOrgCycle             = errors.New("auth: org_hierarchy_cycle")
+)
+
+// Bounded organization hierarchy limits per ADR-0006.
+const (
+	DefaultMaxOrgDepth      = 3
+	MaxConfigurableOrgDepth = 4
 )
 
 // Canonical PAT prefix, cookie name, and token TTL defaults.
@@ -262,10 +270,14 @@ type UserFollow struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Organization represents a tenant-scoped organization profile.
+// Organization represents a tenant-scoped organization profile (root or bounded sub-org).
 type Organization struct {
 	ID             string    `json:"id"`
 	TenantID       string    `json:"tenant_id"`
+	ParentID       string    `json:"parent_id,omitempty"`
+	Depth          int       `json:"depth"`
+	FullPath       string    `json:"full_path"`
+	AncestorIDs    []string  `json:"ancestor_ids"`
 	Slug           string    `json:"slug"`
 	DisplayName    string    `json:"display_name"`
 	Description    string    `json:"description"`
@@ -278,6 +290,53 @@ type Organization struct {
 	IsPersonal     bool      `json:"is_personal"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// TeamTargetType classifies the target of a cross-cutting team role binding.
+type TeamTargetType string
+
+const (
+	TeamTargetTypeRepo TeamTargetType = "repo"
+	TeamTargetTypeOrg  TeamTargetType = "org"
+)
+
+// TeamRoleBinding grants a cross-cutting team a monotonic role on a repository or organization.
+type TeamRoleBinding struct {
+	ID         string         `json:"id"`
+	TenantID   string         `json:"tenant_id"`
+	TeamID     string         `json:"team_id"`
+	TargetType TeamTargetType `json:"target_type"`
+	TargetID   string         `json:"target_id"`
+	Role       Role           `json:"role"`
+	CreatedAt  time.Time      `json:"created_at"`
+}
+
+// OrgRedirectAlias maps a previous organization full_path to its current organization ID.
+type OrgRedirectAlias struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	OldFullPath string    `json:"old_full_path"`
+	OrgID       string    `json:"org_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// PermissionProvenanceEntry explains a single grant contributing to an effective RBAC role.
+type PermissionProvenanceEntry struct {
+	Source      string `json:"source"`
+	Role        Role   `json:"role"`
+	Label       string `json:"label"`
+	OrgID       string `json:"org_id,omitempty"`
+	OrgFullPath string `json:"org_full_path,omitempty"`
+	TeamID      string `json:"team_id,omitempty"`
+	TeamName    string `json:"team_name,omitempty"`
+}
+
+// PermissionProvenance returns the monotonic effective role and all contributing grants.
+type PermissionProvenance struct {
+	PrincipalID   string                      `json:"principal_id"`
+	Target        string                      `json:"target"`
+	EffectiveRole Role                        `json:"effective_role"`
+	Entries       []PermissionProvenanceEntry `json:"entries"`
 }
 
 // OrgInvitationStatus tracks the lifecycle state of an email-verified organization invitation.

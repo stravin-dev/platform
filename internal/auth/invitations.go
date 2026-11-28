@@ -53,6 +53,9 @@ func (s *Service) provisionPersonalOrg(ctx context.Context, tenantID string, p P
 	org := Organization{
 		ID:            orgID,
 		TenantID:      tenantID,
+		Depth:         0,
+		FullPath:      slug,
+		AncestorIDs:   []string{},
 		Slug:          slug,
 		DisplayName:   name,
 		PinnedRepoIDs: []string{},
@@ -73,14 +76,11 @@ func (s *Service) provisionPersonalOrg(ctx context.Context, tenantID string, p P
 }
 
 func (s *Service) requireOrgOwner(ctx context.Context, tenantID, orgID, callerPrincipalID string) error {
-	m, err := s.store.GetOrgMembership(ctx, tenantID, orgID, callerPrincipalID)
+	eff, err := s.effectiveOrgRole(ctx, tenantID, orgID, callerPrincipalID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrForbidden
-		}
 		return err
 	}
-	if m.Role != RoleOwner {
+	if eff != RoleOwner {
 		return ErrForbidden
 	}
 	return nil
@@ -163,8 +163,9 @@ func (s *Service) UpdateOrgMemberRole(
 	return updated, nil
 }
 
-// DeleteOrganization deletes a multi-member organization (owner-only, double-verified via exact
-// confirm_org_slug match) and publishes auth.org.deleted for downstream repository cascade.
+// DeleteOrganization deletes a multi-member organization and any descendant sub-organizations
+// (owner-only, double-verified via exact confirm_org_slug or full_path match) and publishes
+// auth.org.deleted for downstream repository cascade.
 func (s *Service) DeleteOrganization(ctx context.Context, callerPrincipalID, orgSlug, confirmOrgSlug string) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -173,7 +174,7 @@ func (s *Service) DeleteOrganization(ctx context.Context, callerPrincipalID, org
 	if callerPrincipalID == "" {
 		return ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return err
 	}
@@ -183,18 +184,34 @@ func (s *Service) DeleteOrganization(ctx context.Context, callerPrincipalID, org
 	if org.IsPersonal {
 		return fmt.Errorf("%w: personal organizations cannot be deleted", ErrPersonalOrgProtected)
 	}
-	if confirmOrgSlug == "" || confirmOrgSlug != org.Slug {
-		return fmt.Errorf("%w: confirm_org_slug must exactly match %q", ErrConfirmationMismatch, org.Slug)
+	orgPath := orgFullPath(org)
+	if confirmOrgSlug == "" || (confirmOrgSlug != org.Slug && confirmOrgSlug != orgPath) {
+		return fmt.Errorf("%w: confirm_org_slug must exactly match %q", ErrConfirmationMismatch, orgPath)
 	}
-	if err := s.store.DeleteOrganization(ctx, tenantID, org.ID); err != nil {
+	deletedOrgs, err := s.store.DeleteOrganizationCascade(ctx, tenantID, org.ID)
+	if err != nil {
 		return err
 	}
-	return s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "org.deleted", "auth.org.deleted", map[string]any{
-		"tenant_id":  tenantID,
-		"org_id":     org.ID,
-		"org_slug":   org.Slug,
-		"deleted_by": callerPrincipalID,
-	})
+	deletedIDs := make([]string, 0, len(deletedOrgs))
+	deletedPaths := make([]string, 0, len(deletedOrgs))
+	for _, d := range deletedOrgs {
+		deletedIDs = append(deletedIDs, d.ID)
+		deletedPaths = append(deletedPaths, orgFullPath(d))
+	}
+	for _, d := range deletedOrgs {
+		if err := s.publishAuthEvent(ctx, tenantID, callerPrincipalID, "org.deleted", "auth.org.deleted", map[string]any{
+			"tenant_id":         tenantID,
+			"org_id":            d.ID,
+			"org_slug":          d.Slug,
+			"org_full_path":     orgFullPath(d),
+			"deleted_org_ids":   deletedIDs,
+			"deleted_org_paths": deletedPaths,
+			"deleted_by":        callerPrincipalID,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateOrgInvitation creates a pending, email-verified organization invitation without adding the

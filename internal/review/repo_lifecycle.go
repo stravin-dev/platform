@@ -442,7 +442,32 @@ func (s *Service) DeleteRepository(ctx context.Context, orgSlug, repoName, calle
 	return s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
 }
 
-// CascadeDeleteOrgRepos atomically deletes all repositories owned by orgSlug within tenantID.
+// ValidateOrgPath validates a single-segment org slug or bounded nested org path (e.g. "acme/eng/payments").
+func ValidateOrgPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" || strings.Contains(trimmed, "\\") {
+		return "", fmt.Errorf("%w: invalid org %q", ErrInvalidArgument, raw)
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) > 5 {
+		return "", fmt.Errorf("%w: org path %q exceeds maximum nesting depth", ErrInvalidArgument, raw)
+	}
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "-" {
+			return "", fmt.Errorf("%w: reserved org segment %q", ErrInvalidArgument, p)
+		}
+		seg, err := validateSlugPart("org", p)
+		if err != nil {
+			return "", err
+		}
+		clean = append(clean, seg)
+	}
+	return strings.Join(clean, "/"), nil
+}
+
+// CascadeDeleteOrgRepos atomically deletes all repositories owned by orgSlug (or nested org full_path) within tenantID.
 func (s *Service) CascadeDeleteOrgRepos(ctx context.Context, tenantID, orgSlug string) (int, error) {
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
@@ -452,7 +477,7 @@ func (s *Service) CascadeDeleteOrgRepos(ctx context.Context, tenantID, orgSlug s
 			return 0, err
 		}
 	}
-	cleanOrg, err := validateSlugPart("org", orgSlug)
+	cleanOrg, err := ValidateOrgPath(orgSlug)
 	if err != nil {
 		return 0, err
 	}
