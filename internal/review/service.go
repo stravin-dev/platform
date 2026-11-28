@@ -15,12 +15,15 @@ import (
 // Service orchestrates Pull Request lifecycle, Stacked PR resolution & merge cascades,
 // inline diff comment threads, commit signature verification, and Core GitData reads.
 type Service struct {
-	store         Store
-	gitData       GitDataClient
-	verifier      *SignatureVerifier
-	commitFetcher CommitPayloadFetcher
-	publisher     *ReviewEventPublisher
-	now           func() time.Time
+	store          Store
+	gitData        GitDataClient
+	verifier       *SignatureVerifier
+	commitFetcher  CommitPayloadFetcher
+	publisher      *ReviewEventPublisher
+	orgAuthorizer  OrgAuthorizer
+	httpsCloneBase string
+	sshCloneBase   string
+	now            func() time.Time
 }
 
 // ServiceOption configures optional dependencies on Service.
@@ -46,11 +49,30 @@ func WithEventPublisher(pub events.Publisher) ServiceOption {
 	return func(s *Service) { s.publisher = NewReviewEventPublisher(pub) }
 }
 
+// WithOrgAuthorizer attaches an OrgAuthorizer backed by stravin-auth for repository lifecycle RBAC.
+func WithOrgAuthorizer(a OrgAuthorizer) ServiceOption {
+	return func(s *Service) { s.orgAuthorizer = a }
+}
+
+// WithCloneBaseURLs configures the HTTPS and SSH clone base prefixes returned on repository creation.
+func WithCloneBaseURLs(httpsBase, sshBase string) ServiceOption {
+	return func(s *Service) {
+		if trimmed := strings.TrimRight(strings.TrimSpace(httpsBase), "/"); trimmed != "" {
+			s.httpsCloneBase = trimmed
+		}
+		if trimmed := strings.TrimRight(strings.TrimSpace(sshBase), ":"); trimmed != "" {
+			s.sshCloneBase = trimmed
+		}
+	}
+}
+
 // NewService constructs a Review Service.
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
-		store: store,
-		now:   func() time.Time { return time.Now().UTC() },
+		store:          store,
+		httpsCloneBase: defaultHTTPSCloneBase,
+		sshCloneBase:   defaultSSHCloneBase,
+		now:            func() time.Time { return time.Now().UTC() },
 	}
 	for _, opt := range opts {
 		if opt != nil {

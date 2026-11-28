@@ -58,6 +58,7 @@ func run() error {
 	var keyProvider review.PublicKeyProvider = review.NewInMemoryPublicKeyProvider()
 	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
 		keyProvider = &review.HTTPPublicKeyProvider{BaseURL: authURL}
+		opts = append(opts, review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authURL}))
 	}
 	opts = append(opts, review.WithSignatureVerifier(review.NewSignatureVerifier(keyProvider)))
 
@@ -109,6 +110,12 @@ func run() error {
 		go func() {
 			if cErr := consumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
 				tp.Logger.Error("STRAVIN_CORE ref consumer stopped", "err", cErr)
+			}
+		}()
+		authOrgConsumer := review.NewAuthOrgConsumer(svc, tp.Logger)
+		go func() {
+			if cErr := authOrgConsumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+				tp.Logger.Error("STRAVIN_AUTH org deleted consumer stopped", "err", cErr)
 			}
 		}()
 	}

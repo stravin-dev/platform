@@ -73,6 +73,9 @@ var (
 	ErrStackCycle       = errors.New("review: cyclic stacked pull request branch dependency")
 	ErrStackNeedsRebase = errors.New("review: stacked pull request needs rebase before merge")
 	ErrTenantMismatch   = errors.New("review: tenant mismatch")
+	ErrUnauthorized     = errors.New("review: unauthorized")
+	ErrForbidden        = errors.New("review: forbidden")
+	ErrConflict         = errors.New("review: resource already exists")
 )
 
 // PullRequest is the core domain entity for a Stravin pull request.

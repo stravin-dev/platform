@@ -1,0 +1,401 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
+	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+const (
+	maxRepoNameLen        = 100
+	maxRepoDescriptionLen = 500
+	maxLicenseSPDXLen     = 64
+	defaultHTTPSCloneBase = "https://stravin.local"
+	defaultSSHCloneBase   = "git@stravin.local"
+	maxAuthRespBytes      = 1 << 20
+)
+
+// OrgAccessInfo captures the target organization's type and the caller's role in it.
+type OrgAccessInfo struct {
+	OrgID      string
+	OrgSlug    string
+	IsPersonal bool
+	CallerRole string // "owner", "admin", "maintainer", "write", "read", or ""
+}
+
+// OrgAuthorizer resolves an organization's metadata and the caller's membership role from stravin-auth.
+type OrgAuthorizer interface {
+	ResolveOrgAccess(ctx context.Context, tenantID, orgSlug, callerPrincipalID, bearerToken string) (OrgAccessInfo, error)
+}
+
+// InMemoryOrgAuthorizer is a thread-safe in-memory OrgAuthorizer for unit tests.
+type InMemoryOrgAuthorizer struct {
+	mu   sync.RWMutex
+	orgs map[string]inMemOrg // key: tenantID + ":" + orgSlug
+}
+
+type inMemOrg struct {
+	id         string
+	slug       string
+	isPersonal bool
+	roles      map[string]string // principalID -> role
+}
+
+// NewInMemoryOrgAuthorizer creates an empty InMemoryOrgAuthorizer.
+func NewInMemoryOrgAuthorizer() *InMemoryOrgAuthorizer {
+	return &InMemoryOrgAuthorizer{
+		orgs: make(map[string]inMemOrg),
+	}
+}
+
+// SetOrg registers an organization and its member roles for testing.
+func (a *InMemoryOrgAuthorizer) SetOrg(tenantID, orgSlug string, isPersonal bool, roles map[string]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cp := make(map[string]string, len(roles))
+	for k, v := range roles {
+		cp[k] = strings.ToLower(strings.TrimSpace(v))
+	}
+	slug := strings.ToLower(strings.TrimSpace(orgSlug))
+	a.orgs[tenantID+":"+slug] = inMemOrg{
+		id:         "org_" + slug,
+		slug:       slug,
+		isPersonal: isPersonal,
+		roles:      cp,
+	}
+}
+
+// ResolveOrgAccess returns the stored organization type and caller's role.
+func (a *InMemoryOrgAuthorizer) ResolveOrgAccess(_ context.Context, tenantID, orgSlug, callerPrincipalID, _ string) (OrgAccessInfo, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	slug := strings.ToLower(strings.TrimSpace(orgSlug))
+	o, ok := a.orgs[tenantID+":"+slug]
+	if !ok {
+		return OrgAccessInfo{}, ErrNotFound
+	}
+	return OrgAccessInfo{
+		OrgID:      o.id,
+		OrgSlug:    o.slug,
+		IsPersonal: o.isPersonal,
+		CallerRole: o.roles[callerPrincipalID],
+	}, nil
+}
+
+// HTTPOrgAuthorizer resolves organization metadata and caller membership role from stravin-auth over HTTP.
+type HTTPOrgAuthorizer struct {
+	BaseURL string
+	Client  *http.Client
+}
+
+// ResolveOrgAccess queries GET /v1/orgs/{org} and GET /v1/orgs/{org}/members on stravin-auth.
+func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgSlug, callerPrincipalID, bearerToken string) (OrgAccessInfo, error) {
+	client := a.Client
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	base := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
+	if base == "" {
+		return OrgAccessInfo{}, ErrForbidden
+	}
+
+	orgURL := base + "/v1/orgs/" + url.PathEscape(orgSlug)
+	orgBody, status, err := doAuthGet(ctx, client, orgURL, tenantID, bearerToken)
+	if err != nil {
+		return OrgAccessInfo{}, err
+	}
+	if status == http.StatusNotFound {
+		return OrgAccessInfo{}, ErrNotFound
+	}
+	if status == http.StatusUnauthorized {
+		return OrgAccessInfo{}, ErrUnauthorized
+	}
+	if status != http.StatusOK {
+		return OrgAccessInfo{}, fmt.Errorf("stravin-auth get org returned status %d", status)
+	}
+
+	var orgView struct {
+		ID         string `json:"id"`
+		Slug       string `json:"slug"`
+		IsPersonal bool   `json:"is_personal"`
+	}
+	if err := json.Unmarshal(orgBody, &orgView); err != nil {
+		return OrgAccessInfo{}, fmt.Errorf("decode org view: %w", err)
+	}
+
+	membersURL := base + "/v1/orgs/" + url.PathEscape(orgSlug) + "/members"
+	memBody, status, err := doAuthGet(ctx, client, membersURL, tenantID, bearerToken)
+	if err != nil {
+		return OrgAccessInfo{}, err
+	}
+	if status == http.StatusNotFound {
+		return OrgAccessInfo{}, ErrNotFound
+	}
+	if status == http.StatusUnauthorized {
+		return OrgAccessInfo{}, ErrUnauthorized
+	}
+	if status != http.StatusOK {
+		return OrgAccessInfo{}, fmt.Errorf("stravin-auth list org members returned status %d", status)
+	}
+
+	var membersResp struct {
+		Members []struct {
+			PrincipalID string `json:"principal_id"`
+			Role        string `json:"role"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(memBody, &membersResp); err != nil {
+		return OrgAccessInfo{}, fmt.Errorf("decode org members: %w", err)
+	}
+
+	var callerRole string
+	for _, m := range membersResp.Members {
+		if m.PrincipalID == callerPrincipalID {
+			callerRole = strings.ToLower(strings.TrimSpace(m.Role))
+			break
+		}
+	}
+	return OrgAccessInfo{
+		OrgID:      orgView.ID,
+		OrgSlug:    orgView.Slug,
+		IsPersonal: orgView.IsPersonal,
+		CallerRole: callerRole,
+	}, nil
+}
+
+func doAuthGet(ctx context.Context, client *http.Client, endpoint, tenantID, bearerToken string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil) //nolint:gosec // G704: endpoint built from service-configured stravin-auth BaseURL with PathEscape
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set(tenant.HeaderName, tenantID)
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+
+	resp, err := client.Do(req) //nolint:gosec // service-configured stravin-auth BaseURL
+	if err != nil {
+		return nil, 0, fmt.Errorf("call stravin-auth: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthRespBytes))
+	if err != nil {
+		return nil, 0, fmt.Errorf("read stravin-auth response: %w", err)
+	}
+	return body, resp.StatusCode, nil
+}
+
+// CreateRepositoryInput carries fields for POST /v1/orgs/{org}/repos.
+type CreateRepositoryInput struct {
+	Name          string         `json:"name"`
+	Description   string         `json:"description,omitempty"`
+	Visibility    RepoVisibility `json:"visibility,omitempty"`
+	DefaultBranch string         `json:"default_branch,omitempty"`
+	LicenseSPDX   string         `json:"license_spdx,omitempty"`
+	InitReadme    bool           `json:"init_readme,omitempty"`
+}
+
+// CloneURLs carries canonical HTTPS and SSH Git clone endpoints for a repository.
+type CloneURLs struct {
+	HTTPS string `json:"https"`
+	SSH   string `json:"ssh"`
+}
+
+// CreateRepositoryResponse returns the created Repository alongside its Git clone URLs.
+type CreateRepositoryResponse struct {
+	*Repository
+	CloneURLs CloneURLs `json:"clone_urls"`
+}
+
+// ValidateRepoName validates a repository name: alphanumeric, '-', '_', '.';
+// no leading '.', no '..', max 100 chars.
+func ValidateRepoName(raw string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if name == "" || len(name) > maxRepoNameLen {
+		return "", fmt.Errorf("%w: repository name must be 1..%d characters", ErrInvalidArgument, maxRepoNameLen)
+	}
+	if strings.HasPrefix(name, ".") || strings.Contains(name, "..") {
+		return "", fmt.Errorf("%w: repository name %q must not start with '.' or contain '..'", ErrInvalidArgument, raw)
+	}
+	if !reRepoSlug.MatchString(name) {
+		return "", fmt.Errorf("%w: invalid repository name %q", ErrInvalidArgument, raw)
+	}
+	return name, nil
+}
+
+func canCreateRepoInOrg(access OrgAccessInfo) bool {
+	if access.IsPersonal {
+		return access.CallerRole == "owner"
+	}
+	switch access.CallerRole {
+	case "owner", "admin", "maintainer":
+		return true
+	default:
+		return false
+	}
+}
+
+func canDeleteRepoInOrg(access OrgAccessInfo) bool {
+	if access.IsPersonal {
+		return access.CallerRole == "owner"
+	}
+	return access.CallerRole == "owner" || access.CallerRole == "admin"
+}
+
+// CreateRepository creates a new repository under a personal or multi-member organization
+// after verifying caller authorization against stravin-auth.
+func (s *Service) CreateRepository(
+	ctx context.Context,
+	orgSlug, callerPrincipalID, bearerToken string,
+	in CreateRepositoryInput,
+) (*CreateRepositoryResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(callerPrincipalID) == "" {
+		return nil, ErrUnauthorized
+	}
+	cleanOrg, err := validateSlugPart("org", orgSlug)
+	if err != nil {
+		return nil, err
+	}
+	cleanName, err := ValidateRepoName(in.Name)
+	if err != nil {
+		return nil, err
+	}
+	vis, err := normalizeRepoVisibility(in.Visibility)
+	if err != nil {
+		return nil, err
+	}
+	desc := strings.TrimSpace(in.Description)
+	if utf8.RuneCountInString(desc) > maxRepoDescriptionLen {
+		return nil, fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, maxRepoDescriptionLen)
+	}
+	licenseSPDX := strings.TrimSpace(in.LicenseSPDX)
+	if utf8.RuneCountInString(licenseSPDX) > maxLicenseSPDXLen {
+		return nil, fmt.Errorf("%w: license_spdx exceeds %d characters", ErrInvalidArgument, maxLicenseSPDXLen)
+	}
+	defaultBranch := strings.TrimSpace(in.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	if _, err := ValidateRefName(defaultBranch); err != nil {
+		return nil, err
+	}
+
+	if s.orgAuthorizer == nil {
+		return nil, ErrForbidden
+	}
+	access, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if !canCreateRepoInOrg(access) {
+		return nil, ErrForbidden
+	}
+
+	ownerType := RepoOwnerTypeOrg
+	if access.IsPersonal {
+		ownerType = RepoOwnerTypeUser
+	}
+
+	repoID, err := id.NewID()
+	if err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	// shortcut: init_readme flag accepted on input; Core GitData gRPC is read-only today, wire initial commit push when Core write RPC lands.
+	repo := &Repository{
+		ID:            repoID,
+		TenantID:      tenantID,
+		OwnerType:     ownerType,
+		OwnerSlug:     cleanOrg,
+		Name:          cleanName,
+		FullName:      cleanOrg + "/" + cleanName,
+		Description:   desc,
+		Topics:        []string{},
+		LicenseSPDX:   licenseSPDX,
+		Visibility:    vis,
+		DefaultBranch: defaultBranch,
+		Languages:     map[string]int64{},
+		CIStatus:      RepoCIStatusNone,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := s.store.CreateRepository(ctx, repo); err != nil {
+		return nil, err
+	}
+	created, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
+	if err != nil {
+		return nil, err
+	}
+	return &CreateRepositoryResponse{
+		Repository: created,
+		CloneURLs: CloneURLs{
+			HTTPS: s.httpsCloneBase + "/" + created.FullName + ".git",
+			SSH:   s.sshCloneBase + ":" + created.FullName + ".git",
+		},
+	}, nil
+}
+
+// DeleteRepository deletes a single repository after verifying caller holds owner/admin permission.
+func (s *Service) DeleteRepository(ctx context.Context, orgSlug, repoName, callerPrincipalID, bearerToken string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(callerPrincipalID) == "" {
+		return ErrUnauthorized
+	}
+	cleanOrg, err := validateSlugPart("org", orgSlug)
+	if err != nil {
+		return err
+	}
+	cleanName, err := ValidateRepoName(repoName)
+	if err != nil {
+		return err
+	}
+	if s.orgAuthorizer == nil {
+		return ErrForbidden
+	}
+	access, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return err
+	}
+	if !canDeleteRepoInOrg(access) {
+		return ErrForbidden
+	}
+	return s.store.DeleteRepository(ctx, tenantID, cleanOrg, cleanName)
+}
+
+// CascadeDeleteOrgRepos atomically deletes all repositories owned by orgSlug within tenantID.
+func (s *Service) CascadeDeleteOrgRepos(ctx context.Context, tenantID, orgSlug string) (int, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		var err error
+		tid, err = tenant.FromContext(ctx)
+		if err != nil {
+			return 0, err
+		}
+	}
+	cleanOrg, err := validateSlugPart("org", orgSlug)
+	if err != nil {
+		return 0, err
+	}
+	return s.store.DeleteRepositoriesByOrg(ctx, tid, cleanOrg)
+}

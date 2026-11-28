@@ -467,6 +467,69 @@ func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) err
 	return nil
 }
 
+func (s *PostgresStore) CreateRepository(ctx context.Context, r *Repository) error {
+	langsRaw, err := json.Marshal(r.Languages)
+	if err != nil {
+		return fmt.Errorf("marshal languages_json: %w", err)
+	}
+	topics := r.Topics
+	if topics == nil {
+		topics = []string{}
+	}
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO review.repositories (
+			tenant_id, id, owner_type, owner_slug, name, description, topics,
+			license_spdx, homepage_url, visibility, default_branch, languages_json,
+			latest_release_tag, latest_release_published_at, release_count,
+			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12::jsonb,
+			$13, $14, $15,
+			$16, $17, $18, $19, $20, $21
+		)
+		ON CONFLICT (tenant_id, owner_slug, name) DO NOTHING`,
+		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
+		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
+		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
+		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create repository: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: repository %s/%s already exists", ErrConflict, strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name))
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM review.repositories
+		WHERE tenant_id = $1 AND owner_slug = $2 AND name = $3`,
+		tenantID, strings.ToLower(ownerSlug), strings.ToLower(name),
+	)
+	if err != nil {
+		return fmt.Errorf("delete repository: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM review.repositories
+		WHERE tenant_id = $1 AND owner_slug = $2`,
+		tenantID, strings.ToLower(strings.TrimSpace(orgSlug)),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("delete repositories by org: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (s *PostgresStore) GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error) {
 	row := s.pool.QueryRow(ctx, `SELECT `+repoSelectColumns+`
 		FROM review.repositories
