@@ -19,18 +19,43 @@ const (
 	HeaderMsgID = nats.MsgIdHdr
 	// HeaderTraceparent carries W3C Trace Context across async boundaries.
 	HeaderTraceparent = "traceparent"
+
+	// DefaultConsumerMaxDeliver caps JetStream redeliveries to prevent infinite spin loops.
+	DefaultConsumerMaxDeliver = 5
+	// DefaultNakDelay delays transient NATS redeliveries to prevent hot CPU loops.
+	DefaultNakDelay = 2 * time.Second
 )
+
+// DefaultConsumerBackOff returns bounded retry delays for JetStream pull consumers.
+func DefaultConsumerBackOff() []time.Duration {
+	return []time.Duration{
+		1 * time.Second,
+		5 * time.Second,
+		15 * time.Second,
+		30 * time.Second,
+	}
+}
 
 // Envelope is the standard async event payload published across STRAVIN_* JetStream streams.
 type Envelope struct {
 	EventID     string          `json:"event_id"`
 	EventType   string          `json:"event_type"`
+	SchemaVer   string          `json:"schema_version,omitempty"`
 	TenantID    string          `json:"tenant_id"`
 	RepoID      string          `json:"repo_id,omitempty"`
 	ActorID     string          `json:"actor_id,omitempty"`
 	Traceparent string          `json:"traceparent,omitempty"`
 	OccurredAt  time.Time       `json:"occurred_at"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
+	Data        json.RawMessage `json:"data,omitempty"`
+}
+
+// EffectivePayload returns Payload when populated, falling back to canonical STRAVIN_CORE Data.
+func (e Envelope) EffectivePayload() json.RawMessage {
+	if len(e.Payload) > 0 {
+		return e.Payload
+	}
+	return e.Data
 }
 
 // Publisher abstracts JetStream publishing for clean testing and dependency inversion.

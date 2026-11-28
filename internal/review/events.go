@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -50,6 +51,7 @@ type CoreRefUpdatedEnvelope struct {
 // CoreRefUpdateData holds ref advancement fields emitted by stravin-relay.
 type CoreRefUpdateData struct {
 	Ref          string `json:"ref"`
+	RefName      string `json:"ref_name,omitempty"`
 	OID          string `json:"oid"`
 	PrevOID      string `json:"prev_oid"`
 	PackID       string `json:"pack_id"`
@@ -116,7 +118,10 @@ func NewCoreRefConsumer(svc *Service, logger *slog.Logger) *CoreRefConsumer {
 func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
 	var env CoreRefUpdatedEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("unmarshal core ref.updated: %w", err)
+		return fmt.Errorf("%w: unmarshal core ref.updated: %w", ErrInvalidArgument, err)
+	}
+	if env.Data.Ref == "" {
+		env.Data.Ref = env.Data.RefName
 	}
 	if env.TenantID == "" || env.RepoID == "" || env.Data.Ref == "" || env.Data.OID == "" {
 		return fmt.Errorf("%w: missing required ref.updated fields", ErrInvalidArgument)
@@ -146,12 +151,22 @@ func parseCoreSubjectTenant(subject string) (string, bool) {
 	return "", false
 }
 
+func ackOrRetryReviewMsg(msg jetstream.Msg, err error) {
+	if errors.Is(err, ErrInvalidArgument) || errors.Is(err, ErrTenantMismatch) {
+		_ = msg.Term()
+		return
+	}
+	_ = msg.NakWithDelay(events.DefaultNakDelay)
+}
+
 // StartJetStream binds the durable review-core-refs consumer on STRAVIN_CORE and consumes until ctx is cancelled.
 func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetStream) error {
 	cons, err := js.CreateOrUpdateConsumer(ctx, StreamCore, jetstream.ConsumerConfig{
 		Durable:       CoreRefConsumerName,
 		FilterSubject: CoreRefFilterSubj,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		MaxDeliver:    events.DefaultConsumerMaxDeliver,
+		BackOff:       events.DefaultConsumerBackOff(),
 	})
 	if err != nil {
 		return fmt.Errorf("bind consumer %s: %w", CoreRefConsumerName, err)
@@ -160,7 +175,7 @@ func (c *CoreRefConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
 		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
 			c.logger.Error("failed to process core ref.updated", "subject", msg.Subject(), "err", handleErr)
-			_ = msg.Nak()
+			ackOrRetryReviewMsg(msg, handleErr)
 			return
 		}
 		_ = msg.Ack()
@@ -258,6 +273,8 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 		Durable:       AuthOrgDeletedConsumerName,
 		FilterSubject: AuthOrgDeletedFilterSubj,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		MaxDeliver:    events.DefaultConsumerMaxDeliver,
+		BackOff:       events.DefaultConsumerBackOff(),
 	})
 	if err != nil {
 		return fmt.Errorf("bind consumer %s: %w", AuthOrgDeletedConsumerName, err)
@@ -266,7 +283,7 @@ func (c *AuthOrgConsumer) StartJetStream(ctx context.Context, js jetstream.JetSt
 	cc, err := cons.Consume(func(msg jetstream.Msg) {
 		if handleErr := c.HandleMessage(ctx, msg.Subject(), msg.Data()); handleErr != nil {
 			c.logger.Error("failed to process auth.org.deleted", "subject", msg.Subject(), "err", handleErr)
-			_ = msg.Nak()
+			ackOrRetryReviewMsg(msg, handleErr)
 			return
 		}
 		_ = msg.Ack()

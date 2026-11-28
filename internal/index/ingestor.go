@@ -28,12 +28,14 @@ const (
 
 // RefUpdatedPayload matches the STRAVIN_CORE ref.updated event contract (core-index.md Section 5.1).
 type RefUpdatedPayload struct {
-	Ref           string       `json:"ref"`
+	Ref           string       `json:"ref,omitempty"`
+	RefName       string       `json:"ref_name,omitempty"`
 	PrevOID       string       `json:"prev_oid,omitempty"`
 	OID           string       `json:"oid"`
 	TreeOID       string       `json:"tree_oid,omitempty"`
 	ObjectFormat  string       `json:"object_format,omitempty"`
 	FailoverEpoch uint64       `json:"failover_epoch,omitempty"`
+	Epoch         uint64       `json:"epoch,omitempty"`
 	ULID          string       `json:"ulid,omitempty"`
 	DefaultBranch string       `json:"default_branch,omitempty"`
 	Files         []FileChange `json:"files,omitempty"` // optional inline delta for local testing
@@ -129,7 +131,7 @@ func (ing *Ingestor) HandleEnvelope(ctx context.Context, env events.Envelope) er
 
 	case EventRefUpdated, "core.ref.updated":
 		var payload RefUpdatedPayload
-		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+		if err := json.Unmarshal(env.EffectivePayload(), &payload); err != nil {
 			return fmt.Errorf("%w: decode ref.updated payload: %w", ErrInvalidArgument, err)
 		}
 		if strings.TrimSpace(payload.OID) == "" {
@@ -137,12 +139,19 @@ func (ing *Ingestor) HandleEnvelope(ctx context.Context, env events.Envelope) er
 		}
 		refName := strings.TrimSpace(payload.Ref)
 		if refName == "" {
+			refName = strings.TrimSpace(payload.RefName)
+		}
+		if refName == "" {
 			refName = DefaultRefName
+		}
+		failoverEpoch := payload.FailoverEpoch
+		if failoverEpoch == 0 {
+			failoverEpoch = payload.Epoch
 		}
 
 		// Check watermark monotonicity (failover_epoch -> ulid).
 		current, err := ing.engine.GetStatus(tCtx, env.RepoID, refName)
-		if err == nil && !ShouldAdvanceWatermark(current, payload.FailoverEpoch, payload.ULID, payload.OID) {
+		if err == nil && !ShouldAdvanceWatermark(current, failoverEpoch, payload.ULID, payload.OID) {
 			return nil
 		}
 
@@ -163,7 +172,7 @@ func (ing *Ingestor) HandleEnvelope(ctx context.Context, env events.Envelope) er
 			CommitOID:     payload.OID,
 			TreeOID:       payload.TreeOID,
 			ObjectFormat:  payload.ObjectFormat,
-			FailoverEpoch: payload.FailoverEpoch,
+			FailoverEpoch: failoverEpoch,
 			ULID:          payload.ULID,
 			ReplaceAll:    replaceAll,
 			Files:         files,
@@ -192,6 +201,8 @@ func (ing *Ingestor) SubscribeJetStream(ctx context.Context, js jetstream.JetStr
 		Durable:       ConsumerCoreIngest,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		FilterSubject: "stravin.core.>",
+		MaxDeliver:    events.DefaultConsumerMaxDeliver,
+		BackOff:       events.DefaultConsumerBackOff(),
 	})
 	if err != nil {
 		return fmt.Errorf("create consumer %s: %w", ConsumerCoreIngest, err)
@@ -210,7 +221,11 @@ func (ing *Ingestor) SubscribeJetStream(ctx context.Context, js jetstream.JetStr
 			if logger != nil {
 				logger.Warn("failed to ingest STRAVIN_CORE event", "event_id", env.EventID, "err", hErr)
 			}
-			_ = msg.Nak()
+			if errors.Is(hErr, ErrInvalidArgument) || errors.Is(hErr, ErrNotFound) {
+				_ = msg.Term()
+				return
+			}
+			_ = msg.NakWithDelay(events.DefaultNakDelay)
 			return
 		}
 		_ = msg.Ack()
