@@ -369,6 +369,32 @@ func TestCSRFMiddlewarePassAndReject(t *testing.T) {
 	}
 }
 
+func TestCSRFMiddlewareAcceptsOrbStackHTTPSOrigin(t *testing.T) {
+	t.Parallel()
+
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusCreated)
+	})
+	h := web.CSRFMiddleware([]string{
+		"http://localhost:3000",
+		"https://stravin-web.platform.orb.local",
+		"http://stravin-web.platform.orb.local",
+	}, false)(next)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/principals", nil)
+	req.Header.Set("Origin", "https://stravin-web.platform.orb.local")
+	req.Header.Set(web.CSRFHeaderName, "csrf-orb-token")
+	req.AddCookie(&http.Cookie{Name: web.CSRFCookieName, Value: "csrf-orb-token"})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || !called {
+		t.Fatalf("got status %d (called=%v), want 201 (body=%s)", rec.Code, called, rec.Body.String())
+	}
+}
+
 func TestProxyStripsSpoofedHeadersAndPropagatesIdentityAndTrace(t *testing.T) {
 	var capturedHeaders http.Header
 	var capturedPath string
