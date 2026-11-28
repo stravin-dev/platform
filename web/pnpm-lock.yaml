@@ -193,12 +193,18 @@ importers:
 
   apps/shell:
     dependencies:
+      '@stravin/code':
+        specifier: workspace:*
+        version: link:../../packages/code
       '@stravin/gate':
         specifier: workspace:*
         version: link:../../packages/gate
       '@stravin/index-client':
         specifier: workspace:*
         version: link:../../packages/index-client
+      '@stravin/profiles':
+        specifier: workspace:*
+        version: link:../../packages/profiles
       '@stravin/review':
         specifier: workspace:*
         version: link:../../packages/review
@@ -237,6 +243,19 @@ importers:
         specifier: ^6.3.5
         version: 6.4.6(jiti@2.7.0)(lightningcss@1.33.0)
 
+  packages/code:
+    dependencies:
+      '@stravin/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+
   packages/gate:
     dependencies:
       '@stravin/ui':
@@ -251,6 +270,19 @@ importers:
         version: 19.3.1
 
   packages/index-client:
+    dependencies:
+      '@stravin/ui':
+        specifier: workspace:*
+        version: link:../ui
+    devDependencies:
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.3
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+
+  packages/profiles:
     dependencies:
       '@stravin/ui':
         specifier: workspace:*

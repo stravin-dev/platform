@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   AuthProvider,
   Badge,
@@ -8,48 +8,91 @@ import {
   StravinMark,
   useAuth,
 } from "@stravin/ui";
+import { parseRoute, type ParsedRoute, type RepoTabKind } from "./router";
 
+const RepoOverviewPage = lazy(() =>
+  import("@stravin/code").then((m) => ({ default: m.RepoOverviewPage })),
+);
+const UserProfilePage = lazy(() =>
+  import("@stravin/profiles").then((m) => ({ default: m.UserProfilePage })),
+);
+const OrgProfilePage = lazy(() =>
+  import("@stravin/profiles").then((m) => ({ default: m.OrgProfilePage })),
+);
 const PullsPage = lazy(() => import("@stravin/review"));
 const ActionsPage = lazy(() => import("@stravin/run"));
 const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SearchPage = lazy(() => import("@stravin/index-client"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
 
-type RoutePath = "/pulls" | "/actions" | "/queue" | "/search" | "/settings";
-
 const DEFAULT_REPOS = ["platform", "core", "architecture"];
-
-function resolveRoute(pathname: string): RoutePath {
-  if (pathname.startsWith("/actions")) return "/actions";
-  if (pathname.startsWith("/queue")) return "/queue";
-  if (pathname.startsWith("/search")) return "/search";
-  if (pathname.startsWith("/settings")) return "/settings";
-  return "/pulls";
-}
 
 function ShellLayout() {
   const { session, loading, signOut, openAuthModal } = useAuth();
-  const [route, setRoute] = useState<RoutePath>(() =>
-    resolveRoute(window.location.pathname),
-  );
-  const [repoId, setRepoId] = useState<string>(DEFAULT_REPOS[0] ?? "platform");
+  const defaultOrg = session.tenant_id ?? "stravin-dev";
+  const [selectedRepo, setSelectedRepo] = useState<string>(DEFAULT_REPOS[0] ?? "platform");
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const parsed: ParsedRoute = parseRoute(pathname, defaultOrg, selectedRepo);
+
+  const activeOrg =
+    parsed.kind === "org"
+      ? parsed.org
+      : parsed.kind === "code" || parsed.kind === "repo-tab"
+        ? parsed.org
+        : defaultOrg;
+
+  const activeRepo =
+    parsed.kind === "code" || parsed.kind === "repo-tab"
+      ? parsed.repo
+      : selectedRepo;
+
   useEffect(() => {
-    const onPopState = () => setRoute(resolveRoute(window.location.pathname));
+    if (parsed.kind === "code" || parsed.kind === "repo-tab") {
+      setSelectedRepo(parsed.repo);
+    }
+  }, [parsed]);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const navigate = (next: RoutePath) => {
+  const navigate = useCallback((nextPath: string) => {
     setMobileMenuOpen(false);
-    if (next === route) return;
-    window.history.pushState(null, "", next);
-    setRoute(next);
+    if (nextPath !== window.location.pathname) {
+      window.history.pushState(null, "", nextPath);
+    }
+    setPathname(nextPath);
+  }, []);
+
+  const navigateRepoTab = (tab: "code" | RepoTabKind) => {
+    if (tab === "code") {
+      navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}`);
+    } else {
+      navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}/${tab}`);
+    }
   };
 
-  const orgName = session.tenant_id ?? "stravin-dev";
+  const handleSelectRepo = (nextRepo: string) => {
+    setSelectedRepo(nextRepo);
+    navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(nextRepo)}`);
+  };
+
   const initials = (session.username ?? "ST").slice(0, 2).toUpperCase();
+  const isRepoSurface = parsed.kind === "code" || parsed.kind === "repo-tab";
+  const activeRepoTab: "code" | RepoTabKind | null =
+    parsed.kind === "code"
+      ? "code"
+      : parsed.kind === "repo-tab"
+        ? parsed.tab
+        : null;
+
+  const repoOptions = DEFAULT_REPOS.includes(activeRepo)
+    ? DEFAULT_REPOS
+    : [activeRepo, ...DEFAULT_REPOS];
 
   return (
     <div className="min-h-screen w-full bg-canvas text-text-primary">
@@ -68,7 +111,7 @@ function ShellLayout() {
 
             <button
               type="button"
-              onClick={() => navigate("/pulls")}
+              onClick={() => navigate(`/${encodeURIComponent(activeOrg)}/${encodeURIComponent(activeRepo)}`)}
               className="flex cursor-pointer items-center gap-2 text-left"
             >
               <StravinMark className="h-6 w-6 shrink-0" />
@@ -77,33 +120,54 @@ function ShellLayout() {
               </span>
             </button>
 
-            <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
-              /
-            </span>
+            {parsed.kind === "user" ? (
+              <>
+                <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
+                  /
+                </span>
+                <span className="hidden font-mono text-xs font-semibold text-limestone-50 sm:inline">
+                  @{parsed.username}
+                </span>
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
+                  /
+                </span>
 
-            <span className="hidden font-mono text-xs text-text-muted sm:inline">
-              {orgName}
-            </span>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
+                  className="hidden cursor-pointer font-mono text-xs text-text-muted transition-colors hover:text-glacier-mint sm:inline"
+                >
+                  {activeOrg}
+                </button>
 
-            <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
-              /
-            </span>
+                {isRepoSurface && (
+                  <>
+                    <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
+                      /
+                    </span>
 
-            <label className="hidden items-center gap-1.5 sm:flex">
-              <span className="sr-only">Select repository</span>
-              <select
-                aria-label="Repository selector"
-                value={repoId}
-                onChange={(e) => setRepoId(e.target.value)}
-                className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-xs font-semibold text-limestone-50 outline-none focus:border-glacier-mint"
-              >
-                {DEFAULT_REPOS.map((repo) => (
-                  <option key={repo} value={repo}>
-                    {repo}
-                  </option>
-                ))}
-              </select>
-            </label>
+                    <label className="hidden items-center gap-1.5 sm:flex">
+                      <span className="sr-only">Select repository</span>
+                      <select
+                        aria-label="Repository selector"
+                        value={activeRepo}
+                        onChange={(e) => handleSelectRepo(e.target.value)}
+                        className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-xs font-semibold text-limestone-50 outline-none focus:border-glacier-mint"
+                      >
+                        {repoOptions.map((repo) => (
+                          <option key={repo} value={repo}>
+                            {repo}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+              </>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -112,7 +176,16 @@ function ShellLayout() {
             ) : session.authenticated ? (
               <>
                 <NotificationBell />
-                <div className="hidden items-center gap-2 sm:flex">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (session.username) {
+                      navigate(`/u/${encodeURIComponent(session.username)}`);
+                    }
+                  }}
+                  className="hidden cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-slate-800/70 sm:flex"
+                  title="Open user profile"
+                >
                   <span
                     aria-hidden="true"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-glacier-mint/50 bg-abyss-teal/40 font-mono text-[11px] font-semibold text-limestone-50"
@@ -123,7 +196,7 @@ function ShellLayout() {
                     {session.username}
                   </span>
                   {session.role && <Badge variant="gate">{session.role}</Badge>}
-                </div>
+                </button>
                 <Button size="sm" variant="ghost" onClick={() => void signOut()}>
                   Sign out
                 </Button>
@@ -142,71 +215,85 @@ function ShellLayout() {
         </div>
 
         {/* Repository tab bar with product-layer 2px underlines */}
-        <nav
-          aria-label="Primary"
-          className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
-        >
-          <button
-            type="button"
-            onClick={() => navigate("/pulls")}
-            aria-current={route === "/pulls" ? "page" : undefined}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              route === "/pulls"
-                ? "border-accent-review text-limestone-50"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
+        {isRepoSurface && (
+          <nav
+            aria-label="Primary"
+            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
           >
-            Pull Requests
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("/actions")}
-            aria-current={route === "/actions" ? "page" : undefined}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              route === "/actions"
-                ? "border-accent-run text-limestone-50"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Actions
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("/queue")}
-            aria-current={route === "/queue" ? "page" : undefined}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              route === "/queue"
-                ? "border-accent-gate text-limestone-50"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Merge Queue
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("/search")}
-            aria-current={route === "/search" ? "page" : undefined}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              route === "/search"
-                ? "border-accent-index text-limestone-50"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Code Search
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("/settings")}
-            aria-current={route === "/settings" ? "page" : undefined}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              route === "/settings"
-                ? "border-strata-teal text-limestone-50"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Settings
-          </button>
-        </nav>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("code")}
+              aria-current={activeRepoTab === "code" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "code"
+                  ? "border-strata-teal text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Code
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("pulls")}
+              aria-current={activeRepoTab === "pulls" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "pulls"
+                  ? "border-accent-review text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Pull Requests
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("actions")}
+              aria-current={activeRepoTab === "actions" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "actions"
+                  ? "border-accent-run text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Actions
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("queue")}
+              aria-current={activeRepoTab === "queue" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "queue"
+                  ? "border-accent-gate text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Merge Queue
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("search")}
+              aria-current={activeRepoTab === "search" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "search"
+                  ? "border-accent-index text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Code Search
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateRepoTab("settings")}
+              aria-current={activeRepoTab === "settings" ? "page" : undefined}
+              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                activeRepoTab === "settings"
+                  ? "border-strata-teal text-limestone-50"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              Settings
+            </button>
+          </nav>
+        )}
       </header>
 
       <ResponsiveDrawer
@@ -221,53 +308,77 @@ function ShellLayout() {
             </label>
             <select
               id="mobile-repo"
-              value={repoId}
-              onChange={(e) => setRepoId(e.target.value)}
+              value={activeRepo}
+              onChange={(e) => handleSelectRepo(e.target.value)}
               className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-2 font-mono text-xs text-glacier-mint"
             >
-              {DEFAULT_REPOS.map((repo) => (
+              {repoOptions.map((repo) => (
                 <option key={repo} value={repo}>
-                  {session.tenant_id ?? "stravin-dev"}/{repo}
+                  {activeOrg}/{repo}
                 </option>
               ))}
             </select>
           </div>
           <div className="flex flex-col gap-1">
             <Button
-              variant={route === "/pulls" ? "secondary" : "ghost"}
-              onClick={() => navigate("/pulls")}
+              variant={activeRepoTab === "code" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("code")}
+              className="justify-start"
+            >
+              Code
+            </Button>
+            <Button
+              variant={activeRepoTab === "pulls" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("pulls")}
               className="justify-start"
             >
               Pull Requests
             </Button>
             <Button
-              variant={route === "/actions" ? "secondary" : "ghost"}
-              onClick={() => navigate("/actions")}
+              variant={activeRepoTab === "actions" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("actions")}
               className="justify-start"
             >
               Actions
             </Button>
             <Button
-              variant={route === "/queue" ? "secondary" : "ghost"}
-              onClick={() => navigate("/queue")}
+              variant={activeRepoTab === "queue" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("queue")}
               className="justify-start"
             >
               Merge Queue
             </Button>
             <Button
-              variant={route === "/search" ? "secondary" : "ghost"}
-              onClick={() => navigate("/search")}
+              variant={activeRepoTab === "search" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("search")}
               className="justify-start"
             >
               Code Search
             </Button>
             <Button
-              variant={route === "/settings" ? "secondary" : "ghost"}
-              onClick={() => navigate("/settings")}
+              variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
+              onClick={() => navigateRepoTab("settings")}
               className="justify-start"
             >
               Settings
             </Button>
+            <hr className="my-2 border-border-subtle" />
+            <Button
+              variant={parsed.kind === "org" ? "secondary" : "ghost"}
+              onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
+              className="justify-start"
+            >
+              Org: @{activeOrg}
+            </Button>
+            {session.authenticated && session.username && (
+              <Button
+                variant={parsed.kind === "user" ? "secondary" : "ghost"}
+                onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
+                className="justify-start"
+              >
+                Profile: @{session.username}
+              </Button>
+            )}
           </div>
         </div>
       </ResponsiveDrawer>
@@ -280,16 +391,29 @@ function ShellLayout() {
             </div>
           }
         >
-          {route === "/pulls" ? (
-            <PullsPage repoId={repoId} />
-          ) : route === "/actions" ? (
-            <ActionsPage repoId={repoId} />
-          ) : route === "/queue" ? (
-            <MergeQueuePage repoId={repoId} />
-          ) : route === "/search" ? (
-            <SearchPage repoId={repoId} />
+          {parsed.kind === "user" ? (
+            <UserProfilePage username={parsed.username} onNavigate={navigate} />
+          ) : parsed.kind === "org" ? (
+            <OrgProfilePage org={parsed.org} onNavigate={navigate} />
+          ) : parsed.kind === "code" ? (
+            <RepoOverviewPage
+              org={parsed.org}
+              repo={parsed.repo}
+              initialRef={parsed.ref}
+              initialMode={parsed.mode}
+              initialPath={parsed.path}
+              onNavigate={navigate}
+            />
+          ) : parsed.tab === "pulls" ? (
+            <PullsPage repoId={parsed.repo} />
+          ) : parsed.tab === "actions" ? (
+            <ActionsPage repoId={parsed.repo} />
+          ) : parsed.tab === "queue" ? (
+            <MergeQueuePage repoId={parsed.repo} />
+          ) : parsed.tab === "search" ? (
+            <SearchPage repoId={parsed.repo} />
           ) : (
-            <SettingsPage repoId={repoId} />
+            <SettingsPage repoId={parsed.repo} />
           )}
         </Suspense>
       </main>

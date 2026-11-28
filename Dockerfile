@@ -72,6 +72,8 @@ COPY web/packages/run/package.json ./packages/run/
 COPY web/packages/gate/package.json ./packages/gate/
 COPY web/packages/index-client/package.json ./packages/index-client/
 COPY web/packages/settings/package.json ./packages/settings/
+COPY web/packages/profiles/package.json ./packages/profiles/
+COPY web/packages/code/package.json ./packages/code/
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build

@@ -638,6 +638,276 @@ export interface CreateSCIMTokenResponse {
   plaintext_secret: string;
 }
 
+// --- User Profile, Organization Profile & Repository Overview Types (Wave 5) ---
+
+export type MembershipVisibility = "public" | "private";
+
+export interface UserOrgSummary {
+  org_id: string;
+  slug: string;
+  display_name: string;
+  avatar_url?: string;
+  verified_domain?: string;
+  domain_verified: boolean;
+  role?: string;
+  visibility: MembershipVisibility;
+}
+
+export interface UserProfileView {
+  principal_id: string;
+  tenant_id: string;
+  username: string;
+  display_name: string;
+  bio: string;
+  company: string;
+  location: string;
+  website_url: string;
+  avatar_url: string;
+  pinned_repo_ids: string[];
+  follower_count: number;
+  following_count: number;
+  is_following: boolean;
+  ssh_signing_verified: boolean;
+  gpg_signing_verified: boolean;
+  commit_signing_verified: boolean;
+  organizations: UserOrgSummary[];
+  updated_at: string;
+}
+
+export interface UpdateUserProfileInput {
+  display_name?: string;
+  bio?: string;
+  company?: string;
+  location?: string;
+  website_url?: string;
+  avatar_url?: string;
+  pinned_repo_ids?: string[];
+}
+
+export interface FollowResult {
+  following: boolean;
+  follower_count: number;
+}
+
+export interface ContributionDayView {
+  day: string;
+  commit_count: number;
+  pr_count: number;
+  review_count: number;
+  merge_count: number;
+  total_count: number;
+}
+
+export interface UserContributionsView {
+  username: string;
+  from: string;
+  to: string;
+  total_contributions: number;
+  days: ContributionDayView[];
+}
+
+export interface OrganizationView {
+  id: string;
+  tenant_id: string;
+  slug: string;
+  display_name: string;
+  description: string;
+  verified_domain: string;
+  domain_verified: boolean;
+  location: string;
+  website_url: string;
+  avatar_url: string;
+  pinned_repo_ids: string[];
+  member_count: number;
+  team_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpdateOrganizationInput {
+  display_name?: string;
+  description?: string;
+  verified_domain?: string;
+  domain_verified?: boolean;
+  location?: string;
+  website_url?: string;
+  avatar_url?: string;
+  pinned_repo_ids?: string[];
+}
+
+export interface OrgMemberView {
+  org_id: string;
+  principal_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string;
+  role?: string;
+  visibility: MembershipVisibility;
+  created_at: string;
+}
+
+export interface OrgTeamView {
+  id: string;
+  org_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  member_count: number;
+  created_at: string;
+}
+
+export type RepoVisibility = "public" | "private";
+export type RepoOwnerType = "user" | "org";
+export type RepoCIStatus = "passing" | "running" | "failing" | "none";
+
+export interface RepositoryItem {
+  id: string;
+  tenant_id: string;
+  owner_type: RepoOwnerType;
+  owner_slug: string;
+  name: string;
+  full_name: string;
+  description: string;
+  topics: string[];
+  license_spdx: string;
+  homepage_url: string;
+  visibility: RepoVisibility;
+  default_branch: string;
+  languages: Record<string, number>;
+  latest_release_tag?: string;
+  latest_release_published_at?: string;
+  release_count: number;
+  star_count: number;
+  watch_count: number;
+  open_pr_count: number;
+  ci_status: RepoCIStatus;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface LanguageBreakdown {
+  name: string;
+  bytes: number;
+  percentage: number;
+}
+
+export interface ListReposOptions {
+  q?: string;
+  type?: "" | "public" | "private";
+  language?: string;
+  sort?: "updated" | "name" | "stars";
+  limit?: number;
+  offset?: number;
+}
+
+export interface RefEntry {
+  name: string;
+  short_name: string;
+  target_oid: string;
+  kind: "branch" | "tag" | "other" | string;
+  is_default?: boolean;
+}
+
+export interface ListRefsResponse {
+  default_branch: string;
+  head_oid?: string;
+  refs: RefEntry[];
+  branch_count: number;
+  tag_count: number;
+  next_cursor?: string;
+}
+
+export interface CommitSummary {
+  oid: string;
+  short_oid: string;
+  subject: string;
+  author_name: string;
+  author_time: string;
+}
+
+export interface VerifiedCommit {
+  oid: string;
+  short_oid: string;
+  tree_oid: string;
+  parent_oids: string[];
+  author_name: string;
+  author_email: string;
+  author_time: string;
+  committer_name: string;
+  committer_email: string;
+  committer_time: string;
+  subject: string;
+  body?: string;
+  verified: boolean;
+  verification_status: SignatureStatus;
+  verification_reason: string;
+  signer_principal_id?: string;
+  key_fingerprint?: string;
+  key_type?: string;
+}
+
+export interface TreeEntryWithCommit {
+  name: string;
+  path: string;
+  mode: string;
+  type: "tree" | "blob" | string;
+  oid: string;
+  size_bytes: number;
+  last_commit?: CommitSummary;
+}
+
+export interface ReadmeHint {
+  present: boolean;
+  path?: string;
+  oid?: string;
+  size_bytes?: number;
+}
+
+export interface RepoOverviewResponse {
+  repository: RepositoryItem;
+  ref: string;
+  default_branch: string;
+  head_oid?: string;
+  branch_count: number;
+  tag_count: number;
+  refs: RefEntry[];
+  total_commits: number;
+  latest_commit?: VerifiedCommit;
+  entries: TreeEntryWithCommit[];
+  languages: LanguageBreakdown[];
+  readme: ReadmeHint;
+}
+
+export interface RepoTreeResponse {
+  ref: string;
+  path: string;
+  tree_oid?: string;
+  latest_commit?: VerifiedCommit;
+  entries: TreeEntryWithCommit[];
+}
+
+export interface RepoBlobResponse {
+  ref: string;
+  path: string;
+  name: string;
+  oid: string;
+  size_bytes: number;
+  is_binary: boolean;
+  is_svg: boolean;
+  truncated: boolean;
+  content_type: string;
+  content?: string;
+}
+
+export interface RepoReadmeResponse {
+  ref: string;
+  path: string;
+  oid: string;
+  size_bytes: number;
+  raw_markdown: string;
+  sanitized_html: string;
+}
+
 /**
  * Reads the non-HttpOnly double-submit CSRF cookie set by stravin-web.
  */
@@ -1380,6 +1650,208 @@ export class StravinApiClient {
       { method: "DELETE" },
     );
   }
+
+  // --- User Profiles ---
+
+  getUserProfile(username: string): Promise<UserProfileView> {
+    return this.request<UserProfileView>(
+      `/api/v1/users/${encodeURIComponent(username)}`,
+    );
+  }
+
+  updateUserProfile(
+    username: string,
+    input: UpdateUserProfileInput,
+  ): Promise<UserProfileView> {
+    return this.request<UserProfileView>(
+      `/api/v1/users/${encodeURIComponent(username)}`,
+      {
+        method: "PATCH",
+        body: input,
+      },
+    );
+  }
+
+  async getUserOrgs(username: string): Promise<UserOrgSummary[]> {
+    const res = await this.request<{ organizations: UserOrgSummary[] | null }>(
+      `/api/v1/users/${encodeURIComponent(username)}/orgs`,
+    );
+    return res.organizations ?? [];
+  }
+
+  followUser(username: string): Promise<FollowResult> {
+    return this.request<FollowResult>(
+      `/api/v1/users/${encodeURIComponent(username)}/follow`,
+      { method: "POST", body: {} },
+    );
+  }
+
+  unfollowUser(username: string): Promise<FollowResult> {
+    return this.request<FollowResult>(
+      `/api/v1/users/${encodeURIComponent(username)}/follow`,
+      { method: "DELETE" },
+    );
+  }
+
+  getUserContributions(username: string): Promise<UserContributionsView> {
+    return this.request<UserContributionsView>(
+      `/api/v1/users/${encodeURIComponent(username)}/contributions`,
+    );
+  }
+
+  async listUserRepos(
+    username: string,
+    opts?: ListReposOptions,
+  ): Promise<RepositoryItem[]> {
+    const params = buildRepoListParams(opts);
+    const qs = params.toString();
+    const res = await this.request<{ repositories: RepositoryItem[] | null }>(
+      `/api/v1/users/${encodeURIComponent(username)}/repos${qs ? `?${qs}` : ""}`,
+    );
+    return res.repositories ?? [];
+  }
+
+  // --- Organization Profiles ---
+
+  getOrgProfile(org: string): Promise<OrganizationView> {
+    return this.request<OrganizationView>(
+      `/api/v1/orgs/${encodeURIComponent(org)}`,
+    );
+  }
+
+  updateOrgProfile(
+    org: string,
+    input: UpdateOrganizationInput,
+  ): Promise<OrganizationView> {
+    return this.request<OrganizationView>(
+      `/api/v1/orgs/${encodeURIComponent(org)}`,
+      {
+        method: "PATCH",
+        body: input,
+      },
+    );
+  }
+
+  async listOrgRepos(
+    org: string,
+    opts?: ListReposOptions,
+  ): Promise<RepositoryItem[]> {
+    const params = buildRepoListParams(opts);
+    const qs = params.toString();
+    const res = await this.request<{ repositories: RepositoryItem[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/repos${qs ? `?${qs}` : ""}`,
+    );
+    return res.repositories ?? [];
+  }
+
+  async listOrgMembers(org: string): Promise<OrgMemberView[]> {
+    const res = await this.request<{ members: OrgMemberView[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/members`,
+    );
+    return res.members ?? [];
+  }
+
+  async listOrgTeams(org: string): Promise<OrgTeamView[]> {
+    const res = await this.request<{ teams: OrgTeamView[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams`,
+    );
+    return res.teams ?? [];
+  }
+
+  // --- Repository Overview & GitData Code Browser ---
+
+  getRepoOverview(
+    org: string,
+    repo: string,
+    ref?: string,
+  ): Promise<RepoOverviewResponse> {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    const qs = params.toString();
+    return this.request<RepoOverviewResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/overview${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  listRepoRefs(
+    org: string,
+    repo: string,
+    prefix?: string,
+  ): Promise<ListRefsResponse> {
+    const params = new URLSearchParams();
+    if (prefix) params.set("prefix", prefix);
+    const qs = params.toString();
+    return this.request<ListRefsResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/refs${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  getRepoTree(
+    org: string,
+    repo: string,
+    ref?: string,
+    path?: string,
+  ): Promise<RepoTreeResponse> {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    if (path) params.set("path", path);
+    const qs = params.toString();
+    return this.request<RepoTreeResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/tree${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  getRepoBlob(
+    org: string,
+    repo: string,
+    ref: string | undefined,
+    path: string,
+  ): Promise<RepoBlobResponse> {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    params.set("path", path);
+    return this.request<RepoBlobResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/blob?${params.toString()}`,
+    );
+  }
+
+  getRepoRawBlobUrl(
+    org: string,
+    repo: string,
+    ref: string | undefined,
+    path: string,
+  ): string {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    params.set("path", path);
+    params.set("raw", "true");
+    return `${this.baseUrl}/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/blob?${params.toString()}`;
+  }
+
+  getRepoReadme(
+    org: string,
+    repo: string,
+    ref?: string,
+  ): Promise<RepoReadmeResponse> {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    const qs = params.toString();
+    return this.request<RepoReadmeResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/readme${qs ? `?${qs}` : ""}`,
+    );
+  }
+}
+
+function buildRepoListParams(opts?: ListReposOptions): URLSearchParams {
+  const params = new URLSearchParams();
+  if (!opts) return params;
+  if (opts.q) params.set("q", opts.q);
+  if (opts.type) params.set("type", opts.type);
+  if (opts.language) params.set("language", opts.language);
+  if (opts.sort) params.set("sort", opts.sort);
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts.offset !== undefined) params.set("offset", String(opts.offset));
+  return params;
 }
 
 export const apiClient = new StravinApiClient();

@@ -1,0 +1,402 @@
+import "@testing-library/jest-dom/vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  AuthProvider,
+  StravinApiClient,
+  type OrgMemberView,
+  type OrgTeamView,
+  type OrganizationView,
+  type RepositoryItem,
+  type UserContributionsView,
+  type UserProfileView,
+} from "@stravin/ui";
+import {
+  ContributionHeatmap,
+  OrgProfilePage,
+  UserProfilePage,
+  intensityLevel,
+} from "./index";
+
+const SAMPLE_REPOS: RepositoryItem[] = [
+  {
+    id: "repo-core",
+    tenant_id: "stravin-dev",
+    owner_type: "org",
+    owner_slug: "stravin-dev",
+    name: "core",
+    full_name: "stravin-dev/core",
+    description: "High-throughput multi-region Git storage engine.",
+    topics: ["git-engine", "go"],
+    license_spdx: "Apache-2.0",
+    homepage_url: "https://stravin.dev/docs/core",
+    visibility: "public",
+    default_branch: "main",
+    languages: { Go: 88400, Shell: 6800 },
+    latest_release_tag: "v1.12.1",
+    release_count: 18,
+    star_count: 120,
+    watch_count: 14,
+    open_pr_count: 14,
+    ci_status: "passing",
+    updated_at: "2026-11-27T12:00:00Z",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "repo-platform",
+    tenant_id: "stravin-dev",
+    owner_type: "org",
+    owner_slug: "stravin-dev",
+    name: "platform",
+    full_name: "stravin-dev/platform",
+    description: "Stravin Web SPA, Go BFF, Review, Gate, and Auth.",
+    topics: ["typescript", "go"],
+    license_spdx: "Apache-2.0",
+    homepage_url: "",
+    visibility: "public",
+    default_branch: "main",
+    languages: { TypeScript: 45000, Go: 30000 },
+    release_count: 4,
+    star_count: 85,
+    watch_count: 10,
+    open_pr_count: 6,
+    ci_status: "running",
+    updated_at: "2026-11-26T12:00:00Z",
+    created_at: "2026-02-01T00:00:00Z",
+  },
+];
+
+const SAMPLE_USER: UserProfileView = {
+  principal_id: "u_1",
+  tenant_id: "stravin-dev",
+  username: "benwart",
+  display_name: "Ben Wart",
+  bio: "Building Stravin — high-throughput multi-region Git storage.",
+  company: "Stravin (@stravin-dev)",
+  location: "Portland, Oregon",
+  website_url: "https://stravin.dev",
+  avatar_url: "",
+  pinned_repo_ids: ["repo-core", "repo-platform"],
+  follower_count: 142,
+  following_count: 38,
+  is_following: false,
+  ssh_signing_verified: true,
+  gpg_signing_verified: true,
+  commit_signing_verified: true,
+  organizations: [
+    {
+      org_id: "org_1",
+      slug: "stravin-dev",
+      display_name: "Stravin",
+      domain_verified: true,
+      role: "admin",
+      visibility: "public",
+    },
+  ],
+  updated_at: "2026-11-27T12:00:00Z",
+};
+
+const SAMPLE_CONTRIBS: UserContributionsView = {
+  username: "benwart",
+  from: "2025-11-28",
+  to: "2026-11-27",
+  total_contributions: 1428,
+  days: [
+    {
+      day: "2026-11-26",
+      commit_count: 8,
+      pr_count: 2,
+      review_count: 1,
+      merge_count: 1,
+      total_count: 12,
+    },
+    {
+      day: "2026-11-25",
+      commit_count: 3,
+      pr_count: 0,
+      review_count: 1,
+      merge_count: 0,
+      total_count: 4,
+    },
+  ],
+};
+
+const SAMPLE_ORG: OrganizationView = {
+  id: "org_1",
+  tenant_id: "stravin-dev",
+  slug: "stravin-dev",
+  display_name: "Stravin",
+  description: "High-throughput, multi-region Git hosting and developer platform.",
+  verified_domain: "stravin.dev",
+  domain_verified: true,
+  location: "Portland, Oregon",
+  website_url: "https://stravin.dev",
+  avatar_url: "",
+  pinned_repo_ids: ["repo-core", "repo-platform"],
+  member_count: 6,
+  team_count: 3,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-11-27T12:00:00Z",
+};
+
+const SAMPLE_MEMBERS: OrgMemberView[] = [
+  {
+    org_id: "org_1",
+    principal_id: "u_1",
+    username: "benwart",
+    display_name: "Ben Wart",
+    role: "admin",
+    visibility: "public",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    org_id: "org_1",
+    principal_id: "u_2",
+    username: "elena",
+    display_name: "Elena Lin",
+    role: "write",
+    visibility: "public",
+    created_at: "2026-02-01T00:00:00Z",
+  },
+];
+
+const SAMPLE_TEAMS: OrgTeamView[] = [
+  {
+    id: "team_1",
+    org_id: "org_1",
+    slug: "core-engine",
+    name: "Core Engine",
+    description: "Storage and packfile maintainers.",
+    member_count: 4,
+    created_at: "2026-01-15T00:00:00Z",
+  },
+];
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("ContributionHeatmap", () => {
+  it("maps contribution counts to the 5-step Strata Teal / Glacier Mint ramp", () => {
+    expect(intensityLevel(0)).toBe(0);
+    expect(intensityLevel(1)).toBe(1);
+    expect(intensityLevel(4)).toBe(2);
+    expect(intensityLevel(7)).toBe(3);
+    expect(intensityLevel(12)).toBe(4);
+  });
+
+  it("renders a 52-week (364-cell) grid with total contribution count", () => {
+    const { container } = render(
+      <ContributionHeatmap
+        totalContributions={1428}
+        days={SAMPLE_CONTRIBS.days}
+        to="2026-11-27"
+      />,
+    );
+
+    expect(screen.getByText(/1,428 contributions in the last year/i)).toBeInTheDocument();
+    const cells = container.querySelectorAll('[role="gridcell"]');
+    expect(cells).toHaveLength(364);
+
+    const activeCell = container.querySelector('[data-date="2026-11-26"]');
+    expect(activeCell).toHaveAttribute("data-level", "4");
+  });
+});
+
+describe("UserProfilePage", () => {
+  it("renders left profile rail, pinned repos, heatmap, and follow toggle for other users", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "alice", role: "read" });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(SAMPLE_USER);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      if (url.endsWith("/api/v1/users/benwart/follow") && init?.method === "POST") {
+        return jsonResponse({ following: true, follower_count: 143 });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Ben Wart")).toBeInTheDocument();
+    expect(screen.getByText("@benwart")).toBeInTheDocument();
+    expect(screen.getByText("GPG & SSH Commit Signing")).toBeInTheDocument();
+    expect(screen.getByText("stravin-dev/core")).toBeInTheDocument();
+    expect(screen.getByText(/1,428 contributions in the last year/i)).toBeInTheDocument();
+
+    // Follow button toggles state and increments follower count
+    const followBtn = screen.getByRole("button", { name: "Follow" });
+    fireEvent.click(followBtn);
+    expect(await screen.findByRole("button", { name: "Following" })).toBeInTheDocument();
+    expect(screen.getByText("143")).toBeInTheDocument();
+
+    // Switching to Repositories tab allows filtering
+    fireEvent.click(screen.getByRole("button", { name: /Repositories/i }));
+    const searchInput = screen.getByLabelText("Find a repository");
+    fireEvent.change(searchInput, { target: { value: "core" } });
+    expect(screen.getByText("core")).toBeInTheDocument();
+    expect(screen.queryByText("platform")).not.toBeInTheDocument();
+  });
+
+  it("opens Edit profile modal for self and saves PATCH updates", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/users/benwart") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { bio?: string };
+        return jsonResponse({ ...SAMPLE_USER, bio: body.bio ?? SAMPLE_USER.bio });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(SAMPLE_USER);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} />
+      </AuthProvider>,
+    );
+
+    const editBtn = await screen.findByRole("button", { name: "Edit profile" });
+    fireEvent.click(editBtn);
+
+    const bioInput = await screen.findByLabelText("Bio");
+    fireEvent.change(bioInput, { target: { value: "Updated principal bio" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Updated principal bio")).toBeInTheDocument();
+    });
+  });
+
+  it("renders graceful empty state when user is not seeded (404)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="ghost" client={client} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("User @ghost not found")).toBeInTheDocument();
+  });
+});
+
+describe("OrgProfilePage", () => {
+  it("renders org header, Verified badge, pinned repos, filterable repo list, and right rail", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Stravin")).toBeInTheDocument();
+    expect(screen.getByText("@stravin-dev")).toBeInTheDocument();
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    expect(screen.getByText("DNS Verified")).toBeInTheDocument();
+    expect(screen.getByText("Top Languages")).toBeInTheDocument();
+    expect(screen.getByText("Run: Passing")).toBeInTheDocument();
+
+    // Filter repos by language
+    const langSelect = screen.getByLabelText("Filter by language");
+    fireEvent.change(langSelect, { target: { value: "TypeScript" } });
+    expect(screen.getByText("Run: Active")).toBeInTheDocument();
+
+    // Switch to Teams tab
+    fireEvent.click(screen.getByRole("button", { name: /Teams/i }));
+    expect(await screen.findByText("Core Engine")).toBeInTheDocument();
+  });
+
+  it("shows RBAC empty state on Teams tab when unauthorized (403)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ error: "forbidden" }, 403);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Stravin")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Teams/i }));
+    expect(await screen.findByText("Organization membership required")).toBeInTheDocument();
+  });
+});
