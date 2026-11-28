@@ -54,6 +54,17 @@ func NewHandler(svc *Service) http.Handler {
 	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.handleVerifySignature)
 	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.handleGetSignature)
 
+	// Repository catalog & GitData code browser endpoints (Wave 5)
+	api.HandleFunc("PUT /v1/catalog/repos/{org}/{repo}", h.handleUpsertRepository)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}", h.handleGetRepository)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/overview", h.handleGetRepoOverview)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/refs", h.handleListRepoRefs)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.handleGetRepoTree)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.handleGetRepoBlob)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.handleGetRepoReadme)
+	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
+	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
+
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -331,6 +342,135 @@ func (h *Handler) handleGetSignature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sig)
+}
+
+func (h *Handler) handleUpsertRepository(w http.ResponseWriter, r *http.Request) {
+	var in UpsertRepositoryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.OwnerSlug = r.PathValue("org")
+	in.Name = r.PathValue("repo")
+	repo, err := h.svc.UpsertRepository(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repo)
+}
+
+func (h *Handler) handleGetRepository(w http.ResponseWriter, r *http.Request) {
+	repo, err := h.svc.GetRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repo)
+}
+
+func (h *Handler) handleListOwnerRepos(ownerType RepoOwnerType, pathParam string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		filter := ListReposFilter{
+			OwnerType: ownerType,
+			OwnerSlug: r.PathValue(pathParam),
+			Query:     q.Get("q"),
+			Language:  q.Get("language"),
+			Sort:      q.Get("sort"),
+		}
+		switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
+		case "public":
+			filter.Visibility = RepoVisibilityPublic
+		case "private":
+			filter.Visibility = RepoVisibilityPrivate
+		}
+		if limitStr := q.Get("limit"); limitStr != "" {
+			if n, err := strconv.Atoi(limitStr); err == nil && n > 0 {
+				filter.Limit = n
+			}
+		}
+		if offsetStr := q.Get("offset"); offsetStr != "" {
+			if n, err := strconv.Atoi(offsetStr); err == nil && n >= 0 {
+				filter.Offset = n
+			}
+		}
+		repos, err := h.svc.ListRepositories(r.Context(), filter)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"repositories": repos})
+	}
+}
+
+func (h *Handler) handleGetRepoOverview(w http.ResponseWriter, r *http.Request) {
+	resp, err := h.svc.GetRepoOverview(r.Context(), r.PathValue("org"), r.PathValue("repo"), r.URL.Query().Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleListRepoRefs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var limit uint32
+	if raw := q.Get("limit"); raw != "" {
+		if n, err := strconv.ParseUint(raw, 10, 32); err == nil {
+			limit = uint32(n)
+		}
+	}
+	resp, err := h.svc.ListRefs(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("prefix"), limit, q.Get("cursor"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleGetRepoTree(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := h.svc.GetRepoTree(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("ref"), q.Get("path"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleGetRepoBlob(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	maxBytes := DefaultBlobPreviewMaxBytes
+	if raw := q.Get("max_bytes"); raw != "" {
+		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil && parsed > 0 {
+			maxBytes = parsed
+		}
+	}
+	meta, rawBytes, err := h.svc.GetRepoBlob(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("ref"), q.Get("path"), maxBytes)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if strings.EqualFold(q.Get("raw"), "true") {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment; filename=\""+strings.ReplaceAll(meta.Name, `"`, "")+"\"")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawBytes) //nolint:gosec // raw git blob served as sandboxed attachment with nosniff
+		return
+	}
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (h *Handler) handleGetRepoReadme(w http.ResponseWriter, r *http.Request) {
+	resp, err := h.svc.GetRepoReadme(r.Context(), r.PathValue("org"), r.PathValue("repo"), r.URL.Query().Get("ref"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func decodeJSON(r *http.Request, dst any) error {

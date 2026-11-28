@@ -3,8 +3,10 @@ package review
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -371,4 +373,155 @@ func (s *PostgresStore) GetCommitSignature(ctx context.Context, tenantID, repoID
 	}
 	sig.Status = SignatureStatus(status)
 	return &sig, nil
+}
+
+const repoSelectColumns = `
+	tenant_id, id, owner_type, owner_slug, name, description, topics,
+	license_spdx, homepage_url, visibility, default_branch, languages_json,
+	latest_release_tag, latest_release_published_at, release_count,
+	star_count, watch_count, open_pr_count, ci_status, updated_at, created_at`
+
+func scanRepository(row pgx.Row) (*Repository, error) {
+	var r Repository
+	var ownerType, visibility, ciStatus string
+	var langsRaw []byte
+	var relPublishedAt sql.NullTime
+
+	err := row.Scan(
+		&r.TenantID, &r.ID, &ownerType, &r.OwnerSlug, &r.Name, &r.Description, &r.Topics,
+		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw,
+		&r.LatestReleaseTag, &relPublishedAt, &r.ReleaseCount,
+		&r.StarCount, &r.WatchCount, &r.OpenPRCount, &ciStatus, &r.UpdatedAt, &r.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	r.OwnerType = RepoOwnerType(ownerType)
+	r.Visibility = RepoVisibility(visibility)
+	r.CIStatus = RepoCIStatus(ciStatus)
+	r.FullName = r.OwnerSlug + "/" + r.Name
+	if r.Topics == nil {
+		r.Topics = []string{}
+	}
+	if relPublishedAt.Valid {
+		t := relPublishedAt.Time
+		r.LatestReleasePublishedAt = &t
+	}
+	r.Languages = map[string]int64{}
+	if len(langsRaw) > 0 {
+		_ = json.Unmarshal(langsRaw, &r.Languages)
+	}
+	return &r, nil
+}
+
+func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) error {
+	langsRaw, err := json.Marshal(r.Languages)
+	if err != nil {
+		return fmt.Errorf("marshal languages_json: %w", err)
+	}
+	topics := r.Topics
+	if topics == nil {
+		topics = []string{}
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO review.repositories (
+			tenant_id, id, owner_type, owner_slug, name, description, topics,
+			license_spdx, homepage_url, visibility, default_branch, languages_json,
+			latest_release_tag, latest_release_published_at, release_count,
+			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12::jsonb,
+			$13, $14, $15,
+			$16, $17, $18, $19, $20, $21
+		)
+		ON CONFLICT (tenant_id, owner_slug, name)
+		DO UPDATE SET
+			owner_type = EXCLUDED.owner_type,
+			description = EXCLUDED.description,
+			topics = EXCLUDED.topics,
+			license_spdx = EXCLUDED.license_spdx,
+			homepage_url = EXCLUDED.homepage_url,
+			visibility = EXCLUDED.visibility,
+			default_branch = EXCLUDED.default_branch,
+			languages_json = EXCLUDED.languages_json,
+			latest_release_tag = EXCLUDED.latest_release_tag,
+			latest_release_published_at = EXCLUDED.latest_release_published_at,
+			release_count = EXCLUDED.release_count,
+			star_count = EXCLUDED.star_count,
+			watch_count = EXCLUDED.watch_count,
+			open_pr_count = EXCLUDED.open_pr_count,
+			ci_status = EXCLUDED.ci_status,
+			updated_at = EXCLUDED.updated_at`,
+		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
+		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
+		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
+		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert repository: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+repoSelectColumns+`
+		FROM review.repositories
+		WHERE tenant_id = $1 AND owner_slug = $2 AND name = $3`,
+		tenantID, strings.ToLower(ownerSlug), strings.ToLower(name),
+	)
+	return scanRepository(row)
+}
+
+func (s *PostgresStore) ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+repoSelectColumns+`
+		FROM review.repositories
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR owner_type = $2)
+		  AND ($3 = '' OR owner_slug = $3)
+		  AND ($4 = '' OR visibility = $4)
+		ORDER BY updated_at DESC, name ASC`,
+		tenantID, string(filter.OwnerType), strings.ToLower(filter.OwnerSlug), string(filter.Visibility),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories: %w", err)
+	}
+	defer rows.Close()
+
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	langFilter := strings.ToLower(strings.TrimSpace(filter.Language))
+
+	out := make([]*Repository, 0)
+	for rows.Next() {
+		r, scanErr := scanRepository(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if q != "" && !repoMatchesQuery(r, q) {
+			continue
+		}
+		if langFilter != "" && !repoMatchesLanguage(r, langFilter) {
+			continue
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sortRepositories(out, filter.Sort)
+
+	if filter.Offset > 0 {
+		if filter.Offset >= len(out) {
+			return []*Repository{}, nil
+		}
+		out = out[filter.Offset:]
+	}
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
 }

@@ -77,12 +77,13 @@ type PRMetadata struct {
 	State       string `json:"state"`
 }
 
-// AuthClient abstracts session verification, login, and revocation against stravin-auth.
+// AuthClient abstracts session verification, login, revocation, and RBAC checks against stravin-auth.
 type AuthClient interface {
 	VerifySession(ctx context.Context, tenantID, sessionSecret string) (*VerifiedSession, error)
 	LoginWithPassword(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error)
 	FinishPasskeyLogin(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error)
 	RevokeSession(ctx context.Context, tenantID, sessionSecret string) error
+	CheckPermission(ctx context.Context, tenantID, principalID, repoID string, minimumRole auth.Role) (bool, error)
 }
 
 // BlobFetcher abstracts bounded Git blob retrieval from Stravin Core GitData.GetBlob.

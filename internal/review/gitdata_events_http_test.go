@@ -27,6 +27,8 @@ type fakeCoreGitDataServer struct {
 type fakeGitDataHandler interface {
 	GetDiff(context.Context, *GetDiffRequest) (*GetDiffResponse, error)
 	ListTree(context.Context, *ListTreeRequest) (*ListTreeResponse, error)
+	ListRefs(context.Context, *ListRefsRequest) (*ListRefsResponse, error)
+	GetCommitLog(context.Context, *GetCommitLogRequest) (*GetCommitLogResponse, error)
 	GetBlob(*GetBlobRequest, grpc.ServerStream) error
 }
 
@@ -72,6 +74,46 @@ func (f *fakeCoreGitDataServer) ListTree(ctx context.Context, req *ListTreeReque
 	}, nil
 }
 
+func (f *fakeCoreGitDataServer) ListRefs(ctx context.Context, _ *ListRefsRequest) (*ListRefsResponse, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if v := md.Get(HeaderTenantID); len(v) > 0 {
+			f.lastTenantHeader = v[0]
+		}
+	}
+	return &ListRefsResponse{
+		DefaultBranch: "main",
+		HeadOID:       "head2",
+		BranchCount:   2,
+		TagCount:      1,
+		Refs: []RefEntry{
+			{Name: "refs/heads/main", ShortName: "main", TargetOID: "head2", Kind: "branch", IsDefault: true},
+			{Name: "refs/tags/v1.0.0", ShortName: "v1.0.0", TargetOID: "head2", Kind: "tag"},
+		},
+	}, nil
+}
+
+func (f *fakeCoreGitDataServer) GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if v := md.Get(HeaderTenantID); len(v) > 0 {
+			f.lastTenantHeader = v[0]
+		}
+	}
+	resp := &GetCommitLogResponse{
+		TotalCommits: 12,
+		Commits: []CommitEntry{{
+			OID:      "head2",
+			ShortOID: "head2",
+			Subject:  "feat: wire gitdata",
+		}},
+	}
+	if req.IncludePathLastCommits {
+		resp.TreePathCommits = map[string]CommitSummary{
+			"README.md": {OID: "head2", ShortOID: "head2", Subject: "feat: wire gitdata"},
+		}
+	}
+	return resp, nil
+}
+
 func (f *fakeCoreGitDataServer) GetBlob(_ *GetBlobRequest, stream grpc.ServerStream) error {
 	if err := stream.SendMsg(&BlobChunk{Data: []byte("hello "), TotalBytes: 11}); err != nil {
 		return err
@@ -109,6 +151,26 @@ func startFakeCoreGRPCServer(t *testing.T) (*fakeCoreGitDataServer, string, func
 						return nil, err
 					}
 					return s.(fakeGitDataHandler).ListTree(ctx, in)
+				},
+			},
+			{
+				MethodName: "ListRefs",
+				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					in := new(ListRefsRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return s.(fakeGitDataHandler).ListRefs(ctx, in)
+				},
+			},
+			{
+				MethodName: "GetCommitLog",
+				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					in := new(GetCommitLogRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return s.(fakeGitDataHandler).GetCommitLog(ctx, in)
 				},
 			},
 		},
@@ -185,6 +247,24 @@ func TestCoreGitDataClient_GRPCWireContract(t *testing.T) {
 	tree, err := client.ListTree(ctx, &ListTreeRequest{TenantID: "acme", RepoID: "core", CommitOID: "head2"})
 	if err != nil || len(tree.Entries) != 1 || tree.Entries[0].Name != "README.md" {
 		t.Fatalf("ListTree() tree=%+v err=%v", tree, err)
+	}
+
+	// ListRefs
+	refs, err := client.ListRefs(ctx, &ListRefsRequest{TenantID: "acme", RepoID: "core"})
+	if err != nil || refs.DefaultBranch != "main" || refs.BranchCount != 2 || refs.TagCount != 1 {
+		t.Fatalf("ListRefs() refs=%+v err=%v", refs, err)
+	}
+
+	// GetCommitLog with IncludePathLastCommits
+	logResp, err := client.GetCommitLog(ctx, &GetCommitLogRequest{
+		TenantID:               "acme",
+		RepoID:                 "core",
+		Ref:                    "main",
+		Limit:                  1,
+		IncludePathLastCommits: true,
+	})
+	if err != nil || logResp.TotalCommits != 12 || len(logResp.Commits) != 1 || logResp.TreePathCommits["README.md"].OID != "head2" {
+		t.Fatalf("GetCommitLog() logResp=%+v err=%v", logResp, err)
 	}
 }
 

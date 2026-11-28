@@ -22,22 +22,25 @@ var DefaultAllowedOrigins = []string{
 
 // Handler is the root HTTP handler for the stravin-web Go BFF.
 type Handler struct {
-	cfg            Config
-	authClient     AuthClient
-	blobFetcher    BlobFetcher
-	reviewMeta     ReviewMetaFetcher
-	authProxy      *httputil.ReverseProxy
-	reviewProxy    *httputil.ReverseProxy
-	runProxy       *httputil.ReverseProxy
-	gateProxy      *httputil.ReverseProxy
-	webhooksProxy  *httputil.ReverseProxy
-	notifyProxy    *httputil.ReverseProxy
-	indexProxy     *httputil.ReverseProxy
-	runUpstream    *url.URL
-	notifyUpstream *url.URL
-	sseClient      *http.Client
-	staticFS       fs.FS
-	fileServer     http.Handler
+	cfg              Config
+	authClient       AuthClient
+	blobFetcher      BlobFetcher
+	reviewMeta       ReviewMetaFetcher
+	authProxy        *httputil.ReverseProxy
+	profileAuthProxy *httputil.ReverseProxy
+	reviewProxy      *httputil.ReverseProxy
+	runProxy         *httputil.ReverseProxy
+	gateProxy        *httputil.ReverseProxy
+	webhooksProxy    *httputil.ReverseProxy
+	notifyProxy      *httputil.ReverseProxy
+	indexProxy       *httputil.ReverseProxy
+	reviewUpstream   *url.URL
+	runUpstream      *url.URL
+	notifyUpstream   *url.URL
+	upstreamClient   *http.Client
+	sseClient        *http.Client
+	staticFS         fs.FS
+	fileServer       http.Handler
 }
 
 // NewHandler constructs the fully wired stravin-web BFF http.Handler.
@@ -74,6 +77,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		h.authProxy = h.newUpstreamProxy(authURL, func(inPath string) string {
 			return strings.TrimPrefix(inPath, "/api")
 		})
+		h.profileAuthProxy = h.newProfileAuthProxy(authURL)
 		if h.authClient == nil {
 			client, err := NewHTTPAuthClient(cfg.AuthUpstreamURL, cfg.HTTPClient)
 			if err != nil {
@@ -88,6 +92,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("review upstream: %w", err)
 		}
+		h.reviewUpstream = reviewURL
 		h.reviewProxy = h.newUpstreamProxy(reviewURL, func(inPath string) string {
 			return rewritePrefixedV1Path(inPath, "/api/v1/review")
 		})
@@ -98,6 +103,12 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			}
 			h.reviewMeta = meta
 		}
+	}
+
+	if cfg.HTTPClient != nil {
+		h.upstreamClient = cfg.HTTPClient
+	} else {
+		h.upstreamClient = &http.Client{Timeout: defaultUpstreamTimeout}
 	}
 
 	var sseTransport http.RoundTripper
@@ -174,6 +185,31 @@ func NewHandler(cfg Config) (http.Handler, error) {
 
 	// Sandboxed authenticated blob proxy
 	mux.HandleFunc("GET /api/v1/repos/{tenant}/{repo}/blobs/{oid}", h.handleGetBlob)
+
+	// User & Organization Profile BFF proxies (stravin-auth + RBAC-filtered stravin-review repos)
+	mux.HandleFunc("GET /api/v1/users/{username}", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("PATCH /api/v1/users/{username}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/users/{username}/orgs", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("POST /api/v1/users/{username}/follow", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("DELETE /api/v1/users/{username}/follow", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/users/{username}/contributions", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/users/{username}/repos", h.handleListOwnerRepos("user", "username"))
+
+	mux.HandleFunc("GET /api/v1/orgs/{org}", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("PATCH /api/v1/orgs/{org}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/orgs/{org}/members", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/orgs/{org}/teams", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/orgs/{org}/repos", h.handleListOwnerRepos("org", "org"))
+
+	// Repository Overview & GitData Code Browser BFF endpoints (RBAC-enforced)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/overview", h.handleRepoOverview)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/refs", h.handleRepoRefs)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree", h.handleRepoTree)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree/{ref}/{path...}", h.handleRepoTree)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob", h.handleRepoBlob)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob/{ref}/{path...}", h.handleRepoBlob)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme", h.handleRepoReadme)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme/{ref}", h.handleRepoReadme)
 
 	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)

@@ -20,6 +20,7 @@ services:
       - ./migrations/notify/0001_init.sql:/docker-entrypoint-initdb.d/08-notify-init.sql:ro
       - ./migrations/auth/0003_sso_scim.sql:/docker-entrypoint-initdb.d/09-auth-sso-scim.sql:ro
       - ./migrations/auth/0004_profiles_orgs.sql:/docker-entrypoint-initdb.d/10-auth-profiles-orgs.sql:ro
+      - ./migrations/review/0003_repo_catalog.sql:/docker-entrypoint-initdb.d/11-review-repo-catalog.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s

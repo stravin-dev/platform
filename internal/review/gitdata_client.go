@@ -27,6 +27,10 @@ const (
 	GitDataGetBlobMethod = "/" + GitDataServiceName + "/GetBlob"
 	// GitDataListTreeMethod is the full gRPC method path for ListTree.
 	GitDataListTreeMethod = "/" + GitDataServiceName + "/ListTree"
+	// GitDataListRefsMethod is the full gRPC method path for ListRefs.
+	GitDataListRefsMethod = "/" + GitDataServiceName + "/ListRefs"
+	// GitDataGetCommitLogMethod is the full gRPC method path for GetCommitLog.
+	GitDataGetCommitLogMethod = "/" + GitDataServiceName + "/GetCommitLog"
 	// GitDataCodecName matches stravin-dev/core's registered JSON codec name.
 	GitDataCodecName = "stravin-gitdata"
 
@@ -161,11 +165,85 @@ type TreeEntry struct {
 	SizeBytes uint64 `json:"size_bytes"`
 }
 
+// ListRefsRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type ListRefsRequest struct {
+	TenantID string `json:"tenant_id"`
+	RepoID   string `json:"repo_id"`
+	Prefix   string `json:"prefix,omitempty"`
+	Limit    uint32 `json:"limit,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+}
+
+// ListRefsResponse matches stravin-dev/core internal/rpc/gitdata.go.
+type ListRefsResponse struct {
+	DefaultBranch string     `json:"default_branch"`
+	HeadOID       string     `json:"head_oid,omitempty"`
+	Refs          []RefEntry `json:"refs"`
+	BranchCount   uint32     `json:"branch_count"`
+	TagCount      uint32     `json:"tag_count"`
+	NextCursor    string     `json:"next_cursor,omitempty"`
+}
+
+// RefEntry matches stravin-dev/core internal/rpc/gitdata.go.
+type RefEntry struct {
+	Name      string `json:"name"`
+	ShortName string `json:"short_name"`
+	TargetOID string `json:"target_oid"`
+	Kind      string `json:"kind"` // "branch" | "tag" | "other"
+	IsDefault bool   `json:"is_default,omitempty"`
+}
+
+// GetCommitLogRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type GetCommitLogRequest struct {
+	TenantID               string `json:"tenant_id"`
+	RepoID                 string `json:"repo_id"`
+	Ref                    string `json:"ref,omitempty"`
+	Path                   string `json:"path,omitempty"`
+	Limit                  uint32 `json:"limit,omitempty"`
+	IncludePathLastCommits bool   `json:"include_path_last_commits,omitempty"`
+}
+
+// GetCommitLogResponse matches stravin-dev/core internal/rpc/gitdata.go.
+type GetCommitLogResponse struct {
+	TotalCommits    uint64                   `json:"total_commits"`
+	Commits         []CommitEntry            `json:"commits"`
+	TreePathCommits map[string]CommitSummary `json:"tree_path_commits,omitempty"`
+}
+
+// CommitEntry matches stravin-dev/core internal/rpc/gitdata.go.
+type CommitEntry struct {
+	OID            string   `json:"oid"`
+	ShortOID       string   `json:"short_oid"`
+	TreeOID        string   `json:"tree_oid"`
+	ParentOIDs     []string `json:"parent_oids"`
+	AuthorName     string   `json:"author_name"`
+	AuthorEmail    string   `json:"author_email"`
+	AuthorTime     string   `json:"author_time"`
+	CommitterName  string   `json:"committer_name"`
+	CommitterEmail string   `json:"committer_email"`
+	CommitterTime  string   `json:"committer_time"`
+	Subject        string   `json:"subject"`
+	Body           string   `json:"body,omitempty"`
+	RawSignature   string   `json:"raw_signature,omitempty"`
+	SignedPayload  string   `json:"signed_payload,omitempty"`
+}
+
+// CommitSummary matches stravin-dev/core internal/rpc/gitdata.go.
+type CommitSummary struct {
+	OID        string `json:"oid"`
+	ShortOID   string `json:"short_oid"`
+	Subject    string `json:"subject"`
+	AuthorName string `json:"author_name"`
+	AuthorTime string `json:"author_time"`
+}
+
 // GitDataClient abstracts Core's read-only GitData gRPC service for dependency inversion and testing.
 type GitDataClient interface {
 	GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error)
 	GetBlob(ctx context.Context, req *GetBlobRequest) ([]byte, error)
 	ListTree(ctx context.Context, req *ListTreeRequest) (*ListTreeResponse, error)
+	ListRefs(ctx context.Context, req *ListRefsRequest) (*ListRefsResponse, error)
+	GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error)
 }
 
 // CoreGitDataClient invokes stravin-dev/core's GitData gRPC service using the exact stravin-gitdata wire codec.
@@ -276,6 +354,38 @@ func (c *CoreGitDataClient) ListTree(ctx context.Context, req *ListTreeRequest) 
 	out := new(ListTreeResponse)
 	if err := c.cc.Invoke(outCtx, GitDataListTreeMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
 		return nil, fmt.Errorf("gitdata ListTree: %w", err)
+	}
+	return out, nil
+}
+
+// ListRefs invokes /stravin.core.v1.GitData/ListRefs with mandatory tenant metadata.
+func (c *CoreGitDataClient) ListRefs(ctx context.Context, req *ListRefsRequest) (*ListRefsResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: ListRefs request is nil", ErrInvalidArgument)
+	}
+	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	out := new(ListRefsResponse)
+	if err := c.cc.Invoke(outCtx, GitDataListRefsMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
+		return nil, fmt.Errorf("gitdata ListRefs: %w", err)
+	}
+	return out, nil
+}
+
+// GetCommitLog invokes /stravin.core.v1.GitData/GetCommitLog with mandatory tenant metadata.
+func (c *CoreGitDataClient) GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: GetCommitLog request is nil", ErrInvalidArgument)
+	}
+	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	out := new(GetCommitLogResponse)
+	if err := c.cc.Invoke(outCtx, GitDataGetCommitLogMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
+		return nil, fmt.Errorf("gitdata GetCommitLog: %w", err)
 	}
 	return out, nil
 }

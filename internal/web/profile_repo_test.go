@@ -1,0 +1,360 @@
+package web_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"stravin.dev/platform/internal/auth"
+	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/internal/web"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+type stubCoreGitData struct {
+	refs  *review.ListRefsResponse
+	log   *review.GetCommitLogResponse
+	trees map[string]*review.ListTreeResponse
+	blobs map[string][]byte
+}
+
+func (s *stubCoreGitData) GetDiff(_ context.Context, _ *review.GetDiffRequest) (*review.GetDiffResponse, error) {
+	return &review.GetDiffResponse{}, nil
+}
+
+func (s *stubCoreGitData) GetBlob(_ context.Context, req *review.GetBlobRequest) ([]byte, error) {
+	b, ok := s.blobs[req.BlobOID]
+	if !ok {
+		return nil, review.ErrNotFound
+	}
+	return b, nil
+}
+
+func (s *stubCoreGitData) ListTree(_ context.Context, req *review.ListTreeRequest) (*review.ListTreeResponse, error) {
+	if t, ok := s.trees[req.Path]; ok {
+		return t, nil
+	}
+	return &review.ListTreeResponse{Entries: []review.TreeEntry{}}, nil
+}
+
+func (s *stubCoreGitData) ListRefs(_ context.Context, _ *review.ListRefsRequest) (*review.ListRefsResponse, error) {
+	if s.refs == nil {
+		return &review.ListRefsResponse{DefaultBranch: "main"}, nil
+	}
+	return s.refs, nil
+}
+
+func (s *stubCoreGitData) GetCommitLog(_ context.Context, _ *review.GetCommitLogRequest) (*review.GetCommitLogResponse, error) {
+	if s.log == nil {
+		return &review.GetCommitLogResponse{}, nil
+	}
+	return s.log, nil
+}
+
+func newBrowserTestEnv(t *testing.T, gd review.GitDataClient) *testEnv {
+	t.Helper()
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	reviewSvc := review.NewService(
+		review.NewMemoryStore(),
+		review.WithGitDataClient(gd),
+		review.WithSignatureVerifier(review.NewSignatureVerifier(review.NewInMemoryPublicKeyProvider())),
+	)
+	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc))
+	t.Cleanup(reviewSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		ReviewUpstreamURL: reviewSrv.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	return &testEnv{
+		authSrv:   authSrv,
+		reviewSrv: reviewSrv,
+		bff:       bff,
+		authSvc:   authSvc,
+		reviewSvc: reviewSvc,
+	}
+}
+
+func TestBFF_ProfileOrgProxiesAndCSRFEnforcement(t *testing.T) {
+	env := newBrowserTestEnv(t, &stubCoreGitData{})
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	bobCookies, bobCSRF, _ := env.createUserAndLogin(t, "acme", "bob", "StrongPass!456")
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "stravin-dev",
+		DisplayName: "Stravin",
+		Description: "Forge platform",
+	}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := env.authSvc.CreateOrgTeam(ctx, aliceID, "stravin-dev", auth.CreateOrgTeamRequest{
+		Slug: "core",
+		Name: "Core Team",
+	}); err != nil {
+		t.Fatalf("CreateOrgTeam: %v", err)
+	}
+
+	// 1. Anonymous GET /api/v1/users/alice succeeds (public profile)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/alice", nil)
+	env.bff.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for anonymous user profile, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. PATCH /api/v1/users/alice WITHOUT CSRF token -> 403 Forbidden
+	patchBody := []byte(`{"bio":"Principal Engineer"}`)
+	noCSRFRec := httptest.NewRecorder()
+	noCSRFReq := httptest.NewRequest(http.MethodPatch, "/api/v1/users/alice", bytes.NewReader(patchBody))
+	noCSRFReq.Header.Set("Content-Type", "application/json")
+	noCSRFReq.Header.Set("Origin", "http://localhost:8080")
+	for _, c := range aliceCookies {
+		noCSRFReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without CSRF token on PATCH profile, got %d", noCSRFRec.Code)
+	}
+
+	// 3. PATCH /api/v1/users/alice WITH valid CSRF + Alice session -> 200 OK
+	okPatchRec := httptest.NewRecorder()
+	okPatchReq := httptest.NewRequest(http.MethodPatch, "/api/v1/users/alice", bytes.NewReader(patchBody))
+	okPatchReq.Header.Set("Content-Type", "application/json")
+	okPatchReq.Header.Set("Origin", "http://localhost:8080")
+	okPatchReq.Header.Set(web.CSRFHeaderName, aliceCSRF)
+	for _, c := range aliceCookies {
+		okPatchReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(okPatchRec, okPatchReq)
+	if okPatchRec.Code != http.StatusOK || !strings.Contains(okPatchRec.Body.String(), "Principal Engineer") {
+		t.Fatalf("expected 200 updating own profile, got %d: %s", okPatchRec.Code, okPatchRec.Body.String())
+	}
+
+	// 4. Bob tries to PATCH Alice's profile -> 403 Forbidden (RBAC preserved)
+	bobPatchRec := httptest.NewRecorder()
+	bobPatchReq := httptest.NewRequest(http.MethodPatch, "/api/v1/users/alice", bytes.NewReader(patchBody))
+	bobPatchReq.Header.Set("Content-Type", "application/json")
+	bobPatchReq.Header.Set("Origin", "http://localhost:8080")
+	bobPatchReq.Header.Set(web.CSRFHeaderName, bobCSRF)
+	for _, c := range bobCookies {
+		bobPatchReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(bobPatchRec, bobPatchReq)
+	if bobPatchRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when Bob patches Alice profile, got %d: %s", bobPatchRec.Code, bobPatchRec.Body.String())
+	}
+
+	// 5. Bob follows & unfollows Alice with CSRF
+	followRec := httptest.NewRecorder()
+	followReq := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/follow", nil)
+	followReq.Header.Set("Origin", "http://localhost:8080")
+	followReq.Header.Set(web.CSRFHeaderName, bobCSRF)
+	for _, c := range bobCookies {
+		followReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(followRec, followReq)
+	if followRec.Code != http.StatusOK || !strings.Contains(followRec.Body.String(), `"following":true`) {
+		t.Fatalf("expected 200 follow, got %d: %s", followRec.Code, followRec.Body.String())
+	}
+
+	unfollowRec := httptest.NewRecorder()
+	unfollowReq := httptest.NewRequest(http.MethodDelete, "/api/v1/users/alice/follow", nil)
+	unfollowReq.Header.Set("Origin", "http://localhost:8080")
+	unfollowReq.Header.Set(web.CSRFHeaderName, bobCSRF)
+	for _, c := range bobCookies {
+		unfollowReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(unfollowRec, unfollowReq)
+	if unfollowRec.Code != http.StatusOK || !strings.Contains(unfollowRec.Body.String(), `"following":false`) {
+		t.Fatalf("expected 200 unfollow, got %d: %s", unfollowRec.Code, unfollowRec.Body.String())
+	}
+
+	// 6. Org teams RBAC: anonymous -> 401, Bob (non-member) -> 403, Alice (owner) -> 200
+	anonTeams := httptest.NewRecorder()
+	env.bff.ServeHTTP(anonTeams, httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/teams", nil))
+	if anonTeams.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous org teams, got %d", anonTeams.Code)
+	}
+
+	bobTeams := httptest.NewRecorder()
+	bobTeamsReq := httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/teams", nil)
+	for _, c := range bobCookies {
+		bobTeamsReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(bobTeams, bobTeamsReq)
+	if bobTeams.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member Bob on org teams, got %d", bobTeams.Code)
+	}
+
+	aliceTeams := httptest.NewRecorder()
+	aliceTeamsReq := httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/teams", nil)
+	for _, c := range aliceCookies {
+		aliceTeamsReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(aliceTeams, aliceTeamsReq)
+	if aliceTeams.Code != http.StatusOK || !strings.Contains(aliceTeams.Body.String(), "Core Team") {
+		t.Fatalf("expected 200 for owner Alice on org teams, got %d: %s", aliceTeams.Code, aliceTeams.Body.String())
+	}
+}
+
+func TestBFF_PrivateRepoRBACAndCodeBrowser(t *testing.T) {
+	gd := &stubCoreGitData{
+		refs: &review.ListRefsResponse{
+			DefaultBranch: "main",
+			HeadOID:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			BranchCount:   1,
+			Refs:          []review.RefEntry{{Name: "refs/heads/main", ShortName: "main", TargetOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Kind: "branch", IsDefault: true}},
+		},
+		log: &review.GetCommitLogResponse{
+			TotalCommits: 5,
+			Commits: []review.CommitEntry{{
+				OID:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				ShortOID: "aaaaaaa",
+				Subject:  "initial commit",
+			}},
+		},
+		trees: map[string]*review.ListTreeResponse{
+			"": {
+				TreeOID: "t1",
+				Entries: []review.TreeEntry{
+					{Name: "README.md", Path: "README.md", Mode: "100644", Type: "blob", OID: "b_readme", SizeBytes: 42},
+					{Name: "icon.svg", Path: "icon.svg", Mode: "100644", Type: "blob", OID: "b_svg", SizeBytes: 40},
+				},
+			},
+		},
+		blobs: map[string][]byte{
+			"b_readme": []byte("# Hello\n\n<script>alert(1)</script>Safe text"),
+			"b_svg":    []byte(`<svg onload="alert(1)"></svg>`),
+		},
+	}
+
+	env := newBrowserTestEnv(t, gd)
+	aliceCookies, _, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	bobCookies, _, _ := env.createUserAndLogin(t, "acme", "bob", "StrongPass!456")
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := env.reviewSvc.UpsertRepository(ctx, review.UpsertRepositoryInput{
+		OwnerType:  review.RepoOwnerTypeOrg,
+		OwnerSlug:  "stravin-dev",
+		Name:       "public-core",
+		Visibility: review.RepoVisibilityPublic,
+		Languages:  map[string]int64{"Go": 1000},
+	}); err != nil {
+		t.Fatalf("UpsertRepository public: %v", err)
+	}
+	if _, err := env.reviewSvc.UpsertRepository(ctx, review.UpsertRepositoryInput{
+		OwnerType:  review.RepoOwnerTypeOrg,
+		OwnerSlug:  "stravin-dev",
+		Name:       "private-vault",
+		Visibility: review.RepoVisibilityPrivate,
+		Languages:  map[string]int64{"Go": 500},
+	}); err != nil {
+		t.Fatalf("UpsertRepository private: %v", err)
+	}
+	// Grant Alice read access to private-vault; Bob has none.
+	if _, err := env.authSvc.SetRoleBinding(ctx, aliceID, "stravin-dev/private-vault", auth.RoleRead); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
+
+	// 1. Anonymous org repo listing omits private-vault
+	anonList := httptest.NewRecorder()
+	env.bff.ServeHTTP(anonList, httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/repos", nil))
+	if anonList.Code != http.StatusOK {
+		t.Fatalf("expected 200 for anonymous org repos, got %d", anonList.Code)
+	}
+	if strings.Contains(anonList.Body.String(), "private-vault") || !strings.Contains(anonList.Body.String(), "public-core") {
+		t.Fatalf("anonymous repo listing leaked private repo or missed public repo: %s", anonList.Body.String())
+	}
+
+	// 2. Unauthorized Bob omits private-vault and gets 404 on direct overview
+	bobList := httptest.NewRecorder()
+	bobListReq := httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/repos", nil)
+	for _, c := range bobCookies {
+		bobListReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(bobList, bobListReq)
+	if strings.Contains(bobList.Body.String(), "private-vault") {
+		t.Fatalf("unauthorized user Bob saw private-vault in org repos: %s", bobList.Body.String())
+	}
+
+	bobOverview := httptest.NewRecorder()
+	bobOverviewReq := httptest.NewRequest(http.MethodGet, "/api/v1/repos/stravin-dev/private-vault/overview", nil)
+	for _, c := range bobCookies {
+		bobOverviewReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(bobOverview, bobOverviewReq)
+	if bobOverview.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unauthorized private repo overview, got %d", bobOverview.Code)
+	}
+
+	// 3. Authorized Alice sees private-vault in list AND can fetch overview, readme, and raw SVG blob
+	aliceList := httptest.NewRecorder()
+	aliceListReq := httptest.NewRequest(http.MethodGet, "/api/v1/orgs/stravin-dev/repos", nil)
+	for _, c := range aliceCookies {
+		aliceListReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(aliceList, aliceListReq)
+	if !strings.Contains(aliceList.Body.String(), "private-vault") {
+		t.Fatalf("authorized user Alice did not see private-vault: %s", aliceList.Body.String())
+	}
+
+	aliceOverview := httptest.NewRecorder()
+	aliceOverviewReq := httptest.NewRequest(http.MethodGet, "/api/v1/repos/stravin-dev/private-vault/overview?ref=main", nil)
+	for _, c := range aliceCookies {
+		aliceOverviewReq.AddCookie(c)
+	}
+	env.bff.ServeHTTP(aliceOverview, aliceOverviewReq)
+	if aliceOverview.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authorized private repo overview, got %d: %s", aliceOverview.Code, aliceOverview.Body.String())
+	}
+
+	// 4. Path traversal rejected with 400
+	travRec := httptest.NewRecorder()
+	env.bff.ServeHTTP(travRec, httptest.NewRequest(http.MethodGet, "/api/v1/repos/stravin-dev/public-core/tree?ref=main&path=../etc/passwd", nil))
+	if travRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on path traversal, got %d: %s", travRec.Code, travRec.Body.String())
+	}
+
+	// 5. README XSS sanitized
+	readmeRec := httptest.NewRecorder()
+	env.bff.ServeHTTP(readmeRec, httptest.NewRequest(http.MethodGet, "/api/v1/repos/stravin-dev/public-core/readme?ref=main", nil))
+	if readmeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for public readme, got %d: %s", readmeRec.Code, readmeRec.Body.String())
+	}
+	var rm review.RepoReadmeResponse
+	if err := json.Unmarshal(readmeRec.Body.Bytes(), &rm); err != nil {
+		t.Fatalf("unmarshal readme: %v", err)
+	}
+	if strings.Contains(strings.ToLower(rm.SanitizedHTML), "<script") {
+		t.Fatalf("script tag leaked in BFF readme response: %s", rm.SanitizedHTML)
+	}
+
+	// 6. Raw SVG blob forces attachment + sandbox CSP
+	svgRec := httptest.NewRecorder()
+	env.bff.ServeHTTP(svgRec, httptest.NewRequest(http.MethodGet, "/api/v1/repos/stravin-dev/public-core/blob?ref=main&path=icon.svg&raw=true", nil))
+	if svgRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for raw svg blob, got %d", svgRec.Code)
+	}
+	if !strings.HasPrefix(svgRec.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("expected attachment disposition for raw SVG, got %q", svgRec.Header().Get("Content-Disposition"))
+	}
+	if svgRec.Header().Get("Content-Security-Policy") != web.SandboxBlobCSP {
+		t.Fatalf("expected SandboxBlobCSP, got %q", svgRec.Header().Get("Content-Security-Policy"))
+	}
+}

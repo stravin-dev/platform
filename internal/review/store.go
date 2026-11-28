@@ -32,4 +32,8 @@ type Store interface {
 
 	UpsertCommitSignature(ctx context.Context, sig *CommitSignature) error
 	GetCommitSignature(ctx context.Context, tenantID, repoID, commitOID string) (*CommitSignature, error)
+
+	UpsertRepository(ctx context.Context, repo *Repository) error
+	GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error)
+	ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error)
 }
