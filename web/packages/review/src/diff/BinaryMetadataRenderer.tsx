@@ -53,7 +53,7 @@ export function BinaryMetadataRenderer({
             href={safeHref}
             download
             rel="noopener noreferrer"
-            className="inline-flex items-center rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-glacier-mint transition-colors hover:bg-slate-800"
+            className="inline-flex items-center rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-link transition-colors hover:bg-surface-elevated"
           >
             Download blob
           </a>

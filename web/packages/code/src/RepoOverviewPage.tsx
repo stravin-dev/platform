@@ -489,7 +489,7 @@ export function RepoOverviewPage({
         title={`Repository ${org}/${repo} is not seeded yet`}
         description={`Push commits to ${httpsUrl} or create this repository in stravin-review to browse its Git tree and README.`}
         action={
-          <div className="rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-xs text-glacier-mint">
+          <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-link">
             git clone {httpsUrl}
           </div>
         }
@@ -510,7 +510,7 @@ export function RepoOverviewPage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
         >
           {error}
         </div>
@@ -540,9 +540,9 @@ export function RepoOverviewPage({
                   aria-expanded={refMenuOpen}
                   aria-label={`Switch branch or tag, current ref ${displayRef}`}
                   onClick={() => void handleOpenRefMenu()}
-                  className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-strata-teal/70 bg-surface px-3 py-1.5 font-mono text-xs font-medium text-limestone-50 transition-colors hover:border-glacier-mint"
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-strata-teal/70 bg-surface px-3 py-1.5 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
                 >
-                  <span aria-hidden="true" className="text-glacier-mint">
+                  <span aria-hidden="true" className="text-link">
                     ⎇
                   </span>
                   <span>{displayRef}</span>
@@ -555,7 +555,7 @@ export function RepoOverviewPage({
                   <div
                     role="menu"
                     aria-label="Branches and tags"
-                    className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-slate-900 p-3 shadow-2xl"
+                    className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xl"
                   >
                     <input
                       type="search"
@@ -563,7 +563,7 @@ export function RepoOverviewPage({
                       value={refSearch}
                       onChange={(e) => setRefSearch(e.target.value)}
                       placeholder="Find a branch or tag…"
-                      className="w-full rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                      className="w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                     />
                     <div className="mt-2 flex border-b border-border-subtle text-xs">
                       <button
@@ -571,7 +571,7 @@ export function RepoOverviewPage({
                         onClick={() => setRefTab("branch")}
                         className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
                           refTab === "branch"
-                            ? "border-strata-teal text-limestone-50"
+                            ? "border-strata-teal text-text-primary"
                             : "border-transparent text-text-muted"
                         }`}
                       >
@@ -582,7 +582,7 @@ export function RepoOverviewPage({
                         onClick={() => setRefTab("tag")}
                         className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
                           refTab === "tag"
-                            ? "border-strata-teal text-limestone-50"
+                            ? "border-strata-teal text-text-primary"
                             : "border-transparent text-text-muted"
                         }`}
                       >
@@ -599,9 +599,9 @@ export function RepoOverviewPage({
                               type="button"
                               role="menuitem"
                               onClick={() => void handleSelectRef(item.short_name)}
-                              className={`flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-slate-800 ${
+                              className={`flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-surface-elevated ${
                                 item.short_name === displayRef
-                                  ? "text-glacier-mint"
+                                  ? "text-link"
                                   : "text-text-primary"
                               }`}
                             >
@@ -620,13 +620,13 @@ export function RepoOverviewPage({
 
               <div className="flex items-center gap-3 text-xs text-text-muted">
                 <span>
-                  <strong className="font-semibold text-limestone-50">
+                  <strong className="font-semibold text-text-primary">
                     {overview.branch_count}
                   </strong>{" "}
                   branch{overview.branch_count === 1 ? "" : "es"}
                 </span>
                 <span>
-                  <strong className="font-semibold text-limestone-50">
+                  <strong className="font-semibold text-text-primary">
                     {overview.tag_count}
                   </strong>{" "}
                   tag{overview.tag_count === 1 ? "" : "s"}
@@ -645,7 +645,7 @@ export function RepoOverviewPage({
                 }}
               >
                 <span>Go to file</span>
-                <kbd className="rounded border border-border-subtle bg-basalt-950 px-1 py-0.5 font-mono text-[10px] text-text-muted">
+                <kbd className="rounded border border-border-subtle bg-canvas px-1 py-0.5 font-mono text-[10px] text-text-muted">
                   t
                 </kbd>
               </Button>
@@ -681,13 +681,13 @@ export function RepoOverviewPage({
                   <div
                     role="dialog"
                     aria-label="Clone repository"
-                    className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-slate-900 p-3.5 shadow-2xl"
+                    className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-surface p-3.5 shadow-2xl"
                   >
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="font-display text-xs font-semibold text-limestone-50">
+                      <span className="font-display text-xs font-semibold text-text-primary">
                         Clone repository
                       </span>
-                      <div className="flex rounded-md border border-border-subtle bg-basalt-950 p-0.5 text-[11px]">
+                      <div className="flex rounded-md border border-border-subtle bg-canvas p-0.5 text-[11px]">
                         <button
                           type="button"
                           onClick={() => setCloneProtocol("https")}
@@ -719,7 +719,7 @@ export function RepoOverviewPage({
                         readOnly
                         aria-label="Clone URL"
                         value={activeCloneUrl}
-                        className="min-w-0 flex-1 rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 font-mono text-[11px] text-glacier-mint outline-none"
+                        className="min-w-0 flex-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-link outline-none"
                       />
                       <Button
                         size="sm"
@@ -743,7 +743,7 @@ export function RepoOverviewPage({
           {/* Go to file quick filter bar */}
           {goToFileOpen && (
             <div className="flex items-center gap-2 rounded-lg border border-strata-teal/60 bg-surface px-3 py-2">
-              <span className="font-mono text-xs text-glacier-mint">Go to file</span>
+              <span className="font-mono text-xs text-link">Go to file</span>
               <input
                 ref={fileFilterInputRef}
                 type="search"
@@ -751,7 +751,7 @@ export function RepoOverviewPage({
                 value={fileFilter}
                 onChange={(e) => setFileFilter(e.target.value)}
                 placeholder="Type a file or directory name…"
-                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-limestone-50 outline-none"
+                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-text-primary outline-none"
               />
               <Button
                 size="sm"
@@ -786,12 +786,12 @@ export function RepoOverviewPage({
                   <span key={segPath} className="inline-flex items-center gap-1.5">
                     <span className="text-text-muted">/</span>
                     {isLast ? (
-                      <span className="font-semibold text-limestone-50">{seg}</span>
+                      <span className="font-semibold text-text-primary">{seg}</span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void openTree(segPath)}
-                        className="cursor-pointer text-glacier-mint hover:underline"
+                        className="cursor-pointer text-link hover:underline"
                       >
                         {seg}
                       </button>
@@ -820,9 +820,9 @@ export function RepoOverviewPage({
                 aria-label={`File viewer for ${blob.path}`}
                 className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
               >
-                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900 px-4 py-2.5">
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                    <span className="truncate font-mono font-semibold text-limestone-50">
+                    <span className="truncate font-mono font-semibold text-text-primary">
                       {blob.path}
                     </span>
                     <span className="text-text-muted">·</span>
@@ -853,7 +853,7 @@ export function RepoOverviewPage({
                     <a
                       href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
                       download={blob.name}
-                      className="inline-flex items-center rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-slate-800"
+                      className="inline-flex items-center rounded-md border border-border-subtle bg-canvas px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
                     >
                       Raw
                     </a>
@@ -885,7 +885,7 @@ export function RepoOverviewPage({
             >
               {/* Latest Commit Bar */}
               {treeCommit && (
-                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900/80 px-4 py-2.5 text-xs">
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface/80 px-4 py-2.5 text-xs">
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <span
                       aria-hidden="true"
@@ -894,7 +894,7 @@ export function RepoOverviewPage({
                     >
                       {initialsFor(treeCommit.author_name || "ST")}
                     </span>
-                    <span className="shrink-0 font-mono font-semibold text-limestone-50">
+                    <span className="shrink-0 font-mono font-semibold text-text-primary">
                       {treeCommit.author_name}
                     </span>
                     <span className="truncate text-text-muted">{treeCommit.subject}</span>
@@ -907,7 +907,7 @@ export function RepoOverviewPage({
                       signerEmail={treeCommit.author_email}
                       compact
                     />
-                    <span className="rounded border border-border-subtle bg-basalt-950 px-2 py-0.5 font-mono text-[11px] text-glacier-mint">
+                    <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-link">
                       {treeCommit.short_oid || treeCommit.oid.slice(0, 7)}
                     </span>
                     {treeCommit.author_time && (
@@ -925,7 +925,7 @@ export function RepoOverviewPage({
                           window.history.pushState(null, "", commitsUrl);
                         }
                       }}
-                      className="cursor-pointer font-semibold text-limestone-50 transition-colors hover:text-glacier-mint hover:underline"
+                      className="cursor-pointer font-semibold text-text-primary transition-colors hover:text-link hover:underline"
                     >
                       {overview.total_commits} commit{overview.total_commits === 1 ? "" : "s"}
                     </button>
@@ -941,11 +941,11 @@ export function RepoOverviewPage({
               ) : (
                 <div className="divide-y divide-border-subtle">
                   {pathSegments.length > 0 && (
-                    <div className="flex items-center px-4 py-2 text-xs hover:bg-slate-800/40">
+                    <div className="flex items-center px-4 py-2 text-xs hover:bg-surface-elevated/40">
                       <button
                         type="button"
                         onClick={() => void openTree(parentPath)}
-                        className="cursor-pointer font-mono font-semibold text-glacier-mint hover:underline"
+                        className="cursor-pointer font-mono font-semibold text-link hover:underline"
                       >
                         ..
                       </button>
@@ -964,7 +964,7 @@ export function RepoOverviewPage({
                       return (
                         <div
                           key={entry.path}
-                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-xs transition-colors hover:bg-slate-800/40 md:grid-cols-[minmax(10rem,1.2fr)_minmax(0,2fr)_auto]"
+                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-xs transition-colors hover:bg-surface-elevated/40 md:grid-cols-[minmax(10rem,1.2fr)_minmax(0,2fr)_auto]"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <span
@@ -980,7 +980,7 @@ export function RepoOverviewPage({
                                   ? void openTree(entry.path)
                                   : void openBlob(entry.path)
                               }
-                              className="cursor-pointer truncate text-left font-mono text-limestone-50 hover:text-glacier-mint hover:underline"
+                              className="cursor-pointer truncate text-left font-mono text-text-primary hover:text-link hover:underline"
                             >
                               {entry.name}
                             </button>
@@ -1011,7 +1011,7 @@ export function RepoOverviewPage({
               className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
             >
               <header className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
-                <span className="font-mono text-xs font-semibold text-limestone-50">
+                <span className="font-mono text-xs font-semibold text-text-primary">
                   {readme.path || "README.md"}
                 </span>
                 <Badge variant="neutral">Sanitized Markdown</Badge>
@@ -1030,7 +1030,7 @@ export function RepoOverviewPage({
         <aside className="space-y-4">
           {/* About Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
-            <h2 className="font-display text-sm font-semibold text-limestone-50">About</h2>
+            <h2 className="font-display text-sm font-semibold text-text-primary">About</h2>
             <p className="mt-2 text-xs leading-relaxed text-text-muted">
               {repository.description || "No repository description provided."}
             </p>
@@ -1040,7 +1040,7 @@ export function RepoOverviewPage({
                 href={safeHomepage}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-2.5 block truncate text-xs font-medium text-glacier-mint hover:underline"
+                className="mt-2.5 block truncate text-xs font-medium text-link hover:underline"
               >
                 {safeHomepage.replace(/^https:\/\//, "")}
               </a>
@@ -1063,7 +1063,7 @@ export function RepoOverviewPage({
                   <button
                     type="button"
                     onClick={() => void openBlob(overview.readme.path || "README.md")}
-                    className="cursor-pointer hover:text-glacier-mint hover:underline"
+                    className="cursor-pointer hover:text-link hover:underline"
                   >
                     {overview.readme.path || "README.md"}
                   </button>
@@ -1076,10 +1076,10 @@ export function RepoOverviewPage({
           {/* Releases Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-limestone-50">
+              <h2 className="font-display text-sm font-semibold text-text-primary">
                 Releases
               </h2>
-              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-text-muted">
+              <span className="rounded-full bg-surface-elevated px-2 py-0.5 font-mono text-[10px] text-text-muted">
                 {repository.release_count}
               </span>
             </div>
@@ -1088,7 +1088,7 @@ export function RepoOverviewPage({
               <div className="mt-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-limestone-50">
+                    <span className="font-mono text-xs font-semibold text-text-primary">
                       {repository.latest_release_tag}
                     </span>
                     <Badge variant="success">Latest</Badge>
@@ -1100,7 +1100,7 @@ export function RepoOverviewPage({
                   )}
                 </div>
                 {repository.release_count > 1 && (
-                  <p className="text-xs text-glacier-mint">
+                  <p className="text-xs text-link">
                     + {repository.release_count - 1} release
                     {repository.release_count - 1 === 1 ? "" : "s"}
                   </p>
@@ -1114,10 +1114,10 @@ export function RepoOverviewPage({
           {/* Contributors Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-limestone-50">
+              <h2 className="font-display text-sm font-semibold text-text-primary">
                 Contributors
               </h2>
-              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-text-muted">
+              <span className="rounded-full bg-surface-elevated px-2 py-0.5 font-mono text-[10px] text-text-muted">
                 {contributors.length}
               </span>
             </div>
@@ -1142,7 +1142,7 @@ export function RepoOverviewPage({
 
           {/* Languages Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
-            <h2 className="font-display text-sm font-semibold text-limestone-50">
+            <h2 className="font-display text-sm font-semibold text-text-primary">
               Languages
             </h2>
 
@@ -1150,7 +1150,7 @@ export function RepoOverviewPage({
               <p className="mt-2 text-xs text-text-muted">No language statistics yet.</p>
             ) : (
               <div className="mt-3 space-y-3">
-                <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
                   {languages.map((lang) => (
                     <div
                       key={lang.name}

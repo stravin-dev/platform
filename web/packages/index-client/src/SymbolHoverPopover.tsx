@@ -79,12 +79,12 @@ export function SymbolHoverPopover({
       role="dialog"
       aria-label={`Symbol intelligence for ${symbol || path}`}
       data-testid="symbol-hover-popover"
-      className="rounded-lg border border-accent-index/60 bg-slate-900 p-3 text-xs shadow-xl"
+      className="rounded-lg border border-accent-index/60 bg-surface p-3 text-xs shadow-xl"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="index">Stravin Index</Badge>
-          <span className="font-mono font-semibold text-limestone-50">
+          <span className="font-mono font-semibold text-text-primary">
             {hover?.symbol_name || symbol || "Symbol"}
           </span>
           {hover?.kind && <Badge variant="neutral">{hover.kind}</Badge>}
@@ -111,7 +111,7 @@ export function SymbolHoverPopover({
         ) : (
           <>
             {hover?.signature && (
-              <pre className="overflow-x-auto rounded border border-border-subtle bg-basalt-950 px-2.5 py-2 font-mono text-[11px] text-accent-index">
+              <pre className="overflow-x-auto rounded border border-border-subtle bg-canvas px-2.5 py-2 font-mono text-[11px] text-accent-index">
                 {hover.signature}
               </pre>
             )}

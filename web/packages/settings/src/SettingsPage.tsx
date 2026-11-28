@@ -350,8 +350,8 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
               aria-current={active ? "page" : undefined}
               className={`w-full cursor-pointer rounded-md border px-3 py-2 text-left transition-colors ${
                 active
-                  ? "border-strata-teal/50 bg-strata-teal/15 text-limestone-50"
-                  : "border-transparent text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                  ? "border-strata-teal/50 bg-strata-teal/15 text-text-primary"
+                  : "border-transparent text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
               }`}
             >
               <div className="text-sm font-medium">{item.label}</div>
@@ -403,12 +403,12 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
             <Badge variant="core">Standalone Active</Badge>
           </header>
           {error && (
-            <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+            <p role="alert" className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg">
               {error}
             </p>
           )}
           {statusMsg && (
-            <p role="status" className="rounded-md border border-glacier-mint/40 bg-abyss-teal/30 px-3 py-2 text-xs text-glacier-mint">
+            <p role="status" className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link">
               {statusMsg}
             </p>
           )}
@@ -618,11 +618,11 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                     data-testid="pat-secret-banner"
                     className="mt-4 rounded-lg border border-glacier-mint/50 bg-abyss-teal/25 p-3"
                   >
-                    <p className="text-xs font-semibold text-glacier-mint">
+                    <p className="text-xs font-semibold text-link">
                       Copy your new Personal Access Token now — it will not be shown again.
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <code className="flex-1 break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-xs text-limestone-50">
+                      <code className="flex-1 break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary">
                         {createdSecret}
                       </code>
                       <Button size="sm" variant="secondary" onClick={handleCopySecret}>
@@ -756,7 +756,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                       {requiredChecks.map((chk) => (
                         <span
                           key={`${chk.app_id}:${chk.check_name}`}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-basalt-950 px-2.5 py-1 font-mono text-[11px] text-limestone-50"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-[11px] text-text-primary"
                         >
                           <span>{chk.check_name}</span>
                           <span className="text-text-muted">({chk.app_id})</span>
@@ -764,7 +764,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                             type="button"
                             aria-label={`Remove ${chk.check_name}`}
                             onClick={() => handleRemoveRequiredCheck(chk.app_id, chk.check_name)}
-                            className="cursor-pointer text-text-muted hover:text-rivet-terracotta"
+                            className="cursor-pointer text-text-muted hover:text-accent-fg"
                           >
                             ×
                           </button>

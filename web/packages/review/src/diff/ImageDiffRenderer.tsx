@@ -220,7 +220,7 @@ export function ImageDiffRenderer({
               onClick={() => setMode(m.id)}
               className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors ${
                 mode === m.id
-                  ? "bg-slate-800 text-limestone-50"
+                  ? "bg-surface-elevated text-text-primary"
                   : "text-text-muted hover:text-text-primary"
               }`}
             >
@@ -250,7 +250,7 @@ export function ImageDiffRenderer({
                     height: e.currentTarget.naturalHeight,
                   })
                 }
-                className="max-h-96 w-full rounded border border-border-subtle bg-basalt-950 object-contain"
+                className="max-h-96 w-full rounded border border-border-subtle bg-canvas object-contain"
               />
             ) : (
               <div className="flex h-40 items-center justify-center rounded border border-dashed border-border-subtle text-text-muted">
@@ -277,7 +277,7 @@ export function ImageDiffRenderer({
                     height: e.currentTarget.naturalHeight,
                   })
                 }
-                className="max-h-96 w-full rounded border border-border-subtle bg-basalt-950 object-contain"
+                className="max-h-96 w-full rounded border border-border-subtle bg-canvas object-contain"
               />
             ) : (
               <div className="flex h-40 items-center justify-center rounded border border-dashed border-border-subtle text-text-muted">
@@ -305,7 +305,7 @@ export function ImageDiffRenderer({
               className="flex-1 accent-strata-teal"
             />
           </div>
-          <div className="relative overflow-hidden rounded-md border border-border-subtle bg-basalt-950">
+          <div className="relative overflow-hidden rounded-md border border-border-subtle bg-canvas">
             {beforeSrc && (
               <img
                 src={beforeSrc}
@@ -347,7 +347,7 @@ export function ImageDiffRenderer({
               className="flex-1 accent-strata-teal"
             />
           </div>
-          <div className="relative overflow-hidden rounded-md border border-border-subtle bg-basalt-950">
+          <div className="relative overflow-hidden rounded-md border border-border-subtle bg-canvas">
             {beforeSrc && (
               <img
                 src={beforeSrc}
@@ -402,7 +402,7 @@ export function ImageDiffRenderer({
             )}
           </div>
 
-          <div className="flex items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-basalt-950 p-2">
+          <div className="flex items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-canvas p-2">
             <canvas
               ref={canvasRef}
               aria-label={`Pixel diff canvas for ${file.path}`}
@@ -418,7 +418,7 @@ export function ImageDiffRenderer({
             href={afterSrc || beforeSrc}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-glacier-mint transition-colors hover:bg-slate-800"
+            className="inline-flex items-center rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-link transition-colors hover:bg-surface-elevated"
           >
             Open raw blob
           </a>

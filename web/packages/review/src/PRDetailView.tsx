@@ -423,18 +423,18 @@ export function PRDetailView({
               signerEmail={signature?.signer_principal_id}
             />
           </div>
-          <h1 className="font-display text-xl font-semibold text-limestone-50">
+          <h1 className="font-display text-xl font-semibold text-text-primary">
             {pr.title}{" "}
             <span className="font-mono text-base font-normal text-text-muted">
               #{pr.number}
             </span>
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-link">
               {pr.source_branch}
             </span>
             <span aria-hidden="true">→</span>
-            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-glacier-mint">
+            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-link">
               {pr.target_branch}
             </span>
             <span>· {files.length} files changed</span>
@@ -457,12 +457,12 @@ export function PRDetailView({
       />
 
       {error && (
-        <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+        <p role="alert" className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg">
           {error}
         </p>
       )}
       {notice && (
-        <p role="status" className="rounded-md border border-glacier-mint/40 bg-abyss-teal/25 px-3 py-2 text-xs text-glacier-mint">
+        <p role="status" className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link">
           {notice}
         </p>
       )}
@@ -488,7 +488,7 @@ export function PRDetailView({
             onClick={() => setTab(id)}
             className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
               tab === id
-                ? "border-accent-review text-limestone-50"
+                ? "border-accent-review text-text-primary"
                 : "border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
@@ -532,7 +532,7 @@ export function PRDetailView({
                         onClick={() => setReviewDecision(decision)}
                         className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                           reviewDecision === decision
-                            ? "border-accent-review bg-accent-review/15 text-limestone-50"
+                            ? "border-accent-review bg-accent-review/15 text-text-primary"
                             : "border-border-subtle bg-canvas text-text-muted"
                         }`}
                       >
@@ -545,7 +545,7 @@ export function PRDetailView({
                     value={reviewSummary}
                     onChange={(e) => setReviewSummary(e.target.value)}
                     placeholder="Leave a review summary…"
-                    className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+                    className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                   />
                   <Button type="submit" variant="secondary" disabled={busy}>
                     Submit Review
@@ -612,7 +612,7 @@ export function PRDetailView({
                     onClick={() => setViewMode("split")}
                     className={`cursor-pointer rounded px-2.5 py-1 ${
                       viewMode === "split"
-                        ? "bg-slate-800 text-limestone-50"
+                        ? "bg-surface-elevated text-text-primary"
                         : "text-text-muted"
                     }`}
                   >
@@ -623,7 +623,7 @@ export function PRDetailView({
                     onClick={() => setViewMode("unified")}
                     className={`cursor-pointer rounded px-2.5 py-1 ${
                       viewMode === "unified"
-                        ? "bg-slate-800 text-limestone-50"
+                        ? "bg-surface-elevated text-text-primary"
                         : "text-text-muted"
                     }`}
                   >
@@ -650,7 +650,7 @@ export function PRDetailView({
                       value={commentBody}
                       onChange={(e) => setCommentBody(e.target.value)}
                       placeholder="Write an inline review comment…"
-                      className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+                      className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                     />
                     <Button type="submit" variant="primary" size="sm" disabled={busy}>
                       Post comment
@@ -679,8 +679,8 @@ export function PRDetailView({
                               }
                               className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left font-mono transition-colors ${
                                 selectedFile === f.path
-                                  ? "bg-slate-800 text-glacier-mint"
-                                  : "text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                                  ? "bg-surface-elevated text-link"
+                                  : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
                               }`}
                             >
                               <span className="truncate">{f.path}</span>
@@ -753,7 +753,7 @@ export function PRDetailView({
                                       }))
                                     }
                                     placeholder="Symbol hover…"
-                                    className="w-28 rounded border border-border-subtle bg-basalt-950 px-2 py-0.5 font-mono text-[11px] text-text-primary outline-none focus:border-accent-index"
+                                    className="w-28 rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-text-primary outline-none focus:border-accent-index"
                                   />
                                   <button
                                     type="submit"
@@ -807,7 +807,7 @@ export function PRDetailView({
                           </header>
 
                           {!isViewed && symbolLookup && symbolLookup.path === file.path && (
-                            <div className="border-b border-border-subtle bg-basalt-950/80 p-3">
+                            <div className="border-b border-border-subtle bg-canvas/80 p-3">
                               <SymbolHoverPopover
                                 repoId={repoId}
                                 path={file.path}

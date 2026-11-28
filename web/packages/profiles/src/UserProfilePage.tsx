@@ -93,7 +93,7 @@ function EditProfileModal({
       onClick={(event) => {
         if (event.target === dialogRef.current) onClose();
       }}
-      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-slate-800 bg-slate-900 p-0 text-text-primary shadow-2xl"
+      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
     >
       <form
         onSubmit={(e) => {
@@ -109,7 +109,7 @@ function EditProfileModal({
         className="flex flex-col"
       >
         <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-limestone-50">
+          <h2 id={titleId} className="font-display text-base font-semibold text-text-primary">
             Edit profile
           </h2>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close edit profile">
@@ -121,7 +121,7 @@ function EditProfileModal({
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-2 text-xs text-rivet-terracotta"
+              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
             >
               {error}
             </div>
@@ -134,7 +134,7 @@ function EditProfileModal({
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               maxLength={120}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
 
@@ -145,7 +145,7 @@ function EditProfileModal({
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               maxLength={500}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
 
@@ -157,7 +157,7 @@ function EditProfileModal({
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
                 maxLength={120}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
               />
             </label>
 
@@ -168,7 +168,7 @@ function EditProfileModal({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 maxLength={120}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
               />
             </label>
           </div>
@@ -180,7 +180,7 @@ function EditProfileModal({
               value={websiteUrl}
               onChange={(e) => setWebsiteUrl(e.target.value)}
               placeholder="https://stravin.dev"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
         </div>
@@ -425,13 +425,13 @@ export function UserProfilePage({
             aria-current={tab === item.id ? "page" : undefined}
             className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
               tab === item.id
-                ? "border-strata-teal text-limestone-50"
+                ? "border-strata-teal text-text-primary"
                 : "border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
             <span>{item.label}</span>
             {item.count !== undefined && (
-              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+              <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
                 {item.count}
               </span>
             )}
@@ -442,7 +442,7 @@ export function UserProfilePage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
         >
           {error}
         </div>
@@ -469,7 +469,7 @@ export function UserProfilePage({
             )}
 
             <div className="min-w-0">
-              <h1 className="truncate font-display text-xl font-bold text-limestone-50">
+              <h1 className="truncate font-display text-xl font-bold text-text-primary">
                 {displayName}
               </h1>
               <p className="font-mono text-sm text-text-muted">@{profile.username}</p>
@@ -520,14 +520,14 @@ export function UserProfilePage({
           {/* Follower / Following counts */}
           <div className="flex items-center gap-2 text-xs text-text-muted">
             <span>
-              <strong className="font-semibold text-limestone-50">
+              <strong className="font-semibold text-text-primary">
                 {profile.follower_count}
               </strong>{" "}
               followers
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              <strong className="font-semibold text-limestone-50">
+              <strong className="font-semibold text-text-primary">
                 {profile.following_count}
               </strong>{" "}
               following
@@ -609,7 +609,7 @@ export function UserProfilePage({
                     <div className="flex min-w-0 items-center gap-2.5">
                       <StravinMark className="h-5 w-5 shrink-0" />
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-xs font-semibold text-limestone-50">
+                        <div className="truncate font-mono text-xs font-semibold text-text-primary">
                           {org.slug}
                         </div>
                         <div className="truncate text-[11px] text-text-muted">
@@ -632,7 +632,7 @@ export function UserProfilePage({
               {/* Pinned Repositories 2x2 Grid */}
               <section aria-label="Pinned Repositories" className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-display text-sm font-semibold text-limestone-50">
+                  <h2 className="font-display text-sm font-semibold text-text-primary">
                     Pinned Repositories
                   </h2>
                   <div className="flex items-center gap-3">
@@ -745,7 +745,7 @@ export function UserProfilePage({
                 className="rounded-lg border border-border-subtle bg-surface p-4"
               >
                 <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-limestone-50">
+                  <h2 className="font-display text-sm font-semibold text-text-primary">
                     Recent Contribution Activity
                   </h2>
                   <span className="text-xs text-text-muted">
@@ -793,13 +793,13 @@ export function UserProfilePage({
                   value={repoQuery}
                   onChange={(e) => setRepoQuery(e.target.value)}
                   placeholder={`Find a repository for @${profile.username}…`}
-                  className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-basalt-950 px-3 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                 />
                 <select
                   aria-label="Filter by visibility"
                   value={repoType}
                   onChange={(e) => setRepoType(e.target.value as "" | "public" | "private")}
-                  className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                 >
                   <option value="">Type: All</option>
                   <option value="public">Public</option>
@@ -809,7 +809,7 @@ export function UserProfilePage({
                   aria-label="Filter by language"
                   value={repoLang}
                   onChange={(e) => setRepoLang(e.target.value)}
-                  className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                 >
                   <option value="">Language: All</option>
                   {availableLanguages.map((lang) => (
@@ -822,7 +822,7 @@ export function UserProfilePage({
                   aria-label="Sort repositories"
                   value={repoSort}
                   onChange={(e) => setRepoSort(e.target.value as "updated" | "name" | "stars")}
-                  className="rounded-md border border-border-subtle bg-basalt-950 px-2.5 py-1.5 text-xs text-limestone-50 outline-none focus:border-glacier-mint"
+                  className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                 >
                   <option value="updated">Sort: Updated</option>
                   <option value="name">Sort: Name</option>
@@ -912,7 +912,7 @@ export function UserProfilePage({
                 to={contributions?.to}
               />
               <section className="rounded-lg border border-border-subtle bg-surface p-4">
-                <h2 className="mb-3 font-display text-sm font-semibold text-limestone-50">
+                <h2 className="mb-3 font-display text-sm font-semibold text-text-primary">
                   Contribution Timeline
                 </h2>
                 {activityEntries.length === 0 ? (
@@ -928,7 +928,7 @@ export function UserProfilePage({
                         className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
                       >
                         <div className="space-y-0.5">
-                          <div className="font-mono font-semibold text-limestone-50">
+                          <div className="font-mono font-semibold text-text-primary">
                             {day.day}
                           </div>
                           <div className="text-text-muted">

@@ -115,7 +115,7 @@ export function ContributionHeatmap({
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h2 className="font-display text-sm font-semibold text-limestone-50">
+          <h2 className="font-display text-sm font-semibold text-text-primary">
             {totalContributions.toLocaleString()} contributions in the last year
           </h2>
           <span className="text-xs text-text-muted">

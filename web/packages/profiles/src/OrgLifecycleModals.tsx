@@ -175,11 +175,11 @@ export function InviteMemberModal({
       onClick={(event) => {
         if (event.target === dialogRef.current) onClose();
       }}
-      className="m-auto w-[min(30rem,92vw)] rounded-xl border border-slate-800 bg-slate-900 p-0 text-text-primary shadow-2xl"
+      className="m-auto w-[min(30rem,92vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
         <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-limestone-50">
+          <h2 id={titleId} className="font-display text-base font-semibold text-text-primary">
             Invite member to @{orgSlug}
           </h2>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close invite member">
@@ -188,16 +188,16 @@ export function InviteMemberModal({
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <p className="rounded-md border border-strata-teal/35 bg-abyss-teal/20 px-3 py-2 text-xs leading-relaxed text-text-primary">
+          <p className="rounded-md border border-strata-teal/35 bg-strata-teal/15 px-3 py-2 text-xs leading-relaxed text-text-primary">
             An invitation email will be sent to the recipient. They will only join{" "}
-            <span className="font-mono text-glacier-mint">@{orgSlug}</span> after accepting the
+            <span className="font-mono text-link">@{orgSlug}</span> after accepting the
             emailed invitation link with a verified matching email address.
           </p>
 
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-2 text-xs text-rivet-terracotta"
+              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
             >
               {error}
             </div>
@@ -211,7 +211,7 @@ export function InviteMemberModal({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="teammate@example.com"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
 
@@ -220,7 +220,7 @@ export function InviteMemberModal({
             <select
               value={role}
               onChange={(e) => setRole(e.target.value as OrgRole)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             >
               {allowedRoles.map((r) => (
                 <option key={r} value={r}>
@@ -306,11 +306,11 @@ export function DeleteOrgModal({
       onClick={(event) => {
         if (event.target === dialogRef.current) onClose();
       }}
-      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-rivet-terracotta/50 bg-slate-900 p-0 text-text-primary shadow-2xl"
+      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-accent-fg/50 bg-surface p-0 text-text-primary shadow-2xl"
     >
       <form onSubmit={(e) => void handleDelete(e)} className="flex flex-col">
         <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-rivet-terracotta">
+          <h2 id={titleId} className="font-display text-base font-semibold text-accent-fg">
             Delete organization @{orgSlug}
           </h2>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close delete organization">
@@ -319,8 +319,8 @@ export function DeleteOrgModal({
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <div className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3.5 py-3 text-xs leading-relaxed text-limestone-50">
-            <p className="font-semibold text-rivet-terracotta">
+          <div className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-3 text-xs leading-relaxed text-text-primary">
+            <p className="font-semibold text-accent-fg">
               Permanent, irreversible deletion
             </p>
             <p className="mt-1">
@@ -334,7 +334,7 @@ export function DeleteOrgModal({
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3 py-2 text-xs text-rivet-terracotta"
+              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
             >
               {error}
             </div>
@@ -342,7 +342,7 @@ export function DeleteOrgModal({
 
           <label className="block">
             <span className="text-xs font-medium text-text-muted">
-              Type <code className="font-mono text-limestone-50">{orgSlug}</code> to confirm
+              Type <code className="font-mono text-text-primary">{orgSlug}</code> to confirm
             </span>
             <input
               type="text"
@@ -351,7 +351,7 @@ export function DeleteOrgModal({
               onChange={(e) => setConfirmSlug(e.target.value)}
               placeholder={orgSlug}
               aria-label="Confirm organization slug"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-sm text-limestone-50 outline-none focus:border-rivet-terracotta"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-accent-fg"
             />
           </label>
         </div>
@@ -530,7 +530,7 @@ export function CreateRepoPage({
       <header className="space-y-1 border-b border-border-subtle pb-4">
         <div className="flex items-center gap-2.5">
           <StravinMark className="h-6 w-6 shrink-0" />
-          <h1 className="font-display text-xl font-bold text-limestone-50">
+          <h1 className="font-display text-xl font-bold text-text-primary">
             Create a new repository
           </h1>
         </div>
@@ -547,7 +547,7 @@ export function CreateRepoPage({
         {error && (
           <div
             role="alert"
-            className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3.5 py-2.5 text-xs text-rivet-terracotta"
+            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
           >
             {error}
           </div>
@@ -560,7 +560,7 @@ export function CreateRepoPage({
               aria-label="Repository owner"
               value={owner}
               onChange={(e) => setOwner(e.target.value)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-link"
             >
               {ownerOptions.map((opt) => (
                 <option key={opt.slug} value={opt.slug}>
@@ -587,13 +587,13 @@ export function CreateRepoPage({
               onChange={(e) => setName(e.target.value)}
               placeholder="my-service"
               maxLength={100}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
         </div>
 
         {nameError && (
-          <p className="text-xs text-rivet-terracotta" role="status">
+          <p className="text-xs text-accent-fg" role="status">
             {nameError}
           </p>
         )}
@@ -606,14 +606,14 @@ export function CreateRepoPage({
             onChange={(e) => setDescription(e.target.value)}
             maxLength={500}
             placeholder="Short summary of what this repository builds."
-            className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
           />
         </label>
 
         <fieldset className="space-y-2 border-t border-border-subtle pt-4">
           <legend className="text-xs font-medium text-text-muted">Visibility</legend>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-subtle bg-basalt-950 p-3">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3">
               <input
                 type="radio"
                 name="repo-visibility"
@@ -623,14 +623,14 @@ export function CreateRepoPage({
                 className="mt-0.5 accent-strata-teal"
               />
               <div>
-                <div className="text-xs font-semibold text-limestone-50">Public</div>
+                <div className="text-xs font-semibold text-text-primary">Public</div>
                 <div className="text-[11px] text-text-muted">
                   Anyone in the workspace can view and clone this repository.
                 </div>
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-subtle bg-basalt-950 p-3">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3">
               <input
                 type="radio"
                 name="repo-visibility"
@@ -640,7 +640,7 @@ export function CreateRepoPage({
                 className="mt-0.5 accent-strata-teal"
               />
               <div>
-                <div className="text-xs font-semibold text-limestone-50">Private</div>
+                <div className="text-xs font-semibold text-text-primary">Private</div>
                 <div className="text-[11px] text-text-muted">
                   Restricted to authorized organization members and collaborators.
                 </div>
@@ -657,7 +657,7 @@ export function CreateRepoPage({
               value={defaultBranch}
               onChange={(e) => setDefaultBranch(e.target.value)}
               placeholder="main"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
 
@@ -667,7 +667,7 @@ export function CreateRepoPage({
               aria-label="License"
               value={licenseSpdx}
               onChange={(e) => setLicenseSpdx(e.target.value)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             >
               {LICENSE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -789,13 +789,13 @@ export function CreateOrgPage({
       <header className="space-y-1 border-b border-border-subtle pb-4">
         <div className="flex items-center gap-2.5">
           <StravinMark className="h-6 w-6 shrink-0" />
-          <h1 className="font-display text-xl font-bold text-limestone-50">
+          <h1 className="font-display text-xl font-bold text-text-primary">
             Create an organization
           </h1>
         </div>
         <p className="text-xs text-text-muted">
           Collaborate across shared repositories, teams, and RBAC roles. You will automatically
-          be assigned as the initial <code className="font-mono text-glacier-mint">owner</code>{" "}
+          be assigned as the initial <code className="font-mono text-link">owner</code>{" "}
           of this organization.
         </p>
       </header>
@@ -807,7 +807,7 @@ export function CreateOrgPage({
         {error && (
           <div
             role="alert"
-            className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3.5 py-2.5 text-xs text-rivet-terracotta"
+            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
           >
             {error}
           </div>
@@ -823,7 +823,7 @@ export function CreateOrgPage({
             onChange={(e) => setSlug(e.target.value)}
             placeholder="acme-engineering"
             maxLength={64}
-            className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 font-mono text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-link"
           />
           <span className="mt-1 block text-[11px] text-text-muted">
             URL handle: <code className="font-mono">/{slug.trim().toLowerCase() || "your-org"}</code>
@@ -831,7 +831,7 @@ export function CreateOrgPage({
         </label>
 
         {slugError && (
-          <p className="text-xs text-rivet-terracotta" role="status">
+          <p className="text-xs text-accent-fg" role="status">
             {slugError}
           </p>
         )}
@@ -846,7 +846,7 @@ export function CreateOrgPage({
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="Acme Engineering"
             maxLength={120}
-            className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
           />
         </label>
 
@@ -858,7 +858,7 @@ export function CreateOrgPage({
             onChange={(e) => setDescription(e.target.value)}
             maxLength={500}
             placeholder="What your team builds in Stravin."
-            className="mt-1 w-full rounded-md border border-border-subtle bg-basalt-950 px-3 py-2 text-sm text-limestone-50 outline-none focus:border-glacier-mint"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
           />
         </label>
 
@@ -934,7 +934,7 @@ export function AcceptInvitationPage({
         <div className="flex items-center gap-3">
           <StravinMark className="h-7 w-7 shrink-0" />
           <div>
-            <h1 className="font-display text-lg font-bold text-limestone-50">
+            <h1 className="font-display text-lg font-bold text-text-primary">
               Organization invitation
             </h1>
             <p className="text-xs text-text-muted">
@@ -944,7 +944,7 @@ export function AcceptInvitationPage({
         </div>
 
         {!session.authenticated ? (
-          <div className="space-y-4 rounded-lg border border-border-subtle bg-basalt-950 p-4">
+          <div className="space-y-4 rounded-lg border border-border-subtle bg-canvas p-4">
             <p className="text-xs leading-relaxed text-text-primary">
               Sign in with the verified email address that received this invitation to join the
               organization.
@@ -959,14 +959,14 @@ export function AcceptInvitationPage({
             </div>
           </div>
         ) : result ? (
-          <div className="space-y-4 rounded-lg border border-glacier-mint/40 bg-abyss-teal/25 p-4">
+          <div className="space-y-4 rounded-lg border border-strata-teal/40 bg-strata-teal/15 p-4">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="success">Invitation accepted</Badge>
               <Badge variant="core">Role: {result.membership.role}</Badge>
             </div>
-            <p className="text-xs leading-relaxed text-limestone-50">
+            <p className="text-xs leading-relaxed text-text-primary">
               You have joined the organization as{" "}
-              <code className="font-mono text-glacier-mint">{result.membership.role}</code>.
+              <code className="font-mono text-link">{result.membership.role}</code>.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -988,15 +988,15 @@ export function AcceptInvitationPage({
             {error && (
               <div
                 role="alert"
-                className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-3.5 py-2.5 text-xs text-rivet-terracotta"
+                className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
               >
                 {error}
               </div>
             )}
 
-            <div className="rounded-lg border border-border-subtle bg-basalt-950 p-4 text-xs text-text-muted">
+            <div className="rounded-lg border border-border-subtle bg-canvas p-4 text-xs text-text-muted">
               Signed in as{" "}
-              <strong className="font-mono text-limestone-50">@{session.username}</strong>
+              <strong className="font-mono text-text-primary">@{session.username}</strong>
               {session.email ? ` (${session.email})` : ""}. Your verified email must match the
               invitation recipient.
             </div>

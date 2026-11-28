@@ -124,6 +124,9 @@ export interface AuthModalProps {
   onAuthenticated: () => Promise<void> | void;
 }
 
+const AUTH_INPUT_CLASS =
+  "mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary placeholder:text-text-muted/70 outline-none focus:border-link focus:ring-1 focus:ring-link";
+
 export function AuthModal({
   open,
   mode,
@@ -233,13 +236,13 @@ export function AuthModal({
           onClose();
         }
       }}
-      className="m-auto w-[min(26rem,92vw)] max-w-md rounded-xl border border-slate-800 bg-slate-900 p-0 text-text-primary shadow-2xl"
+      className="m-auto w-[min(26rem,92vw)] max-w-md rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
     >
       <div className="p-6">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <StravinMark className="h-6 w-6 shrink-0" />
-            <h1 id={headingId} className="font-display text-lg font-semibold text-limestone-50">
+            <h1 id={headingId} className="font-display text-lg font-semibold text-text-primary">
               {mode === "signin" ? "Sign in to Stravin" : "Create Stravin account"}
             </h1>
           </div>
@@ -249,13 +252,13 @@ export function AuthModal({
         </div>
 
         <p className="mt-1.5 text-xs text-text-muted">
-          Cookie-terminated BFF session backed by <code className="font-mono text-glacier-mint">stravin-auth</code>.
+          Cookie-terminated BFF session backed by <code className="font-mono text-link">stravin-auth</code>.
         </p>
 
         <div
           role="group"
           aria-label="Authentication mode"
-          className="mt-4 grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-basalt-950 p-1 text-xs"
+          className="mt-4 grid grid-cols-2 gap-1 rounded-lg border border-border-subtle bg-canvas p-1 text-xs"
         >
           <button
             type="button"
@@ -266,7 +269,7 @@ export function AuthModal({
             }}
             className={`cursor-pointer rounded-md py-1.5 font-medium transition-colors ${
               mode === "signin"
-                ? "border border-slate-800 bg-slate-800 text-limestone-50 shadow-sm"
+                ? "border border-border-subtle bg-surface text-text-primary shadow-sm"
                 : "border border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
@@ -281,7 +284,7 @@ export function AuthModal({
             }}
             className={`cursor-pointer rounded-md py-1.5 font-medium transition-colors ${
               mode === "signup"
-                ? "border border-slate-800 bg-slate-800 text-limestone-50 shadow-sm"
+                ? "border border-border-subtle bg-surface text-text-primary shadow-sm"
                 : "border border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
@@ -303,7 +306,7 @@ export function AuthModal({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="alice"
-              className="mt-1 w-full rounded-md border border-slate-800 bg-basalt-950 px-3 py-2 text-sm text-text-primary placeholder:text-text-muted/60 outline-none focus:border-glacier-mint focus:ring-1 focus:ring-glacier-mint"
+              className={AUTH_INPUT_CLASS}
             />
           </div>
 
@@ -321,7 +324,7 @@ export function AuthModal({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="alice@stravin.dev"
-                className="mt-1 w-full rounded-md border border-slate-800 bg-basalt-950 px-3 py-2 text-sm text-text-primary placeholder:text-text-muted/60 outline-none focus:border-glacier-mint focus:ring-1 focus:ring-glacier-mint"
+                className={AUTH_INPUT_CLASS}
               />
             </div>
           )}
@@ -339,12 +342,12 @@ export function AuthModal({
               autoComplete={mode === "signin" ? "current-password" : "new-password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-md border border-slate-800 bg-basalt-950 px-3 py-2 text-sm text-text-primary placeholder:text-text-muted/60 outline-none focus:border-glacier-mint focus:ring-1 focus:ring-glacier-mint"
+              className={AUTH_INPUT_CLASS}
             />
           </div>
 
           {error && (
-            <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+            <p role="alert" className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg">
               {error}
             </p>
           )}

@@ -150,7 +150,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by title, branch, or #number…"
-          className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-slate-900 px-3 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-muted/70 outline-none focus:border-glacier-mint"
+          className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-muted/70 outline-none focus:border-link"
         />
 
         <div className="flex flex-wrap items-center gap-2">
@@ -162,8 +162,8 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                 onClick={() => setStateFilter(state)}
                 className={`cursor-pointer rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
                   stateFilter === state
-                    ? "border-accent-review bg-accent-review/15 text-limestone-50"
-                    : "border-border-subtle bg-slate-900 text-text-muted hover:text-text-primary"
+                    ? "border-accent-review bg-accent-review/15 text-text-primary"
+                    : "border-border-subtle bg-surface text-text-muted hover:text-text-primary"
                 }`}
               >
                 {state}
@@ -178,7 +178,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
       </div>
 
       {error && (
-        <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+        <p role="alert" className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg">
           {error}
         </p>
       )}
@@ -196,10 +196,10 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border-subtle bg-slate-900">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900/90 px-4 py-2.5 text-xs">
+        <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface/90 px-4 py-2.5 text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-limestone-50">
+              <span className="font-semibold text-text-primary">
                 {filtered.length}{" "}
                 {stateFilter === "ALL" ? "" : `${stateFilter.charAt(0) + stateFilter.slice(1).toLowerCase()} `}
                 Pull {filtered.length === 1 ? "Request" : "Requests"}
@@ -216,7 +216,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                 <button
                   type="button"
                   onClick={() => setSelectedPrId(pr.id)}
-                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-800/50"
+                  className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-elevated/50"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -231,7 +231,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                       >
                         {pr.state}
                       </Badge>
-                      <span className="truncate text-sm font-medium text-limestone-50">
+                      <span className="truncate text-sm font-medium text-text-primary">
                         {pr.title}
                       </span>
                       {pr.stack_id && (
@@ -244,7 +244,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-muted">
                       <span>#{pr.number}</span>
                       <span>·</span>
-                      <span className="text-glacier-mint">{pr.source_branch}</span>
+                      <span className="text-link">{pr.source_branch}</span>
                       <span aria-hidden="true">→</span>
                       <span>{pr.target_branch}</span>
                       <span>· {pr.stack_merge_mode}</span>
@@ -268,11 +268,11 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
         onClick={(e) => {
           if (e.target === createDialogRef.current) setCreateOpen(false);
         }}
-        className="m-auto w-[min(32rem,94vw)] rounded-xl border border-slate-800 bg-slate-900 p-0 text-text-primary shadow-2xl"
+        className="m-auto w-[min(32rem,94vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
       >
         <form onSubmit={handleOpenPr} className="space-y-3 p-6">
           <div className="flex items-center justify-between">
-            <h1 id={createTitleId} className="font-display text-base font-semibold text-limestone-50">
+            <h1 id={createTitleId} className="font-display text-base font-semibold text-text-primary">
               Open Pull Request
             </h1>
             <Button size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>
@@ -289,7 +289,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="feat(auth): add passkey verification"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -303,7 +303,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                 value={sourceBranch}
                 onChange={(e) => setSourceBranch(e.target.value)}
                 placeholder="feat/auth-ui"
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
+                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
               />
             </div>
             <div>
@@ -316,7 +316,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
                 value={targetBranch}
                 onChange={(e) => setTargetBranch(e.target.value)}
                 placeholder="main"
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
+                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
               />
             </div>
           </div>
@@ -328,7 +328,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
               id="pr-merge-mode"
               value={stackMergeMode}
               onChange={(e) => setStackMergeMode(e.target.value as StackMergeMode)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
             >
               <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
               <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>
@@ -343,7 +343,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">

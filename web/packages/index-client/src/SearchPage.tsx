@@ -25,7 +25,7 @@ function HighlightedSnippet({ line }: { line: SearchMatchLine }) {
   return (
     <span className="font-mono text-xs text-text-primary">
       <span>{text.slice(0, start)}</span>
-      <mark className="rounded bg-accent-index/30 px-0.5 text-limestone-50">
+      <mark className="rounded bg-accent-index/30 px-0.5 text-text-primary">
         {text.slice(start, end)}
       </mark>
       <span>{text.slice(end)}</span>
@@ -194,7 +194,7 @@ export function SearchPage({ repoId }: SearchPageProps) {
       </Panel>
 
       {error && (
-        <p role="alert" className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta">
+        <p role="alert" className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg">
           {error}
         </p>
       )}
@@ -219,11 +219,11 @@ export function SearchPage({ repoId }: SearchPageProps) {
                 key={`${hit.repo_id}:${hit.path}:${hit.commit_oid}`}
                 className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
               >
-                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-slate-900/70 px-3 py-2 text-xs">
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface/70 px-3 py-2 text-xs">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="font-mono text-accent-index">{hit.repo_id}</span>
                     <span className="text-text-muted">/</span>
-                    <span className="truncate font-mono font-medium text-limestone-50">
+                    <span className="truncate font-mono font-medium text-text-primary">
                       {hit.path}
                     </span>
                   </div>
@@ -237,7 +237,7 @@ export function SearchPage({ repoId }: SearchPageProps) {
                   {hit.lines.map((line) => (
                     <li
                       key={`${hit.path}:${line.line_number}`}
-                      className="flex items-start gap-3 px-3 py-1.5 hover:bg-slate-900/50"
+                      className="flex items-start gap-3 px-3 py-1.5 hover:bg-surface-elevated/50"
                     >
                       <span className="w-10 shrink-0 select-none text-right font-mono text-[11px] text-text-muted">
                         {line.line_number}

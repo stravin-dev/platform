@@ -39,7 +39,7 @@ describe("Branding assets and modal alignment", () => {
     expect(rect).toHaveAttribute("fill", "#E06D53");
   });
 
-  it("centers AuthModal with Slate 900 surface and switches Sign In / Sign Up modes", () => {
+  it("centers AuthModal with semantic surface tokens and switches Sign In / Sign Up modes", () => {
     const onModeChange = vi.fn();
     const { container } = render(
       <AuthModal
@@ -52,7 +52,8 @@ describe("Branding assets and modal alignment", () => {
     );
 
     const dialog = container.querySelector("dialog");
-    expect(dialog).toHaveClass("m-auto", "bg-slate-900", "border-slate-800");
+    expect(dialog).toHaveClass("m-auto", "bg-surface", "border-border-subtle", "text-text-primary");
+    expect(dialog).not.toHaveClass("bg-slate-900", "border-slate-800");
 
     fireEvent.click(screen.getByRole("button", { name: "Sign Up" }));
     expect(onModeChange).toHaveBeenCalledWith("signup");

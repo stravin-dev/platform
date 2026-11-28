@@ -123,7 +123,7 @@ export function RunDetailView({
               </Badge>
             )}
           </div>
-          <h1 className="font-display text-lg font-semibold text-limestone-50">
+          <h1 className="font-display text-lg font-semibold text-text-primary">
             {run.workflow_name || run.workflow_path}{" "}
             <span className="font-mono text-sm font-normal text-text-muted">
               {run.id.slice(0, 12)}
@@ -131,7 +131,7 @@ export function RunDetailView({
           </h1>
           <p className="font-mono text-xs text-text-muted">
             Triggered by {run.actor_id || "system"} on {run.trigger_event} ·{" "}
-            <span className="text-glacier-mint">{run.ref_name}</span> ·{" "}
+            <span className="text-link">{run.ref_name}</span> ·{" "}
             {run.commit_oid.slice(0, 8)}
           </p>
         </div>
@@ -148,7 +148,7 @@ export function RunDetailView({
       {error && (
         <p
           role="alert"
-          className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta"
+          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
         >
           {error}
         </p>

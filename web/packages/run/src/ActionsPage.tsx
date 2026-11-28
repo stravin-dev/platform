@@ -158,7 +158,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
   return (
     <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
       <aside className="space-y-4">
-        <div className="rounded-lg border border-border-subtle bg-slate-900 p-3">
+        <div className="rounded-lg border border-border-subtle bg-surface p-3">
           <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
             Workflows
           </p>
@@ -169,8 +169,8 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
                 onClick={() => setSelectedWorkflow("ALL")}
                 className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left ${
                   selectedWorkflow === "ALL"
-                    ? "border border-rivet-terracotta/40 bg-rivet-terracotta/15 text-limestone-50"
-                    : "text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                    ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
+                    : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
                 }`}
               >
                 <span>All Workflows</span>
@@ -184,8 +184,8 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
                   onClick={() => setSelectedWorkflow(name)}
                   className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left ${
                     selectedWorkflow === name
-                      ? "border border-rivet-terracotta/40 bg-rivet-terracotta/15 text-limestone-50"
-                      : "text-text-muted hover:bg-slate-800/40 hover:text-text-primary"
+                      ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
+                      : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
                   }`}
                 >
                   <span className="truncate">{name}</span>
@@ -196,7 +196,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
           </ul>
         </div>
 
-        <div className="rounded-lg border border-border-subtle bg-slate-900 p-3 text-xs">
+        <div className="rounded-lg border border-border-subtle bg-surface p-3 text-xs">
           <p className="pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
             Runner Pools
           </p>
@@ -227,13 +227,13 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
             value={branchQuery}
             onChange={(e) => setBranchQuery(e.target.value)}
             placeholder="Filter workflow runs by branch, commit, or actor…"
-            className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-slate-900 px-3 py-1.5 text-xs text-text-primary outline-none focus:border-glacier-mint"
+            className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
           />
           <select
             aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-md border border-border-subtle bg-slate-900 px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-glacier-mint"
+            className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
           >
             {STATUS_FILTERS.map((s) => (
               <option key={s} value={s}>
@@ -319,7 +319,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
         {error && (
           <p
             role="alert"
-            className="rounded-md border border-rivet-terracotta/40 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta"
+            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
           >
             {error}
           </p>
@@ -353,13 +353,13 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
                       className="min-w-0 flex-1 cursor-pointer text-left"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-sm font-semibold text-limestone-50 hover:text-glacier-mint">
+                        <span className="font-display text-sm font-semibold text-text-primary hover:text-link">
                           {run.workflow_name || run.workflow_path}
                         </span>
                         <Badge variant={badge.variant}>{badge.label}</Badge>
                       </div>
                       <p className="mt-1 font-mono text-xs text-text-muted">
-                        {run.trigger_event} · <span className="text-glacier-mint">{run.ref_name}</span>{" "}
+                        {run.trigger_event} · <span className="text-link">{run.ref_name}</span>{" "}
                         · {run.commit_oid.slice(0, 8)}
                       </p>
                     </button>

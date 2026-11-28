@@ -60,7 +60,7 @@ export function ArtifactsPanel({ runId, initialArtifacts }: ArtifactsPanelProps)
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono font-semibold text-limestone-50">
+                  <span className="font-mono font-semibold text-text-primary">
                     {art.name}
                   </span>
                   <Badge variant="neutral">{art.archive_format || "tar.zst"}</Badge>
@@ -78,7 +78,7 @@ export function ArtifactsPanel({ runId, initialArtifacts }: ArtifactsPanelProps)
                 href={client.artifactDownloadUrl(art.artifact_id)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-2.5 py-1 font-medium text-glacier-mint hover:bg-strata-teal/25"
+                className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-2.5 py-1 font-medium text-link hover:bg-strata-teal/25"
               >
                 Download
               </a>

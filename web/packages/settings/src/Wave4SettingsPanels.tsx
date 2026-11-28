@@ -213,10 +213,10 @@ export function WebhooksSettingsPanel({
             data-testid="webhook-secret-banner"
             className="mt-4 rounded-lg border border-glacier-mint/50 bg-abyss-teal/25 p-3 text-xs"
           >
-            <p className="font-semibold text-glacier-mint">
+            <p className="font-semibold text-link">
               HMAC-SHA256 signing secret (displayed once):
             </p>
-            <code className="mt-1 block break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-limestone-50">
+            <code className="mt-1 block break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-text-primary">
               {secretOnce}
             </code>
           </div>
@@ -243,7 +243,7 @@ export function WebhooksSettingsPanel({
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-mono text-xs font-medium text-limestone-50">
+                    <span className="truncate font-mono text-xs font-medium text-text-primary">
                       {ep.url}
                     </span>
                     <Badge variant={ep.circuit_state === "open" ? "danger" : "success"}>
@@ -297,10 +297,10 @@ export function WebhooksSettingsPanel({
               <tbody className="divide-y divide-border-subtle">
                 {dlqEntries.map((entry) => (
                   <tr key={entry.id}>
-                    <td className="py-2.5 pr-3 font-mono text-limestone-50">
+                    <td className="py-2.5 pr-3 font-mono text-text-primary">
                       {entry.event_type}
                     </td>
-                    <td className="py-2.5 pr-3 text-rivet-terracotta">
+                    <td className="py-2.5 pr-3 text-accent-fg">
                       {entry.failure_reason}
                     </td>
                     <td className="py-2.5 pr-3 font-mono text-text-muted">
@@ -707,7 +707,7 @@ export function EnterpriseSSOSettingsPanel({
               onClick={() => handleModeChange(id)}
               className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                 mode === id
-                  ? "border-strata-teal bg-strata-teal/15 text-limestone-50"
+                  ? "border-strata-teal bg-strata-teal/15 text-text-primary"
                   : "border-border-subtle bg-canvas text-text-muted hover:text-text-primary"
               }`}
             >
@@ -857,7 +857,7 @@ export function EnterpriseSSOSettingsPanel({
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-limestone-50">
+                    <span className="text-sm font-medium text-text-primary">
                       {p.display_name}
                     </span>
                     <Badge variant="core">{p.protocol.toUpperCase()}</Badge>
@@ -915,10 +915,10 @@ export function EnterpriseSSOSettingsPanel({
             data-testid="scim-secret-banner"
             className="mt-4 rounded-lg border border-glacier-mint/50 bg-abyss-teal/25 p-3 text-xs"
           >
-            <p className="font-semibold text-glacier-mint">
+            <p className="font-semibold text-link">
               SCIM 2.0 Bearer Token (displayed once):
             </p>
-            <code className="mt-1 block break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-limestone-50">
+            <code className="mt-1 block break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-text-primary">
               {scimSecretOnce}
             </code>
           </div>
@@ -929,7 +929,7 @@ export function EnterpriseSSOSettingsPanel({
             {scimTokens.map((tok) => (
               <li key={tok.id} className="flex items-center justify-between gap-2 py-2">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium text-limestone-50">{tok.name}</span>
+                  <span className="font-medium text-text-primary">{tok.name}</span>
                   <code className="font-mono text-text-muted">{tok.token_prefix}…</code>
                   {tok.revoked_at && <Badge variant="danger">Revoked</Badge>}
                 </div>
