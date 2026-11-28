@@ -34,10 +34,14 @@ const (
 
 	// DefaultMaxProxyBodyBytes bounds upstream proxied request payloads (4 MiB).
 	DefaultMaxProxyBodyBytes int64 = 4 << 20
+	// DefaultMaxTelemetryBodyBytes bounds browser OTLP trace ingest payloads (256 KiB).
+	DefaultMaxTelemetryBodyBytes int64 = 256 << 10
 	// DefaultMaxBlobBytes bounds streamed Git blob responses (10 MiB).
 	DefaultMaxBlobBytes uint64 = 10 << 20
 	// DefaultTenantID is the fallback tenant used when no tenant cookie or header is present on unauthenticated flows.
 	DefaultTenantID = "default"
+	// TelemetryTracesPath is the BFF OTLP/HTTP trace ingest endpoint for browser telemetry.
+	TelemetryTracesPath = "/api/v1/telemetry/traces"
 
 	tracerName = "stravin.dev/platform/internal/web"
 )
@@ -98,20 +102,22 @@ type ReviewMetaFetcher interface {
 
 // Config configures the stravin-web Go BFF HTTP handler.
 type Config struct {
-	AuthUpstreamURL     string
-	ReviewUpstreamURL   string
-	RunUpstreamURL      string
-	GateUpstreamURL     string
-	WebhooksUpstreamURL string
-	NotifyUpstreamURL   string
-	IndexUpstreamURL    string
-	AllowedOrigins      []string
-	SecureCookies       bool
-	DefaultTenantID     string
-	MaxProxyBodyBytes   int64
-	MaxBlobBytes        uint64
-	StaticFS            fs.FS
-	HTTPClient          *http.Client
+	AuthUpstreamURL       string
+	ReviewUpstreamURL     string
+	RunUpstreamURL        string
+	GateUpstreamURL       string
+	WebhooksUpstreamURL   string
+	NotifyUpstreamURL     string
+	IndexUpstreamURL      string
+	OTLPTracesUpstreamURL string
+	AllowedOrigins        []string
+	SecureCookies         bool
+	DefaultTenantID       string
+	MaxProxyBodyBytes     int64
+	MaxTelemetryBodyBytes int64
+	MaxBlobBytes          uint64
+	StaticFS              fs.FS
+	HTTPClient            *http.Client
 
 	AuthClient        AuthClient
 	BlobFetcher       BlobFetcher

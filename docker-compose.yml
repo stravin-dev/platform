@@ -296,6 +296,7 @@ services:
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      STRAVIN_OTLP_HTTP_TRACES_URL: "${STRAVIN_OTLP_HTTP_TRACES_URL:-http://platform-otel-collector:4318/v1/traces}"
     ports:
       - "${STRAVIN_WEB_PORT:-3000}:8080"
     healthcheck:

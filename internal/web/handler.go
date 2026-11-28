@@ -24,32 +24,38 @@ var DefaultAllowedOrigins = []string{
 
 // Handler is the root HTTP handler for the stravin-web Go BFF.
 type Handler struct {
-	cfg              Config
-	authClient       AuthClient
-	blobFetcher      BlobFetcher
-	reviewMeta       ReviewMetaFetcher
-	authProxy        *httputil.ReverseProxy
-	profileAuthProxy *httputil.ReverseProxy
-	reviewProxy      *httputil.ReverseProxy
-	runProxy         *httputil.ReverseProxy
-	gateProxy        *httputil.ReverseProxy
-	webhooksProxy    *httputil.ReverseProxy
-	notifyProxy      *httputil.ReverseProxy
-	indexProxy       *httputil.ReverseProxy
-	authUpstream     *url.URL
-	reviewUpstream   *url.URL
-	runUpstream      *url.URL
-	notifyUpstream   *url.URL
-	upstreamClient   *http.Client
-	sseClient        *http.Client
-	staticFS         fs.FS
-	fileServer       http.Handler
+	cfg                Config
+	authClient         AuthClient
+	blobFetcher        BlobFetcher
+	reviewMeta         ReviewMetaFetcher
+	authProxy          *httputil.ReverseProxy
+	profileAuthProxy   *httputil.ReverseProxy
+	reviewProxy        *httputil.ReverseProxy
+	runProxy           *httputil.ReverseProxy
+	gateProxy          *httputil.ReverseProxy
+	webhooksProxy      *httputil.ReverseProxy
+	notifyProxy        *httputil.ReverseProxy
+	indexProxy         *httputil.ReverseProxy
+	authUpstream       *url.URL
+	reviewUpstream     *url.URL
+	runUpstream        *url.URL
+	notifyUpstream     *url.URL
+	otlpTracesUpstream *url.URL
+	allowedOrigins     map[string]bool
+	upstreamClient     *http.Client
+	telemetryClient    *http.Client
+	sseClient          *http.Client
+	staticFS           fs.FS
+	fileServer         http.Handler
 }
 
 // NewHandler constructs the fully wired stravin-web BFF http.Handler.
 func NewHandler(cfg Config) (http.Handler, error) {
 	if cfg.MaxProxyBodyBytes <= 0 {
 		cfg.MaxProxyBodyBytes = DefaultMaxProxyBodyBytes
+	}
+	if cfg.MaxTelemetryBodyBytes <= 0 {
+		cfg.MaxTelemetryBodyBytes = DefaultMaxTelemetryBodyBytes
 	}
 	if cfg.MaxBlobBytes == 0 {
 		cfg.MaxBlobBytes = DefaultMaxBlobBytes
@@ -62,11 +68,12 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 
 	h := &Handler{
-		cfg:         cfg,
-		authClient:  cfg.AuthClient,
-		blobFetcher: cfg.BlobFetcher,
-		reviewMeta:  cfg.ReviewMetaFetcher,
-		staticFS:    cfg.StaticFS,
+		cfg:            cfg,
+		authClient:     cfg.AuthClient,
+		blobFetcher:    cfg.BlobFetcher,
+		reviewMeta:     cfg.ReviewMetaFetcher,
+		allowedOrigins: normalizeOrigins(cfg.AllowedOrigins),
+		staticFS:       cfg.StaticFS,
 	}
 	if h.staticFS != nil {
 		h.fileServer = http.FileServerFS(h.staticFS)
@@ -111,8 +118,10 @@ func NewHandler(cfg Config) (http.Handler, error) {
 
 	if cfg.HTTPClient != nil {
 		h.upstreamClient = cfg.HTTPClient
+		h.telemetryClient = cfg.HTTPClient
 	} else {
 		h.upstreamClient = telemetry.NewHTTPClient(defaultUpstreamTimeout)
+		h.telemetryClient = &http.Client{Timeout: defaultTelemetryUpstreamTimeout}
 	}
 
 	var sseTransport http.RoundTripper
@@ -176,9 +185,20 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		})
 	}
 
+	if strings.TrimSpace(cfg.OTLPTracesUpstreamURL) != "" {
+		otlpURL, err := parseUpstreamURL(cfg.OTLPTracesUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("otlp traces upstream: %w", err)
+		}
+		h.otlpTracesUpstream = otlpURL
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", writeTextOK("ok"))
 	mux.HandleFunc("GET /readyz", writeTextOK("ready"))
+
+	// Bounded browser OTLP/HTTP trace ingest proxy
+	mux.HandleFunc("POST "+TelemetryTracesPath, h.handleTelemetryTraces)
 
 	// Session bootstrap & BFF-terminated auth flows
 	mux.HandleFunc("GET /api/v1/me", h.handleMe)
