@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -85,7 +86,9 @@ func runServer() error {
 		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
 	}
 
-	if temporalAddr := os.Getenv("TEMPORAL_ADDR"); temporalAddr != "" {
+	var temporalClient client.Client
+	temporalAddr := resolveTemporalAddress(os.Getenv)
+	if temporalAddr != "" {
 		tc, tErr := client.Dial(client.Options{
 			HostPort:  temporalAddr,
 			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
@@ -94,20 +97,25 @@ func runServer() error {
 			return tErr
 		}
 		defer tc.Close()
+		temporalClient = tc
 		opts = append(opts, run.WithOrchestrator(run.NewTemporalOrchestrator(tc, run.TaskQueueRunDAG)))
+	}
 
-		w := worker.New(tc, run.TaskQueueRunDAG, worker.Options{})
+	svc := run.NewService(store, opts...)
+
+	if temporalClient != nil {
+		w := worker.New(temporalClient, run.TaskQueueRunDAG, worker.Options{})
 		w.RegisterWorkflow(run.ExecuteDAGWorkflow)
-		w.RegisterActivity(&run.DAGActivities{})
+		w.RegisterActivity(svc.NewDAGActivities())
 		go func() {
 			if wErr := w.Run(worker.InterruptCh()); wErr != nil {
 				tp.Logger.Error("temporal worker stopped", "err", wErr)
 			}
 		}()
 		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr)
+	} else {
+		tp.Logger.Warn("TEMPORAL_ADDRESS not set; using InProcessOrchestrator fallback")
 	}
-
-	svc := run.NewService(store, opts...)
 
 	srv := &http.Server{
 		Addr:              addr,
@@ -132,6 +140,13 @@ func runServer() error {
 		}
 		return nil
 	}
+}
+
+func resolveTemporalAddress(getenv func(string) string) string {
+	if addr := strings.TrimSpace(getenv("TEMPORAL_ADDRESS")); addr != "" {
+		return addr
+	}
+	return strings.TrimSpace(getenv("TEMPORAL_ADDR"))
 }
 
 func envOr(key, fallback string) string {

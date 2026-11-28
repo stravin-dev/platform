@@ -18,20 +18,25 @@ import (
 // Phase 1 pull job-leases with 6-tuple binding & pool isolation, <200ms cancel propagation,
 // live ANSI log streaming, Artifacts API, and branch/pool-isolated Cache API.
 type Service struct {
-	store                Store
-	blobs                BlobStorage
-	tokens               *TokenManager
-	logs                 *LogBroker
-	orchestrator         Orchestrator
-	workflowCallResolver *WorkflowCallResolver
-	events               *RunEventPublisher
-	baseURL              string
-	cacheQuota           int64
-	leaseDuration        time.Duration
+	store                     Store
+	blobs                     BlobStorage
+	tokens                    *TokenManager
+	logs                      *LogBroker
+	orchestrator              Orchestrator
+	workflowCallResolver      *WorkflowCallResolver
+	events                    *RunEventPublisher
+	baseURL                   string
+	cacheQuota                int64
+	leaseDuration             time.Duration
+	dispatchPollInterval      time.Duration
+	dispatchHeartbeatInterval time.Duration
 
 	policyMu        sync.RWMutex
 	tenantPolicies  map[string]TenantPlacementPolicy
 	repoHomeRegions map[string]string
+
+	jobNotifyMu sync.Mutex
+	jobNotify   map[string]chan struct{}
 }
 
 // ServiceOption customizes a Service instance.
@@ -75,15 +80,18 @@ func WithCacheQuotaBytes(quota int64) ServiceOption {
 // NewService constructs a stravin-run Service.
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
-		store:           store,
-		tokens:          NewTokenManager(nil),
-		logs:            NewLogBroker(),
-		orchestrator:    NewInProcessOrchestrator(),
-		baseURL:         "http://127.0.0.1:8083",
-		cacheQuota:      DefaultCacheQuota,
-		leaseDuration:   60 * time.Second,
-		tenantPolicies:  make(map[string]TenantPlacementPolicy),
-		repoHomeRegions: make(map[string]string),
+		store:                     store,
+		tokens:                    NewTokenManager(nil),
+		logs:                      NewLogBroker(),
+		orchestrator:              NewInProcessOrchestrator(),
+		baseURL:                   "http://127.0.0.1:8083",
+		cacheQuota:                DefaultCacheQuota,
+		leaseDuration:             60 * time.Second,
+		dispatchPollInterval:      defaultDispatchPollInterval,
+		dispatchHeartbeatInterval: defaultDispatchHeartbeatInterval,
+		tenantPolicies:            make(map[string]TenantPlacementPolicy),
+		repoHomeRegions:           make(map[string]string),
+		jobNotify:                 make(map[string]chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -410,9 +418,25 @@ func (s *Service) CancelWorkflowRun(ctx context.Context, runID, reason string) (
 	if err != nil {
 		return WorkflowRun{}, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 	}
-	r, err := s.store.GetRun(ctx, tenantID, runID)
+	updated, transitioned, err := s.cancelRunState(ctx, tenantID, runID)
 	if err != nil {
 		return WorkflowRun{}, err
+	}
+
+	if s.orchestrator != nil && updated.TemporalWorkflowID != "" {
+		_ = s.orchestrator.CancelWorkflow(ctx, updated.TemporalWorkflowID, updated.TemporalRunID, reason)
+	}
+
+	if transitioned {
+		s.publishRunCompleted(ctx, updated)
+	}
+	return updated, nil
+}
+
+func (s *Service) cancelRunState(ctx context.Context, tenantID, runID string) (WorkflowRun, bool, error) {
+	r, err := s.store.GetRun(ctx, tenantID, runID)
+	if err != nil {
+		return WorkflowRun{}, false, err
 	}
 
 	// Revoke all active leases and mark cancel_requested immediately (<200ms cancel propagation).
@@ -436,28 +460,45 @@ func (s *Service) CancelWorkflowRun(ctx context.Context, runID, reason string) (
 				j.CompletedAt = &now
 				_ = s.store.UpdateJob(ctx, j)
 				s.logs.Complete(tenantID, j.ID)
+				s.notifyJobUpdate(tenantID, j.ID)
 			}
 		}
 	}
 
-	if s.orchestrator != nil && r.TemporalWorkflowID != "" {
-		_ = s.orchestrator.CancelWorkflow(ctx, r.TemporalWorkflowID, r.TemporalRunID, reason)
+	if r.Status == RunStatusCancelled && r.CompletedAt != nil {
+		return r, false, nil
 	}
 
 	updated, err := s.store.UpdateRunStatus(ctx, tenantID, runID, RunStatusCancelled, ConclusionCancelled, "", "")
 	if err != nil {
-		return WorkflowRun{}, err
+		return WorkflowRun{}, false, err
 	}
+	return updated, true, nil
+}
 
-	evtID, _ := id.NewID()
-	_ = s.events.Publish(ctx, EventRunCompleted, "evt_"+evtID, tenantID, r.RepoID, r.ActorID, RunCompletedPayload{
-		RunID:      updated.ID,
-		CommitOID:  updated.CommitOID,
-		TreeOID:    updated.TreeOID,
-		Status:     updated.Status,
-		Conclusion: updated.Conclusion,
-	})
-	return updated, nil
+func (s *Service) waitJobUpdate(tenantID, jobID string) <-chan struct{} {
+	key := tenantID + "\x00" + jobID
+	s.jobNotifyMu.Lock()
+	defer s.jobNotifyMu.Unlock()
+	if s.jobNotify == nil {
+		s.jobNotify = make(map[string]chan struct{})
+	}
+	ch, ok := s.jobNotify[key]
+	if !ok {
+		ch = make(chan struct{})
+		s.jobNotify[key] = ch
+	}
+	return ch
+}
+
+func (s *Service) notifyJobUpdate(tenantID, jobID string) {
+	key := tenantID + "\x00" + jobID
+	s.jobNotifyMu.Lock()
+	if ch, ok := s.jobNotify[key]; ok {
+		close(ch)
+		delete(s.jobNotify, key)
+	}
+	s.jobNotifyMu.Unlock()
 }
 
 // ClaimLeaseInput is the Phase 1 pull job-lease claim request (POST /v1/runner/leases).
@@ -746,6 +787,7 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 	_ = s.store.UpdateLease(ctx, lease)
 	s.tokens.RevokeJTI(lease.TokenJTI)
 	s.logs.Complete(tenantID, job.ID)
+	s.notifyJobUpdate(tenantID, job.ID)
 
 	wfRun, err := s.store.GetRun(ctx, tenantID, job.RunID)
 	if err == nil {
