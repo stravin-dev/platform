@@ -73,7 +73,10 @@ func run() error {
 			return dialErr
 		}
 		defer func() { _ = conn.Close() }()
-		opts = append(opts, review.WithGitDataClient(review.NewCoreGitDataClient(conn)))
+		opts = append(opts, review.WithGitDataClient(review.NewCoreGitDataClient(
+			conn,
+			review.WithInternalGRPCToken(os.Getenv(review.EnvInternalGRPCToken)),
+		)))
 		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
 	}
 

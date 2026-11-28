@@ -23,13 +23,25 @@ type stubBrowserGitData struct {
 	commitLogResp *GetCommitLogResponse
 	trees         map[string]*ListTreeResponse
 	blobs         map[string][]byte
+	lastTenantID  string
+	lastRepoID    string
 }
 
-func (s *stubBrowserGitData) GetDiff(_ context.Context, _ *GetDiffRequest) (*GetDiffResponse, error) {
+func (s *stubBrowserGitData) InitRepo(_ context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
+	return &InitRepoResponse{DefaultBranch: req.DefaultBranch, CommitOID: "init1", TreeOID: "tree1"}, nil
+}
+
+func (s *stubBrowserGitData) GetDiff(_ context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
 	return &GetDiffResponse{}, nil
 }
 
 func (s *stubBrowserGitData) GetBlob(_ context.Context, req *GetBlobRequest) ([]byte, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
 	data, ok := s.blobs[req.BlobOID]
 	if !ok {
 		return nil, ErrNotFound
@@ -41,20 +53,26 @@ func (s *stubBrowserGitData) GetBlob(_ context.Context, req *GetBlobRequest) ([]
 }
 
 func (s *stubBrowserGitData) ListTree(_ context.Context, req *ListTreeRequest) (*ListTreeResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
 	if resp, ok := s.trees[req.Path]; ok {
 		return resp, nil
 	}
 	return &ListTreeResponse{TreeOID: "empty", Entries: []TreeEntry{}}, nil
 }
 
-func (s *stubBrowserGitData) ListRefs(_ context.Context, _ *ListRefsRequest) (*ListRefsResponse, error) {
+func (s *stubBrowserGitData) ListRefs(_ context.Context, req *ListRefsRequest) (*ListRefsResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
 	if s.refsResp == nil {
 		return &ListRefsResponse{DefaultBranch: "main"}, nil
 	}
 	return s.refsResp, nil
 }
 
-func (s *stubBrowserGitData) GetCommitLog(_ context.Context, _ *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+func (s *stubBrowserGitData) GetCommitLog(_ context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
 	if s.commitLogResp == nil {
 		return &GetCommitLogResponse{}, nil
 	}
@@ -255,6 +273,9 @@ func TestRepoOverview_VerifiedCommitTreeAndReadme(t *testing.T) {
 	overview, err := svc.GetRepoOverview(ctx, "stravin-dev", "core", "")
 	if err != nil {
 		t.Fatalf("GetRepoOverview: %v", err)
+	}
+	if gitData.lastTenantID != "stravin-dev" || gitData.lastRepoID != "core" {
+		t.Fatalf("expected Core GitData key (stravin-dev, core), got (%q, %q)", gitData.lastTenantID, gitData.lastRepoID)
 	}
 	if overview.LatestCommit == nil || !overview.LatestCommit.Verified || overview.LatestCommit.VerificationReason != "valid" {
 		t.Fatalf("expected verified commit, got %+v", overview.LatestCommit)

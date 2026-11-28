@@ -22,6 +22,10 @@ type stubCoreGitData struct {
 	blobs map[string][]byte
 }
 
+func (s *stubCoreGitData) InitRepo(_ context.Context, req *review.InitRepoRequest) (*review.InitRepoResponse, error) {
+	return &review.InitRepoResponse{DefaultBranch: req.DefaultBranch, CommitOID: "init1", TreeOID: "tree1"}, nil
+}
+
 func (s *stubCoreGitData) GetDiff(_ context.Context, _ *review.GetDiffRequest) (*review.GetDiffResponse, error) {
 	return &review.GetDiffResponse{}, nil
 }

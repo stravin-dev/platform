@@ -21,10 +21,13 @@ import (
 type fakeCoreGitDataServer struct {
 	lastTenantHeader string
 	lastRepoHeader   string
+	lastAuthHeader   string
 	lastDiffReq      *GetDiffRequest
+	lastInitReq      *InitRepoRequest
 }
 
 type fakeGitDataHandler interface {
+	InitRepo(context.Context, *InitRepoRequest) (*InitRepoResponse, error)
 	GetDiff(context.Context, *GetDiffRequest) (*GetDiffResponse, error)
 	ListTree(context.Context, *ListTreeRequest) (*ListTreeResponse, error)
 	ListRefs(context.Context, *ListRefsRequest) (*ListRefsResponse, error)
@@ -32,7 +35,7 @@ type fakeGitDataHandler interface {
 	GetBlob(*GetBlobRequest, grpc.ServerStream) error
 }
 
-func (f *fakeCoreGitDataServer) GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
+func (f *fakeCoreGitDataServer) captureMetadata(ctx context.Context) {
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if v := md.Get(HeaderTenantID); len(v) > 0 {
 			f.lastTenantHeader = v[0]
@@ -40,7 +43,29 @@ func (f *fakeCoreGitDataServer) GetDiff(ctx context.Context, req *GetDiffRequest
 		if v := md.Get(HeaderRepoID); len(v) > 0 {
 			f.lastRepoHeader = v[0]
 		}
+		if v := md.Get(HeaderAuthorization); len(v) > 0 {
+			f.lastAuthHeader = v[0]
+		}
 	}
+}
+
+func (f *fakeCoreGitDataServer) InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	f.captureMetadata(ctx)
+	cp := *req
+	f.lastInitReq = &cp
+	branch := req.DefaultBranch
+	if branch == "" {
+		branch = "main"
+	}
+	return &InitRepoResponse{
+		DefaultBranch: branch,
+		CommitOID:     "1111111111111111111111111111111111111111",
+		TreeOID:       "2222222222222222222222222222222222222222",
+	}, nil
+}
+
+func (f *fakeCoreGitDataServer) GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
+	f.captureMetadata(ctx)
 	cp := *req
 	f.lastDiffReq = &cp
 	return &GetDiffResponse{
@@ -75,11 +100,7 @@ func (f *fakeCoreGitDataServer) ListTree(ctx context.Context, req *ListTreeReque
 }
 
 func (f *fakeCoreGitDataServer) ListRefs(ctx context.Context, _ *ListRefsRequest) (*ListRefsResponse, error) {
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if v := md.Get(HeaderTenantID); len(v) > 0 {
-			f.lastTenantHeader = v[0]
-		}
-	}
+	f.captureMetadata(ctx)
 	return &ListRefsResponse{
 		DefaultBranch: "main",
 		HeadOID:       "head2",
@@ -133,6 +154,16 @@ func startFakeCoreGRPCServer(t *testing.T) (*fakeCoreGitDataServer, string, func
 		ServiceName: GitDataServiceName,
 		HandlerType: (*fakeGitDataHandler)(nil),
 		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "InitRepo",
+				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					in := new(InitRepoRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return s.(fakeGitDataHandler).InitRepo(ctx, in)
+				},
+			},
 			{
 				MethodName: "GetDiff",
 				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
@@ -206,8 +237,46 @@ func TestCoreGitDataClient_GRPCWireContract(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	client := NewCoreGitDataClient(conn)
+	client := NewCoreGitDataClient(conn, WithInternalGRPCToken("secret-internal-token"))
 	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	// InitRepo
+	initResp, err := client.InitRepo(ctx, &InitRepoRequest{
+		TenantID:      "acme",
+		RepoID:        "core",
+		DefaultBranch: "main",
+		AuthorName:    "alice",
+		AuthorEmail:   "alice@users.noreply.stravin.local",
+		CommitMessage: "Initial commit",
+		Files:         []InitFile{{Path: "README.md", Content: []byte("# core\n")}},
+	})
+	if err != nil {
+		t.Fatalf("InitRepo() error: %v", err)
+	}
+	if initResp.DefaultBranch != "main" || initResp.CommitOID == "" || initResp.TreeOID == "" {
+		t.Fatalf("unexpected initResp: %+v", initResp)
+	}
+	if impl.lastAuthHeader != "Bearer secret-internal-token" {
+		t.Fatalf("expected authorization Bearer header, got %q", impl.lastAuthHeader)
+	}
+	if impl.lastInitReq == nil || len(impl.lastInitReq.Files) != 1 || impl.lastInitReq.Files[0].Path != "README.md" {
+		t.Fatalf("unexpected lastInitReq: %+v", impl.lastInitReq)
+	}
+
+	// Reject slash in RepoID before hitting wire
+	if _, err := client.InitRepo(ctx, &InitRepoRequest{TenantID: "acme", RepoID: "acme/core"}); err == nil {
+		t.Fatalf("expected error when RepoID contains '/'")
+	}
+
+	// Default STRAVIN_INTERNAL_GRPC_TOKEN env var pickup
+	t.Setenv(EnvInternalGRPCToken, "env-internal-token")
+	envClient := NewCoreGitDataClient(conn)
+	if _, err := envClient.ListRefs(ctx, &ListRefsRequest{TenantID: "acme", RepoID: "core"}); err != nil {
+		t.Fatalf("ListRefs() with env token error: %v", err)
+	}
+	if impl.lastAuthHeader != "Bearer env-internal-token" {
+		t.Fatalf("expected env Bearer header, got %q", impl.lastAuthHeader)
+	}
 
 	// GetDiff
 	diffResp, err := client.GetDiff(ctx, &GetDiffRequest{

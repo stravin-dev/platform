@@ -48,6 +48,28 @@ func NewJetStreamPublisher(js jetstream.JetStream) *JetStreamPublisher {
 	return &JetStreamPublisher{js: js}
 }
 
+// JetStream returns the underlying jetstream.JetStream handle.
+func (p *JetStreamPublisher) JetStream() jetstream.JetStream {
+	if p == nil {
+		return nil
+	}
+	return p.js
+}
+
+// EnsureStream idempotently creates or updates a JetStream stream so publishers and consumers bind cleanly on startup.
+func EnsureStream(ctx context.Context, js jetstream.JetStream, name string, subjects []string) error {
+	if js == nil {
+		return nil
+	}
+	if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+		Name:     name,
+		Subjects: subjects,
+	}); err != nil {
+		return fmt.Errorf("ensure jetstream stream %s: %w", name, err)
+	}
+	return nil
+}
+
 // Connect establishes a NATS connection and returns both the connection and a JetStreamPublisher.
 func Connect(url string, opts ...nats.Option) (*nats.Conn, *JetStreamPublisher, error) {
 	nc, err := nats.Connect(url, opts...)

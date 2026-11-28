@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
@@ -21,6 +23,8 @@ import (
 const (
 	// GitDataServiceName matches stravin-dev/core's canonical gRPC service identifier.
 	GitDataServiceName = "stravin.core.v1.GitData"
+	// GitDataInitRepoMethod is the full gRPC method path for InitRepo.
+	GitDataInitRepoMethod = "/" + GitDataServiceName + "/InitRepo"
 	// GitDataGetDiffMethod is the full gRPC method path for GetDiff.
 	GitDataGetDiffMethod = "/" + GitDataServiceName + "/GetDiff"
 	// GitDataGetBlobMethod is the full gRPC method path for GetBlob.
@@ -40,8 +44,12 @@ const (
 	HeaderRepoID = "x-stravin-repo-id"
 	// HeaderActorID carries the optional actor_id for audit trails.
 	HeaderActorID = "x-stravin-actor-id"
+	// HeaderAuthorization carries the internal gRPC bearer token for stravin-core.
+	HeaderAuthorization = "authorization"
 	// HeaderTraceparent carries W3C trace context across gRPC boundaries.
 	HeaderTraceparent = "traceparent"
+	// EnvInternalGRPCToken is the env var carrying the shared internal gRPC bearer token.
+	EnvInternalGRPCToken = "STRAVIN_INTERNAL_GRPC_TOKEN" //nolint:gosec // G101: environment variable name, not a credential
 )
 
 func init() {
@@ -237,8 +245,33 @@ type CommitSummary struct {
 	AuthorTime string `json:"author_time"`
 }
 
-// GitDataClient abstracts Core's read-only GitData gRPC service for dependency inversion and testing.
+// InitFile represents a single file committed by GitData.InitRepo.
+type InitFile struct {
+	Path    string `json:"path"`
+	Content []byte `json:"content"`
+}
+
+// InitRepoRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type InitRepoRequest struct {
+	TenantID      string     `json:"tenant_id"`
+	RepoID        string     `json:"repo_id"`
+	DefaultBranch string     `json:"default_branch,omitempty"`
+	AuthorName    string     `json:"author_name,omitempty"`
+	AuthorEmail   string     `json:"author_email,omitempty"`
+	CommitMessage string     `json:"commit_message,omitempty"`
+	Files         []InitFile `json:"files"`
+}
+
+// InitRepoResponse matches stravin-dev/core internal/rpc/gitdata.go.
+type InitRepoResponse struct {
+	DefaultBranch string `json:"default_branch"`
+	CommitOID     string `json:"commit_oid"`
+	TreeOID       string `json:"tree_oid"`
+}
+
+// GitDataClient abstracts Core's GitData gRPC service for dependency inversion and testing.
 type GitDataClient interface {
+	InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error)
 	GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error)
 	GetBlob(ctx context.Context, req *GetBlobRequest) ([]byte, error)
 	ListTree(ctx context.Context, req *ListTreeRequest) (*ListTreeResponse, error)
@@ -246,19 +279,42 @@ type GitDataClient interface {
 	GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error)
 }
 
+// CoreGitDataOption configures a CoreGitDataClient.
+type CoreGitDataOption func(*CoreGitDataClient)
+
+// WithInternalGRPCToken sets the internal bearer token sent to stravin-core's gRPC server.
+func WithInternalGRPCToken(token string) CoreGitDataOption {
+	return func(c *CoreGitDataClient) {
+		c.internalToken = strings.TrimSpace(token)
+	}
+}
+
 // CoreGitDataClient invokes stravin-dev/core's GitData gRPC service using the exact stravin-gitdata wire codec.
 type CoreGitDataClient struct {
-	cc grpc.ClientConnInterface
+	cc            grpc.ClientConnInterface
+	internalToken string
 }
 
 // NewCoreGitDataClient creates a gRPC-backed GitDataClient.
-func NewCoreGitDataClient(cc grpc.ClientConnInterface) *CoreGitDataClient {
-	return &CoreGitDataClient{cc: cc}
+func NewCoreGitDataClient(cc grpc.ClientConnInterface, opts ...CoreGitDataOption) *CoreGitDataClient {
+	c := &CoreGitDataClient{
+		cc:            cc,
+		internalToken: strings.TrimSpace(os.Getenv(EnvInternalGRPCToken)),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
 }
 
-func prepareGitDataContext(ctx context.Context, tenantID, repoID string) (context.Context, error) {
+func (c *CoreGitDataClient) prepareContext(ctx context.Context, tenantID, repoID string) (context.Context, error) {
 	if tenantID == "" || repoID == "" {
 		return nil, status.Error(codes.InvalidArgument, "gitdata: tenant_id and repo_id are required")
+	}
+	if strings.Contains(tenantID, "/") || strings.Contains(repoID, "/") {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: tenant_id and repo_id must not contain '/'")
 	}
 	if ctxTenant, err := tenant.FromContext(ctx); err == nil {
 		if !tenant.Match(ctxTenant, tenantID) {
@@ -270,6 +326,9 @@ func prepareGitDataContext(ctx context.Context, tenantID, repoID string) (contex
 		HeaderTenantID, tenantID,
 		HeaderRepoID, repoID,
 	}
+	if c.internalToken != "" {
+		pairs = append(pairs, HeaderAuthorization, "Bearer "+c.internalToken)
+	}
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
 	if tp := carrier.Get(HeaderTraceparent); tp != "" {
@@ -278,12 +337,28 @@ func prepareGitDataContext(ctx context.Context, tenantID, repoID string) (contex
 	return metadata.AppendToOutgoingContext(ctx, pairs...), nil
 }
 
+// InitRepo invokes /stravin.core.v1.GitData/InitRepo to create an initial commit on a new repository.
+func (c *CoreGitDataClient) InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: InitRepo request is nil", ErrInvalidArgument)
+	}
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	out := new(InitRepoResponse)
+	if err := c.cc.Invoke(outCtx, GitDataInitRepoMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
+		return nil, fmt.Errorf("gitdata InitRepo: %w", err)
+	}
+	return out, nil
+}
+
 // GetDiff invokes /stravin.core.v1.GitData/GetDiff with mandatory tenant metadata.
 func (c *CoreGitDataClient) GetDiff(ctx context.Context, req *GetDiffRequest) (*GetDiffResponse, error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetDiff request is nil", ErrInvalidArgument)
 	}
-	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +374,7 @@ func (c *CoreGitDataClient) GetBlob(ctx context.Context, req *GetBlobRequest) ([
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetBlob request is nil", ErrInvalidArgument)
 	}
-	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +422,7 @@ func (c *CoreGitDataClient) ListTree(ctx context.Context, req *ListTreeRequest) 
 	if req == nil {
 		return nil, fmt.Errorf("%w: ListTree request is nil", ErrInvalidArgument)
 	}
-	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +438,7 @@ func (c *CoreGitDataClient) ListRefs(ctx context.Context, req *ListRefsRequest) 
 	if req == nil {
 		return nil, fmt.Errorf("%w: ListRefs request is nil", ErrInvalidArgument)
 	}
-	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +454,7 @@ func (c *CoreGitDataClient) GetCommitLog(ctx context.Context, req *GetCommitLogR
 	if req == nil {
 		return nil, fmt.Errorf("%w: GetCommitLog request is nil", ErrInvalidArgument)
 	}
-	outCtx, err := prepareGitDataContext(ctx, req.TenantID, req.RepoID)
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
