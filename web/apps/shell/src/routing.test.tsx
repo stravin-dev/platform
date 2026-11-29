@@ -6,8 +6,22 @@ describe("Shell URL router", () => {
     expect(parseRoute("/")).toEqual({ kind: "home" });
   });
 
-  it("routes /u/:username to User Profile", () => {
+  it("routes /u/:username to User Profile and supports ?tab=", () => {
     expect(parseRoute("/u/benwart")).toEqual({
+      kind: "user",
+      username: "benwart",
+    });
+    expect(parseRoute("/u/benwart?tab=repositories")).toEqual({
+      kind: "user",
+      username: "benwart",
+      initialTab: "repositories",
+    });
+    expect(parseRoute("/u/benwart?tab=activity")).toEqual({
+      kind: "user",
+      username: "benwart",
+      initialTab: "activity",
+    });
+    expect(parseRoute("/u/benwart?tab=unknown")).toEqual({
       kind: "user",
       username: "benwart",
     });

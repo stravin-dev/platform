@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   AuthProvider,
-  Badge,
   Button,
   NotificationBell,
   ResponsiveDrawer,
@@ -23,6 +22,7 @@ import {
   type StravinApiClient,
 } from "@stravin/ui";
 import { DashboardPage } from "./DashboardPage";
+import { UserAccountMenu } from "./UserAccountMenu";
 import {
   encodePathSegments,
   parseRoute,
@@ -67,6 +67,7 @@ function ShellLayout() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
   const createMenuRef = useRef<HTMLDivElement>(null);
 
@@ -147,6 +148,7 @@ function ShellLayout() {
   const navigate = useCallback((nextPath: string) => {
     setMobileMenuOpen(false);
     setCreateMenuOpen(false);
+    setUserMenuOpen(false);
     const current = window.location.pathname + window.location.search;
     if (nextPath !== current) {
       window.history.pushState(null, "", nextPath);
@@ -235,8 +237,6 @@ function ShellLayout() {
           }
         : null;
 
-  const initials = (session.username ?? "ST").slice(0, 2).toUpperCase();
-
   return (
     <div className="min-h-screen w-full bg-canvas text-text-primary">
       {/* 4-tier full-width responsive header: <768px (px-3), 768-1023px (md:px-4), 1024-1439px (lg:px-5), >=1440px (2xl:px-6) */}
@@ -315,7 +315,10 @@ function ShellLayout() {
                     aria-label="Create new"
                     aria-haspopup="menu"
                     aria-expanded={createMenuOpen}
-                    onClick={() => setCreateMenuOpen((prev) => !prev)}
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      setCreateMenuOpen((prev) => !prev);
+                    }}
                     className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-accent-fg/60 hover:bg-surface-elevated"
                     title="Create new repository or organization"
                   >
@@ -350,30 +353,16 @@ function ShellLayout() {
                   )}
                 </div>
                 <NotificationBell />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (session.username) {
-                      navigate(`/u/${encodeURIComponent(session.username)}`);
-                    }
+                <UserAccountMenu
+                  session={session}
+                  open={userMenuOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (nextOpen) setCreateMenuOpen(false);
+                    setUserMenuOpen(nextOpen);
                   }}
-                  className="hidden cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-surface-elevated sm:flex"
-                  title="Open user profile"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-strata-teal/50 bg-strata-teal/20 font-mono text-[11px] font-semibold text-text-primary"
-                  >
-                    {initials}
-                  </span>
-                  <span className="font-mono text-xs text-text-primary">
-                    {session.username}
-                  </span>
-                  {session.role && <Badge variant="gate">{session.role}</Badge>}
-                </button>
-                <Button size="sm" variant="ghost" onClick={() => void signOut()}>
-                  Sign out
-                </Button>
+                  onNavigate={navigate}
+                  onSignOut={() => void signOut()}
+                />
               </>
             ) : (
               <>
@@ -624,7 +613,11 @@ function ShellLayout() {
           ) : parsed.kind === "accept-invitation" ? (
             <AcceptInvitationPage token={parsed.token} onNavigate={navigate} />
           ) : parsed.kind === "user" ? (
-            <UserProfilePage username={parsed.username} onNavigate={navigate} />
+            <UserProfilePage
+              username={parsed.username}
+              initialTab={parsed.initialTab}
+              onNavigate={navigate}
+            />
           ) : parsed.kind === "org" ? (
             <OrgProfilePage
               org={parsed.org}

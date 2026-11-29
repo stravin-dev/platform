@@ -24,13 +24,14 @@ import {
   safeHttpsUrl,
 } from "./helpers";
 
+export type UserTab = "overview" | "repositories" | "activity";
+
 export interface UserProfilePageProps {
   username: string;
+  initialTab?: UserTab;
   onNavigate?: (path: string) => void;
   client?: StravinApiClient;
 }
-
-type UserTab = "overview" | "repositories" | "activity";
 
 interface EditProfileModalProps {
   open: boolean;
@@ -200,11 +201,16 @@ function EditProfileModal({
 
 export function UserProfilePage({
   username,
+  initialTab,
   onNavigate,
   client = apiClient,
 }: UserProfilePageProps) {
   const { session, openAuthModal } = useAuth();
-  const [tab, setTab] = useState<UserTab>("overview");
+  const [tab, setTab] = useState<UserTab>(initialTab ?? "overview");
+
+  useEffect(() => {
+    setTab(initialTab ?? "overview");
+  }, [initialTab, username]);
   const [profile, setProfile] = useState<UserProfileView | null>(null);
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
   const [contributions, setContributions] = useState<UserContributionsView | null>(null);
