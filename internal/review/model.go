@@ -93,6 +93,7 @@ type PullRequest struct {
 	TargetBranch        string          `json:"target_branch"`
 	HeadCommitOID       string          `json:"head_commit_oid"`
 	BaseCommitOID       string          `json:"base_commit_oid"`
+	MergeCommitOID      string          `json:"merge_commit_oid,omitempty"`
 	ObjectFormat        string          `json:"object_format"`
 	State               PRState         `json:"state"`
 	StackID             string          `json:"stack_id,omitempty"`

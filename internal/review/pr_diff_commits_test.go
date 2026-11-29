@@ -108,6 +108,10 @@ func (s *spyGitDataClient) GetCommitLog(_ context.Context, req *GetCommitLogRequ
 	return &GetCommitLogResponse{Commits: []CommitEntry{}}, nil
 }
 
+func (s *spyGitDataClient) MergeRefs(_ context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error) {
+	return &MergeRefsResponse{MergeCommitOID: "merge_spy", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
+}
+
 func TestPRDiffAndCommits_OrgRepoCatalogCoreKeysAndRefResolution(t *testing.T) {
 	store := NewMemoryStore()
 	git := newSpyGitDataClient()

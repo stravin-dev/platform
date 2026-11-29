@@ -59,6 +59,10 @@ func (s *stubCoreGitData) GetCommitLog(_ context.Context, _ *review.GetCommitLog
 	return s.log, nil
 }
 
+func (s *stubCoreGitData) MergeRefs(_ context.Context, req *review.MergeRefsRequest) (*review.MergeRefsResponse, error) {
+	return &review.MergeRefsResponse{MergeCommitOID: "merge1", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
+}
+
 func newBrowserTestEnv(t *testing.T, gd review.GitDataClient) *testEnv {
 	t.Helper()
 	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})

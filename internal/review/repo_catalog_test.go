@@ -79,6 +79,12 @@ func (s *stubBrowserGitData) GetCommitLog(_ context.Context, req *GetCommitLogRe
 	return s.commitLogResp, nil
 }
 
+func (s *stubBrowserGitData) MergeRefs(_ context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
+	return &MergeRefsResponse{MergeCommitOID: "merge1", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
+}
+
 func generateTestSSHSignature(t *testing.T, payload string) (armoredPub string, armoredSig string) {
 	t.Helper()
 	pubRaw, privRaw, err := ed25519.GenerateKey(rand.Reader)

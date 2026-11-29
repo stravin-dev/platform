@@ -25,7 +25,7 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 
 const prSelectColumns = `
 	tenant_id, id, repo_id, number, title, description, author_id,
-	source_branch, target_branch, head_commit_oid, base_commit_oid,
+	source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 	object_format, state, COALESCE(stack_id, ''), COALESCE(parent_pull_request_id, ''),
 	stack_position, stack_merge_mode, needs_rebase, head_signature_status,
 	last_ref_ulid, created_at, updated_at`
@@ -35,7 +35,7 @@ func scanPR(row pgx.Row) (*PullRequest, error) {
 	var state, mergeMode, sigStatus string
 	err := row.Scan(
 		&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
-		&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID,
+		&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
 		&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
 		&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
 		&pr.LastRefULID, &pr.CreatedAt, &pr.UpdatedAt,
@@ -77,19 +77,19 @@ func (s *PostgresStore) CreatePullRequest(ctx context.Context, pr *PullRequest) 
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO review.pull_requests (
 			tenant_id, id, repo_id, number, title, description, author_id,
-			source_branch, target_branch, head_commit_oid, base_commit_oid,
+			source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 			object_format, state, stack_id, parent_pull_request_id,
 			stack_position, stack_merge_mode, needs_rebase, head_signature_status,
 			last_ref_ulid, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19,
-			$20, $21, $22
+			$8, $9, $10, $11, $12,
+			$13, $14, $15, $16,
+			$17, $18, $19, $20,
+			$21, $22, $23
 		)`,
 		pr.TenantID, pr.ID, pr.RepoID, pr.Number, pr.Title, pr.Description, pr.AuthorID,
-		pr.SourceBranch, pr.TargetBranch, pr.HeadCommitOID, pr.BaseCommitOID,
+		pr.SourceBranch, pr.TargetBranch, pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID,
 		pr.ObjectFormat, string(pr.State), nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase, string(pr.HeadSignatureStatus),
 		pr.LastRefULID, pr.CreatedAt, pr.UpdatedAt,
@@ -169,7 +169,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 	query := fmt.Sprintf(`
 		SELECT
 			pr.tenant_id, pr.id, pr.repo_id, pr.number, pr.title, pr.description, pr.author_id,
-			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid,
+			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
 			pr.last_ref_ulid, pr.created_at, pr.updated_at,
@@ -199,7 +199,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 		var state, mergeMode, sigStatus string
 		if scanErr := rows.Scan(
 			&item.TenantID, &item.ID, &item.RepoID, &item.Number, &item.Title, &item.Description, &item.AuthorID,
-			&item.SourceBranch, &item.TargetBranch, &item.HeadCommitOID, &item.BaseCommitOID,
+			&item.SourceBranch, &item.TargetBranch, &item.HeadCommitOID, &item.BaseCommitOID, &item.MergeCommitOID,
 			&item.ObjectFormat, &state, &item.StackID, &item.ParentPullRequestID,
 			&item.StackPosition, &mergeMode, &item.NeedsRebase, &sigStatus,
 			&item.LastRefULID, &item.CreatedAt, &item.UpdatedAt,
@@ -279,18 +279,19 @@ func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) 
 		    target_branch = $5,
 		    head_commit_oid = $6,
 		    base_commit_oid = $7,
-		    state = $8,
-		    stack_id = $9,
-		    parent_pull_request_id = $10,
-		    stack_position = $11,
-		    stack_merge_mode = $12,
-		    needs_rebase = $13,
-		    head_signature_status = $14,
-		    last_ref_ulid = $15,
-		    updated_at = $16
+		    merge_commit_oid = $8,
+		    state = $9,
+		    stack_id = $10,
+		    parent_pull_request_id = $11,
+		    stack_position = $12,
+		    stack_merge_mode = $13,
+		    needs_rebase = $14,
+		    head_signature_status = $15,
+		    last_ref_ulid = $16,
+		    updated_at = $17
 		WHERE tenant_id = $1 AND id = $2`,
 		pr.TenantID, pr.ID, pr.Title, pr.Description, pr.TargetBranch,
-		pr.HeadCommitOID, pr.BaseCommitOID, string(pr.State),
+		pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID, string(pr.State),
 		nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase,
 		string(pr.HeadSignatureStatus), pr.LastRefULID, pr.UpdatedAt,
