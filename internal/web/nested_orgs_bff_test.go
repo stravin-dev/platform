@@ -218,9 +218,13 @@ func TestParsePRRoute_SupportsDashSeparatorAndLegacy(t *testing.T) {
 	}{
 		{"/acme/widgets/pulls/42", "acme", "widgets", "42", true},
 		{"/acme/widgets/-/pulls/42", "acme", "widgets", "42", true},
+		{"/acme/eng/widgets/pulls/42", "acme", "widgets", "42", true},
+		{"/acme/eng/payments/ledger/pulls/7", "acme", "ledger", "7", true},
 		{"/acme/eng/payments/ledger/-/pulls/7", "acme", "ledger", "7", true},
+		{"/acme/widgets/tree/main/pulls/42", "", "", "", false},
 		{"/acme/eng/-/settings", "", "", "", false},
 		{"/a/b/c/d/e/f/g/-/pulls/1", "", "", "", false},
+		{"/a/b/c/d/e/f/pulls/1", "", "", "", false},
 	}
 	for _, tc := range cases {
 		gotT, gotR, gotP, gotOK := parsePRRoute(tc.path)

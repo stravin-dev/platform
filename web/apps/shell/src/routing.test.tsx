@@ -191,4 +191,58 @@ describe("Shell URL router", () => {
       tab: "pulls",
     });
   });
+
+  it("parses Pull Request detail deep links for top-level and nested orgs (#129)", () => {
+    expect(parseRoute("/acme/widgets/pulls/pr-42")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "pr-42",
+    });
+    expect(parseRoute("/acme/widgets/pulls/1")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "1",
+    });
+    expect(parseRoute("/acme/widgets/-/pulls/pr-42")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "pr-42",
+    });
+    expect(parseRoute("/acme/eng/widgets/pulls/pr-42")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "pr-42",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/pulls/7")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "pulls",
+      prId: "7",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/pulls/7")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "pulls",
+      prId: "7",
+    });
+    // Ensure code tree paths containing a "pulls" folder are not misparsed as PR detail routes.
+    expect(parseRoute("/acme/widgets/tree/main/pulls/foo")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "widgets",
+      mode: "tree",
+      ref: "main",
+      path: "pulls/foo",
+    });
+  });
 });

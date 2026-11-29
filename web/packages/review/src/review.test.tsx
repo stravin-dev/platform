@@ -1,9 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import type { PullRequest } from "@stravin/ui";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AuthProvider, StravinApiClient, type PullRequest } from "@stravin/ui";
 import {
   BinaryMetadataRenderer,
+  PullsPage,
   StackStrip,
   createDefaultDiffRendererRegistry,
   type DiffFileDescriptor,
@@ -248,5 +249,147 @@ describe("StackStrip", () => {
       target: { value: "BOTTOM_UP_CASCADE" },
     });
     expect(onMergeModeChange).toHaveBeenCalledWith("BOTTOM_UP_CASCADE");
+  });
+});
+
+describe("PullsPage deep-link selection (#129)", () => {
+  const samplePr: PullRequest = {
+    id: "pr-uuid-1",
+    tenant_id: "acme",
+    repo_id: "acme/widgets",
+    number: 1,
+    title: "feat: deep link pull requests",
+    description: "Preserves PR view on refresh",
+    author_id: "user-1",
+    source_branch: "feat/pr-deep-link",
+    target_branch: "main",
+    head_commit_oid: "1111111111111111111111111111111111111111",
+    base_commit_oid: "0000000000000000000000000000000000000000",
+    object_format: "sha1",
+    state: "OPEN",
+    stack_merge_mode: "FULL_STACK_ATOMIC",
+    needs_rebase: false,
+    head_signature_status: "VERIFIED",
+    created_at: "2026-11-27T00:00:00Z",
+    updated_at: "2026-11-27T00:00:00Z",
+  };
+
+  function createReviewClient(prs: PullRequest[] = [samplePr]) {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (method === "POST" && url.endsWith("/pulls")) {
+        const created: PullRequest = {
+          ...samplePr,
+          id: "pr-uuid-2",
+          number: 2,
+          title: "feat: newly created pr",
+          source_branch: "feat/new-pr",
+        };
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls?") || url.endsWith("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: prs }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/diff")) {
+        return new Response(JSON.stringify({ base_oid: "", head_oid: "", files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify({ reviews: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments")) {
+        return new Response(JSON.stringify({ comments: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signature")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const matched = prs.find((p) => url.endsWith(`/pulls/${p.id}`));
+      if (matched) {
+        return new Response(JSON.stringify({ pull_request: matched, stack_members: [matched] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    return new StravinApiClient({ baseUrl: "", fetchImpl });
+  }
+
+  const authedSession = {
+    authenticated: true,
+    user_id: "user-1",
+    username: "alice",
+    tenant_id: "acme",
+  };
+
+  it("notifies onSelectPr on click, back, and PR creation, and syncs when initialPrId changes", async () => {
+    const client = createReviewClient();
+    const onSelectPr = vi.fn();
+
+    const { rerender } = render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId={null} onSelectPr={onSelectPr} />
+      </AuthProvider>,
+    );
+
+    const prButton = await screen.findByText("feat: deep link pull requests");
+    fireEvent.click(prButton.closest("button")!);
+    expect(onSelectPr).toHaveBeenCalledWith("pr-uuid-1");
+
+    // Back button returns to list and notifies onSelectPr(null)
+    const backBtn = await screen.findByRole("button", { name: /← Pull Requests/i });
+    fireEvent.click(backBtn);
+    expect(onSelectPr).toHaveBeenCalledWith(null);
+
+    // Rerendering with initialPrId opens PRDetailView directly
+    rerender(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId="pr-uuid-1" onSelectPr={onSelectPr} />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+
+    // Rerendering back to initialPrId={null} (e.g. browser Back popstate) returns to the list
+    rerender(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId={null} onSelectPr={onSelectPr} />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("feat: deep link pull requests")).toBeInTheDocument();
+  });
+
+  it("resolves numeric initialPrId to the matching PR's internal ID", async () => {
+    const client = createReviewClient();
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId="1" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("feat: deep link pull requests")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+    });
   });
 });

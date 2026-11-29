@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Badge,
   Button,
@@ -12,17 +12,23 @@ import { PRDetailView } from "./PRDetailView";
 
 export interface PullsPageProps {
   repoId?: string;
+  initialPrId?: string | null;
+  onSelectPr?: (prId: string | null) => void;
 }
 
 const STATE_FILTERS = ["OPEN", "DRAFT", "MERGED", "CLOSED", "ALL"] as const;
 type StateFilter = (typeof STATE_FILTERS)[number];
 
-export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
+export function PullsPage({
+  repoId = "demo-repo",
+  initialPrId = null,
+  onSelectPr,
+}: PullsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [stateFilter, setStateFilter] = useState<StateFilter>("OPEN");
   const [query, setQuery] = useState("");
   const [prs, setPrs] = useState<PullRequest[]>([]);
-  const [selectedPrId, setSelectedPrId] = useState<string | null>(null);
+  const [selectedPrId, setSelectedPrId] = useState<string | null>(() => initialPrId ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,12 +70,31 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
   }, [client, repoId, session.authenticated, stateFilter]);
 
   useEffect(() => {
-    setSelectedPrId(null);
-  }, [repoId]);
+    setSelectedPrId(initialPrId ?? null);
+  }, [repoId, initialPrId]);
 
   useEffect(() => {
     void loadPulls();
   }, [loadPulls]);
+
+  const selectPr = useCallback(
+    (nextPrId: string | null) => {
+      setSelectedPrId(nextPrId);
+      onSelectPr?.(nextPrId);
+    },
+    [onSelectPr],
+  );
+
+  const resolvedPrId = useMemo(() => {
+    if (!selectedPrId) return null;
+    const exact = prs.find((p) => p.id === selectedPrId);
+    if (exact) return exact.id;
+    if (/^\d+$/.test(selectedPrId)) {
+      const byNumber = prs.find((p) => String(p.number) === selectedPrId);
+      if (byNumber) return byNumber.id;
+    }
+    return selectedPrId;
+  }, [prs, selectedPrId]);
 
   const handleOpenPr = async (event: FormEvent) => {
     event.preventDefault();
@@ -88,7 +113,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
       setTitle("");
       setDescription("");
       setSourceBranch("");
-      setSelectedPrId(created.id);
+      selectPr(created.id);
       await loadPulls();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open pull request");
@@ -116,16 +141,16 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
     );
   }
 
-  if (selectedPrId) {
+  if (resolvedPrId) {
     return (
       <PRDetailView
         repoId={repoId}
-        prId={selectedPrId}
+        prId={resolvedPrId}
         onBack={() => {
-          setSelectedPrId(null);
+          selectPr(null);
           void loadPulls();
         }}
-        onSelectPr={setSelectedPrId}
+        onSelectPr={selectPr}
       />
     );
   }
@@ -215,7 +240,7 @@ export function PullsPage({ repoId = "demo-repo" }: PullsPageProps) {
               <li key={pr.id}>
                 <button
                   type="button"
-                  onClick={() => setSelectedPrId(pr.id)}
+                  onClick={() => selectPr(pr.id)}
                   className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-elevated/50"
                 >
                   <div className="min-w-0 space-y-1">

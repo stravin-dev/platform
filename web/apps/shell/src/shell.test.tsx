@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StravinApiClient, type RepositoryItem } from "@stravin/ui";
 import { App } from "./App";
 
@@ -456,7 +456,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.includes("/repos")) {
+      if (url.includes("/orgs/") || url.includes("/users/")) {
         return new Response(JSON.stringify({ repositories: [] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -493,5 +493,162 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       });
       unmount();
     }
+  });
+
+  it("deep-links PR detail URLs on click, back, popstate, create, and direct refresh for top-level and nested orgs (#129)", async () => {
+    const samplePr = {
+      id: "pr-42",
+      tenant_id: "acme",
+      repo_id: "acme/widgets",
+      number: 42,
+      title: "feat: deep link PR view",
+      description: "Preserves PR view across reload",
+      author_id: "usr_alice",
+      source_branch: "feat/pr-links",
+      target_branch: "main",
+      head_commit_oid: "1111111111111111111111111111111111111111",
+      base_commit_oid: "0000000000000000000000000000000000000000",
+      object_format: "sha1",
+      state: "OPEN",
+      stack_merge_mode: "FULL_STACK_ATOMIC",
+      needs_rebase: false,
+      head_signature_status: "VERIFIED",
+      created_at: "2026-11-27T00:00:00Z",
+      updated_at: "2026-11-27T00:00:00Z",
+    };
+    const createdPr = {
+      ...samplePr,
+      id: "pr-99",
+      number: 99,
+      title: "feat: created PR deep link",
+      source_branch: "feat/new-link",
+    };
+    const allPrs = [samplePr];
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (method === "POST" && url.endsWith("/pulls")) {
+        allPrs.push(createdPr);
+        return new Response(JSON.stringify(createdPr), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls?") || url.endsWith("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: allPrs }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/diff")) {
+        return new Response(JSON.stringify({ base_oid: "", head_oid: "", files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify({ reviews: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments")) {
+        return new Response(JSON.stringify({ comments: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signature")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const matched = allPrs.find((p) => url.endsWith(`/pulls/${p.id}`));
+      if (matched) {
+        return new Response(JSON.stringify({ pull_request: matched, stack_members: [matched] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/orgs/") || url.includes("/users/")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const authedSession = {
+      authenticated: true,
+      user_id: "usr_alice",
+      username: "alice",
+      tenant_id: "acme",
+    };
+
+    // 1. Start on PR list, click PR -> URL updates to /acme/widgets/pulls/pr-42
+    window.history.pushState(null, "", "/acme/widgets/pulls");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+    const prRow = await screen.findByText("feat: deep link PR view");
+    fireEvent.click(prRow.closest("button")!);
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/pr-42");
+
+    // 2. Click Back -> URL returns to /acme/widgets/pulls
+    const backButton = await screen.findByRole("button", { name: /← Pull Requests/i });
+    fireEvent.click(backButton);
+    expect(window.location.pathname).toBe("/acme/widgets/pulls");
+    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+
+    // 3. Browser Forward/Back popstate syncs selected PR cleanly
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/pulls");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /← Pull Requests/i })).not.toBeInTheDocument();
+      expect(screen.getByText("feat: deep link PR view")).toBeInTheDocument();
+    });
+
+    // 4. Creating a new PR updates the address bar to its deep link
+    fireEvent.click(screen.getByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "feat: created PR deep link" },
+    });
+    fireEvent.change(screen.getByLabelText("Source branch"), {
+      target: { value: "feat/new-link" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Pull Request" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/widgets/pulls/pr-99");
+    });
+    unmount();
+
+    // 5. Direct refresh on top-level deep link renders PR detail view directly
+    window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
+    const { unmount: unmountDirect } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    unmountDirect();
+
+    // 6. Direct refresh on nested org deep link (without /-/ and with /-/) renders PR detail view directly
+    window.history.pushState(null, "", "/acme/eng/widgets/pulls/pr-42");
+    const { unmount: unmountNested } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /← Pull Requests/i }));
+    expect(window.location.pathname).toBe("/acme/eng/widgets/-/pulls");
+    unmountNested();
   });
 });

@@ -30,6 +30,7 @@ import {
 } from "./RepoSwitcherMenu";
 import { UserAccountMenu } from "./UserAccountMenu";
 import {
+  buildPullsPath,
   encodePathSegments,
   parseOrgTab,
   parseRoute,
@@ -832,7 +833,15 @@ function ShellLayout() {
               onNavigate={navigate}
             />
           ) : effectiveRoute.tab === "pulls" ? (
-            <PullsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
+            <PullsPage
+              repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              initialPrId={effectiveRoute.prId ?? null}
+              onSelectPr={(prId) =>
+                navigate(
+                  buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId ?? undefined),
+                )
+              }
+            />
           ) : effectiveRoute.tab === "actions" ? (
             <ActionsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : effectiveRoute.tab === "queue" ? (
