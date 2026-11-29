@@ -522,6 +522,23 @@ func (s *MemoryStore) GetPermissionProvenance(_ context.Context, tenantID, princ
 	return s.evaluateProvenanceLocked(tenantID, principalID, target), nil
 }
 
+func (s *MemoryStore) resolveOrgByIDOrPathLocked(tenantID, ref string) (Organization, bool) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" || trimmed == OrgWildcardRepo {
+		return Organization{}, false
+	}
+	if org, ok := s.organizations[tenantKey{tenantID, trimmed}]; ok {
+		return cloneOrg(org), true
+	}
+	lower := strings.ToLower(trimmed)
+	for tk, org := range s.organizations {
+		if tk.tenantID == tenantID && strings.ToLower(orgFullPath(org)) == lower {
+			return cloneOrg(org), true
+		}
+	}
+	return Organization{}, false
+}
+
 func (s *MemoryStore) resolveTargetOrgsLocked(tenantID, target string) []Organization {
 	trimmed := strings.TrimSpace(target)
 	lowerTarget := strings.ToLower(trimmed)
@@ -580,13 +597,9 @@ func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target str
 	}
 
 	targetOrgs := s.resolveTargetOrgsLocked(tenantID, trimmedTarget)
-	orgScopeIDs := make(map[string]struct{})
-	orgScopePaths := make(map[string]struct{})
 	seenOrgGrant := make(map[string]struct{})
 
 	for _, targetOrg := range targetOrgs {
-		orgScopeIDs[targetOrg.ID] = struct{}{}
-		orgScopePaths[strings.ToLower(orgFullPath(targetOrg))] = struct{}{}
 		if _, already := seenOrgGrant[targetOrg.ID]; !already {
 			seenOrgGrant[targetOrg.ID] = struct{}{}
 			if mem, ok := s.orgMemberships[tenantKey{tenantID, targetOrg.ID + ":" + principalID}]; ok {
@@ -603,11 +616,7 @@ func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target str
 			}
 		}
 		for _, ancID := range targetOrg.AncestorIDs {
-			orgScopeIDs[ancID] = struct{}{}
 			ancOrg, ancExists := s.organizations[tenantKey{tenantID, ancID}]
-			if ancExists {
-				orgScopePaths[strings.ToLower(orgFullPath(ancOrg))] = struct{}{}
-			}
 			if _, already := seenOrgGrant[ancID]; already {
 				continue
 			}
@@ -631,7 +640,7 @@ func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target str
 		}
 	}
 
-	// Evaluate cross-cutting team_role_bindings for all teams the principal belongs to.
+	// Evaluate team_role_bindings constrained strictly to the team's owning organization hierarchy.
 	memberTeams := make(map[string]OrgTeam)
 	for tk, tm := range s.orgTeamMembers {
 		if tk.tenantID == tenantID && tm.PrincipalID == principalID {
@@ -640,9 +649,10 @@ func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target str
 			}
 		}
 	}
-	if len(memberTeams) > 0 {
+	if len(memberTeams) > 0 && len(targetOrgs) > 0 && trimmedTarget != "" && trimmedTarget != OrgWildcardRepo {
+		orgPrefix, hasRepoPrefix := extractRepoOrgPath(trimmedTarget)
 		for tk, b := range s.teamRoleBindings {
-			if tk.tenantID != tenantID {
+			if tk.tenantID != tenantID || b.TargetID == "" || b.TargetID == OrgWildcardRepo {
 				continue
 			}
 			team, isMember := memberTeams[b.TeamID]
@@ -652,14 +662,22 @@ func (s *MemoryStore) evaluateProvenanceLocked(tenantID, principalID, target str
 			matched := false
 			switch b.TargetType {
 			case TeamTargetTypeRepo:
-				if trimmedTarget != "" && strings.EqualFold(b.TargetID, trimmedTarget) {
-					matched = true
+				if hasRepoPrefix && strings.EqualFold(b.TargetID, trimmedTarget) {
+					for _, targetOrg := range targetOrgs {
+						if strings.EqualFold(orgFullPath(targetOrg), orgPrefix) && isOrgWithinHierarchy(targetOrg, team.OrgID) {
+							matched = true
+							break
+						}
+					}
 				}
 			case TeamTargetTypeOrg:
-				if _, ok := orgScopeIDs[b.TargetID]; ok {
-					matched = true
-				} else if _, ok := orgScopePaths[strings.ToLower(b.TargetID)]; ok {
-					matched = true
+				if boundOrg, ok := s.resolveOrgByIDOrPathLocked(tenantID, b.TargetID); ok && isOrgWithinHierarchy(boundOrg, team.OrgID) {
+					for _, targetOrg := range targetOrgs {
+						if isOrgWithinHierarchy(targetOrg, team.OrgID) && isOrgWithinHierarchy(targetOrg, boundOrg.ID) {
+							matched = true
+							break
+						}
+					}
 				}
 			}
 			if !matched {

@@ -193,10 +193,6 @@ func TestMonotonicRBAC_TeamOverlaysAndProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create sales: %v", err)
 	}
-	security, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "security", ParentID: corp.ID})
-	if err != nil {
-		t.Fatalf("create security: %v", err)
-	}
 
 	// Give engAdmin admin on corp/eng, and a LOWER direct role ("read") on corp/eng/payments -> monotonic MAX must keep "admin".
 	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, eng.FullPath, "engadmin", RoleAdmin, MembershipVisibilityPrivate); err != nil {
@@ -216,51 +212,52 @@ func TestMonotonicRBAC_TeamOverlaysAndProvenance(t *testing.T) {
 		t.Fatalf("unrelated sibling check = (%v, %q, %v), want (false, \"\", nil)", allowed, eff, err)
 	}
 
-	// Cross-cutting team overlay: Infosec Auditors in corp/security bound to repo corp/eng/payments/ledger (read) and org corp/sales (read).
-	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, security.FullPath, "auditor", RoleRead, MembershipVisibilityPrivate); err != nil {
-		t.Fatalf("add auditor to security org: %v", err)
+	// Team overlay scoped to corp hierarchy: Infosec Auditors in corp elevates auditor from baseline read
+	// to write on repo corp/eng/payments/ledger and org corp/sales (without elevating corp/eng/other).
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, corp.FullPath, "auditor", RoleRead, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("add auditor to corp org: %v", err)
 	}
-	if _, err := svc.CreateOrgTeam(ctx, owner.ID, security.FullPath, CreateOrgTeamRequest{
+	if _, err := svc.CreateOrgTeam(ctx, owner.ID, corp.FullPath, CreateOrgTeamRequest{
 		Slug: "infosec-auditors",
 		Name: "Infosec Auditors",
 	}); err != nil {
 		t.Fatalf("create infosec team: %v", err)
 	}
-	if err := svc.AddOrgTeamMember(ctx, owner.ID, security.FullPath, "infosec-auditors", "auditor"); err != nil {
+	if err := svc.AddOrgTeamMember(ctx, owner.ID, corp.FullPath, "infosec-auditors", "auditor"); err != nil {
 		t.Fatalf("add auditor to team: %v", err)
 	}
-	repoBinding, err := svc.AddTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
+	repoBinding, err := svc.AddTeamRoleBinding(ctx, owner.ID, corp.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
 		TargetType: TeamTargetTypeRepo,
 		TargetID:   "corp/eng/payments/ledger",
-		Role:       RoleRead,
+		Role:       RoleWrite,
 	})
 	if err != nil {
 		t.Fatalf("bind team to repo: %v", err)
 	}
-	if _, err := svc.AddTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
+	if _, err := svc.AddTeamRoleBinding(ctx, owner.ID, corp.FullPath, "infosec-auditors", CreateTeamRoleBindingRequest{
 		TargetType: TeamTargetTypeOrg,
 		TargetID:   sales.ID,
-		Role:       RoleRead,
+		Role:       RoleWrite,
 	}); err != nil {
 		t.Fatalf("bind team to sales org: %v", err)
 	}
 
-	// Auditor gets read on corp/eng/payments/ledger and corp/sales/crm, NOT write, and NOT corp/eng/other.
-	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleRead); err != nil || !ok || role != RoleRead {
-		t.Fatalf("auditor repo overlay read = (%v, %q, %v), want (true, read, nil)", ok, role, err)
+	// Auditor gets write on corp/eng/payments/ledger and corp/sales/crm, NOT maintainer, and only baseline read on corp/eng/other.
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleWrite); err != nil || !ok || role != RoleWrite {
+		t.Fatalf("auditor repo overlay write = (%v, %q, %v), want (true, write, nil)", ok, role, err)
 	}
-	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleWrite); err != nil || ok || role != RoleRead {
-		t.Fatalf("auditor repo overlay write = (%v, %q, %v), want (false, read, nil)", ok, role, err)
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleMaintainer); err != nil || ok || role != RoleWrite {
+		t.Fatalf("auditor repo overlay maintainer = (%v, %q, %v), want (false, write, nil)", ok, role, err)
 	}
-	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/sales/crm", RoleRead); err != nil || !ok || role != RoleRead {
-		t.Fatalf("auditor org overlay read = (%v, %q, %v), want (true, read, nil)", ok, role, err)
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/sales/crm", RoleWrite); err != nil || !ok || role != RoleWrite {
+		t.Fatalf("auditor org overlay write = (%v, %q, %v), want (true, write, nil)", ok, role, err)
 	}
-	if ok, _, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/other", RoleRead); err != nil || ok {
-		t.Fatalf("auditor unrelated repo = (%v, %v), want (false, nil)", ok, err)
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/other", RoleWrite); err != nil || ok || role != RoleRead {
+		t.Fatalf("auditor unrelated repo write = (%v, %q, %v), want (false, read, nil)", ok, role, err)
 	}
 
 	// FilterPrincipals evaluates ancestors + team overlay in a single batched call.
-	allowedIDs, deniedIDs, err := svc.FilterPrincipals(ctx, "corp/eng/payments/ledger", "repo:read", []string{owner.ID, engAdmin.ID, auditor.ID, outsider.ID})
+	allowedIDs, deniedIDs, err := svc.FilterPrincipals(ctx, "corp/eng/payments/ledger", "repo:write", []string{owner.ID, engAdmin.ID, auditor.ID, outsider.ID})
 	if err != nil {
 		t.Fatalf("FilterPrincipals: %v", err)
 	}
@@ -290,20 +287,20 @@ func TestMonotonicRBAC_TeamOverlaysAndProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPermissionProvenance(auditor): %v", err)
 	}
-	if provAud.EffectiveRole != RoleRead || len(provAud.Entries) != 1 || provAud.Entries[0].Label != "Via team Infosec Auditors" {
+	if provAud.EffectiveRole != RoleWrite || len(provAud.Entries) < 1 || provAud.Entries[0].Label != "Via team Infosec Auditors" {
 		t.Fatalf("auditor provenance = %+v", provAud)
 	}
 
-	// Delete team binding revokes access immediately and emits auth.principal.role_changed.
+	// Delete team binding revokes elevated write access immediately and emits auth.principal.role_changed.
 	beforeEvents := pub.countType("auth.principal.role_changed")
-	if err := svc.DeleteTeamRoleBinding(ctx, owner.ID, security.FullPath, "infosec-auditors", repoBinding.ID); err != nil {
+	if err := svc.DeleteTeamRoleBinding(ctx, owner.ID, corp.FullPath, "infosec-auditors", repoBinding.ID); err != nil {
 		t.Fatalf("DeleteTeamRoleBinding: %v", err)
 	}
 	if pub.countType("auth.principal.role_changed") <= beforeEvents {
 		t.Fatalf("expected auth.principal.role_changed on DeleteTeamRoleBinding")
 	}
-	if ok, _, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleRead); err != nil || ok {
-		t.Fatalf("auditor after binding delete = (%v, %v), want (false, nil)", ok, err)
+	if ok, role, err := svc.CheckPermission(ctx, auditor.ID, "corp/eng/payments/ledger", RoleWrite); err != nil || ok || role != RoleRead {
+		t.Fatalf("auditor after binding delete = (%v, %q, %v), want (false, read, nil)", ok, role, err)
 	}
 }
 
