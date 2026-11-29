@@ -304,9 +304,15 @@ func (h *Handler) handleReopenPR(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleMergePR(w http.ResponseWriter, r *http.Request) {
 	var in MergePRInput
 	_ = decodeOptionalJSON(r, &in)
+	callerID, bearer := extractCallerIdentity(r)
 	if actor := rbac.ActorFromRequest(r); actor != "" {
 		in.ActorID = actor
+	} else if in.ActorID == "" && callerID != "" {
+		in.ActorID = callerID
 	}
+	in.CallerUsername = strings.TrimSpace(r.Header.Get("X-Stravin-Username"))
+	in.CallerEmail = strings.TrimSpace(r.Header.Get("X-Stravin-Email"))
+	in.BearerToken = bearer
 	prID, err := h.resolvePRID(r)
 	if err != nil {
 		writeError(w, err)

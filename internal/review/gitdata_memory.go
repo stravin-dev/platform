@@ -282,3 +282,60 @@ func (m *InMemoryGitDataClient) GetCommitLog(_ context.Context, req *GetCommitLo
 	}
 	return resp, nil
 }
+
+// MergeRefs synthesizes a deterministic merge commit OID in memory for unit tests.
+func (m *InMemoryGitDataClient) MergeRefs(_ context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: MergeRefs request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	baseBranch := NormalizeBranch(req.BaseRef)
+	headBranch := NormalizeBranch(req.HeadRef)
+	if baseBranch == "" || headBranch == "" {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: base_ref and head_ref are required")
+	}
+	strategy := strings.ToLower(strings.TrimSpace(req.Strategy))
+	if strategy == "" {
+		strategy = "merge"
+	}
+	baseRef := "refs/heads/" + baseBranch
+	headRef := "refs/heads/" + headBranch
+	mergeOID := shortHexHash("merge", key, baseRef, headRef, strategy, req.CommitMessage)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var prevBaseOID, headOID string
+	if repo, ok := m.repos[key]; ok {
+		for i := range repo.refs {
+			switch repo.refs[i].Name {
+			case baseRef:
+				prevBaseOID = repo.refs[i].TargetOID
+				repo.refs[i].TargetOID = mergeOID
+				if repo.refs[i].IsDefault {
+					repo.headOID = mergeOID
+				}
+			case headRef:
+				headOID = repo.refs[i].TargetOID
+			}
+		}
+		if req.DeleteSourceBranch {
+			filtered := repo.refs[:0]
+			for _, ref := range repo.refs {
+				if ref.Name != headRef {
+					filtered = append(filtered, ref)
+				}
+			}
+			repo.refs = filtered
+		}
+	}
+	return &MergeRefsResponse{
+		MergeCommitOID:  mergeOID,
+		BaseRef:         baseRef,
+		PreviousBaseOID: prevBaseOID,
+		HeadOID:         headOID,
+		Strategy:        strategy,
+	}, nil
+}

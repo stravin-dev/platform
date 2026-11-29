@@ -24,6 +24,8 @@ type fakeCoreGitDataServer struct {
 	lastAuthHeader   string
 	lastDiffReq      *GetDiffRequest
 	lastInitReq      *InitRepoRequest
+	lastMergeReq     *MergeRefsRequest
+	mergeErr         error
 }
 
 type fakeGitDataHandler interface {
@@ -32,6 +34,7 @@ type fakeGitDataHandler interface {
 	ListTree(context.Context, *ListTreeRequest) (*ListTreeResponse, error)
 	ListRefs(context.Context, *ListRefsRequest) (*ListRefsResponse, error)
 	GetCommitLog(context.Context, *GetCommitLogRequest) (*GetCommitLogResponse, error)
+	MergeRefs(context.Context, *MergeRefsRequest) (*MergeRefsResponse, error)
 	GetBlob(*GetBlobRequest, grpc.ServerStream) error
 }
 
@@ -135,6 +138,26 @@ func (f *fakeCoreGitDataServer) GetCommitLog(ctx context.Context, req *GetCommit
 	return resp, nil
 }
 
+func (f *fakeCoreGitDataServer) MergeRefs(ctx context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error) {
+	f.captureMetadata(ctx)
+	cp := *req
+	f.lastMergeReq = &cp
+	if f.mergeErr != nil {
+		return nil, f.mergeErr
+	}
+	strategy := req.Strategy
+	if strategy == "" {
+		strategy = "merge"
+	}
+	return &MergeRefsResponse{
+		MergeCommitOID:  "3333333333333333333333333333333333333333",
+		BaseRef:         req.BaseRef,
+		PreviousBaseOID: "1111111111111111111111111111111111111111",
+		HeadOID:         "2222222222222222222222222222222222222222",
+		Strategy:        strategy,
+	}, nil
+}
+
 func (f *fakeCoreGitDataServer) GetBlob(_ *GetBlobRequest, stream grpc.ServerStream) error {
 	if err := stream.SendMsg(&BlobChunk{Data: []byte("hello "), TotalBytes: 11}); err != nil {
 		return err
@@ -202,6 +225,16 @@ func startFakeCoreGRPCServer(t *testing.T) (*fakeCoreGitDataServer, string, func
 						return nil, err
 					}
 					return s.(fakeGitDataHandler).GetCommitLog(ctx, in)
+				},
+			},
+			{
+				MethodName: "MergeRefs",
+				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					in := new(MergeRefsRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return s.(fakeGitDataHandler).MergeRefs(ctx, in)
 				},
 			},
 		},

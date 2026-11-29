@@ -38,6 +38,8 @@ const (
 	GitDataListRefsMethod = "/" + GitDataServiceName + "/ListRefs"
 	// GitDataGetCommitLogMethod is the full gRPC method path for GetCommitLog.
 	GitDataGetCommitLogMethod = "/" + GitDataServiceName + "/GetCommitLog"
+	// GitDataMergeRefsMethod is the full gRPC method path for MergeRefs.
+	GitDataMergeRefsMethod = "/" + GitDataServiceName + "/MergeRefs"
 	// GitDataCodecName matches stravin-dev/core's registered JSON codec name.
 	GitDataCodecName = "stravin-gitdata"
 
@@ -272,6 +274,30 @@ type InitRepoResponse struct {
 	TreeOID       string `json:"tree_oid"`
 }
 
+// MergeRefsRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type MergeRefsRequest struct {
+	TenantID           string `json:"tenant_id"`
+	RepoID             string `json:"repo_id"`
+	BaseRef            string `json:"base_ref"`
+	HeadRef            string `json:"head_ref"`
+	ExpectedBaseOID    string `json:"expected_base_oid,omitempty"`
+	ExpectedHeadOID    string `json:"expected_head_oid,omitempty"`
+	Strategy           string `json:"strategy,omitempty"` // "merge" (default), "squash", "rebase"
+	AuthorName         string `json:"author_name,omitempty"`
+	AuthorEmail        string `json:"author_email,omitempty"`
+	CommitMessage      string `json:"commit_message,omitempty"`
+	DeleteSourceBranch bool   `json:"delete_source_branch,omitempty"`
+}
+
+// MergeRefsResponse matches stravin-dev/core internal/rpc/gitdata.go.
+type MergeRefsResponse struct {
+	MergeCommitOID  string `json:"merge_commit_oid"`
+	BaseRef         string `json:"base_ref"`
+	PreviousBaseOID string `json:"previous_base_oid"`
+	HeadOID         string `json:"head_oid"`
+	Strategy        string `json:"strategy"`
+}
+
 // GitDataClient abstracts Core's GitData gRPC service for dependency inversion and testing.
 type GitDataClient interface {
 	InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error)
@@ -280,6 +306,7 @@ type GitDataClient interface {
 	ListTree(ctx context.Context, req *ListTreeRequest) (*ListTreeResponse, error)
 	ListRefs(ctx context.Context, req *ListRefsRequest) (*ListRefsResponse, error)
 	GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error)
+	MergeRefs(ctx context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error)
 }
 
 // CoreGitDataOption configures a CoreGitDataClient.
@@ -501,6 +528,24 @@ func (c *CoreGitDataClient) GetCommitLog(ctx context.Context, req *GetCommitLogR
 	out := new(GetCommitLogResponse)
 	if err := c.cc.Invoke(outCtx, GitDataGetCommitLogMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
 		return nil, fmt.Errorf("gitdata GetCommitLog: %w", err)
+	}
+	return out, nil
+}
+
+// MergeRefs invokes /stravin.core.v1.GitData/MergeRefs to execute a server-side Git merge.
+func (c *CoreGitDataClient) MergeRefs(ctx context.Context, req *MergeRefsRequest) (resp *MergeRefsResponse, err error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: MergeRefs request is nil", ErrInvalidArgument)
+	}
+	ctx, span := startGitDataSpan(ctx, GitDataMergeRefsMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	out := new(MergeRefsResponse)
+	if err := c.cc.Invoke(outCtx, GitDataMergeRefsMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
+		return nil, fmt.Errorf("gitdata MergeRefs: %w", err)
 	}
 	return out, nil
 }

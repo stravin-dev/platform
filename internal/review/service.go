@@ -11,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/id"
@@ -129,15 +131,27 @@ type UpdatePRInput struct {
 
 // MergePRInput controls how a PR (or its stack) is merged.
 type MergePRInput struct {
-	MergeMode StackMergeMode `json:"merge_mode,omitempty"`
-	ActorID   string         `json:"actor_id,omitempty"`
+	MergeMode          StackMergeMode `json:"merge_mode,omitempty"`
+	Method             string         `json:"method,omitempty"`
+	Strategy           string         `json:"strategy,omitempty"`
+	CommitMessage      string         `json:"commit_message,omitempty"`
+	ExpectedBaseOID    string         `json:"expected_base_oid,omitempty"`
+	ExpectedHeadOID    string         `json:"expected_head_oid,omitempty"`
+	DeleteSourceBranch bool           `json:"delete_source_branch,omitempty"`
+	ActorID            string         `json:"actor_id,omitempty"`
+
+	// Trusted caller identity populated from verified internal headers (never JSON body).
+	CallerUsername string `json:"-"`
+	CallerEmail    string `json:"-"`
+	BearerToken    string `json:"-"`
 }
 
 // MergePRResult reports which PRs were merged and which child PRs were retargeted.
 type MergePRResult struct {
-	MergedPRs     []*PullRequest `json:"merged_prs"`
-	RetargetedPRs []*PullRequest `json:"retargeted_prs,omitempty"`
-	MergeMode     StackMergeMode `json:"merge_mode"`
+	MergedPRs      []*PullRequest `json:"merged_prs"`
+	RetargetedPRs  []*PullRequest `json:"retargeted_prs,omitempty"`
+	MergeMode      StackMergeMode `json:"merge_mode"`
+	MergeCommitOID string         `json:"merge_commit_oid,omitempty"`
 }
 
 // SubmitReviewInput submits a reviewer decision.
@@ -532,14 +546,25 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 	if !mode.IsValid() {
 		return nil, fmt.Errorf("%w: invalid merge_mode %q", ErrInvalidArgument, mode)
 	}
+	strategy, err := normalizeMergeStrategy(in.Method, in.Strategy)
+	if err != nil {
+		return nil, err
+	}
 
 	// Standalone PR: merge directly after verifying branch protection policy.
 	if pr.StackID == "" {
 		if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, pr.TargetBranch, in.ActorID, []*PullRequest{pr}); err != nil {
 			return nil, err
 		}
+		mergeOID, err := s.executeCoreMerge(ctx, tenantID, pr, pr.TargetBranch, pr.SourceBranch, strategy, in)
+		if err != nil {
+			return nil, err
+		}
 		now := s.now()
 		pr.State = PRStateMerged
+		if mergeOID != "" {
+			pr.MergeCommitOID = mergeOID
+		}
 		pr.UpdatedAt = now
 		if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 			return nil, err
@@ -547,15 +572,15 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 		eventID := fmt.Sprintf("review:%s:%s:%s", EventPRMerged, tenantID, pr.ID)
 		_ = s.publisher.Publish(ctx, EventPRMerged, eventID, tenantID, pr.RepoID, in.ActorID, pr)
 		s.enrichPullRequest(ctx, tenantID, pr)
-		return &MergePRResult{MergedPRs: []*PullRequest{pr}, MergeMode: mode}, nil
+		return &MergePRResult{MergedPRs: []*PullRequest{pr}, MergeMode: mode, MergeCommitOID: mergeOID}, nil
 	}
 
 	var res *MergePRResult
 	switch mode {
 	case StackMergeModeFullStackAtomic:
-		res, err = s.mergeFullStackAtomic(ctx, tenantID, pr, in.ActorID)
+		res, err = s.mergeFullStackAtomic(ctx, tenantID, pr, strategy, in)
 	case StackMergeModeBottomUpCascade:
-		res, err = s.mergeBottomUpCascade(ctx, tenantID, pr, in.ActorID)
+		res, err = s.mergeBottomUpCascade(ctx, tenantID, pr, strategy, in)
 	default:
 		return nil, fmt.Errorf("%w: unsupported merge_mode %q", ErrInvalidArgument, mode)
 	}
@@ -567,7 +592,85 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 	return res, nil
 }
 
-func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr *PullRequest, actorID string) (*MergePRResult, error) {
+func normalizeMergeStrategy(method, strategy string) (string, error) {
+	raw := strings.TrimSpace(method)
+	if raw == "" {
+		raw = strings.TrimSpace(strategy)
+	}
+	switch strings.ToLower(raw) {
+	case "", "merge", "merge_commit":
+		return "merge", nil
+	case "squash":
+		return "squash", nil
+	case "rebase":
+		return "rebase", nil
+	default:
+		return "", fmt.Errorf("%w: invalid merge strategy %q", ErrInvalidArgument, raw)
+	}
+}
+
+func (s *Service) resolveMergeAuthor(ctx context.Context, tenantID string, in MergePRInput) (name, email string) {
+	var access OrgAccessInfo
+	username := strings.TrimSpace(in.CallerUsername)
+	callerEmail := strings.TrimSpace(in.CallerEmail)
+	if (username == "" || callerEmail == "") && strings.TrimSpace(in.ActorID) != "" {
+		if resolver := s.effectivePrincipalResolver(); resolver != nil {
+			if resolved, err := resolver.ResolvePrincipal(ctx, tenantID, strings.TrimSpace(in.ActorID), in.BearerToken); err == nil {
+				access.CallerUsername = resolved.Username
+				access.CallerEmail = resolved.Email
+			}
+		}
+	}
+	return initAuthorIdentity(access, "", username, callerEmail)
+}
+
+func (s *Service) executeCoreMerge(
+	ctx context.Context,
+	tenantID string,
+	pr *PullRequest,
+	baseBranch, headBranch, strategy string,
+	in MergePRInput,
+) (string, error) {
+	if s.gitData == nil {
+		return "", nil
+	}
+	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, pr.RepoID)
+	authorName, authorEmail := s.resolveMergeAuthor(ctx, tenantID, in)
+	baseNorm := NormalizeBranch(baseBranch)
+	headNorm := NormalizeBranch(headBranch)
+	commitMsg := strings.TrimSpace(in.CommitMessage)
+	if commitMsg == "" {
+		commitMsg = fmt.Sprintf("Merge pull request #%d from %s\n\n%s", pr.Number, headNorm, pr.Title)
+	}
+
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	resp, err := s.gitData.MergeRefs(coreCtx, &MergeRefsRequest{
+		TenantID:           coreTenant,
+		RepoID:             coreRepo,
+		BaseRef:            "refs/heads/" + baseNorm,
+		HeadRef:            "refs/heads/" + headNorm,
+		ExpectedBaseOID:    strings.TrimSpace(in.ExpectedBaseOID),
+		ExpectedHeadOID:    strings.TrimSpace(in.ExpectedHeadOID),
+		Strategy:           strategy,
+		AuthorName:         authorName,
+		AuthorEmail:        authorEmail,
+		CommitMessage:      commitMsg,
+		DeleteSourceBranch: in.DeleteSourceBranch,
+	})
+	if err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.FailedPrecondition {
+			return "", fmt.Errorf("%w: %s", ErrConflict, st.Message())
+		}
+		return "", fmt.Errorf("execute git merge in core: %w", err)
+	}
+	if resp == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(resp.MergeCommitOID), nil
+}
+
+func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr *PullRequest, strategy string, in MergePRInput) (*MergePRResult, error) {
+	actorID := in.ActorID
 	members, err := s.store.ListByStack(ctx, tenantID, pr.StackID)
 	if err != nil {
 		return nil, err
@@ -593,11 +696,19 @@ func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr 
 	if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, unmerged[0].TargetBranch, actorID, unmerged); err != nil {
 		return nil, err
 	}
+	tip := unmerged[len(unmerged)-1]
+	mergeOID, err := s.executeCoreMerge(ctx, tenantID, tip, unmerged[0].TargetBranch, tip.SourceBranch, strategy, in)
+	if err != nil {
+		return nil, err
+	}
 
 	now := s.now()
 	for _, m := range unmerged {
 		m.State = PRStateMerged
 		m.StackMergeMode = StackMergeModeFullStackAtomic
+		if mergeOID != "" {
+			m.MergeCommitOID = mergeOID
+		}
 		m.UpdatedAt = now
 		if err := s.store.UpdatePullRequest(ctx, m); err != nil {
 			return nil, err
@@ -606,12 +717,14 @@ func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr 
 		_ = s.publisher.Publish(ctx, EventPRMerged, eventID, tenantID, m.RepoID, actorID, m)
 	}
 	return &MergePRResult{
-		MergedPRs: unmerged,
-		MergeMode: StackMergeModeFullStackAtomic,
+		MergedPRs:      unmerged,
+		MergeMode:      StackMergeModeFullStackAtomic,
+		MergeCommitOID: mergeOID,
 	}, nil
 }
 
-func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr *PullRequest, actorID string) (*MergePRResult, error) {
+func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr *PullRequest, strategy string, in MergePRInput) (*MergePRResult, error) {
+	actorID := in.ActorID
 	members, err := s.store.ListByStack(ctx, tenantID, pr.StackID)
 	if err != nil {
 		return nil, err
@@ -637,10 +750,17 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 	if err := s.enforceMergePolicy(ctx, tenantID, bottom.RepoID, bottom.TargetBranch, actorID, []*PullRequest{bottom}); err != nil {
 		return nil, err
 	}
+	mergeOID, err := s.executeCoreMerge(ctx, tenantID, bottom, bottom.TargetBranch, bottom.SourceBranch, strategy, in)
+	if err != nil {
+		return nil, err
+	}
 
 	now := s.now()
 	bottom.State = PRStateMerged
 	bottom.StackMergeMode = StackMergeModeBottomUpCascade
+	if mergeOID != "" {
+		bottom.MergeCommitOID = mergeOID
+	}
 	bottom.UpdatedAt = now
 	if err := s.store.UpdatePullRequest(ctx, bottom); err != nil {
 		return nil, err
@@ -657,7 +777,9 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 		if m.ParentPullRequestID == bottom.ID || m.TargetBranch == bottom.SourceBranch {
 			m.TargetBranch = bottom.TargetBranch
 			m.ParentPullRequestID = ""
-			if bottom.HeadCommitOID != "" {
+			if mergeOID != "" {
+				m.BaseCommitOID = mergeOID
+			} else if bottom.HeadCommitOID != "" {
 				m.BaseCommitOID = bottom.HeadCommitOID
 			}
 			m.NeedsRebase = false
@@ -685,9 +807,10 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 	}
 
 	return &MergePRResult{
-		MergedPRs:     []*PullRequest{bottom},
-		RetargetedPRs: retargeted,
-		MergeMode:     StackMergeModeBottomUpCascade,
+		MergedPRs:      []*PullRequest{bottom},
+		RetargetedPRs:  retargeted,
+		MergeMode:      StackMergeModeBottomUpCascade,
+		MergeCommitOID: mergeOID,
 	}, nil
 }
 
