@@ -73,7 +73,7 @@ describe("Header user account dropdown menu", () => {
     expect(trigger).toHaveTextContent("alice");
   });
 
-  it("opens the account dropdown with supported navigation, appearance, and sign out options", () => {
+  it("opens the account dropdown with supported navigation, settings, and sign out options without Appearance switcher", () => {
     const { client } = createAuthStubClient();
     render(<App client={client} initialSession={ALICE_SESSION} />);
 
@@ -94,8 +94,13 @@ describe("Header user account dropdown menu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Organizations" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Code Search" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Settings" })).toBeInTheDocument();
-    expect(within(menu).getByRole("group", { name: "Appearance" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+
+    expect(within(menu).queryByRole("group", { name: "Appearance" })).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Appearance")).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("button", { name: "Light" })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("button", { name: "Dark" })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("button", { name: "System" })).not.toBeInTheDocument();
   });
 
   it("falls back to 'Signed in' subtitle when session has no email", () => {
@@ -141,25 +146,6 @@ describe("Header user account dropdown menu", () => {
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Dashboard" }));
     expect(window.location.pathname).toBe("/");
-  });
-
-  it("switches theme via the inline Appearance selector", () => {
-    const { client } = createAuthStubClient();
-    render(<App client={client} initialSession={ALICE_SESSION} />);
-
-    const header = screen.getByRole("banner");
-    fireEvent.click(within(header).getByRole("button", { name: "Account menu" }));
-    const menu = within(header).getByRole("menu", { name: "Account menu" });
-    const appearance = within(menu).getByRole("group", { name: "Appearance" });
-
-    fireEvent.click(within(appearance).getByRole("button", { name: "Light" }));
-    expect(document.documentElement).toHaveAttribute("data-theme", "light");
-
-    fireEvent.click(within(appearance).getByRole("button", { name: "Dark" }));
-    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-
-    fireEvent.click(within(appearance).getByRole("button", { name: "System" }));
-    expect(window.localStorage.getItem("stravin-theme")).toBe("system");
   });
 
   it("calls signOut and closes the menu when Sign out is clicked", async () => {
