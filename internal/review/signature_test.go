@@ -232,6 +232,84 @@ func TestSignatureVerifier_GPG(t *testing.T) {
 	}
 }
 
+func TestSignatureVerifier_GPG_VerifiedEmailsOnly(t *testing.T) {
+	// Key has a self-asserted OpenPGP UID for victim@acme.dev, but stravin-auth
+	// only verified attacker@acme.dev for this principal.
+	entity, armoredPub, fp := generateTestPGPKey(t, "Victim", "victim@acme.dev")
+
+	keys := NewInMemoryPublicKeyProvider()
+	keys.AddKey(PublicKey{
+		KeyID:            "gpg-spoof",
+		TenantID:         "acme",
+		PrincipalID:      "usr_attacker",
+		KeyType:          KeyTypeGPG,
+		PublicKeyArmored: armoredPub,
+		Fingerprint:      fp,
+		VerifiedEmails:   []string{"attacker@acme.dev"},
+	})
+	verifier := NewSignatureVerifier(keys)
+
+	// 1. Commit claiming the self-asserted UID email (not in VerifiedEmails) -> EMAIL_MISMATCH
+	spoofUnsigned := buildRawGitCommit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "victim@acme.dev", "victim@acme.dev", "spoofed commit", "")
+	spoofSig := signPGPCommit(t, entity, spoofUnsigned)
+	spoofCommit := buildRawGitCommit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "victim@acme.dev", "victim@acme.dev", "spoofed commit", spoofSig)
+
+	res, err := verifier.Verify(context.Background(), CommitVerificationInput{
+		TenantID:  "acme",
+		RepoID:    "core",
+		CommitOID: "cccc1111",
+		RawCommit: spoofCommit,
+	})
+	if err != nil {
+		t.Fatalf("Verify(unverified UID email) error: %v", err)
+	}
+	if res.Status != SignatureStatusEmailMismatch {
+		t.Fatalf("expected EMAIL_MISMATCH for unverified OpenPGP UID email, got status=%s", res.Status)
+	}
+
+	// 2. Commit using an email present in VerifiedEmails -> VERIFIED
+	legitUnsigned := buildRawGitCommit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "attacker@acme.dev", "attacker@acme.dev", "legit commit", "")
+	legitSig := signPGPCommit(t, entity, legitUnsigned)
+	legitCommit := buildRawGitCommit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "attacker@acme.dev", "attacker@acme.dev", "legit commit", legitSig)
+
+	res, err = verifier.Verify(context.Background(), CommitVerificationInput{
+		TenantID:  "acme",
+		RepoID:    "core",
+		CommitOID: "cccc2222",
+		RawCommit: legitCommit,
+	})
+	if err != nil {
+		t.Fatalf("Verify(verified email) error: %v", err)
+	}
+	if res.Status != SignatureStatusVerified || res.SignerPrincipalID != "usr_attacker" || res.KeyFingerprint != fp {
+		t.Fatalf("expected VERIFIED for key.VerifiedEmails match, got %+v", res)
+	}
+
+	// 3. Key with no VerifiedEmails must not fall back to OpenPGP UID -> EMAIL_MISMATCH
+	emptyKeys := NewInMemoryPublicKeyProvider()
+	emptyKeys.AddKey(PublicKey{
+		KeyID:            "gpg-no-verified",
+		TenantID:         "acme",
+		PrincipalID:      "usr_attacker",
+		KeyType:          KeyTypeGPG,
+		PublicKeyArmored: armoredPub,
+		Fingerprint:      fp,
+		VerifiedEmails:   nil,
+	})
+	res, err = NewSignatureVerifier(emptyKeys).Verify(context.Background(), CommitVerificationInput{
+		TenantID:  "acme",
+		RepoID:    "core",
+		CommitOID: "cccc3333",
+		RawCommit: spoofCommit,
+	})
+	if err != nil {
+		t.Fatalf("Verify(no VerifiedEmails) error: %v", err)
+	}
+	if res.Status != SignatureStatusEmailMismatch {
+		t.Fatalf("expected EMAIL_MISMATCH when VerifiedEmails is empty, got status=%s", res.Status)
+	}
+}
+
 func TestSignatureVerifier_SSH(t *testing.T) {
 	signer, authorizedKey, fp := generateTestSSHKey(t)
 	unsigned := buildRawGitCommit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "alice@acme.dev", "alice@acme.dev", "feat: add sshsig", "")
