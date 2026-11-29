@@ -24,8 +24,12 @@ import {
   type ReviewItem,
   type StackMergeMode,
   type VerifiedCommit,
+  type WorkflowJob,
+  type WorkflowRun,
 } from "@stravin/ui";
 import { StackStrip } from "./StackStrip";
+import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
+import { matchWorkflowRunsForPR } from "./prChecks";
 import { MergeQueueBox } from "@stravin/gate";
 import { SymbolHoverPopover } from "@stravin/index-client";
 import {
@@ -94,6 +98,8 @@ export function PRDetailView({
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [comments, setComments] = useState<InlineComment[]>([]);
   const [signature, setSignature] = useState<CommitSignature | null>(null);
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
+  const [runJobsById, setRunJobsById] = useState<Record<string, WorkflowJob[]>>({});
 
   const [tab, setTab] = useState<DetailTab>("overview");
   const [viewMode, setViewMode] = useState<"split" | "unified">(() =>
@@ -126,7 +132,7 @@ export function PRDetailView({
     setLoading(true);
     setError(null);
     try {
-      const [detail, diffRes, commitsRes, reviewList, commentList] = await Promise.all([
+      const [detail, diffRes, commitsRes, reviewList, commentList, allRuns] = await Promise.all([
         client.getPullRequest(repoId, prId),
         client.getPullRequestDiff(repoId, prId).catch(() => ({ base_oid: "", head_oid: "", files: [] })),
         (typeof client.listPullRequestCommits === "function"
@@ -135,6 +141,10 @@ export function PRDetailView({
         ).catch(() => ({ ref: "", total_commits: 0, commits: [], has_more: false })),
         client.listReviews(repoId, prId).catch(() => []),
         client.listComments(repoId, prId).catch(() => []),
+        (typeof client.listWorkflowRuns === "function"
+          ? client.listWorkflowRuns(repoId)
+          : Promise.resolve([] as WorkflowRun[])
+        ).catch(() => [] as WorkflowRun[]),
       ]);
       setPr(detail.pull_request);
       setStackMembers(detail.stack_members ?? []);
@@ -143,6 +153,25 @@ export function PRDetailView({
       setCommits(commitsRes.commits ?? []);
       setReviews(reviewList);
       setComments(commentList);
+
+      const matchedRuns = matchWorkflowRunsForPR(allRuns, detail.pull_request);
+      setWorkflowRuns(matchedRuns);
+      if (matchedRuns.length > 0 && typeof client.getWorkflowRun === "function") {
+        void Promise.all(
+          matchedRuns.slice(0, 10).map(async (run) => {
+            try {
+              const res = await client.getWorkflowRun(run.id);
+              return [run.id, res.jobs ?? []] as const;
+            } catch {
+              return [run.id, [] as WorkflowJob[]] as const;
+            }
+          }),
+        ).then((entries) => {
+          setRunJobsById(Object.fromEntries(entries));
+        });
+      } else {
+        setRunJobsById({});
+      }
 
       if (detail.pull_request.head_commit_oid) {
         client
@@ -556,7 +585,7 @@ export function PRDetailView({
           [
             ["overview", "Overview"],
             ["commits", `Commits (${commits.length})`],
-            ["checks", "Checks"],
+            ["checks", workflowRuns.length > 0 ? `Checks (${workflowRuns.length})` : "Checks"],
             ["files", `Files Changed (${files.length})`],
           ] as const
         ).map(([id, label]) => (
@@ -969,23 +998,36 @@ export function PRDetailView({
           )}
 
           {tab === "checks" && (
-            <Panel title="Readiness & Policy Checks">
-              <ul className="space-y-2 text-xs">
-                <li className="flex items-center justify-between">
-                  <span>Commit cryptographic signature</span>
-                  <VerifiedBadge
-                    status={signature?.status ?? pr.head_signature_status}
-                    compact
-                  />
-                </li>
-                <li className="flex items-center justify-between">
-                  <span>Stack rebase status</span>
-                  <Badge variant={pr.needs_rebase ? "warning" : "success"}>
-                    {pr.needs_rebase ? "Rebase required" : "Clean"}
-                  </Badge>
-                </li>
-              </ul>
-            </Panel>
+            <div className="space-y-4">
+              <PRWorkflowChecksPanel
+                repoId={repoId}
+                runs={workflowRuns}
+                jobsByRunId={runJobsById}
+                getJobLogStreamUrl={
+                  typeof client.jobLogStreamUrl === "function"
+                    ? (jobId) => client.jobLogStreamUrl(jobId)
+                    : undefined
+                }
+              />
+
+              <Panel title="Readiness & Policy Checks">
+                <ul className="space-y-2 text-xs">
+                  <li className="flex items-center justify-between">
+                    <span>Commit cryptographic signature</span>
+                    <VerifiedBadge
+                      status={signature?.status ?? pr.head_signature_status}
+                      compact
+                    />
+                  </li>
+                  <li className="flex items-center justify-between">
+                    <span>Stack rebase status</span>
+                    <Badge variant={pr.needs_rebase ? "warning" : "success"}>
+                      {pr.needs_rebase ? "Rebase required" : "Clean"}
+                    </Badge>
+                  </li>
+                </ul>
+              </Panel>
+            </div>
           )}
 
           {tab === "files" && (
