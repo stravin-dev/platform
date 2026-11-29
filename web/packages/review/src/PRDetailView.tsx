@@ -42,6 +42,7 @@ import {
   commitTimestamp,
   formatRelativeTime,
   groupCommitsByDate,
+  resolveDisplayUsername,
   userAvatarUrl,
 } from "./prTimeline";
 
@@ -314,6 +315,8 @@ export function PRDetailView({
   const isStacked = stackMembers.length > 1;
   const isOpenLike = pr.state === "OPEN" || pr.state === "DRAFT";
 
+  const prAuthor = resolveDisplayUsername(pr.author_username, pr.author_id);
+
   const rightRailContent = (
     <div className="space-y-4 text-xs">
       <Panel title="Reviewers">
@@ -321,22 +324,37 @@ export function PRDetailView({
           <p className="text-text-muted">No reviews submitted yet.</p>
         ) : (
           <ul className="space-y-2">
-            {reviews.map((rev) => (
-              <li key={rev.id} className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-text-primary">{rev.reviewer_id}</span>
-                <Badge
-                  variant={
-                    rev.decision === "APPROVED"
-                      ? "success"
-                      : rev.decision === "CHANGES_REQUESTED"
-                        ? "danger"
-                        : "neutral"
-                  }
-                >
-                  {rev.decision}
-                </Badge>
-              </li>
-            ))}
+            {reviews.map((rev) => {
+              const reviewerName = resolveDisplayUsername(
+                rev.reviewer_username,
+                rev.reviewer_id,
+                "Reviewer",
+              );
+              return (
+                <li key={rev.id} className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Avatar
+                      kind="user"
+                      src={userAvatarUrl(reviewerName)}
+                      name={reviewerName}
+                      size="xs"
+                    />
+                    <span className="truncate font-mono text-text-primary">{reviewerName}</span>
+                  </span>
+                  <Badge
+                    variant={
+                      rev.decision === "APPROVED"
+                        ? "success"
+                        : rev.decision === "CHANGES_REQUESTED"
+                          ? "danger"
+                          : "neutral"
+                    }
+                  >
+                    {rev.decision}
+                  </Badge>
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>
@@ -453,6 +471,16 @@ export function PRDetailView({
             </span>
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <Avatar
+                kind="user"
+                src={userAvatarUrl(prAuthor)}
+                name={prAuthor}
+                size="xs"
+              />
+              <span className="font-mono font-medium text-text-primary">{prAuthor}</span>
+            </span>
+            <span>·</span>
             <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-link">
               {pr.source_branch}
             </span>
@@ -641,6 +669,11 @@ export function PRDetailView({
 
                       if (item.kind === "review") {
                         const rev = item.review;
+                        const reviewerName = resolveDisplayUsername(
+                          rev.reviewer_username,
+                          rev.reviewer_id,
+                          "Reviewer",
+                        );
                         const decisionBadge =
                           rev.decision === "APPROVED"
                             ? { variant: "success" as const, label: "Approved" }
@@ -658,12 +691,12 @@ export function PRDetailView({
                               <div className="flex items-center gap-2 text-xs text-text-muted">
                                 <Avatar
                                   kind="user"
-                                  src={userAvatarUrl(rev.reviewer_id)}
-                                  name={rev.reviewer_id || "Reviewer"}
+                                  src={userAvatarUrl(reviewerName)}
+                                  name={reviewerName}
                                   size="xs"
                                 />
                                 <span className="font-mono font-medium text-text-primary">
-                                  {rev.reviewer_id}
+                                  {reviewerName}
                                 </span>
                                 <Badge variant={decisionBadge.variant}>
                                   {decisionBadge.label}
@@ -719,35 +752,42 @@ export function PRDetailView({
                                 </div>
                               </div>
                               <ul className="mt-2 space-y-2">
-                                {item.comments.map((comment) => (
-                                  <li key={comment.id} className="space-y-1">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <div className="flex items-center gap-2">
-                                        <Avatar
-                                          kind="user"
-                                          src={userAvatarUrl(comment.author_id)}
-                                          name={comment.author_id || "Author"}
-                                          size="xs"
-                                        />
-                                        <span className="font-mono text-[11px] font-medium text-text-primary">
-                                          {comment.author_id}
-                                        </span>
+                                {item.comments.map((comment) => {
+                                  const commentAuthor = resolveDisplayUsername(
+                                    comment.author_username,
+                                    comment.author_id,
+                                    "Author",
+                                  );
+                                  return (
+                                    <li key={comment.id} className="space-y-1">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                          <Avatar
+                                            kind="user"
+                                            src={userAvatarUrl(commentAuthor)}
+                                            name={commentAuthor}
+                                            size="xs"
+                                          />
+                                          <span className="font-mono text-[11px] font-medium text-text-primary">
+                                            {commentAuthor}
+                                          </span>
+                                        </div>
+                                        {comment.created_at && (
+                                          <time
+                                            dateTime={comment.created_at}
+                                            title={comment.created_at}
+                                            className="text-[11px] text-text-muted"
+                                          >
+                                            {formatRelativeTime(comment.created_at)}
+                                          </time>
+                                        )}
                                       </div>
-                                      {comment.created_at && (
-                                        <time
-                                          dateTime={comment.created_at}
-                                          title={comment.created_at}
-                                          className="text-[11px] text-text-muted"
-                                        >
-                                          {formatRelativeTime(comment.created_at)}
-                                        </time>
-                                      )}
-                                    </div>
-                                    <p className="whitespace-pre-wrap pl-7 text-sm text-text-primary">
-                                      {comment.body}
-                                    </p>
-                                  </li>
-                                ))}
+                                      <p className="whitespace-pre-wrap pl-7 text-sm text-text-primary">
+                                        {comment.body}
+                                      </p>
+                                    </li>
+                                  );
+                                })}
                               </ul>
                               <div className="mt-2.5 flex gap-2">
                                 <input
@@ -1188,16 +1228,29 @@ export function PRDetailView({
                                       </div>
                                     </div>
                                     <ul className="mt-2 space-y-2">
-                                      {items.map((item) => (
-                                        <li key={item.id} className="space-y-0.5">
-                                          <div className="font-mono text-[11px] text-glacier-mint">
-                                            {item.author_id}
-                                          </div>
-                                          <p className="whitespace-pre-wrap text-text-primary">
-                                            {item.body}
-                                          </p>
-                                        </li>
-                                      ))}
+                                      {items.map((item) => {
+                                        const commentAuthor = resolveDisplayUsername(
+                                          item.author_username,
+                                          item.author_id,
+                                          "Author",
+                                        );
+                                        return (
+                                          <li key={item.id} className="space-y-0.5">
+                                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-glacier-mint">
+                                              <Avatar
+                                                kind="user"
+                                                src={userAvatarUrl(commentAuthor)}
+                                                name={commentAuthor}
+                                                size="xs"
+                                              />
+                                              <span>{commentAuthor}</span>
+                                            </div>
+                                            <p className="whitespace-pre-wrap text-text-primary">
+                                              {item.body}
+                                            </p>
+                                          </li>
+                                        );
+                                      })}
                                     </ul>
                                     <div className="mt-2 flex gap-2">
                                       <input
