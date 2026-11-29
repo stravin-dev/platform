@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -253,5 +254,218 @@ func TestSecurity_BFFProxyAllowlistsAndCrossUserRepoRBAC(t *testing.T) {
 	// Bob cannot create a PAT for Alice through the BFF either.
 	if rec := sendAs(bobCookies, bobCSRF, http.MethodPost, "/api/v1/auth/pats", `{"principal_id":"`+aliceID+`","name":"hijack","scopes":["git:read"]}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("bob create PAT for alice via BFF: got %d, want 403", rec.Code)
+	}
+}
+
+func TestOrgRepoCreatorAccessAndOutsiderDenied_Issue109(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	checker := rbac.NewHTTPChecker(authSrv.URL, authSrv.Client())
+
+	reviewSvc := review.NewService(review.NewMemoryStore())
+	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc, review.WithRBACChecker(checker)))
+	t.Cleanup(reviewSrv.Close)
+
+	gateSvc := gate.NewService(gate.NewMemoryStore())
+	gateSrv := httptest.NewServer(gate.NewHandler(gateSvc, gate.WithRBACChecker(checker)))
+	t.Cleanup(gateSrv.Close)
+
+	webhooksSvc, err := webhooks.NewService(webhooks.NewMemoryStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	webhooksSrv := httptest.NewServer(webhooks.NewHandler(webhooksSvc, webhooks.WithRBACChecker(checker)))
+	t.Cleanup(webhooksSrv.Close)
+
+	runSvc := run.NewService(run.NewMemoryStore())
+	runSrv := httptest.NewServer(run.NewHandler(runSvc, run.WithRBACChecker(checker)))
+	t.Cleanup(runSrv.Close)
+
+	indexEngine := index.NewEngine()
+	for _, repoID := range []string{"hello/bar", "hello/world/bar"} {
+		if _, err := indexEngine.Reindex(ctx, index.ReindexRequest{
+			RepoID:    repoID,
+			RefName:   "refs/heads/main",
+			CommitOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Files:     []index.FileChange{{Path: "main.go", Content: "package main\nconst Token = \"org-secret\"\n"}},
+		}); err != nil {
+			t.Fatalf("reindex %s: %v", repoID, err)
+		}
+	}
+	indexSrv := httptest.NewServer(index.NewHandler(indexEngine, index.WithRBACChecker(checker)))
+	t.Cleanup(indexSrv.Close)
+
+	oid := "0123456789abcdef0123456789abcdef01234567"
+	blobs := &stubBlobFetcher{
+		blobs: map[string][]byte{
+			"acme/hello/bar/" + oid:       []byte("hello-bar-blob"),
+			"acme/hello/world/bar/" + oid: []byte("hello-world-bar-blob"),
+		},
+	}
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:     authSrv.URL,
+		ReviewUpstreamURL:   reviewSrv.URL,
+		GateUpstreamURL:     gateSrv.URL,
+		WebhooksUpstreamURL: webhooksSrv.URL,
+		RunUpstreamURL:      runSrv.URL,
+		IndexUpstreamURL:    indexSrv.URL,
+		AllowedOrigins:      []string{"http://localhost:8080"},
+		DefaultTenantID:     "acme",
+		BlobFetcher:         blobs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "alice-strong-pass")
+	bobCookies, bobCSRF, _ := env.createUserAndLogin(t, "acme", "bob", "bob-strong-pass")
+	eveCookies, eveCSRF, _ := env.createUserAndLogin(t, "other", "eve", "eve-strong-pass")
+
+	// Alice creates top-level org "hello" and nested sub-org "hello/world".
+	helloOrg, err := authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "hello",
+		DisplayName: "Hello Org",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(hello): %v", err)
+	}
+	if _, err := authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "world",
+		DisplayName: "World Sub-Org",
+		ParentID:    helloOrg.ID,
+	}); err != nil {
+		t.Fatalf("CreateOrganization(hello/world): %v", err)
+	}
+
+	sendAs := func(cookies []*http.Cookie, csrf, method, rawURL, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, rawURL, strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	metaFetcher, err := web.NewHTTPReviewMetaFetcher(reviewSrv.URL, reviewSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, repoID := range []string{"hello/bar", "hello/world/bar"} {
+		t.Run(repoID, func(t *testing.T) {
+			escapedRepo := url.PathEscape(repoID)
+			queryRepo := url.QueryEscape(repoID)
+
+			// 1. Pull Requests tab (stravin-review): list, open, get, blob, and OG metadata.
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/review/repos/"+escapedRepo+"/pulls?state=OPEN", ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice list PRs: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			openBody := `{"title":"Org PR","description":"desc","author_id":"` + aliceID + `","source_branch":"feat","target_branch":"main","head_commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_commit_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","object_format":"sha1"}`
+			openRec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escapedRepo+"/pulls", openBody)
+			if openRec.Code != http.StatusCreated {
+				t.Fatalf("alice open PR: got %d (%s), want 201", openRec.Code, openRec.Body.String())
+			}
+			var createdPR struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(openRec.Body.Bytes(), &createdPR); err != nil || createdPR.ID == "" {
+				t.Fatalf("decode created PR: err=%v body=%s", err, openRec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/review/repos/"+escapedRepo+"/pulls/"+createdPR.ID, ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice get PR: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/repos/acme/"+escapedRepo+"/blobs/"+oid, ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice get blob: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if meta, err := metaFetcher.GetPRMetadata(ctx, "acme", aliceID, repoID, createdPR.ID); err != nil || meta == nil || meta.Title != "Org PR" {
+				t.Fatalf("GetPRMetadata(%s): got (%+v, %v), want Org PR", repoID, meta, err)
+			}
+
+			// 2. Actions tab (stravin-run): list runs, create run.
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/run/runs?repo_id="+queryRepo, ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice list runs: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			runBody := `{"repo_id":"` + repoID + `","workflow_path":".stravin/ci.yml","trigger_event":"push","ref_name":"refs/heads/main","commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spec":{"name":"ci","jobs":[{"id":"test","name":"test","steps":[{"name":"run","run":"echo ok"}]}]}}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/run/runs", runBody); rec.Code != http.StatusCreated {
+				t.Fatalf("alice create run: got %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+
+			// 3. Settings tab (stravin-gate policies + stravin-webhooks endpoints).
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/gate/repos/"+escapedRepo+"/policies", ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice list branch policies: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			policyBody := `{"branch_pattern":"main","required_approvals":1,"merge_queue_enabled":true}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPut, "/api/v1/gate/repos/"+escapedRepo+"/policies", policyBody); rec.Code != http.StatusOK {
+				t.Fatalf("alice put branch policy: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/webhooks/endpoints?repo_id="+queryRepo, ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice list webhooks: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			hookBody := `{"repo_id":"` + repoID + `","url":"https://example.com/hook","events":["push"]}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/webhooks/endpoints", hookBody); rec.Code != http.StatusCreated {
+				t.Fatalf("alice create webhook: got %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+
+			// 4. Merge Queue tab (stravin-gate): get queue, resume queue.
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/gate/repos/"+escapedRepo+"/queues/main", ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice get queue: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/gate/repos/"+escapedRepo+"/queues/main/resume", `{}`); rec.Code != http.StatusOK {
+				t.Fatalf("alice resume queue: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+
+			// 5. Code Search tab (stravin-index): search + status.
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/index/search?q=Token&repo_id="+queryRepo, ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice search code: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/index/repos/"+escapedRepo+"/status?ref=refs/heads/main", ""); rec.Code != http.StatusOK {
+				t.Fatalf("alice index status: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+
+			// 6. Security invariant: same-tenant outsider (Bob) and cross-tenant user (Eve) MUST be denied (403).
+			deniedChecks := []struct {
+				name   string
+				method string
+				path   string
+				body   string
+			}{
+				{"list PRs", http.MethodGet, "/api/v1/review/repos/" + escapedRepo + "/pulls?state=OPEN", ""},
+				{"get PR", http.MethodGet, "/api/v1/review/repos/" + escapedRepo + "/pulls/" + createdPR.ID, ""},
+				{"open PR", http.MethodPost, "/api/v1/review/repos/" + escapedRepo + "/pulls", openBody},
+				{"get blob", http.MethodGet, "/api/v1/repos/acme/" + escapedRepo + "/blobs/" + oid, ""},
+				{"list runs", http.MethodGet, "/api/v1/run/runs?repo_id=" + queryRepo, ""},
+				{"create run", http.MethodPost, "/api/v1/run/runs", runBody},
+				{"get queue", http.MethodGet, "/api/v1/gate/repos/" + escapedRepo + "/queues/main", ""},
+				{"search code", http.MethodGet, "/api/v1/index/search?q=Token&repo_id=" + queryRepo, ""},
+				{"index status", http.MethodGet, "/api/v1/index/repos/" + escapedRepo + "/status?ref=refs/heads/main", ""},
+				{"list policies", http.MethodGet, "/api/v1/gate/repos/" + escapedRepo + "/policies", ""},
+				{"list webhooks", http.MethodGet, "/api/v1/webhooks/endpoints?repo_id=" + queryRepo, ""},
+			}
+			for _, dc := range deniedChecks {
+				if rec := sendAs(bobCookies, bobCSRF, dc.method, dc.path, dc.body); rec.Code != http.StatusForbidden {
+					t.Fatalf("outsider bob %s (%s): got %d (%s), want 403", dc.name, dc.path, rec.Code, rec.Body.String())
+				}
+				if rec := sendAs(eveCookies, eveCSRF, dc.method, dc.path, dc.body); rec.Code != http.StatusForbidden {
+					t.Fatalf("cross-tenant eve %s (%s): got %d (%s), want 403", dc.name, dc.path, rec.Code, rec.Body.String())
+				}
+			}
+		})
 	}
 }

@@ -426,4 +426,72 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     fireEvent.click(toDark);
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   });
+
+  it("passes canonical org/repo identifier to repo tabs for top-level and nested orgs (#109)", async () => {
+    const requestedUrls: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/run/runs")) {
+        return new Response(JSON.stringify({ runs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/queues/")) {
+        return new Response(
+          JSON.stringify({
+            repo_id: "hello/bar",
+            target_branch: "main",
+            paused: false,
+            entries: [],
+            active_batches: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const authedSession = {
+      authenticated: true,
+      user_id: "usr_alice",
+      username: "alice",
+      tenant_id: "acme",
+    };
+
+    const cases: Array<{ route: string; expectedUrlPart: string }> = [
+      { route: "/hello/bar/pulls", expectedUrlPart: "/api/v1/review/repos/hello%2Fbar/pulls" },
+      { route: "/hello/bar/actions", expectedUrlPart: "/api/v1/run/runs?repo_id=hello%2Fbar" },
+      { route: "/hello/bar/queue", expectedUrlPart: "/api/v1/gate/repos/hello%2Fbar/queues/main" },
+      { route: "/hello/world/bar/-/pulls", expectedUrlPart: "/api/v1/review/repos/hello%2Fworld%2Fbar/pulls" },
+      { route: "/hello/world/bar/-/actions", expectedUrlPart: "/api/v1/run/runs?repo_id=hello%2Fworld%2Fbar" },
+      { route: "/hello/world/bar/-/queue", expectedUrlPart: "/api/v1/gate/repos/hello%2Fworld%2Fbar/queues/main" },
+    ];
+
+    for (const tc of cases) {
+      requestedUrls.length = 0;
+      window.history.pushState(null, "", tc.route);
+      const { unmount } = render(<App client={client} initialSession={authedSession} />);
+      await waitFor(() => {
+        expect(requestedUrls.some((u) => u.includes(tc.expectedUrlPart))).toBe(true);
+      });
+      unmount();
+    }
+  });
 });
