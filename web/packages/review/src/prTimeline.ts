@@ -40,6 +40,18 @@ export function formatRelativeTime(iso?: string): string {
   return `${Math.floor(diffMon / 12)}y ago`;
 }
 
+export function resolveDisplayUsername(
+  username?: string | null,
+  fallbackId?: string | null,
+  defaultLabel = "Unknown author",
+): string {
+  const resolved = (username ?? "").trim();
+  if (resolved) return resolved;
+  const fallback = (fallbackId ?? "").trim();
+  if (fallback) return fallback;
+  return defaultLabel;
+}
+
 export function userAvatarUrl(username?: string | null): string | undefined {
   const trimmed = (username ?? "").trim();
   if (SAFE_USERNAME_SLUG_RE.test(trimmed)) {
@@ -191,6 +203,8 @@ export function buildOverviewActivity({
 }: BuildOverviewActivityInput): OverviewActivityItem[] {
   const items: OverviewActivityItem[] = [];
 
+  const prAuthor = resolveDisplayUsername(pr.author_username, pr.author_id);
+
   if (pr.created_at) {
     items.push({
       kind: "state",
@@ -198,7 +212,7 @@ export function buildOverviewActivity({
       timestamp: pr.created_at,
       timestampMs: parseTimestampMs(pr.created_at),
       event: "opened",
-      actor: pr.author_id || "Unknown author",
+      actor: prAuthor,
     });
   }
 
@@ -210,7 +224,7 @@ export function buildOverviewActivity({
       timestamp: pr.updated_at,
       timestampMs: parseTimestampMs(pr.updated_at),
       event,
-      actor: pr.author_id || "Unknown author",
+      actor: prAuthor,
     });
   }
 

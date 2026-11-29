@@ -794,4 +794,98 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
       "Commits (undated)",
     ]);
   });
+
+  it("displays resolved author_username and reviewer_username instead of raw usr_<uuid> across list, header, timeline, reviews, and comments", async () => {
+    const rawAuthorId = "usr_01a2234b-9101-7634-83f7-392bd3c0018d";
+    const rawReviewerId = "usr_01a2234b-9101-7634-83f7-392bd3c00999";
+    const rawCommenterId = "usr_01a2234b-9101-7634-83f7-392bd3c00777";
+
+    const resolvedPr: PullRequest = {
+      ...basePr,
+      id: "pr-133",
+      number: 133,
+      author_id: rawAuthorId,
+      author_username: "test",
+    };
+    const resolvedReviews: ReviewItem[] = [
+      {
+        ...sampleReviews[0]!,
+        id: "rev-133",
+        pull_request_id: "pr-133",
+        reviewer_id: rawReviewerId,
+        reviewer_username: "reviewer-alice",
+        decision: "APPROVED",
+      },
+    ];
+    const resolvedComments: InlineComment[] = [
+      {
+        ...sampleComments[0]!,
+        id: "cmt-133",
+        pull_request_id: "pr-133",
+        author_id: rawCommenterId,
+        author_username: "commenter-bob",
+      },
+    ];
+
+    // 1. PullsPage list row displays resolved username and avatar, never raw usr_<uuid>.
+    const listFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ pull_requests: [resolvedPr] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const listClient = new StravinApiClient({ baseUrl: "", fetchImpl: listFetch });
+    const { unmount } = render(
+      <AuthProvider client={listClient} initialSession={authedSession}>
+        <PullsPage repoId="hello/bar" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("test")).toBeInTheDocument();
+    expect(screen.queryByText(rawAuthorId)).not.toBeInTheDocument();
+    const listAvatar = screen.getByRole("img", { name: "test avatar" });
+    expect(listAvatar).toHaveAttribute("src", "/api/v1/avatars/users/test");
+    unmount();
+
+    // 2. PRDetailView header, right rail, Overview timeline, and inline comments display resolved usernames.
+    const detailClient = createDetailClient({
+      pr: resolvedPr,
+      reviews: resolvedReviews,
+      comments: resolvedComments,
+      commits: [],
+    });
+    render(
+      <AuthProvider client={detailClient} initialSession={authedSession}>
+        <PRDetailView
+          repoId="hello/bar"
+          prId="pr-133"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Overview/i }));
+
+    expect(screen.getAllByText("test").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("reviewer-alice").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("commenter-bob")).toBeInTheDocument();
+
+    expect(screen.queryByText(rawAuthorId)).not.toBeInTheDocument();
+    expect(screen.queryByText(rawReviewerId)).not.toBeInTheDocument();
+    expect(screen.queryByText(rawCommenterId)).not.toBeInTheDocument();
+
+    const avatars = screen.getAllByRole("img", { name: "test avatar" });
+    expect(avatars.every((img) => img.getAttribute("src") === "/api/v1/avatars/users/test")).toBe(
+      true,
+    );
+    const reviewerAvatars = screen.getAllByRole("img", { name: "reviewer-alice avatar" });
+    expect(
+      reviewerAvatars.every(
+        (img) => img.getAttribute("src") === "/api/v1/avatars/users/reviewer-alice",
+      ),
+    ).toBe(true);
+    const commenterAvatar = screen.getByRole("img", { name: "commenter-bob avatar" });
+    expect(commenterAvatar).toHaveAttribute("src", "/api/v1/avatars/users/commenter-bob");
+  });
 });

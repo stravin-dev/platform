@@ -573,7 +573,12 @@ func (s *Service) ListRecentPullRequests(ctx context.Context, filter ListRecentP
 	if filter.Limit > 100 {
 		filter.Limit = 100
 	}
-	return s.store.ListRecentPullRequests(ctx, tenantID, filter)
+	prs, err := s.store.ListRecentPullRequests(ctx, tenantID, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichRecentPullRequests(ctx, tenantID, prs)
+	return prs, nil
 }
 
 // ListRefs queries Core GitData.ListRefs for a repository.

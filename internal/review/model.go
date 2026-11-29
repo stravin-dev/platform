@@ -88,6 +88,7 @@ type PullRequest struct {
 	Title               string          `json:"title"`
 	Description         string          `json:"description"`
 	AuthorID            string          `json:"author_id"`
+	AuthorUsername      string          `json:"author_username,omitempty"`
 	SourceBranch        string          `json:"source_branch"`
 	TargetBranch        string          `json:"target_branch"`
 	HeadCommitOID       string          `json:"head_commit_oid"`
@@ -115,29 +116,31 @@ type RecentPullRequest struct {
 
 // Review records a reviewer decision on a pull request.
 type Review struct {
-	ID            string         `json:"id"`
-	TenantID      string         `json:"tenant_id"`
-	PullRequestID string         `json:"pull_request_id"`
-	ReviewerID    string         `json:"reviewer_id"`
-	Decision      ReviewDecision `json:"decision"`
-	Summary       string         `json:"summary"`
-	CreatedAt     time.Time      `json:"created_at"`
+	ID               string         `json:"id"`
+	TenantID         string         `json:"tenant_id"`
+	PullRequestID    string         `json:"pull_request_id"`
+	ReviewerID       string         `json:"reviewer_id"`
+	ReviewerUsername string         `json:"reviewer_username,omitempty"`
+	Decision         ReviewDecision `json:"decision"`
+	Summary          string         `json:"summary"`
+	CreatedAt        time.Time      `json:"created_at"`
 }
 
 // InlineComment represents a single comment within a file/line diff thread.
 type InlineComment struct {
-	ID            string    `json:"id"`
-	TenantID      string    `json:"tenant_id"`
-	PullRequestID string    `json:"pull_request_id"`
-	ThreadID      string    `json:"thread_id"`
-	AuthorID      string    `json:"author_id"`
-	FilePath      string    `json:"file_path"`
-	LineNumber    int32     `json:"line_number"`
-	CommitOID     string    `json:"commit_oid"`
-	Body          string    `json:"body"`
-	Resolved      bool      `json:"resolved"`
-	Outdated      bool      `json:"outdated"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	PullRequestID  string    `json:"pull_request_id"`
+	ThreadID       string    `json:"thread_id"`
+	AuthorID       string    `json:"author_id"`
+	AuthorUsername string    `json:"author_username,omitempty"`
+	FilePath       string    `json:"file_path"`
+	LineNumber     int32     `json:"line_number"`
+	CommitOID      string    `json:"commit_oid"`
+	Body           string    `json:"body"`
+	Resolved       bool      `json:"resolved"`
+	Outdated       bool      `json:"outdated"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // CommitSignature stores cached commit signature verification status.

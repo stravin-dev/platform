@@ -19,17 +19,19 @@ import (
 // Service orchestrates Pull Request lifecycle, Stacked PR resolution & merge cascades,
 // inline diff comment threads, commit signature verification, and Core GitData reads.
 type Service struct {
-	store          Store
-	gitData        GitDataClient
-	verifier       *SignatureVerifier
-	commitFetcher  CommitPayloadFetcher
-	publisher      *ReviewEventPublisher
-	orgAuthorizer  OrgAuthorizer
-	gatePolicy     GatePolicyClient
-	routeMap       RouteMapPublisher
-	httpsCloneBase string
-	sshCloneBase   string
-	now            func() time.Time
+	store             Store
+	gitData           GitDataClient
+	verifier          *SignatureVerifier
+	commitFetcher     CommitPayloadFetcher
+	publisher         *ReviewEventPublisher
+	orgAuthorizer     OrgAuthorizer
+	principalResolver PrincipalResolver
+	usernameCache     *usernameCache
+	gatePolicy        GatePolicyClient
+	routeMap          RouteMapPublisher
+	httpsCloneBase    string
+	sshCloneBase      string
+	now               func() time.Time
 }
 
 // ServiceOption configures optional dependencies on Service.
@@ -86,6 +88,7 @@ func WithCloneBaseURLs(httpsBase, sshBase string) ServiceOption {
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
 		store:          store,
+		usernameCache:  newUsernameCache(),
 		httpsCloneBase: defaultHTTPSCloneBase,
 		sshCloneBase:   defaultSSHCloneBase,
 		now:            func() time.Time { return time.Now().UTC() },
@@ -259,6 +262,7 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 	if c, cErr := otel.Meter("stravin-review").Int64Counter("stravin_review_prs_total"); cErr == nil {
 		c.Add(ctx, 1, metric.WithAttributes(attribute.String("action", "opened")))
 	}
+	s.enrichPullRequest(ctx, tenantID, pr)
 	return pr, nil
 }
 
@@ -268,7 +272,12 @@ func (s *Service) GetPR(ctx context.Context, prID string) (*PullRequest, error) 
 	if err != nil {
 		return nil, err
 	}
-	return s.store.GetPullRequest(ctx, tenantID, prID)
+	pr, err := s.store.GetPullRequest(ctx, tenantID, prID)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichPullRequest(ctx, tenantID, pr)
+	return pr, nil
 }
 
 // ListPRs lists pull requests within the caller's tenant.
@@ -277,7 +286,12 @@ func (s *Service) ListPRs(ctx context.Context, filter ListPRFilter) ([]*PullRequ
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListPullRequests(ctx, tenantID, filter)
+	prs, err := s.store.ListPullRequests(ctx, tenantID, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichPullRequests(ctx, tenantID, prs)
+	return prs, nil
 }
 
 // UpdatePR updates mutable PR fields and recalculates stack links if TargetBranch changed.
@@ -356,6 +370,7 @@ func (s *Service) UpdatePR(ctx context.Context, prID string, in UpdatePRInput) (
 
 	eventID := fmt.Sprintf("review:%s:%s:%s:%d", EventPRUpdated, tenantID, pr.ID, pr.UpdatedAt.UnixNano())
 	_ = s.publisher.Publish(ctx, EventPRUpdated, eventID, tenantID, pr.RepoID, in.ActorID, pr)
+	s.enrichPullRequest(ctx, tenantID, pr)
 	return pr, nil
 }
 
@@ -382,6 +397,7 @@ func (s *Service) ClosePR(ctx context.Context, prID, actorID string) (*PullReque
 	}
 	eventID := fmt.Sprintf("review:%s:%s:%s:close:%d", EventPRUpdated, tenantID, pr.ID, pr.UpdatedAt.UnixNano())
 	_ = s.publisher.Publish(ctx, EventPRUpdated, eventID, tenantID, pr.RepoID, actorID, pr)
+	s.enrichPullRequest(ctx, tenantID, pr)
 	return pr, nil
 }
 
@@ -420,6 +436,7 @@ func (s *Service) ReopenPR(ctx context.Context, prID, actorID string) (*PullRequ
 	}
 	eventID := fmt.Sprintf("review:%s:%s:%s:reopen:%d", EventPRUpdated, tenantID, pr.ID, pr.UpdatedAt.UnixNano())
 	_ = s.publisher.Publish(ctx, EventPRUpdated, eventID, tenantID, pr.RepoID, actorID, pr)
+	s.enrichPullRequest(ctx, tenantID, pr)
 	return pr, nil
 }
 
@@ -435,12 +452,14 @@ func (s *Service) GetStack(ctx context.Context, prID string) ([]*PullRequest, er
 		return nil, err
 	}
 	if pr.StackID == "" {
+		s.enrichPullRequest(ctx, tenantID, pr)
 		return []*PullRequest{pr}, nil
 	}
 	members, err := s.store.ListByStack(ctx, tenantID, pr.StackID)
 	if err != nil {
 		return nil, err
 	}
+	s.enrichPullRequests(ctx, tenantID, members)
 	return members, nil
 }
 
@@ -482,17 +501,25 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 		}
 		eventID := fmt.Sprintf("review:%s:%s:%s", EventPRMerged, tenantID, pr.ID)
 		_ = s.publisher.Publish(ctx, EventPRMerged, eventID, tenantID, pr.RepoID, in.ActorID, pr)
+		s.enrichPullRequest(ctx, tenantID, pr)
 		return &MergePRResult{MergedPRs: []*PullRequest{pr}, MergeMode: mode}, nil
 	}
 
+	var res *MergePRResult
 	switch mode {
 	case StackMergeModeFullStackAtomic:
-		return s.mergeFullStackAtomic(ctx, tenantID, pr, in.ActorID)
+		res, err = s.mergeFullStackAtomic(ctx, tenantID, pr, in.ActorID)
 	case StackMergeModeBottomUpCascade:
-		return s.mergeBottomUpCascade(ctx, tenantID, pr, in.ActorID)
+		res, err = s.mergeBottomUpCascade(ctx, tenantID, pr, in.ActorID)
 	default:
 		return nil, fmt.Errorf("%w: unsupported merge_mode %q", ErrInvalidArgument, mode)
 	}
+	if err != nil {
+		return nil, err
+	}
+	s.enrichPullRequests(ctx, tenantID, res.MergedPRs)
+	s.enrichPullRequests(ctx, tenantID, res.RetargetedPRs)
+	return res, nil
 }
 
 func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr *PullRequest, actorID string) (*MergePRResult, error) {
@@ -655,6 +682,7 @@ func (s *Service) SubmitReview(ctx context.Context, in SubmitReviewInput) (*Revi
 
 	eventID := fmt.Sprintf("review:%s:%s:%s", EventPRReviewed, tenantID, rev.ID)
 	_ = s.publisher.Publish(ctx, EventPRReviewed, eventID, tenantID, pr.RepoID, rev.ReviewerID, rev)
+	s.enrichReview(ctx, tenantID, rev)
 	return rev, nil
 }
 
@@ -667,7 +695,12 @@ func (s *Service) ListReviews(ctx context.Context, prID string) ([]*Review, erro
 	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
 		return nil, err
 	}
-	return s.store.ListReviews(ctx, tenantID, prID)
+	reviews, err := s.store.ListReviews(ctx, tenantID, prID)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichReviews(ctx, tenantID, reviews)
+	return reviews, nil
 }
 
 // CreateInlineComment adds a comment to a new or existing diff thread on a PR.
@@ -717,6 +750,7 @@ func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommen
 	if err := s.store.CreateInlineComment(ctx, comment); err != nil {
 		return nil, err
 	}
+	s.enrichInlineComment(ctx, tenantID, comment)
 	return comment, nil
 }
 
@@ -729,7 +763,12 @@ func (s *Service) ListInlineComments(ctx context.Context, prID string) ([]*Inlin
 	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
 		return nil, err
 	}
-	return s.store.ListInlineComments(ctx, tenantID, prID)
+	comments, err := s.store.ListInlineComments(ctx, tenantID, prID)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichInlineComments(ctx, tenantID, comments)
+	return comments, nil
 }
 
 // SetThreadResolved resolves or unresolves an inline comment thread.

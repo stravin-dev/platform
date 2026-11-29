@@ -131,6 +131,7 @@ export interface PullRequest {
   title: string;
   description: string;
   author_id: string;
+  author_username?: string;
   source_branch: string;
   target_branch: string;
   head_commit_oid: string;
@@ -189,6 +190,7 @@ export interface ReviewItem {
   tenant_id: string;
   pull_request_id: string;
   reviewer_id: string;
+  reviewer_username?: string;
   decision: ReviewDecision;
   summary: string;
   created_at: string;
@@ -200,6 +202,7 @@ export interface InlineComment {
   pull_request_id: string;
   thread_id: string;
   author_id: string;
+  author_username?: string;
   file_path: string;
   line_number: number;
   commit_oid: string;

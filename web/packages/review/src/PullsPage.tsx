@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -9,6 +10,7 @@ import {
   type StackMergeMode,
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
+import { resolveDisplayUsername, userAvatarUrl } from "./prTimeline";
 
 export interface PullsPageProps {
   repoId?: string;
@@ -162,6 +164,7 @@ export function PullsPage({
       pr.title.toLowerCase().includes(q) ||
       pr.source_branch.toLowerCase().includes(q) ||
       pr.target_branch.toLowerCase().includes(q) ||
+      (pr.author_username ?? "").toLowerCase().includes(q) ||
       `#${pr.number}`.includes(q)
     );
   });
@@ -236,7 +239,9 @@ export function PullsPage({
             </span>
           </div>
           <ul className="divide-y divide-border-subtle">
-            {filtered.map((pr) => (
+            {filtered.map((pr) => {
+              const authorLabel = resolveDisplayUsername(pr.author_username, pr.author_id, "");
+              return (
               <li key={pr.id}>
                 <button
                   type="button"
@@ -268,6 +273,20 @@ export function PullsPage({
                     </div>
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-muted">
                       <span>#{pr.number}</span>
+                      {authorLabel && (
+                        <>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <Avatar
+                              kind="user"
+                              src={userAvatarUrl(authorLabel)}
+                              name={authorLabel}
+                              size="xs"
+                            />
+                            <span className="text-text-primary">{authorLabel}</span>
+                          </span>
+                        </>
+                      )}
                       <span>·</span>
                       <span className="text-link">{pr.source_branch}</span>
                       <span aria-hidden="true">→</span>
@@ -281,7 +300,8 @@ export function PullsPage({
                   </div>
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       )}
