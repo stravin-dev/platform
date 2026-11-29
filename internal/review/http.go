@@ -557,6 +557,8 @@ func (h *Handler) handleCreateOrgRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerID, bearer := extractCallerIdentity(r)
+	in.CallerUsername = strings.TrimSpace(r.Header.Get("X-Stravin-Username"))
+	in.CallerEmail = strings.TrimSpace(r.Header.Get("X-Stravin-Email"))
 	resp, err := h.svc.CreateRepository(r.Context(), r.PathValue("org"), callerID, bearer, in)
 	if err != nil {
 		writeError(w, err)
