@@ -4,9 +4,12 @@ import {
   Badge,
   Button,
   EmptyState,
+  SelectMenu,
   VerifiedBadge,
   useAuth,
   type PullRequest,
+  type RefEntry,
+  type SelectMenuOption,
   type StackMergeMode,
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
@@ -20,6 +23,57 @@ export interface PullsPageProps {
 
 const STATE_FILTERS = ["OPEN", "DRAFT", "MERGED", "CLOSED", "ALL"] as const;
 type StateFilter = (typeof STATE_FILTERS)[number];
+
+function splitRepoId(
+  repoId: string,
+  fallbackOrg?: string,
+): { org: string; repo: string } | null {
+  const trimmed = repoId.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return null;
+  const lastSlash = trimmed.lastIndexOf("/");
+  if (lastSlash > 0 && lastSlash < trimmed.length - 1) {
+    return {
+      org: trimmed.slice(0, lastSlash),
+      repo: trimmed.slice(lastSlash + 1),
+    };
+  }
+  const org = fallbackOrg?.trim();
+  if (org) {
+    return { org, repo: trimmed };
+  }
+  return null;
+}
+
+function selectDefaultPrBranches(
+  refs: readonly RefEntry[],
+  defaultBranchHint?: string,
+): { branches: string[]; baseBranch: string; headBranch: string } {
+  const seen = new Set<string>();
+  const branches: string[] = [];
+  let flaggedDefault = "";
+
+  for (const ref of refs) {
+    if (ref.kind !== "branch") continue;
+    const name = ref.short_name?.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    branches.push(name);
+    if (ref.is_default && !flaggedDefault) {
+      flaggedDefault = name;
+    }
+  }
+
+  const hint = defaultBranchHint?.trim() ?? "";
+  const baseBranch =
+    (hint && seen.has(hint) ? hint : "") ||
+    flaggedDefault ||
+    (seen.has("main") ? "main" : "") ||
+    (branches[0] ?? "");
+
+  const headBranch = branches.find((name) => name !== baseBranch) ?? "";
+
+  return { branches, baseBranch, headBranch };
+}
 
 export function PullsPage({
   repoId = "demo-repo",
@@ -41,7 +95,10 @@ export function PullsPage({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [sourceBranch, setSourceBranch] = useState("");
-  const [targetBranch, setTargetBranch] = useState("main");
+  const [targetBranch, setTargetBranch] = useState("");
+  const [branches, setBranches] = useState<string[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
   const [stackMergeMode, setStackMergeMode] = useState<StackMergeMode>("FULL_STACK_ATOMIC");
   const [creating, setCreating] = useState(false);
 
@@ -56,6 +113,77 @@ export function PullsPage({
       else dialog.removeAttribute("open");
     }
   }, [createOpen]);
+
+  useEffect(() => {
+    if (!createOpen || !session.authenticated) return;
+    const parsed = splitRepoId(repoId, session.tenant_id);
+    if (!parsed) {
+      setBranches([]);
+      setSourceBranch("");
+      setTargetBranch("");
+      setBranchesLoading(false);
+      setBranchesError("Repository path could not be resolved.");
+      return;
+    }
+
+    let cancelled = false;
+    setBranchesLoading(true);
+    setBranchesError(null);
+    setBranches([]);
+    setSourceBranch("");
+    setTargetBranch("");
+
+    void client
+      .listRepoRefs(parsed.org, parsed.repo)
+      .then((res) => {
+        if (cancelled) return;
+        const selected = selectDefaultPrBranches(res.refs ?? [], res.default_branch);
+        setBranches(selected.branches);
+        setTargetBranch(selected.baseBranch);
+        setSourceBranch(selected.headBranch);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setBranches([]);
+        setSourceBranch("");
+        setTargetBranch("");
+        setBranchesError(
+          err instanceof Error ? err.message : "Failed to load repository branches",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setBranchesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, createOpen, repoId, session.authenticated, session.tenant_id]);
+
+  const branchOptions = useMemo<readonly SelectMenuOption<string>[]>(
+    () => branches.map((name) => ({ value: name, label: name })),
+    [branches],
+  );
+
+  const branchValidationMessage = useMemo(() => {
+    if (branchesLoading) return "Loading repository branches…";
+    if (branchesError) return branchesError;
+    if (branches.length === 0) {
+      return "No branches found in this repository. Push at least two branches to open a pull request.";
+    }
+    if (branches.length < 2) {
+      return "At least two branches are required to open a pull request.";
+    }
+    if (!branches.includes(sourceBranch) || !branches.includes(targetBranch)) {
+      return "Select valid head and base branches from this repository.";
+    }
+    if (sourceBranch === targetBranch) {
+      return "Head branch and base branch must be different.";
+    }
+    return null;
+  }, [branches, branchesError, branchesLoading, sourceBranch, targetBranch]);
+
+  const canSubmitPr = !creating && branchValidationMessage === null;
 
   const loadPulls = useCallback(async () => {
     if (!session.authenticated) return;
@@ -100,6 +228,7 @@ export function PullsPage({
 
   const handleOpenPr = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canSubmitPr) return;
     setCreating(true);
     setError(null);
     try {
@@ -107,8 +236,8 @@ export function PullsPage({
         title: title.trim(),
         description: description.trim(),
         author_id: session.user_id ?? "anonymous",
-        source_branch: sourceBranch.trim(),
-        target_branch: targetBranch.trim(),
+        source_branch: sourceBranch,
+        target_branch: targetBranch,
         stack_merge_mode: stackMergeMode,
       });
       setCreateOpen(false);
@@ -313,7 +442,7 @@ export function PullsPage({
         onClick={(e) => {
           if (e.target === createDialogRef.current) setCreateOpen(false);
         }}
-        className="m-auto w-[min(32rem,94vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
+        className="m-auto w-[min(32rem,94vw)] overflow-visible rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
       >
         <form onSubmit={handleOpenPr} className="space-y-3 p-6">
           <div className="flex items-center justify-between">
@@ -340,31 +469,52 @@ export function PullsPage({
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="pr-source" className="block text-xs font-medium text-text-muted">
-                Source branch
+                Head branch
               </label>
-              <input
+              <SelectMenu
                 id="pr-source"
-                required
+                ariaLabel="Head branch"
+                menuTitle="Select head branch"
                 value={sourceBranch}
-                onChange={(e) => setSourceBranch(e.target.value)}
-                placeholder="feat/auth-ui"
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
+                options={branchOptions}
+                onChange={setSourceBranch}
+                disabled={branchesLoading || branches.length === 0}
+                placeholder={branchesLoading ? "Loading branches…" : "Select branch"}
+                fullWidth
+                className="mt-1 font-mono"
               />
             </div>
             <div>
               <label htmlFor="pr-target" className="block text-xs font-medium text-text-muted">
-                Target branch (base)
+                Base branch
               </label>
-              <input
+              <SelectMenu
                 id="pr-target"
-                required
+                ariaLabel="Base branch"
+                menuTitle="Select base branch"
                 value={targetBranch}
-                onChange={(e) => setTargetBranch(e.target.value)}
-                placeholder="main"
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
+                options={branchOptions}
+                onChange={setTargetBranch}
+                disabled={branchesLoading || branches.length === 0}
+                placeholder={branchesLoading ? "Loading branches…" : "Select branch"}
+                fullWidth
+                className="mt-1 font-mono"
               />
             </div>
           </div>
+          {branchValidationMessage &&
+            (branchesLoading ? (
+              <p role="status" className="text-xs text-text-muted">
+                {branchValidationMessage}
+              </p>
+            ) : (
+              <p
+                role="alert"
+                className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              >
+                {branchValidationMessage}
+              </p>
+            ))}
           <div>
             <label htmlFor="pr-merge-mode" className="block text-xs font-medium text-text-muted">
               Stack merge mode
@@ -395,7 +545,7 @@ export function PullsPage({
             <Button variant="ghost" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" disabled={creating}>
+            <Button type="submit" variant="primary" disabled={!canSubmitPr}>
               {creating ? "Opening…" : "Create Pull Request"}
             </Button>
           </div>

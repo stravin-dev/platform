@@ -559,6 +559,23 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.includes("/refs")) {
+        return new Response(
+          JSON.stringify({
+            default_branch: "main",
+            branch_count: 2,
+            tag_count: 0,
+            refs: [
+              { name: "refs/heads/main", short_name: "main", target_oid: "000", kind: "branch", is_default: true },
+              { name: "refs/heads/feat/new-link", short_name: "feat/new-link", target_oid: "111", kind: "branch" },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
       if (url.includes("/signature")) {
         return new Response(JSON.stringify({ status: "VERIFIED" }), {
           status: 200,
@@ -623,11 +640,11 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
     // 4. Creating a new PR updates the address bar to its deep link
     fireEvent.click(screen.getByRole("button", { name: "+ New Pull Request" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Head branch" })).toHaveTextContent("feat/new-link");
+    });
     fireEvent.change(screen.getByLabelText("Title"), {
       target: { value: "feat: created PR deep link" },
-    });
-    fireEvent.change(screen.getByLabelText("Source branch"), {
-      target: { value: "feat/new-link" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Pull Request" }));
     await waitFor(() => {

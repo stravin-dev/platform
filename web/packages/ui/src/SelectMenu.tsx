@@ -16,8 +16,12 @@ export interface SelectMenuProps<T extends string = string> {
   options: readonly SelectMenuOption<T>[];
   onChange: (value: T) => void;
   ariaLabel: string;
+  id?: string;
   menuTitle?: string;
   prefix?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  fullWidth?: boolean;
   align?: "left" | "right";
   className?: string;
 }
@@ -27,8 +31,12 @@ export function SelectMenu<T extends string = string>({
   options,
   onChange,
   ariaLabel,
+  id,
   menuTitle,
   prefix,
+  placeholder,
+  disabled = false,
+  fullWidth = false,
   align = "left",
   className = "",
 }: SelectMenuProps<T>) {
@@ -39,7 +47,13 @@ export function SelectMenu<T extends string = string>({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const activeOption = options.find((opt) => opt.value === value);
-  const displayLabel = activeOption?.label ?? value;
+  const displayLabel = activeOption?.label ?? (value || placeholder || "");
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,6 +111,7 @@ export function SelectMenu<T extends string = string>({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
     if (!open) {
       if (
         event.key === "ArrowDown" ||
@@ -112,6 +127,7 @@ export function SelectMenu<T extends string = string>({
 
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       setOpen(false);
       triggerRef.current?.focus();
       return;
@@ -137,22 +153,32 @@ export function SelectMenu<T extends string = string>({
   return (
     <div
       ref={containerRef}
-      className={`relative inline-block ${className}`.trim()}
+      className={`relative ${fullWidth ? "block w-full" : "inline-block"} ${className}`.trim()}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
     >
       <button
         ref={triggerRef}
+        id={id}
         type="button"
+        disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={ariaLabel}
-        onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated"
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-60 ${
+          fullWidth ? "w-full justify-between py-2" : ""
+        }`.trim()}
       >
-        {prefix && <span className="text-text-muted">{prefix}:</span>}
-        <span>{displayLabel}</span>
-        <span aria-hidden="true" className="text-[10px] text-text-muted">
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+          {prefix && <span className="text-text-muted">{prefix}:</span>}
+          <span className={`truncate ${!activeOption && !value ? "text-text-muted" : ""}`}>
+            {displayLabel}
+          </span>
+        </span>
+        <span aria-hidden="true" className="shrink-0 text-[10px] text-text-muted">
           ▾
         </span>
       </button>
@@ -163,9 +189,9 @@ export function SelectMenu<T extends string = string>({
           role="menu"
           tabIndex={-1}
           aria-label={menuTitle || ariaLabel}
-          className={`absolute top-full z-40 mt-1.5 min-w-[11rem] rounded-lg border border-border-subtle bg-surface p-2 shadow-2xl outline-none ${
-            align === "right" ? "right-0" : "left-0"
-          }`}
+          className={`absolute top-full z-40 mt-1.5 rounded-lg border border-border-subtle bg-surface p-2 shadow-2xl outline-none ${
+            fullWidth ? "w-full min-w-[11rem]" : "min-w-[11rem]"
+          } ${align === "right" ? "right-0" : "left-0"}`}
         >
           {menuTitle && (
             <div className="mb-1.5 px-1 text-[11px] font-semibold text-text-muted">
