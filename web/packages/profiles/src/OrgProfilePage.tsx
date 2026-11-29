@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  SelectMenu,
   StravinMark,
   apiClient,
   useAuth,
@@ -14,6 +15,7 @@ import {
   type OrganizationView,
   type PermissionProvenanceEntry,
   type RepositoryItem,
+  type SelectMenuOption,
   type StravinApiClient,
   type TeamRoleBinding,
   type TeamTargetType,
@@ -49,6 +51,18 @@ export interface OrgProfilePageProps {
 type OrgTab = "overview" | "repositories" | "people" | "teams" | "settings";
 
 const MAX_SUBORG_DEPTH = 3;
+
+const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [
+  { value: "", label: "All" },
+  { value: "public", label: "Public" },
+  { value: "private", label: "Private" },
+];
+
+const REPO_SORT_OPTIONS: readonly SelectMenuOption<"updated" | "name" | "stars">[] = [
+  { value: "updated", label: "Updated" },
+  { value: "name", label: "Name" },
+  { value: "stars", label: "Stars" },
+];
 
 export function OrgProfilePage({
   org,
@@ -498,39 +512,34 @@ export function OrgProfilePage({
           placeholder={`Find a repository in ${profile.slug}…`}
           className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         />
-        <select
-          aria-label="Filter by type"
+        <SelectMenu
+          ariaLabel="Filter by type"
+          prefix="Type"
+          menuTitle="Select type"
           value={repoType}
-          onChange={(e) => setRepoType(e.target.value as "" | "public" | "private")}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="">Type: All</option>
-          <option value="public">Public</option>
-          <option value="private">Private</option>
-        </select>
-        <select
-          aria-label="Filter by language"
+          options={REPO_TYPE_OPTIONS}
+          onChange={setRepoType}
+        />
+        <SelectMenu
+          ariaLabel="Filter by language"
+          prefix="Language"
+          menuTitle="Select language"
           value={repoLang}
-          onChange={(e) => setRepoLang(e.target.value)}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="">Language: All</option>
-          {availableLanguages.map((lang) => (
-            <option key={lang} value={lang}>
-              {lang}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Sort repositories"
+          options={[
+            { value: "", label: "All" },
+            ...availableLanguages.map((lang) => ({ value: lang, label: lang })),
+          ]}
+          onChange={setRepoLang}
+        />
+        <SelectMenu
+          ariaLabel="Sort repositories"
+          prefix="Sort"
+          menuTitle="Select order"
+          align="right"
           value={repoSort}
-          onChange={(e) => setRepoSort(e.target.value as "updated" | "name" | "stars")}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="updated">Sort: Updated</option>
-          <option value="name">Sort: Name</option>
-          <option value="stars">Sort: Stars</option>
-        </select>
+          options={REPO_SORT_OPTIONS}
+          onChange={setRepoSort}
+        />
       </div>
 
       {filteredRepos.length === 0 ? (

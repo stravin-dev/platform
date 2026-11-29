@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -249,12 +249,34 @@ describe("UserProfilePage", () => {
     expect(await screen.findByRole("button", { name: "Following" })).toBeInTheDocument();
     expect(screen.getByText("143")).toBeInTheDocument();
 
-    // Switching to Repositories tab allows filtering
+    // Switching to Repositories tab allows filtering and sorting via custom SelectMenu
     fireEvent.click(screen.getByRole("button", { name: /Repositories/i }));
     const searchInput = screen.getByLabelText("Find a repository");
     fireEvent.change(searchInput, { target: { value: "core" } });
     expect(screen.getByText("core")).toBeInTheDocument();
     expect(screen.queryByText("platform")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    const langTrigger = screen.getByRole("button", { name: "Filter by language" });
+    fireEvent.click(langTrigger);
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select language" })).getByRole(
+        "menuitemradio",
+        { name: "TypeScript" },
+      ),
+    );
+    expect(screen.getByText("platform")).toBeInTheDocument();
+    expect(screen.queryByText("core")).not.toBeInTheDocument();
+
+    const sortTrigger = screen.getByRole("button", { name: "Sort repositories" });
+    fireEvent.click(sortTrigger);
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select order" })).getByRole(
+        "menuitemradio",
+        { name: "Stars" },
+      ),
+    );
+    expect(sortTrigger).toHaveTextContent("Stars");
   });
 
   it("opens Edit profile modal for self and saves PATCH updates", async () => {
@@ -357,10 +379,17 @@ describe("OrgProfilePage", () => {
     expect(screen.getByText("Top Languages")).toBeInTheDocument();
     expect(screen.getByText("Run: Passing")).toBeInTheDocument();
 
-    // Filter repos by language
-    const langSelect = screen.getByLabelText("Filter by language");
-    fireEvent.change(langSelect, { target: { value: "TypeScript" } });
+    // Filter repos by language using custom SelectMenu
+    const langTrigger = screen.getByRole("button", { name: "Filter by language" });
+    fireEvent.click(langTrigger);
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select language" })).getByRole(
+        "menuitemradio",
+        { name: "TypeScript" },
+      ),
+    );
     expect(screen.getByText("Run: Active")).toBeInTheDocument();
+    expect(screen.queryByText("Run: Passing")).not.toBeInTheDocument();
 
     // Switch to Teams tab
     fireEvent.click(screen.getByRole("button", { name: /Teams/i }));
