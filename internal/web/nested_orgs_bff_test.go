@@ -137,30 +137,24 @@ func TestNestedOrgsTeamOverlaysProvenanceAndResolveBFF(t *testing.T) {
 		t.Fatalf("unexpected children response: %+v", childrenResp.Organizations)
 	}
 
-	// 5. Add bob to a separate root org "sec", create team "infosec", and bind read role to sub-org "acme/eng".
-	rec = doMutate(http.MethodPost, "/api/v1/orgs", map[string]any{
-		"slug": "sec", "display_name": "Security",
-	}, true)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create sec org: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	// 5. Add bob to root org "acme", create team "infosec" in "acme", and bind write role to descendant sub-org "acme/eng".
+	if _, err := authSvc.UpsertOrgMembership(ctx, alice.ID, "acme", "bob", auth.RoleRead, auth.MembershipVisibilityPublic); err != nil {
+		t.Fatalf("UpsertOrgMembership bob in acme: %v", err)
 	}
-	if _, err := authSvc.UpsertOrgMembership(ctx, alice.ID, "sec", "bob", auth.RoleRead, auth.MembershipVisibilityPublic); err != nil {
-		t.Fatalf("UpsertOrgMembership bob in sec: %v", err)
-	}
-	rec = doMutate(http.MethodPost, "/api/v1/orgs/sec/teams", map[string]any{
-		"slug": "infosec", "name": "InfoSec Auditors", "description": "Read-only overlay",
+	rec = doMutate(http.MethodPost, "/api/v1/orgs/acme/teams", map[string]any{
+		"slug": "infosec", "name": "InfoSec Auditors", "description": "Scoped team overlay",
 	}, true)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create team: expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
-	rec = doMutate(http.MethodPut, "/api/v1/orgs/sec/teams/infosec/members/bob", nil, true)
+	rec = doMutate(http.MethodPut, "/api/v1/orgs/acme/teams/infosec/members/bob", nil, true)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("add team member: expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}
-	rec = doMutate(http.MethodPost, "/api/v1/orgs/sec/teams/infosec/bindings", map[string]any{
+	rec = doMutate(http.MethodPost, "/api/v1/orgs/acme/teams/infosec/bindings", map[string]any{
 		"target_type": "org",
 		"target_id":   engOrg.ID,
-		"role":        "read",
+		"role":        "write",
 	}, true)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("add team binding: expected 201, got %d: %s", rec.Code, rec.Body.String())
@@ -168,24 +162,24 @@ func TestNestedOrgsTeamOverlaysProvenanceAndResolveBFF(t *testing.T) {
 	var binding auth.TeamRoleBinding
 	_ = json.Unmarshal(rec.Body.Bytes(), &binding)
 
-	rec = doGet("/api/v1/orgs/sec/teams/infosec/bindings")
+	rec = doGet("/api/v1/orgs/acme/teams/infosec/bindings")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list team bindings: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 6. Query permission provenance for bob (cross-cutting team overlay) on acme/eng/api.
+	// 6. Query permission provenance for bob (team overlay) on acme/eng/api.
 	rec = doGet("/api/v1/rbac/provenance?principal_id=" + url.QueryEscape(bob.ID) + "&target=" + url.QueryEscape("acme/eng/api"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("provenance bob: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var prov auth.PermissionProvenance
 	_ = json.Unmarshal(rec.Body.Bytes(), &prov)
-	if prov.EffectiveRole != auth.RoleRead || len(prov.Entries) == 0 {
-		t.Fatalf("expected bob read provenance via infosec team, got %+v", prov)
+	if prov.EffectiveRole != auth.RoleWrite || len(prov.Entries) == 0 {
+		t.Fatalf("expected bob write provenance via infosec team, got %+v", prov)
 	}
 
 	// 7. Delete team binding.
-	rec = doMutate(http.MethodDelete, "/api/v1/orgs/sec/teams/infosec/bindings/"+url.PathEscape(binding.ID), nil, true)
+	rec = doMutate(http.MethodDelete, "/api/v1/orgs/acme/teams/infosec/bindings/"+url.PathEscape(binding.ID), nil, true)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete team binding: expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}

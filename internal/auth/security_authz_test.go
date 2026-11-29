@@ -209,3 +209,359 @@ func TestSecurity_UnprivilegedUserBlockedFromAdminAndIDOREndpoints(t *testing.T)
 		t.Fatalf("alice sts git:write without write role: got %d, want 403", rec.Code)
 	}
 }
+
+func TestSecurity_TeamRoleBindingBlocksWildcardAndCrossOrgEscalation(t *testing.T) {
+	store := NewMemoryStore()
+	svc, err := NewService(ServiceConfig{
+		Store:  store,
+		Hasher: fastHasher(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPHandler(svc, true)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	victimOwner, _ := createUserAndSession(t, svc, "acme", "victimowner")
+	attacker, attackerTok := createUserAndSession(t, svc, "acme", "attacker")
+	corpOwner, corpOwnerTok := createUserAndSession(t, svc, "acme", "corpowner")
+	engAdmin, engAdminTok := createUserAndSession(t, svc, "acme", "engadmin")
+	secAdmin, secAdminTok := createUserAndSession(t, svc, "acme", "secadmin")
+
+	// Victim creates a private org hierarchy.
+	victimOrg, err := svc.CreateOrganization(ctx, victimOwner.ID, CreateOrganizationRequest{
+		Slug: "victim-org", DisplayName: "Victim Org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateOrganization(ctx, victimOwner.ID, CreateOrganizationRequest{
+		Slug: "secret", ParentID: victimOrg.ID, DisplayName: "Victim Secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Attacker creates their own org and team and adds themselves.
+	attackerOrg, err := svc.CreateOrganization(ctx, attacker.ID, CreateOrganizationRequest{
+		Slug: "attacker-org", DisplayName: "Attacker Org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerTeam, err := svc.CreateOrgTeam(ctx, attacker.ID, attackerOrg.FullPath, CreateOrgTeamRequest{
+		Slug: "pwn", Name: "Pwn Team",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddOrgTeamMember(ctx, attacker.ID, attackerOrg.FullPath, "pwn", "attacker"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Wildcard "*" repo and org targets must be rejected.
+	for _, targetType := range []string{"repo", "org"} {
+		rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/attacker-org/teams/pwn/bindings", "acme", attackerTok, map[string]any{
+			"target_type": targetType,
+			"target_id":   OrgWildcardRepo,
+			"role":        "owner",
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("wildcard team binding (%s): got %d (%s), want 400", targetType, rec.Code, rec.Body.String())
+		}
+	}
+	if allowed, role, err := svc.CheckPermission(ctx, attacker.ID, OrgWildcardRepo, RoleRead); err != nil || allowed || role != RoleNone {
+		t.Fatalf("attacker escalated to wildcard: (%v, %q, %v)", allowed, role, err)
+	}
+
+	// 2. Cross-org targets (by ID, slug, and repo path) must be rejected with 403.
+	crossOrgCases := []struct {
+		name       string
+		targetType string
+		targetID   string
+	}{
+		{"victim org by ID", "org", victimOrg.ID},
+		{"victim org by slug", "org", "victim-org"},
+		{"victim sub-org by path", "org", "victim-org/secret"},
+		{"victim root repo", "repo", "victim-org/secret-repo"},
+		{"victim sub-org repo", "repo", "victim-org/secret/ledger"},
+	}
+	for _, tc := range crossOrgCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/attacker-org/teams/pwn/bindings", "acme", attackerTok, map[string]any{
+				"target_type": tc.targetType,
+				"target_id":   tc.targetID,
+				"role":        "owner",
+			})
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("cross-org binding %s: got %d (%s), want 403", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if allowed, _, err := svc.CheckPermission(ctx, attacker.ID, victimOrg.ID, RoleRead); err != nil || allowed {
+		t.Fatalf("attacker gained access to victim org: (%v, %v)", allowed, err)
+	}
+	if allowed, _, err := svc.CheckPermission(ctx, attacker.ID, "victim-org/secret-repo", RoleRead); err != nil || allowed {
+		t.Fatalf("attacker gained access to victim repo: (%v, %v)", allowed, err)
+	}
+
+	// 3. Sibling org binding and role elevation above caller's role must be rejected.
+	corp, err := svc.CreateOrganization(ctx, corpOwner.ID, CreateOrganizationRequest{Slug: "corp", DisplayName: "Corp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := svc.CreateOrganization(ctx, corpOwner.ID, CreateOrganizationRequest{Slug: "eng", ParentID: corp.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payments, err := svc.CreateOrganization(ctx, corpOwner.ID, CreateOrganizationRequest{Slug: "payments", ParentID: eng.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	security, err := svc.CreateOrganization(ctx, corpOwner.ID, CreateOrganizationRequest{Slug: "security", ParentID: corp.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpsertOrgMembership(ctx, corpOwner.ID, eng.FullPath, "engadmin", RoleAdmin, MembershipVisibilityPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpsertOrgMembership(ctx, corpOwner.ID, security.FullPath, "secadmin", RoleAdmin, MembershipVisibilityPrivate); err != nil {
+		t.Fatal(err)
+	}
+	engTeam, err := svc.CreateOrgTeam(ctx, engAdmin.ID, eng.FullPath, CreateOrgTeamRequest{Slug: "eng-devs", Name: "Eng Devs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddOrgTeamMember(ctx, engAdmin.ID, eng.FullPath, "eng-devs", "engadmin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateOrgTeam(ctx, secAdmin.ID, security.FullPath, CreateOrgTeamRequest{Slug: "sec-team", Name: "Sec Team"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sibling sub-org binding rejected even for corpOwner (security team cannot bind to sibling eng).
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/corp%2Fsecurity/teams/sec-team/bindings", "acme", secAdminTok, map[string]any{
+		"target_type": "org", "target_id": eng.ID, "role": "read",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("secAdmin sibling binding: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/corp%2Fsecurity/teams/sec-team/bindings", "acme", corpOwnerTok, map[string]any{
+		"target_type": "org", "target_id": eng.ID, "role": "read",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("corpOwner sibling binding from sub-org team: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// RoleAdmin cannot grant RoleOwner on descendant org/repo.
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/corp%2Feng/teams/eng-devs/bindings", "acme", engAdminTok, map[string]any{
+		"target_type": "org", "target_id": payments.ID, "role": "owner",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("engAdmin granting owner role: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	// RoleAdmin CAN grant RoleAdmin on descendant org and repo.
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/corp%2Feng/teams/eng-devs/bindings", "acme", engAdminTok, map[string]any{
+		"target_type": "org", "target_id": payments.ID, "role": "admin",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("engAdmin granting admin on descendant org: got %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs/corp%2Feng/teams/eng-devs/bindings", "acme", engAdminTok, map[string]any{
+		"target_type": "repo", "target_id": "corp/eng/payments/ledger", "role": "write",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("engAdmin granting write on descendant repo: got %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+
+	// 4. Defense in depth: even if rogue bindings exist in the store, evaluation must ignore them.
+	rogueBindings := []TeamRoleBinding{
+		{ID: "trb_rogue_wild", TenantID: "acme", TeamID: attackerTeam.ID, TargetType: TeamTargetTypeRepo, TargetID: OrgWildcardRepo, Role: RoleOwner},
+		{ID: "trb_rogue_org", TenantID: "acme", TeamID: attackerTeam.ID, TargetType: TeamTargetTypeOrg, TargetID: victimOrg.ID, Role: RoleOwner},
+		{ID: "trb_rogue_repo", TenantID: "acme", TeamID: attackerTeam.ID, TargetType: TeamTargetTypeRepo, TargetID: "victim-org/secret-repo", Role: RoleOwner},
+		{ID: "trb_rogue_up", TenantID: "acme", TeamID: engTeam.ID, TargetType: TeamTargetTypeOrg, TargetID: corp.ID, Role: RoleOwner},
+	}
+	for _, rb := range rogueBindings {
+		if err := store.UpsertTeamRoleBinding(ctx, rb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{OrgWildcardRepo, victimOrg.ID, "victim-org/secret-repo"} {
+		if role, err := store.GetEffectiveRole(ctx, "acme", attacker.ID, target); err != nil || role != RoleNone {
+			t.Fatalf("defense-in-depth GetEffectiveRole(attacker, %q) = (%q, %v), want none", target, role, err)
+		}
+		batch, err := store.GetEffectiveRolesBatch(ctx, "acme", []string{attacker.ID}, target)
+		if err != nil || batch[attacker.ID] != RoleNone {
+			t.Fatalf("defense-in-depth GetEffectiveRolesBatch(attacker, %q) = (%q, %v), want none", target, batch[attacker.ID], err)
+		}
+		prov, err := store.GetPermissionProvenance(ctx, "acme", attacker.ID, target)
+		if err != nil || prov.EffectiveRole != RoleNone || len(prov.Entries) != 0 {
+			t.Fatalf("defense-in-depth GetPermissionProvenance(attacker, %q) = (%+v, %v), want none", target, prov, err)
+		}
+	}
+	// Upward rogue binding from corp/eng team to parent corp must not grant access on corp or corp/security.
+	if role, err := store.GetEffectiveRole(ctx, "acme", engAdmin.ID, corp.ID); err != nil || role != RoleNone {
+		t.Fatalf("defense-in-depth upward binding granted %q on parent corp, want none", role)
+	}
+	if role, err := store.GetEffectiveRole(ctx, "acme", engAdmin.ID, "corp/security/vault"); err != nil || role != RoleNone {
+		t.Fatalf("defense-in-depth upward binding granted %q on sibling repo, want none", role)
+	}
+}
+
+func TestSecurity_PermissionProvenanceRequiresAuthAndAuthorization(t *testing.T) {
+	svc, err := NewService(ServiceConfig{
+		Store:  NewMemoryStore(),
+		Hasher: fastHasher(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPHandler(svc, true)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	owner, ownerTok := createUserAndSession(t, svc, "acme", "privowner")
+	member, memberTok := createUserAndSession(t, svc, "acme", "privmember")
+	outsider, outsiderTok := createUserAndSession(t, svc, "acme", "privoutsider")
+	tenantAdminTok := createTestTenantAdminToken(t, svc, "acme")
+
+	org, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{Slug: "private-org", DisplayName: "Private Org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, org.FullPath, "privmember", RoleRead, MembershipVisibilityPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateOrgTeam(ctx, owner.ID, org.FullPath, CreateOrgTeamRequest{Slug: "sec-team", Name: "Secret Security Team"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddOrgTeamMember(ctx, owner.ID, org.FullPath, "sec-team", "privmember"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddTeamRoleBinding(ctx, owner.ID, org.FullPath, "sec-team", CreateTeamRoleBindingRequest{
+		TargetType: TeamTargetTypeRepo, TargetID: "private-org/secret-repo", Role: RoleRead,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unauthenticated requests must be rejected with 401 on both provenance routes.
+	for _, route := range []string{"/v1/rbac/provenance", "/v1/auth/rbac/provenance"} {
+		rec := doJSONReq(t, handler, http.MethodGet, route+"?principal_id="+member.ID+"&target=private-org/secret-repo", "acme", nil)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth %s: got %d (%s), want 401", route, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Outsider cannot query another principal or themselves on targets they cannot read.
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+member.ID+"&target=private-org/secret-repo", "acme", outsiderTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("outsider querying member provenance: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+outsider.ID+"&target=private-org/secret-repo", "acme", outsiderTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("outsider querying self on unreadable target: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+owner.ID+"&target=*", "acme", outsiderTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("outsider querying wildcard target: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 3. Member with RoleRead can query their own provenance, NOT another principal's.
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+owner.ID+"&target=private-org/secret-repo", "acme", memberTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("read member querying owner provenance: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+member.ID+"&target=private-org/secret-repo", "acme", memberTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("read member querying own provenance: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	// 4. Org owner/admin can query another principal's provenance on their target.
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+member.ID+"&target=private-org/secret-repo", "acme", ownerTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("org owner querying member provenance: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	// 5. Tenant admin can query wildcard provenance; org owner cannot query wildcard.
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+owner.ID+"&target=*", "acme", ownerTok, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("org owner querying wildcard provenance: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/rbac/provenance?principal_id="+owner.ID+"&target=*", "acme", tenantAdminTok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("tenant admin querying wildcard provenance: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurity_OrgCreateAndUpdateRejectSelfAssertedDomainVerified(t *testing.T) {
+	svc, err := NewService(ServiceConfig{
+		Store:  NewMemoryStore(),
+		Hasher: fastHasher(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPHandler(svc, true)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	owner, ownerTok := createUserAndSession(t, svc, "acme", "domowner")
+
+	// 1. POST /v1/orgs with domain_verified=true must force DomainVerified=false.
+	rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs", "acme", ownerTok, map[string]any{
+		"slug":            "spoof-org",
+		"display_name":    "Spoof Org",
+		"verified_domain": "stravin.dev",
+		"domain_verified": true,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create org = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created OrganizationView
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.DomainVerified {
+		t.Fatalf("POST /v1/orgs must force domain_verified=false, got true")
+	}
+
+	// 2. PATCH /v1/orgs/{org} with domain_verified=true must not set DomainVerified=true.
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/spoof-org", "acme", ownerTok, map[string]any{
+		"domain_verified": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch org = %d: %s", rec.Code, rec.Body.String())
+	}
+	var patched OrganizationView
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.DomainVerified {
+		t.Fatalf("PATCH /v1/orgs/{org} must not allow setting domain_verified=true")
+	}
+
+	// 3. Server-verified org retains DomainVerified=true on unrelated PATCH, but resets to false if verified_domain changes.
+	verifiedOrg, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:           "legit-org",
+		DisplayName:    "Legit Org",
+		VerifiedDomain: "legit.dev",
+		DomainVerified: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verifiedOrg.DomainVerified {
+		t.Fatalf("expected server-side verified org to have DomainVerified=true")
+	}
+
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/legit-org", "acme", ownerTok, map[string]any{
+		"description": "Updated description",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch legit org description = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if !patched.DomainVerified {
+		t.Fatalf("unrelated PATCH should preserve server-verified DomainVerified=true")
+	}
+
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/legit-org", "acme", ownerTok, map[string]any{
+		"verified_domain": "other.dev",
+		"domain_verified": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch legit org domain = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.VerifiedDomain != "other.dev" || patched.DomainVerified {
+		t.Fatalf("changing verified_domain must reset domain_verified=false, got %+v", patched)
+	}
+}

@@ -293,8 +293,8 @@ func TestOrganizations_CRUDAndRBACVisibilityIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &orgView); err != nil {
 		t.Fatal(err)
 	}
-	if orgView.MemberCount != 1 || orgView.TeamCount != 0 || !orgView.DomainVerified {
-		t.Fatalf("outsider org view leaked private counts: %+v", orgView)
+	if orgView.MemberCount != 1 || orgView.TeamCount != 0 || orgView.DomainVerified {
+		t.Fatalf("outsider org view leaked private counts or self-asserted domain_verified: %+v", orgView)
 	}
 
 	// Org member sees full member_count (3) and team_count (1)

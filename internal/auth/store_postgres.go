@@ -624,17 +624,28 @@ func (s *PostgresStore) GetEffectiveRole(ctx context.Context, tenantID, principa
 			FROM auth.team_role_bindings b
 			INNER JOIN auth.org_team_members tm
 				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN auth.org_teams t
+				ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+			INNER JOIN target_orgs o
+				ON ($5 <> '' AND LOWER(o.full_path) = $5 AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids)))
 			WHERE b.tenant_id = $1 AND tm.principal_id = $2
-			  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+			  AND b.target_type = 'repo' AND b.target_id <> $4 AND LOWER(b.target_id) = $6
 			UNION ALL
 			SELECT b.role
 			FROM auth.team_role_bindings b
 			INNER JOIN auth.org_team_members tm
 				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN auth.org_teams t
+				ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+			INNER JOIN auth.organizations bound_org
+				ON bound_org.tenant_id = b.tenant_id
+			   AND (b.target_id = bound_org.id OR LOWER(b.target_id) = LOWER(bound_org.full_path))
+			   AND (bound_org.id = t.org_id OR t.org_id = ANY(bound_org.ancestor_ids))
 			INNER JOIN target_orgs o
-				ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+				ON (o.id = bound_org.id OR bound_org.id = ANY(o.ancestor_ids))
+			   AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids))
 			WHERE b.tenant_id = $1 AND tm.principal_id = $2
-			  AND b.target_type = 'org'
+			  AND b.target_type = 'org' AND b.target_id <> $4
 		)
 		SELECT COALESCE(MAX(
 			CASE LOWER(role)
@@ -687,17 +698,28 @@ func (s *PostgresStore) GetEffectiveRolesBatch(ctx context.Context, tenantID str
 			FROM auth.team_role_bindings b
 			INNER JOIN auth.org_team_members tm
 				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN auth.org_teams t
+				ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+			INNER JOIN target_orgs o
+				ON ($5 <> '' AND LOWER(o.full_path) = $5 AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids)))
 			WHERE b.tenant_id = $1 AND tm.principal_id = ANY($2)
-			  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+			  AND b.target_type = 'repo' AND b.target_id <> $4 AND LOWER(b.target_id) = $6
 			UNION ALL
 			SELECT tm.principal_id, b.role
 			FROM auth.team_role_bindings b
 			INNER JOIN auth.org_team_members tm
 				ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+			INNER JOIN auth.org_teams t
+				ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+			INNER JOIN auth.organizations bound_org
+				ON bound_org.tenant_id = b.tenant_id
+			   AND (b.target_id = bound_org.id OR LOWER(b.target_id) = LOWER(bound_org.full_path))
+			   AND (bound_org.id = t.org_id OR t.org_id = ANY(bound_org.ancestor_ids))
 			INNER JOIN target_orgs o
-				ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+				ON (o.id = bound_org.id OR bound_org.id = ANY(o.ancestor_ids))
+			   AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids))
 			WHERE b.tenant_id = $1 AND tm.principal_id = ANY($2)
-			  AND b.target_type = 'org'
+			  AND b.target_type = 'org' AND b.target_id <> $4
 		)
 		SELECT g.principal_id,
 		       COALESCE(MAX(
@@ -778,8 +800,10 @@ func (s *PostgresStore) GetPermissionProvenance(ctx context.Context, tenantID, p
 			ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
 		INNER JOIN auth.org_teams t
 			ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+		INNER JOIN target_orgs o
+			ON ($5 <> '' AND LOWER(o.full_path) = $5 AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids)))
 		WHERE b.tenant_id = $1 AND tm.principal_id = $2
-		  AND b.target_type = 'repo' AND LOWER(b.target_id) = $6
+		  AND b.target_type = 'repo' AND b.target_id <> $4 AND LOWER(b.target_id) = $6
 		UNION ALL
 		SELECT 'team_overlay' AS source,
 		       b.role,
@@ -792,10 +816,15 @@ func (s *PostgresStore) GetPermissionProvenance(ctx context.Context, tenantID, p
 			ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
 		INNER JOIN auth.org_teams t
 			ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+		INNER JOIN auth.organizations bound_org
+			ON bound_org.tenant_id = b.tenant_id
+		   AND (b.target_id = bound_org.id OR LOWER(b.target_id) = LOWER(bound_org.full_path))
+		   AND (bound_org.id = t.org_id OR t.org_id = ANY(bound_org.ancestor_ids))
 		INNER JOIN target_orgs o
-			ON (b.target_id = o.id OR b.target_id = ANY(o.ancestor_ids) OR LOWER(b.target_id) = LOWER(o.full_path))
+			ON (o.id = bound_org.id OR bound_org.id = ANY(o.ancestor_ids))
+		   AND (o.id = t.org_id OR t.org_id = ANY(o.ancestor_ids))
 		WHERE b.tenant_id = $1 AND tm.principal_id = $2
-		  AND b.target_type = 'org'`,
+		  AND b.target_type = 'org' AND b.target_id <> $4`,
 		tenantID, principalID, trimmed, OrgWildcardRepo, orgPrefix, lowerTarget,
 	)
 	if err != nil {

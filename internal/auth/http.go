@@ -1367,6 +1367,8 @@ func (h *HTTPHandler) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// Never trust self-asserted domain verification on public HTTP organization creation.
+	req.DomainVerified = false
 	view, err := h.svc.CreateOrganization(r.Context(), caller.ID, req)
 	if err != nil {
 		writeError(w, err)
@@ -1417,6 +1419,10 @@ func (h *HTTPHandler) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
 		return
+	}
+	// Never trust self-asserted domain verification on public HTTP organization updates.
+	if req.DomainVerified != nil && *req.DomainVerified {
+		req.DomainVerified = nil
 	}
 	view, err := h.svc.UpdateOrganization(r.Context(), r.PathValue("org"), caller.ID, req)
 	if err != nil {
@@ -1778,11 +1784,31 @@ func (h *HTTPHandler) handleDeleteTeamRoleBinding(w http.ResponseWriter, r *http
 }
 
 func (h *HTTPHandler) handleGetPermissionProvenance(w http.ResponseWriter, r *http.Request) {
-	prov, err := h.svc.GetPermissionProvenance(
-		r.Context(),
-		r.URL.Query().Get("principal_id"),
-		r.URL.Query().Get("target"),
-	)
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	principalID := strings.TrimSpace(r.URL.Query().Get("principal_id"))
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if principalID == "" || target == "" {
+		writeError(w, fmt.Errorf("%w: principal_id and target are required", ErrInvalidInput))
+		return
+	}
+	requiredRole := RoleAdmin
+	if principalID == caller.ID {
+		requiredRole = RoleRead
+	}
+	allowed, _, err := h.svc.CheckPermission(r.Context(), caller.ID, target, requiredRole)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !allowed {
+		writeError(w, ErrForbidden)
+		return
+	}
+	prov, err := h.svc.GetPermissionProvenance(r.Context(), principalID, target)
 	if err != nil {
 		writeError(w, err)
 		return

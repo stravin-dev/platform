@@ -271,7 +271,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("DELETE /api/v1/orgs/{org}/invitations/{id}", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("POST /api/v1/invitations/{token}/accept", h.handleRequiredAuthProfileProxy)
-	mux.HandleFunc("GET /api/v1/rbac/provenance", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/rbac/provenance", h.handleRequiredAuthProfileProxy)
 
 	// Repository Overview & GitData Code Browser BFF endpoints (RBAC-enforced)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/overview", h.handleRepoOverview)

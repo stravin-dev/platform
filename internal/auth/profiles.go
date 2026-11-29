@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1684,7 +1685,40 @@ func (s *Service) RemoveOrgTeamMember(ctx context.Context, callerPrincipalID, or
 	return nil
 }
 
-// AddTeamRoleBinding binds a cross-cutting team to a target repository or organization with a monotonic role.
+// isOrgWithinHierarchy reports whether target is rootOrgID itself or a descendant sub-organization.
+func isOrgWithinHierarchy(target Organization, rootOrgID string) bool {
+	return rootOrgID != "" && (target.ID == rootOrgID || slices.Contains(target.AncestorIDs, rootOrgID))
+}
+
+func parseTeamRepoTarget(raw string) (orgPath, repoName string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == OrgWildcardRepo || strings.Contains(trimmed, "*") {
+		return "", "", fmt.Errorf("%w: invalid repository target_id", ErrInvalidInput)
+	}
+	if strings.Contains(trimmed, "\\") {
+		return "", "", fmt.Errorf("%w: invalid repository target_id", ErrInvalidInput)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", "", fmt.Errorf("%w: invalid repository target_id", ErrInvalidInput)
+		}
+	}
+	idx := strings.LastIndex(trimmed, "/")
+	if idx <= 0 || idx == len(trimmed)-1 {
+		return "", "", fmt.Errorf("%w: repository target_id must have form <org>/<repo>", ErrInvalidInput)
+	}
+	normOrg, err := NormalizeOrgPath(trimmed[:idx])
+	if err != nil {
+		return "", "", err
+	}
+	repoName = strings.TrimSpace(trimmed[idx+1:])
+	if repoName == "" || repoName == "." || repoName == ".." || repoName == OrgWildcardRepo {
+		return "", "", fmt.Errorf("%w: invalid repository name in target_id", ErrInvalidInput)
+	}
+	return normOrg, repoName, nil
+}
+
+// AddTeamRoleBinding binds a team to a target repository or organization within the team's org hierarchy.
 func (s *Service) AddTeamRoleBinding(
 	ctx context.Context,
 	callerPrincipalID, orgRef, teamSlug string,
@@ -1716,17 +1750,47 @@ func (s *Service) AddTeamRoleBinding(
 	if targetID == "" {
 		return TeamRoleBinding{}, fmt.Errorf("%w: target_id is required", ErrInvalidInput)
 	}
-	if targetType == TeamTargetTypeOrg {
-		if targetOrg, err := s.resolveOrganization(ctx, tenantID, targetID); err == nil {
-			targetID = targetOrg.ID
-		} else if !errors.Is(err, ErrNotFound) {
-			return TeamRoleBinding{}, err
-		}
+	if targetID == OrgWildcardRepo || strings.Contains(targetID, "*") {
+		return TeamRoleBinding{}, fmt.Errorf("%w: wildcard target_id is not allowed for team role bindings", ErrInvalidInput)
 	}
 	role, err := ParseRole(string(req.Role))
 	if err != nil {
 		return TeamRoleBinding{}, err
 	}
+
+	switch targetType {
+	case TeamTargetTypeOrg:
+		targetOrg, err := s.resolveOrganization(ctx, tenantID, targetID)
+		if err != nil {
+			return TeamRoleBinding{}, err
+		}
+		if !isOrgWithinHierarchy(targetOrg, team.OrgID) {
+			return TeamRoleBinding{}, ErrForbidden
+		}
+		targetID = targetOrg.ID
+	case TeamTargetTypeRepo:
+		orgPath, repoName, err := parseTeamRepoTarget(targetID)
+		if err != nil {
+			return TeamRoleBinding{}, err
+		}
+		targetOrg, err := s.resolveOrganization(ctx, tenantID, orgPath)
+		if err != nil {
+			return TeamRoleBinding{}, err
+		}
+		if !isOrgWithinHierarchy(targetOrg, team.OrgID) {
+			return TeamRoleBinding{}, ErrForbidden
+		}
+		targetID = orgFullPath(targetOrg) + "/" + repoName
+	}
+
+	callerRole, err := s.store.GetEffectiveRole(ctx, tenantID, callerPrincipalID, targetID)
+	if err != nil {
+		return TeamRoleBinding{}, err
+	}
+	if !callerRole.Satisfies(RoleAdmin) || !callerRole.Satisfies(role) {
+		return TeamRoleBinding{}, ErrForbidden
+	}
+
 	rawID, err := id.NewID()
 	if err != nil {
 		return TeamRoleBinding{}, err
