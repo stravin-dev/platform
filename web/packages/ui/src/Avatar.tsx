@@ -97,6 +97,7 @@ export interface AvatarProps {
   src?: string | null;
   name: string;
   alt?: string;
+  title?: string;
   seed?: string;
   size?: AvatarSize;
   className?: string;
@@ -107,6 +108,7 @@ export function Avatar({
   src,
   name,
   alt,
+  title,
   seed,
   size = "md",
   className = "",
@@ -129,6 +131,7 @@ export function Avatar({
       <img
         src={safeSrc}
         alt={label}
+        title={title}
         aria-hidden={isDecorative || undefined}
         data-avatar-kind={kind}
         onError={() => setFailed(true)}
@@ -141,6 +144,7 @@ export function Avatar({
     <span
       role={isDecorative ? undefined : "img"}
       aria-label={isDecorative ? undefined : label}
+      title={title}
       aria-hidden={isDecorative || undefined}
       data-avatar-kind={kind}
       className={`inline-flex shrink-0 items-center justify-center border border-strata-teal/50 bg-strata-teal/20 font-mono font-semibold text-text-primary ${sizeCls} ${shape} ${className}`}
