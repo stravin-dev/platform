@@ -234,7 +234,7 @@ export function ImageDiffRenderer({
         <div data-testid="image-diff-2up" className="grid gap-4 md:grid-cols-2">
           <figure className="space-y-2 rounded-md border border-border-subtle bg-surface p-3">
             <figcaption className="flex items-center justify-between text-[11px] text-text-muted">
-              <span className="font-semibold text-rivet-terracotta">Before</span>
+              <span className="font-semibold text-accent-fg">Before</span>
               <span className="font-mono">
                 {beforeDims ? `${beforeDims.width}×${beforeDims.height}` : "—"} ·{" "}
                 {formatBytes(file.oldSizeBytes)}
@@ -261,7 +261,7 @@ export function ImageDiffRenderer({
 
           <figure className="space-y-2 rounded-md border border-border-subtle bg-surface p-3">
             <figcaption className="flex items-center justify-between text-[11px] text-text-muted">
-              <span className="font-semibold text-glacier-mint">After</span>
+              <span className="font-semibold text-link">After</span>
               <span className="font-mono">
                 {afterDims ? `${afterDims.width}×${afterDims.height}` : "—"} ·{" "}
                 {formatBytes(file.newSizeBytes)}
@@ -324,7 +324,7 @@ export function ImageDiffRenderer({
             <div
               aria-hidden="true"
               style={{ left: `${swipePercent}%` }}
-              className="pointer-events-none absolute inset-y-0 w-0.5 bg-glacier-mint shadow"
+              className="pointer-events-none absolute inset-y-0 w-0.5 bg-link shadow"
             />
           </div>
         </div>
@@ -372,7 +372,7 @@ export function ImageDiffRenderer({
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted">
             <span>
               Highlighted changed pixels in{" "}
-              <span className="font-mono text-rivet-terracotta">#E06D53</span>
+              <span className="font-mono text-accent-fg">#E06D53</span>
             </span>
             <Badge variant={pixelDiff.changedPixels > 0 ? "warning" : "neutral"}>
               {pixelDiff.status === "computed"
