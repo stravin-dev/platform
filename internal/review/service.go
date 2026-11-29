@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -261,6 +262,50 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 	_ = s.publisher.Publish(ctx, EventPROpened, eventID, tenantID, pr.RepoID, pr.AuthorID, pr)
 	if c, cErr := otel.Meter("stravin-review").Int64Counter("stravin_review_prs_total"); cErr == nil {
 		c.Add(ctx, 1, metric.WithAttributes(attribute.String("action", "opened")))
+	}
+	s.enrichPullRequest(ctx, tenantID, pr)
+	return pr, nil
+}
+
+func parsePRNumber(ref string) (int64, bool) {
+	if ref == "" {
+		return 0, false
+	}
+	for i := 0; i < len(ref); i++ {
+		if ref[i] < '0' || ref[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// ResolvePullRequest resolves a pull request reference (either a positive integer PR number
+// or a PR UUID) strictly scoped to the caller's tenant and repoID across all PR states.
+func (s *Service) ResolvePullRequest(ctx context.Context, repoID, prRef string) (*PullRequest, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repoID = strings.TrimSpace(repoID)
+	prRef = strings.TrimSpace(prRef)
+	if repoID == "" || prRef == "" {
+		return nil, ErrNotFound
+	}
+	var pr *PullRequest
+	if num, ok := parsePRNumber(prRef); ok {
+		pr, err = s.store.GetPullRequestByNumber(ctx, tenantID, repoID, num)
+	} else {
+		pr, err = s.store.GetPullRequest(ctx, tenantID, prRef)
+		if err == nil && pr.RepoID != repoID {
+			return nil, ErrNotFound
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	s.enrichPullRequest(ctx, tenantID, pr)
 	return pr, nil

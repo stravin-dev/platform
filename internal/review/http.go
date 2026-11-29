@@ -221,14 +221,21 @@ func (h *Handler) handleListPRs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pull_requests": prs})
 }
 
+func (h *Handler) resolvePRID(r *http.Request) (string, error) {
+	pr, err := h.svc.ResolvePullRequest(r.Context(), r.PathValue("repo_id"), r.PathValue("pr_id"))
+	if err != nil {
+		return "", err
+	}
+	return pr.ID, nil
+}
+
 func (h *Handler) handleGetPR(w http.ResponseWriter, r *http.Request) {
-	prID := r.PathValue("pr_id")
-	pr, err := h.svc.GetPR(r.Context(), prID)
+	pr, err := h.svc.ResolvePullRequest(r.Context(), r.PathValue("repo_id"), r.PathValue("pr_id"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	stack, err := h.svc.GetStack(r.Context(), prID)
+	stack, err := h.svc.GetStack(r.Context(), pr.ID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -245,7 +252,12 @@ func (h *Handler) handleUpdatePR(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	pr, err := h.svc.UpdatePR(r.Context(), r.PathValue("pr_id"), in)
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	pr, err := h.svc.UpdatePR(r.Context(), prID, in)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -258,7 +270,12 @@ func (h *Handler) handleClosePR(w http.ResponseWriter, r *http.Request) {
 		ActorID string `json:"actor_id"`
 	}
 	_ = decodeOptionalJSON(r, &body)
-	pr, err := h.svc.ClosePR(r.Context(), r.PathValue("pr_id"), body.ActorID)
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	pr, err := h.svc.ClosePR(r.Context(), prID, body.ActorID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -271,7 +288,12 @@ func (h *Handler) handleReopenPR(w http.ResponseWriter, r *http.Request) {
 		ActorID string `json:"actor_id"`
 	}
 	_ = decodeOptionalJSON(r, &body)
-	pr, err := h.svc.ReopenPR(r.Context(), r.PathValue("pr_id"), body.ActorID)
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	pr, err := h.svc.ReopenPR(r.Context(), prID, body.ActorID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -285,7 +307,12 @@ func (h *Handler) handleMergePR(w http.ResponseWriter, r *http.Request) {
 	if actor := rbac.ActorFromRequest(r); actor != "" {
 		in.ActorID = actor
 	}
-	res, err := h.svc.MergePR(r.Context(), r.PathValue("pr_id"), in)
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.MergePR(r.Context(), prID, in)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -294,7 +321,12 @@ func (h *Handler) handleMergePR(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetStack(w http.ResponseWriter, r *http.Request) {
-	stack, err := h.svc.GetStack(r.Context(), r.PathValue("pr_id"))
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	stack, err := h.svc.GetStack(r.Context(), prID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -303,7 +335,12 @@ func (h *Handler) handleGetStack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetPRDiff(w http.ResponseWriter, r *http.Request) {
-	diff, err := h.svc.GetPRDiff(r.Context(), r.PathValue("pr_id"))
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	diff, err := h.svc.GetPRDiff(r.Context(), prID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -321,7 +358,12 @@ func (h *Handler) handleListPRCommits(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = uint32(n)
 	}
-	resp, err := h.svc.ListPRCommits(r.Context(), r.PathValue("pr_id"), limit)
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	resp, err := h.svc.ListPRCommits(r.Context(), prID, limit)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -370,7 +412,12 @@ func (h *Handler) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	in.PullRequestID = r.PathValue("pr_id")
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = prID
 	rev, err := h.svc.SubmitReview(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -380,7 +427,12 @@ func (h *Handler) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListReviews(w http.ResponseWriter, r *http.Request) {
-	reviews, err := h.svc.ListReviews(r.Context(), r.PathValue("pr_id"))
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	reviews, err := h.svc.ListReviews(r.Context(), prID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -394,7 +446,12 @@ func (h *Handler) handleCreateInlineComment(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	in.PullRequestID = r.PathValue("pr_id")
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = prID
 	comment, err := h.svc.CreateInlineComment(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -404,7 +461,12 @@ func (h *Handler) handleCreateInlineComment(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) handleListInlineComments(w http.ResponseWriter, r *http.Request) {
-	comments, err := h.svc.ListInlineComments(r.Context(), r.PathValue("pr_id"))
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	comments, err := h.svc.ListInlineComments(r.Context(), prID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -414,7 +476,12 @@ func (h *Handler) handleListInlineComments(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) handleResolveThread(resolved bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		updated, err := h.svc.SetThreadResolved(r.Context(), r.PathValue("pr_id"), r.PathValue("thread_id"), resolved)
+		prID, err := h.resolvePRID(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		updated, err := h.svc.SetThreadResolved(r.Context(), prID, r.PathValue("thread_id"), resolved)
 		if err != nil {
 			writeError(w, err)
 			return
