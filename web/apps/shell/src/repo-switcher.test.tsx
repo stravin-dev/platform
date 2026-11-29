@@ -338,4 +338,41 @@ describe("Custom Switch repository dropdown", () => {
     const item = within(menu).getByRole("menuitemradio", { name: "widgets" });
     expect(item).toHaveAttribute("aria-checked", "true");
   });
+
+  it("omits bottom divider lines on the list and uses border-l-link on highlighted rows", async () => {
+    const client = createStubClient({
+      acme: mockRepos("acme", [
+        { name: "widgets", visibility: "public" },
+        { name: "secrets", visibility: "private" },
+      ]),
+    });
+
+    render(<App client={client} initialSession={ALICE_SESSION} />);
+    const header = screen.getByRole("banner");
+    fireEvent.click(
+      within(header).getByRole("button", { name: "Switch repository" }),
+    );
+    const menu = within(header).getByRole("menu", { name: "Switch repository" });
+
+    await waitFor(() => {
+      expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(2);
+    });
+
+    const widgetsItem = within(menu).getByRole("menuitemradio", {
+      name: "widgets",
+    });
+    const secretsItem = within(menu).getByRole("menuitemradio", {
+      name: "secrets",
+    });
+
+    const listContainer = widgetsItem.parentElement;
+    expect(listContainer).not.toBeNull();
+    expect(listContainer).not.toHaveClass("divide-y");
+    expect(listContainer).toHaveClass("space-y-0.5");
+
+    expect(widgetsItem).toHaveClass("rounded-md", "border-l-link");
+    expect(widgetsItem).not.toHaveClass("border-link");
+    expect(secretsItem).toHaveClass("rounded-md", "border-l-transparent");
+    expect(secretsItem).not.toHaveClass("border-transparent");
+  });
 });
