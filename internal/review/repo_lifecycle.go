@@ -35,10 +35,25 @@ const (
 
 // OrgAccessInfo captures the target organization's type and the caller's role in it.
 type OrgAccessInfo struct {
-	OrgID      string
-	OrgSlug    string
-	IsPersonal bool
-	CallerRole string // "owner", "admin", "maintainer", "write", "read", or ""
+	OrgID             string
+	OrgSlug           string
+	IsPersonal        bool
+	CallerRole        string // "owner", "admin", "maintainer", "write", "read", or ""
+	CallerUsername    string
+	CallerDisplayName string
+	CallerEmail       string
+}
+
+// PrincipalIdentity carries resolved caller username and email from stravin-auth.
+type PrincipalIdentity struct {
+	Username string
+	Email    string
+}
+
+// PrincipalResolver is an optional interface implemented by authorizers that can
+// look up a principal's username and email from stravin-auth on direct API calls.
+type PrincipalResolver interface {
+	ResolvePrincipal(ctx context.Context, tenantID, principalID, bearerToken string) (PrincipalIdentity, error)
 }
 
 // OrgAuthorizer resolves an organization's metadata and the caller's membership role from stravin-auth.
@@ -159,6 +174,8 @@ func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgS
 	var membersResp struct {
 		Members []struct {
 			PrincipalID string `json:"principal_id"`
+			Username    string `json:"username"`
+			DisplayName string `json:"display_name"`
 			Role        string `json:"role"`
 		} `json:"members"`
 	}
@@ -166,18 +183,53 @@ func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgS
 		return OrgAccessInfo{}, fmt.Errorf("decode org members: %w", err)
 	}
 
-	var callerRole string
+	var callerRole, callerUsername, callerDisplayName string
 	for _, m := range membersResp.Members {
 		if m.PrincipalID == callerPrincipalID {
 			callerRole = strings.ToLower(strings.TrimSpace(m.Role))
+			callerUsername = strings.TrimSpace(m.Username)
+			callerDisplayName = strings.TrimSpace(m.DisplayName)
 			break
 		}
 	}
 	return OrgAccessInfo{
-		OrgID:      orgView.ID,
-		OrgSlug:    orgView.Slug,
-		IsPersonal: orgView.IsPersonal,
-		CallerRole: callerRole,
+		OrgID:             orgView.ID,
+		OrgSlug:           orgView.Slug,
+		IsPersonal:        orgView.IsPersonal,
+		CallerRole:        callerRole,
+		CallerUsername:    callerUsername,
+		CallerDisplayName: callerDisplayName,
+	}, nil
+}
+
+// ResolvePrincipal fetches a principal's username and email from GET /v1/auth/principals/{id}.
+func (a *HTTPOrgAuthorizer) ResolvePrincipal(ctx context.Context, tenantID, principalID, bearerToken string) (PrincipalIdentity, error) {
+	client := a.Client
+	if client == nil {
+		client = telemetry.NewHTTPClient(5 * time.Second)
+	}
+	base := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
+	if base == "" || strings.TrimSpace(principalID) == "" {
+		return PrincipalIdentity{}, ErrNotFound
+	}
+	principalURL := base + "/v1/auth/principals/" + url.PathEscape(principalID)
+	body, status, err := doAuthGet(ctx, client, principalURL, tenantID, bearerToken)
+	if err != nil {
+		return PrincipalIdentity{}, err
+	}
+	if status != http.StatusOK {
+		return PrincipalIdentity{}, fmt.Errorf("stravin-auth get principal returned status %d", status)
+	}
+	var p struct {
+		Username string `json:"username"`
+		Email    string `json:"email"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return PrincipalIdentity{}, fmt.Errorf("decode principal: %w", err)
+	}
+	return PrincipalIdentity{
+		Username: strings.TrimSpace(p.Username),
+		Email:    strings.TrimSpace(p.Email),
 	}, nil
 }
 
@@ -212,6 +264,10 @@ type CreateRepositoryInput struct {
 	DefaultBranch string         `json:"default_branch,omitempty"`
 	LicenseSPDX   string         `json:"license_spdx,omitempty"`
 	InitReadme    bool           `json:"init_readme,omitempty"`
+
+	// Trusted caller identity populated from verified internal headers (never JSON body).
+	CallerUsername string `json:"-"`
+	CallerEmail    string `json:"-"`
 }
 
 // CloneURLs carries canonical HTTPS and SSH Git clone endpoints for a repository.
@@ -352,7 +408,19 @@ func (s *Service) CreateRepository(
 	coreTenant, coreRepo := repo.CoreKeys()
 	if (in.InitReadme || licenseSPDX != "") && s.gitData != nil {
 		initFiles := buildInitRepoFiles(cleanName, desc, licenseSPDX, in.InitReadme)
-		authorName, authorEmail := initAuthorIdentity(access, cleanOrg, callerPrincipalID)
+		if (strings.TrimSpace(in.CallerUsername) == "" || strings.TrimSpace(in.CallerEmail) == "") && s.orgAuthorizer != nil {
+			if resolver, ok := s.orgAuthorizer.(PrincipalResolver); ok {
+				if resolved, resErr := resolver.ResolvePrincipal(ctx, tenantID, callerPrincipalID, bearerToken); resErr == nil {
+					if access.CallerUsername == "" {
+						access.CallerUsername = resolved.Username
+					}
+					if access.CallerEmail == "" {
+						access.CallerEmail = resolved.Email
+					}
+				}
+			}
+		}
+		authorName, authorEmail := initAuthorIdentity(access, cleanOrg, in.CallerUsername, in.CallerEmail)
 		coreCtx := tenant.WithTenant(ctx, coreTenant)
 		_, initErr := s.gitData.InitRepo(coreCtx, &InitRepoRequest{
 			TenantID:      coreTenant,
@@ -408,17 +476,42 @@ func buildInitRepoFiles(repoName, description, licenseSPDX string, initReadme bo
 	return files
 }
 
-func initAuthorIdentity(access OrgAccessInfo, orgSlug, callerPrincipalID string) (name, email string) {
+func initAuthorIdentity(access OrgAccessInfo, orgSlug, callerUsername, callerEmail string) (name, email string) {
+	displayName := strings.TrimSpace(access.CallerDisplayName)
+	username := firstNonEmpty(callerUsername, access.CallerUsername)
+	email = firstNonEmpty(callerEmail, access.CallerEmail)
+
 	switch {
+	case displayName != "":
+		name = displayName
+	case username != "":
+		name = username
 	case access.IsPersonal && orgSlug != "":
 		name = orgSlug
-	case strings.TrimSpace(callerPrincipalID) != "":
-		name = strings.TrimSpace(callerPrincipalID)
 	default:
 		name = "Stravin"
 	}
-	email = name + "@users.noreply.stravin.local"
+
+	if email == "" {
+		localPart := "stravin"
+		switch {
+		case username != "":
+			localPart = username
+		case access.IsPersonal && orgSlug != "":
+			localPart = orgSlug
+		}
+		email = localPart + "@users.noreply.stravin.local"
+	}
 	return name, email
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // DeleteRepository deletes a single repository after verifying caller holds owner/admin permission.

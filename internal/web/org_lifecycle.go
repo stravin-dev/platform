@@ -103,6 +103,12 @@ func (h *Handler) callAuthenticatedUpstream(
 	if sess.Role != "" {
 		req.Header.Set(RoleHeaderName, sess.Role)
 	}
+	if sess.Username != "" {
+		req.Header.Set(UsernameHeaderName, sess.Username)
+	}
+	if sess.Email != "" {
+		req.Header.Set(EmailHeaderName, sess.Email)
+	}
 	if sessionSecret != "" {
 		req.Header.Set("Authorization", "Bearer "+sessionSecret)
 	}

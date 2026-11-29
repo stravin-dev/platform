@@ -339,3 +339,168 @@ func TestRepoLifecycle_InitReadmeAndLicensePopulatesOverviewAndReadme(t *testing
 		t.Fatalf("expected CreateRepository to ignore AlreadyExists from InitRepo, got %v", err)
 	}
 }
+
+type capturingInitGitData struct {
+	*InMemoryGitDataClient
+	lastInit *InitRepoRequest
+}
+
+func (c *capturingInitGitData) InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error) {
+	cp := *req
+	c.lastInit = &cp
+	return c.InMemoryGitDataClient.InitRepo(ctx, req)
+}
+
+func TestRepoLifecycle_InitRepoAuthorIdentity(t *testing.T) {
+	t.Run("BFF headers populate username and email for personal and org repos", func(t *testing.T) {
+		store := NewMemoryStore()
+		authz := NewInMemoryOrgAuthorizer()
+		authz.SetOrg("acme", "alice", true, map[string]string{"usr_01a2234b-9101-7634-83f7-392bd3c0018d": "owner"})
+		authz.SetOrg("acme", "stravin-dev", false, map[string]string{"usr_01a2234b-9101-7634-83f7-392bd3c0018d": "owner"})
+
+		gitData := &capturingInitGitData{InMemoryGitDataClient: NewInMemoryGitDataClient()}
+		svc := NewService(store, WithOrgAuthorizer(authz), WithGitDataClient(gitData))
+		handler := NewHandler(svc)
+
+		// Personal org repo with X-Stravin-Username and X-Stravin-Email
+		req := httptest.NewRequest(http.MethodPost, "/v1/orgs/alice/repos", strings.NewReader(`{"name":"notes","init_readme":true}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_01a2234b-9101-7634-83f7-392bd3c0018d")
+		req.Header.Set("X-Stravin-Username", "alice")
+		req.Header.Set("X-Stravin-Email", "alice@acme.test")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("personal repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "alice" || gitData.lastInit.AuthorEmail != "alice@acme.test" {
+			t.Fatalf("personal repo InitRepo author mismatch: got %+v", gitData.lastInit)
+		}
+
+		// Non-personal org repo with X-Stravin-Username and X-Stravin-Email
+		gitData.lastInit = nil
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/stravin-dev/repos", strings.NewReader(`{"name":"core","init_readme":true}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_01a2234b-9101-7634-83f7-392bd3c0018d")
+		req.Header.Set("X-Stravin-Username", "alice")
+		req.Header.Set("X-Stravin-Email", "alice@acme.test")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("org repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "alice" || gitData.lastInit.AuthorEmail != "alice@acme.test" {
+			t.Fatalf("org repo InitRepo author mismatch: got %+v", gitData.lastInit)
+		}
+
+		// Non-personal org repo with username only -> noreply email using username (never usr_<uuid>)
+		gitData.lastInit = nil
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/stravin-dev/repos", strings.NewReader(`{"name":"docs","init_readme":true}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_01a2234b-9101-7634-83f7-392bd3c0018d")
+		req.Header.Set("X-Stravin-Username", "alice")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("org repo username-only: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "alice" || gitData.lastInit.AuthorEmail != "alice@users.noreply.stravin.local" {
+			t.Fatalf("org repo username-only InitRepo author mismatch: got %+v", gitData.lastInit)
+		}
+	})
+
+	t.Run("direct API call resolves display name and email from stravin-auth", func(t *testing.T) {
+		const principalID = "usr_01a2234b-9101-7634-83f7-392bd3c0018d"
+		authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/orgs/stravin-dev":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":          "org_stravin",
+					"slug":        "stravin-dev",
+					"is_personal": false,
+				})
+			case "/v1/orgs/stravin-dev/members":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"members": []map[string]any{
+						{
+							"principal_id": principalID,
+							"username":     "benwart",
+							"display_name": "Ben Wart",
+							"role":         "owner",
+						},
+					},
+				})
+			case "/v1/auth/principals/" + principalID:
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":       principalID,
+					"username": "benwart",
+					"email":    "ben@stravin.dev",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer authSrv.Close()
+
+		store := NewMemoryStore()
+		gitData := &capturingInitGitData{InMemoryGitDataClient: NewInMemoryGitDataClient()}
+		svc := NewService(
+			store,
+			WithOrgAuthorizer(&HTTPOrgAuthorizer{BaseURL: authSrv.URL, Client: authSrv.Client()}),
+			WithGitDataClient(gitData),
+		)
+		handler := NewHandler(svc)
+
+		// Direct API call without X-Stravin-Username or X-Stravin-Email headers.
+		req := httptest.NewRequest(http.MethodPost, "/v1/orgs/stravin-dev/repos", strings.NewReader(`{"name":"platform","init_readme":true}`))
+		req.Header.Set(tenant.HeaderName, "default")
+		req.Header.Set("X-Stravin-Actor-ID", principalID)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("direct API org repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "Ben Wart" || gitData.lastInit.AuthorEmail != "ben@stravin.dev" {
+			t.Fatalf("direct API InitRepo author mismatch: got %+v", gitData.lastInit)
+		}
+	})
+
+	t.Run("fallback avoids raw principal ID and ignores JSON body spoofing", func(t *testing.T) {
+		store := NewMemoryStore()
+		authz := NewInMemoryOrgAuthorizer()
+		authz.SetOrg("acme", "stravin-dev", false, map[string]string{"usr_01a2234b-9101-7634-83f7-392bd3c0018d": "owner"})
+		authz.SetOrg("acme", "alice", true, map[string]string{"usr_01a2234b-9101-7634-83f7-392bd3c0018d": "owner"})
+
+		gitData := &capturingInitGitData{InMemoryGitDataClient: NewInMemoryGitDataClient()}
+		svc := NewService(store, WithOrgAuthorizer(authz), WithGitDataClient(gitData))
+		handler := NewHandler(svc)
+
+		// No identity headers + spoofed JSON fields -> non-personal org falls back to "Stravin" (never usr_<uuid>).
+		body := `{"name":"fallback-org","init_readme":true,"caller_username":"spoof","caller_email":"spoof@evil.test"}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/orgs/stravin-dev/repos", strings.NewReader(body))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_01a2234b-9101-7634-83f7-392bd3c0018d")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("fallback org repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "Stravin" || gitData.lastInit.AuthorEmail != "stravin@users.noreply.stravin.local" {
+			t.Fatalf("expected Stravin fallback without usr_ ID, got %+v", gitData.lastInit)
+		}
+
+		// Personal org without headers falls back to orgSlug.
+		gitData.lastInit = nil
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/alice/repos", strings.NewReader(`{"name":"fallback-personal","init_readme":true}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_01a2234b-9101-7634-83f7-392bd3c0018d")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("fallback personal repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if gitData.lastInit == nil || gitData.lastInit.AuthorName != "alice" || gitData.lastInit.AuthorEmail != "alice@users.noreply.stravin.local" {
+			t.Fatalf("expected personal orgSlug fallback, got %+v", gitData.lastInit)
+		}
+	})
+}

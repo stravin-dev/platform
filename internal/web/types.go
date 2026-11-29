@@ -31,6 +31,10 @@ const (
 	RoleHeaderName = "X-Stravin-Role"
 	// PrincipalHeaderName is a legacy/internal principal header stripped from client requests.
 	PrincipalHeaderName = "X-Stravin-Principal-ID"
+	// UsernameHeaderName is the canonical internal header carrying the verified actor username.
+	UsernameHeaderName = "X-Stravin-Username"
+	// EmailHeaderName is the canonical internal header carrying the verified actor email.
+	EmailHeaderName = "X-Stravin-Email"
 
 	// DefaultMaxProxyBodyBytes bounds upstream proxied request payloads (4 MiB).
 	DefaultMaxProxyBodyBytes int64 = 4 << 20

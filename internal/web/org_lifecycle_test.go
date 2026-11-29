@@ -307,3 +307,97 @@ func TestBFF_OrgLifecycle_FullInviteAcceptAndOrgDeleteCascade(t *testing.T) {
 		t.Fatalf("expected survivor repo untouched, got %d: %s", survivorList.Code, survivorList.Body.String())
 	}
 }
+
+func TestBFF_CreateOrgRepo_ForwardsVerifiedIdentityAndStripsSpoofedHeaders(t *testing.T) {
+	authSvc, err := auth.NewService(auth.ServiceConfig{
+		Store: auth.NewMemoryStore(),
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	var (
+		mu              sync.Mutex
+		capturedHeaders http.Header
+	)
+	reviewSpy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		capturedHeaders = r.Header.Clone()
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"repo_1","name":"demo"}`))
+	}))
+	t.Cleanup(reviewSpy.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		ReviewUpstreamURL: reviewSpy.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	env := &testEnv{
+		authSrv: authSrv,
+		bff:     bff,
+		authSvc: authSvc,
+	}
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+
+	// 1. POST /api/v1/orgs/stravin-core/repos with spoofed identity headers -> upstream receives verified session username & email.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/stravin-core/repos", strings.NewReader(`{"name":"demo","init_readme":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.Header.Set(web.CSRFHeaderName, aliceCSRF)
+	req.Header.Set(web.ActorHeaderName, "usr_spoofed")
+	req.Header.Set(web.UsernameHeaderName, "spoofed_user")
+	req.Header.Set(web.EmailHeaderName, "spoofed@evil.test")
+	for _, c := range aliceCookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	bff.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create org repo: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	gotCreate := capturedHeaders
+	mu.Unlock()
+	if gotCreate.Get(web.ActorHeaderName) != aliceID {
+		t.Fatalf("expected verified actor %q, got %q", aliceID, gotCreate.Get(web.ActorHeaderName))
+	}
+	if gotCreate.Get(web.UsernameHeaderName) != "alice" {
+		t.Fatalf("expected verified X-Stravin-Username %q, got %q", "alice", gotCreate.Get(web.UsernameHeaderName))
+	}
+	if gotCreate.Get(web.EmailHeaderName) != "alice@acme.dev" {
+		t.Fatalf("expected verified X-Stravin-Email %q, got %q", "alice@acme.dev", gotCreate.Get(web.EmailHeaderName))
+	}
+
+	// 2. Reverse-proxied route (POST /api/v1/review/...) strips spoofed X-Stravin-Username / X-Stravin-Email and injects verified ones.
+	proxyReq := httptest.NewRequest(http.MethodPost, "/api/v1/review/repos/repo_1/pulls", strings.NewReader(`{"title":"hi"}`))
+	proxyReq.Header.Set("Content-Type", "application/json")
+	proxyReq.Header.Set("Origin", "http://localhost:8080")
+	proxyReq.Header.Set(web.CSRFHeaderName, aliceCSRF)
+	proxyReq.Header.Set(web.UsernameHeaderName, "spoofed_user")
+	proxyReq.Header.Set(web.EmailHeaderName, "spoofed@evil.test")
+	for _, c := range aliceCookies {
+		proxyReq.AddCookie(c)
+	}
+	proxyRec := httptest.NewRecorder()
+	bff.ServeHTTP(proxyRec, proxyReq)
+	if proxyRec.Code != http.StatusCreated {
+		t.Fatalf("proxied review request: expected 201 from spy, got %d: %s", proxyRec.Code, proxyRec.Body.String())
+	}
+	mu.Lock()
+	gotProxy := capturedHeaders
+	mu.Unlock()
+	if gotProxy.Get(web.UsernameHeaderName) != "alice" || gotProxy.Get(web.EmailHeaderName) != "alice@acme.dev" {
+		t.Fatalf("expected proxy to replace spoofed identity with alice/alice@acme.dev, got username=%q email=%q",
+			gotProxy.Get(web.UsernameHeaderName), gotProxy.Get(web.EmailHeaderName))
+	}
+}

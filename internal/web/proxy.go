@@ -37,6 +37,8 @@ var internalIdentityHeaders = []string{
 	ActorHeaderName,
 	RoleHeaderName,
 	PrincipalHeaderName,
+	UsernameHeaderName,
+	EmailHeaderName,
 	"X-Forwarded-User",
 }
 
@@ -145,6 +147,12 @@ func (h *Handler) newUpstreamProxy(target *url.URL, pathRewriter func(string) st
 				pr.Out.Header.Set(PrincipalHeaderName, sess.UserID)
 				if sess.Role != "" {
 					pr.Out.Header.Set(RoleHeaderName, sess.Role)
+				}
+				if sess.Username != "" {
+					pr.Out.Header.Set(UsernameHeaderName, sess.Username)
+				}
+				if sess.Email != "" {
+					pr.Out.Header.Set(EmailHeaderName, sess.Email)
 				}
 			} else if tid, err := tenant.FromContext(pr.In.Context()); err == nil {
 				pr.Out.Header.Set(tenant.HeaderName, tid)
