@@ -254,7 +254,7 @@ export function RepoSwitcherMenu({
               No matching repositories
             </div>
           ) : (
-            <div className="max-h-72 overflow-y-auto divide-y divide-border-subtle/60">
+            <div className="max-h-72 overflow-y-auto space-y-0.5">
               {filteredEntries.map((entry, idx) => {
                 const isActive = entry.name === activeRepo;
                 const isHighlighted = idx === highlightedIndex;
@@ -266,10 +266,10 @@ export function RepoSwitcherMenu({
                     aria-checked={isActive}
                     onMouseEnter={() => setHighlightedIndex(idx)}
                     onClick={() => selectRepo(entry.name)}
-                    className={`flex w-full cursor-pointer items-center gap-2 border-l-2 px-2 py-2 text-left text-xs transition-colors hover:bg-surface-elevated ${
+                    className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-l-2 px-2 py-2 text-left text-xs transition-colors hover:bg-surface-elevated ${
                       isHighlighted
-                        ? "border-link bg-surface-elevated"
-                        : "border-transparent"
+                        ? "border-l-link bg-surface-elevated"
+                        : "border-l-transparent"
                     } ${isActive ? "font-semibold text-link" : "text-text-primary"}`}
                   >
                     <span
