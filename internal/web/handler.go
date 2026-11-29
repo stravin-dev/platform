@@ -211,9 +211,15 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Sandboxed authenticated blob proxy
 	mux.HandleFunc("GET /api/v1/repos/{tenant}/{repo}/blobs/{oid}", h.handleGetBlob)
 
+	// Public Avatar serving proxies (no auth required; strict sandbox CSP + ETag/304 preserved)
+	mux.HandleFunc("GET /api/v1/avatars/users/{username}", h.handlePublicAvatarProxy("users", "username"))
+	mux.HandleFunc("GET /api/v1/avatars/orgs/{org}", h.handlePublicAvatarProxy("orgs", "org"))
+
 	// User & Organization Profile BFF proxies (stravin-auth + RBAC-filtered stravin-review repos)
 	mux.HandleFunc("GET /api/v1/users/{username}", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("PATCH /api/v1/users/{username}", h.handleRequiredAuthProfileProxy)
+	mux.HandleFunc("PUT /api/v1/users/{username}/avatar", h.handleAvatarUploadProxy)
+	mux.HandleFunc("DELETE /api/v1/users/{username}/avatar", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/users/{username}/orgs", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("POST /api/v1/users/{username}/follow", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("DELETE /api/v1/users/{username}/follow", h.handleRequiredAuthProfileProxy)
@@ -223,6 +229,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/orgs", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/resolve", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("PUT /api/v1/orgs/{org}/avatar", h.handleAvatarUploadProxy)
+	mux.HandleFunc("DELETE /api/v1/orgs/{org}/avatar", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/children", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("PATCH /api/v1/orgs/{org}", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("PATCH /api/v1/orgs/{org}/move", h.handleRequiredAuthProfileProxy)

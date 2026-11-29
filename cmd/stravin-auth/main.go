@@ -80,6 +80,26 @@ func run() error {
 		return err
 	}
 
+	var avatarStore auth.AvatarObjectStore = auth.NewMemoryAvatarObjectStore()
+	if s3Endpoint := strings.TrimSpace(os.Getenv("STRAVIN_AVATAR_S3_ENDPOINT")); s3Endpoint != "" {
+		s3Store, s3Err := auth.NewS3AvatarObjectStore(auth.S3AvatarStoreConfig{
+			Endpoint:       s3Endpoint,
+			Bucket:         envOr("STRAVIN_AVATAR_S3_BUCKET", "stravin-avatars"),
+			Region:         envOr("STRAVIN_AVATAR_S3_REGION", "us-east-1"),
+			AccessKey:      envOr("STRAVIN_AVATAR_S3_ACCESS_KEY", "test"),
+			SecretKey:      envOr("STRAVIN_AVATAR_S3_SECRET_KEY", "test"),
+			ForcePathStyle: true,
+		})
+		if s3Err != nil {
+			return s3Err
+		}
+		if ensureErr := s3Store.EnsureBucket(ctx); ensureErr != nil {
+			tp.Logger.Warn("failed to ensure avatar s3 bucket on startup; will retry on first write", "endpoint", s3Endpoint, "err", ensureErr)
+		}
+		avatarStore = s3Store
+		tp.Logger.Info("configured s3 avatar object store", "endpoint", s3Endpoint, "bucket", envOr("STRAVIN_AVATAR_S3_BUCKET", "stravin-avatars"))
+	}
+
 	svc, err := auth.NewService(auth.ServiceConfig{
 		Store: store,
 		WebAuthn: auth.NewWebAuthnVerifier(auth.WebAuthnConfig{
@@ -89,6 +109,7 @@ func run() error {
 		JWKS:        jwksMgr,
 		Revocations: revocations,
 		Events:      pub,
+		AvatarStore: avatarStore,
 	})
 	if err != nil {
 		return err

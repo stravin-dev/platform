@@ -26,6 +26,7 @@ var (
 	ErrInvitationGone       = errors.New("auth: invitation expired or revoked")
 	ErrMaxDepthExceeded     = errors.New("auth: max_org_depth_exceeded")
 	ErrOrgCycle             = errors.New("auth: org_hierarchy_cycle")
+	ErrPayloadTooLarge      = errors.New("auth: payload too large")
 )
 
 // Bounded organization hierarchy limits per ADR-0006.

@@ -69,7 +69,9 @@ describe("Header user account dropdown menu", () => {
     const trigger = within(header).getByRole("button", { name: "Account menu" });
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(trigger).toHaveTextContent("AL");
+    const avatar = within(trigger).getByRole("img", { name: "alice avatar" });
+    expect(avatar).toHaveAttribute("src", "/api/v1/avatars/users/alice");
+    expect(avatar.className).toContain("rounded-full");
     expect(trigger).toHaveTextContent("alice");
   });
 

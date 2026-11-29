@@ -54,6 +54,10 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	avatarURL := sess.AvatarURL
+	if avatarURL == "" && sess.Username != "" {
+		avatarURL = "/api/v1/avatars/users/" + url.PathEscape(sess.Username)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"session_id":    sess.SessionID,
@@ -61,6 +65,7 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 		"user_id":       sess.UserID,
 		"username":      sess.Username,
 		"email":         sess.Email,
+		"avatar_url":    avatarURL,
 		"role":          sess.Role,
 		"expires_at":    sess.ExpiresAt,
 		"csrf_token":    csrfToken,

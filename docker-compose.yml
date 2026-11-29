@@ -80,6 +80,11 @@ services:
       DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=auth"
       VALKEY_ADDR: "${VALKEY_ADDR:-valkey:6379}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
+      STRAVIN_AVATAR_S3_ENDPOINT: "${STRAVIN_AVATAR_S3_ENDPOINT:-http://floci:4566}"
+      STRAVIN_AVATAR_S3_BUCKET: "${STRAVIN_AVATAR_S3_BUCKET:-stravin-avatars}"
+      STRAVIN_AVATAR_S3_REGION: "${STRAVIN_AVATAR_S3_REGION:-us-east-1}"
+      STRAVIN_AVATAR_S3_ACCESS_KEY: "${STRAVIN_AVATAR_S3_ACCESS_KEY:-test}"
+      STRAVIN_AVATAR_S3_SECRET_KEY: "${STRAVIN_AVATAR_S3_SECRET_KEY:-test}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_AUTH_PORT:-8091}:8081"

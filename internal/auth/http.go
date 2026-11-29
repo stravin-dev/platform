@@ -111,16 +111,24 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	// User Profiles, Follows & Contributions
 	api.HandleFunc("GET /v1/users/{username}", h.handleGetUserProfile)
 	api.HandleFunc("PATCH /v1/users/{username}", h.handleUpdateUserProfile)
+	api.HandleFunc("PUT /v1/users/{username}/avatar", h.handleUploadUserAvatar)
+	api.HandleFunc("DELETE /v1/users/{username}/avatar", h.handleDeleteUserAvatar)
 	api.HandleFunc("GET /v1/users/{username}/orgs", h.handleGetUserOrgs)
 	api.HandleFunc("POST /v1/users/{username}/follow", h.handleFollowUser)
 	api.HandleFunc("DELETE /v1/users/{username}/follow", h.handleUnfollowUser)
 	api.HandleFunc("GET /v1/users/{username}/contributions", h.handleGetUserContributions)
 	api.HandleFunc("POST /v1/users/{username}/contributions", h.handleRecordContribution)
 
+	// Public Avatar Serving (custom S3/store -> deterministic gradient-mesh SVG)
+	api.HandleFunc("GET /v1/avatars/users/{username}", h.handleGetUserAvatar)
+	api.HandleFunc("GET /v1/avatars/orgs/{org}", h.handleGetOrgAvatar)
+
 	// Organizations, Members, Teams & Invitations
 	api.HandleFunc("POST /v1/orgs", h.handleCreateOrg)
 	api.HandleFunc("GET /v1/orgs/resolve", h.handleResolveOrgPath)
 	api.HandleFunc("GET /v1/orgs/{org}", h.handleGetOrg)
+	api.HandleFunc("PUT /v1/orgs/{org}/avatar", h.handleUploadOrgAvatar)
+	api.HandleFunc("DELETE /v1/orgs/{org}/avatar", h.handleDeleteOrgAvatar)
 	api.HandleFunc("GET /v1/orgs/{org}/children", h.handleListOrgChildren)
 	api.HandleFunc("PATCH /v1/orgs/{org}", h.handleUpdateOrg)
 	api.HandleFunc("PATCH /v1/orgs/{org}/move", h.handleMoveOrg)
@@ -143,6 +151,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 
 	tenantAPI := tenant.HTTPMiddleware(api)
 	root.Handle("/v1/auth/", tenantAPI)
+	root.Handle("/v1/avatars/", tenantAPI)
 	root.Handle("/v1/rbac/", tenantAPI)
 	root.Handle("/v1/users/", tenantAPI)
 	root.Handle("/v1/orgs/", tenantAPI)
@@ -228,8 +237,9 @@ func (h *HTTPHandler) handleVerifySession(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session":   sess,
-		"principal": p,
+		"session":    sess,
+		"principal":  p,
+		"avatar_url": h.svc.UserAvatarURLForPrincipal(r.Context(), p),
 	})
 }
 
@@ -657,6 +667,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errors.Is(err, ErrInvitationGone):
 		status = http.StatusGone
+	case errors.Is(err, ErrPayloadTooLarge):
+		status = http.StatusRequestEntityTooLarge
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
@@ -1551,4 +1563,168 @@ func (h *HTTPHandler) handlePublicDirectory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, dir)
+}
+
+// --- Avatar Serving, Upload & Delete HTTP Handlers ---
+
+const maxAvatarMultipartOverheadBytes = 64 << 10
+
+func (h *HTTPHandler) handleGetUserAvatar(w http.ResponseWriter, r *http.Request) {
+	asset, err := h.svc.GetUserAvatar(r.Context(), r.PathValue("username"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	WriteAvatarResponse(w, r, asset)
+}
+
+func (h *HTTPHandler) handleGetOrgAvatar(w http.ResponseWriter, r *http.Request) {
+	asset, err := h.svc.GetOrgAvatar(r.Context(), r.PathValue("org"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	WriteAvatarResponse(w, r, asset)
+}
+
+func (h *HTTPHandler) handleUploadUserAvatar(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	payload, err := readAvatarUploadPayload(w, r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.UploadUserAvatar(r.Context(), r.PathValue("username"), caller.ID, payload)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleDeleteUserAvatar(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	view, err := h.svc.DeleteUserAvatar(r.Context(), r.PathValue("username"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleUploadOrgAvatar(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	payload, err := readAvatarUploadPayload(w, r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	view, err := h.svc.UploadOrgAvatar(r.Context(), r.PathValue("org"), caller.ID, payload)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *HTTPHandler) handleDeleteOrgAvatar(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	view, err := h.svc.DeleteOrgAvatar(r.Context(), r.PathValue("org"), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func readAvatarUploadPayload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, fmt.Errorf("%w: avatar image payload is required", ErrInvalidInput)
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, MaxAvatarUploadBytes+maxAvatarMultipartOverheadBytes)
+		mr, err := r.MultipartReader()
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid multipart avatar upload", ErrInvalidInput)
+		}
+		for {
+			part, nextErr := mr.NextPart()
+			if errors.Is(nextErr, io.EOF) {
+				break
+			}
+			if nextErr != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(nextErr, &maxErr) {
+					return nil, fmt.Errorf("%w: avatar image exceeds 1 MiB limit", ErrPayloadTooLarge)
+				}
+				return nil, fmt.Errorf("%w: invalid multipart avatar upload", ErrInvalidInput)
+			}
+			name := part.FormName()
+			if name != "file" && name != "avatar" {
+				_ = part.Close()
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(part, MaxAvatarUploadBytes+1))
+			_ = part.Close()
+			if readErr != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(readErr, &maxErr) {
+					return nil, fmt.Errorf("%w: avatar image exceeds 1 MiB limit", ErrPayloadTooLarge)
+				}
+				return nil, fmt.Errorf("%w: failed to read avatar upload", ErrInvalidInput)
+			}
+			if len(data) > MaxAvatarUploadBytes {
+				return nil, fmt.Errorf("%w: avatar image exceeds 1 MiB limit", ErrPayloadTooLarge)
+			}
+			return data, nil
+		}
+		return nil, fmt.Errorf("%w: multipart upload requires a 'file' or 'avatar' field", ErrInvalidInput)
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxAvatarUploadBytes)
+	data, err := io.ReadAll(io.LimitReader(r.Body, MaxAvatarUploadBytes+1))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, fmt.Errorf("%w: avatar image exceeds 1 MiB limit", ErrPayloadTooLarge)
+		}
+		return nil, fmt.Errorf("%w: failed to read avatar upload", ErrInvalidInput)
+	}
+	if len(data) > MaxAvatarUploadBytes {
+		return nil, fmt.Errorf("%w: avatar image exceeds 1 MiB limit", ErrPayloadTooLarge)
+	}
+	return data, nil
 }
