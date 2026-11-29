@@ -358,6 +358,38 @@ func (h *Handler) handleWebhooksCreateProxy(w http.ResponseWriter, r *http.Reque
 	h.serveBodyRepoProxy(w, r, h.webhooksProxy, auth.RoleAdmin, true)
 }
 
+func (h *Handler) resolveWebhookUpstreamRepo(w http.ResponseWriter, r *http.Request, sess *VerifiedSession, upstreamPath string) (string, bool) {
+	body, status, err := h.fetchUpstreamJSON(r.Context(), h.webhooksUpstream, upstreamPath, "", sess)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return "", false
+	}
+	if status == http.StatusNotFound {
+		writeJSONError(w, http.StatusNotFound, ErrNotFound.Error())
+		return "", false
+	}
+	if status != http.StatusOK {
+		writeJSONError(w, status, ErrForbidden.Error())
+		return "", false
+	}
+	var owned struct {
+		RepoID string `json:"repo_id"`
+	}
+	if err := json.Unmarshal(body, &owned); err != nil {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return "", false
+	}
+	target := strings.TrimSpace(owned.RepoID)
+	if target == "" {
+		target = auth.OrgWildcardRepo
+	}
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, target, auth.RoleAdmin) {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return "", false
+	}
+	return target, true
+}
+
 func (h *Handler) handleWebhooksEndpointByIDProxy(w http.ResponseWriter, r *http.Request) {
 	if h.webhooksProxy == nil || h.webhooksUpstream == nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
@@ -373,32 +405,7 @@ func (h *Handler) handleWebhooksEndpointByIDProxy(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusBadRequest, "invalid endpoint id")
 		return
 	}
-	body, status, err := h.fetchUpstreamJSON(r.Context(), h.webhooksUpstream, "/v1/webhooks/endpoints/"+url.PathEscape(epID), "", sess)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
-		return
-	}
-	if status == http.StatusNotFound {
-		writeJSONError(w, http.StatusNotFound, ErrNotFound.Error())
-		return
-	}
-	if status != http.StatusOK {
-		writeJSONError(w, status, ErrForbidden.Error())
-		return
-	}
-	var ep struct {
-		RepoID string `json:"repo_id"`
-	}
-	if err := json.Unmarshal(body, &ep); err != nil {
-		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
-		return
-	}
-	target := strings.TrimSpace(ep.RepoID)
-	if target == "" {
-		target = auth.OrgWildcardRepo
-	}
-	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, target, auth.RoleAdmin) {
-		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+	if _, ok := h.resolveWebhookUpstreamRepo(w, r, sess, "/v1/webhooks/endpoints/"+url.PathEscape(epID)); !ok {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
@@ -415,12 +422,58 @@ func (h *Handler) handleWebhooksDLQProxy(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
 		return
 	}
-	target := strings.TrimSpace(r.URL.Query().Get("repo_id"))
-	if target == "" {
-		target = auth.OrgWildcardRepo
+	if epID := strings.TrimSpace(r.URL.Query().Get("endpoint_id")); epID != "" {
+		if h.webhooksUpstream == nil {
+			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+			return
+		}
+		if !isSafePathSegment(epID) {
+			writeJSONError(w, http.StatusBadRequest, "invalid endpoint id")
+			return
+		}
+		epRepo, ok := h.resolveWebhookUpstreamRepo(w, r, sess, "/v1/webhooks/endpoints/"+url.PathEscape(epID))
+		if !ok {
+			return
+		}
+		if reqRepo := strings.TrimSpace(r.URL.Query().Get("repo_id")); reqRepo != "" && reqRepo != auth.OrgWildcardRepo && epRepo != reqRepo {
+			writeJSONError(w, http.StatusNotFound, ErrNotFound.Error())
+			return
+		}
+	} else {
+		target := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+		if target == "" {
+			target = auth.OrgWildcardRepo
+		}
+		if !h.canAccessRepo(r.Context(), sess.TenantID, sess, target, auth.RoleAdmin) {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
 	}
-	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, target, auth.RoleAdmin) {
-		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+	h.webhooksProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+}
+
+func (h *Handler) handleWebhooksDLQReplayProxy(w http.ResponseWriter, r *http.Request) {
+	if h.webhooksProxy == nil || h.webhooksUpstream == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	dlqID := strings.TrimSpace(r.PathValue("id"))
+	if !isSafePathSegment(dlqID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid dlq id")
+		return
+	}
+	ownedRepo, ok := h.resolveWebhookUpstreamRepo(w, r, sess, "/v1/webhooks/dlq/"+url.PathEscape(dlqID))
+	if !ok {
+		return
+	}
+	if reqRepo := strings.TrimSpace(r.URL.Query().Get("repo_id")); reqRepo != "" && reqRepo != auth.OrgWildcardRepo && ownedRepo != reqRepo {
+		writeJSONError(w, http.StatusNotFound, ErrNotFound.Error())
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)

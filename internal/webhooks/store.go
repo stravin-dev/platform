@@ -21,6 +21,6 @@ type Store interface {
 	SaveDLQEntry(ctx context.Context, entry DLQEntry) error
 	GetDLQEntry(ctx context.Context, tenantID, dlqID string) (DLQEntry, error)
 	GetDLQEntryByDeliveryID(ctx context.Context, tenantID, deliveryID string) (DLQEntry, error)
-	ListDLQEntries(ctx context.Context, tenantID, endpointID string, limit int) ([]DLQEntry, error)
+	ListDLQEntries(ctx context.Context, tenantID, repoID, endpointID string, limit int) ([]DLQEntry, error)
 	MarkDLQReplayed(ctx context.Context, tenantID, dlqID string, replayedAt time.Time) error
 }

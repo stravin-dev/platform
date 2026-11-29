@@ -366,8 +366,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/webhooks/endpoints/{id}/ping", h.handleWebhooksEndpointByIDProxy)
 	mux.HandleFunc("GET /api/v1/webhooks/endpoints/{id}/deliveries", h.handleWebhooksEndpointByIDProxy)
 	mux.HandleFunc("GET /api/v1/webhooks/dlq", h.handleWebhooksDLQProxy)
-	mux.HandleFunc("POST /api/v1/webhooks/dlq/{id}/replay", h.handleWebhooksDLQProxy)
-	mux.HandleFunc("POST /api/v1/webhooks/deliveries/{id}/replay", h.handleWebhooksDLQProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/dlq/{id}/replay", h.handleWebhooksDLQReplayProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/deliveries/{id}/replay", h.handleWebhooksDLQReplayProxy)
 	mux.HandleFunc("/api/v1/webhooks/", h.handleBlockedProxyRoute)
 
 	// Notifications proxy
