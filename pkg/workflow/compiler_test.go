@@ -309,6 +309,113 @@ jobs:
 	}
 }
 
+func TestGuardrail_DeniedEnvKeysRejected(t *testing.T) {
+	c := NewCompiler(Options{})
+
+	cases := []struct {
+		name string
+		yml  string
+		key  string
+	}{
+		{
+			name: "workflow-level LD_PRELOAD",
+			yml: `
+name: BadWorkflowEnv
+on: push
+env:
+  LD_PRELOAD: /tmp/evil.so
+jobs:
+  a:
+    steps:
+      - run: echo hi
+`,
+			key: "LD_PRELOAD",
+		},
+		{
+			name: "job-level BASH_ENV",
+			yml: `
+name: BadJobEnv
+on: push
+jobs:
+  a:
+    env:
+      BASH_ENV: /tmp/evil.sh
+    steps:
+      - run: echo hi
+`,
+			key: "BASH_ENV",
+		},
+		{
+			name: "step-level STRAVIN_RUNTIME_TOKEN",
+			yml: `
+name: BadStepEnv
+on: push
+jobs:
+  a:
+    steps:
+      - env:
+          STRAVIN_RUNTIME_TOKEN: forged
+        run: echo hi
+`,
+			key: "STRAVIN_RUNTIME_TOKEN",
+		},
+		{
+			name: "step-level lowercase node_options",
+			yml: `
+name: BadStepEnvLower
+on: push
+jobs:
+  a:
+    steps:
+      - env:
+          node_options: --require=/tmp/evil.js
+        run: echo hi
+`,
+			key: "node_options",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.CompileBytes(context.Background(), ".stravin/workflows/bad-env.yml", []byte(tc.yml), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("expected error mentioning %q, got: %v", tc.key, err)
+			}
+		})
+	}
+}
+
+func TestGuardrail_OCIUsesFlagInjectionRejected(t *testing.T) {
+	c := NewCompiler(Options{})
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	badRefs := []string{
+		"oci://--privileged@" + digest,
+		"oci://-v=/:/host@" + digest,
+		"docker://--entrypoint=/bin/sh@" + digest,
+		"oci://ghcr.io/org/tool --privileged@" + digest,
+		"oci://ghcr.io/org/tool\t@" + digest,
+	}
+	for _, ref := range badRefs {
+		yml := "name: BadOCI\non: push\njobs:\n  a:\n    steps:\n      - uses: \"" + ref + "\"\n        using: oci\n"
+		if _, err := c.CompileBytes(context.Background(), ".stravin/workflows/bad-oci.yml", []byte(yml), nil); err == nil {
+			t.Fatalf("expected OCI ref %q to be rejected", ref)
+		}
+	}
+
+	goodRefs := []string{
+		"oci://ghcr.io/org/tool@" + digest,
+		"oci://ghcr.io/org/tool:v1.2.3@" + digest,
+		"oci://localhost:5000/org/tool@" + digest,
+	}
+	for _, ref := range goodRefs {
+		yml := "name: GoodOCI\non: push\njobs:\n  a:\n    steps:\n      - uses: \"" + ref + "\"\n        using: oci\n"
+		if _, err := c.CompileBytes(context.Background(), ".stravin/workflows/good-oci.yml", []byte(yml), nil); err != nil {
+			t.Fatalf("expected valid OCI ref %q to pass, got: %v", ref, err)
+		}
+	}
+}
+
 func TestGuardrail_NodeRuntimeRejected(t *testing.T) {
 	c := NewCompiler(Options{})
 	yml := `

@@ -10,35 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"stravin.dev/platform/pkg/workflow"
 )
 
-// deniedEnvKeys blocks sensitive loader, runtime, and runner-control variables from
-// being mutated via STRAVIN_ENV (ADR-0005 & run-artifacts-cache.md Section 4.1).
-var deniedEnvKeys = map[string]struct{}{
-	"LD_PRELOAD":            {},
-	"LD_LIBRARY_PATH":       {},
-	"DYLD_INSERT_LIBRARIES": {},
-	"DYLD_LIBRARY_PATH":     {},
-	"NODE_OPTIONS":          {},
-	"PYTHONSTARTUP":         {},
-	"PYTHONPATH":            {},
-	"PERL5OPT":              {},
-	"RUBYOPT":               {},
-	"BASH_ENV":              {},
-	"ENV":                   {},
-	"STRAVIN_RUNTIME_TOKEN": {},
-	"STRAVIN_RUNTIME_URL":   {},
-	"STRAVIN_CACHE_URL":     {},
-	"STRAVIN_OUTPUT":        {},
-	"STRAVIN_ENV":           {},
-	"STRAVIN_PATH":          {},
-	"STRAVIN_STATE":         {},
-}
-
-// IsDeniedEnvKey reports whether key is blocked from mutation via STRAVIN_ENV.
+// IsDeniedEnvKey reports whether key is blocked from untrusted workflow env maps and STRAVIN_ENV.
 func IsDeniedEnvKey(key string) bool {
-	_, blocked := deniedEnvKeys[strings.ToUpper(strings.TrimSpace(key))]
-	return blocked
+	return workflow.IsDeniedEnvKey(key)
 }
 
 // CommandFiles holds per-step temporary file paths for file-based step commands.

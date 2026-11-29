@@ -183,13 +183,14 @@ func RunLocalWorkflow(ctx context.Context, cfg LocalRunConfig) (LocalRunResult, 
 		if cfg.JobFilter != "" && node.BaseJobID != cfg.JobFilter && node.JobKey != cfg.JobFilter {
 			continue
 		}
-		env := map[string]string{
+		env := make(map[string]string, len(ir.Env)+len(node.Spec.Env))
+		copyAllowedEnv(env, ir.Env)
+		copyAllowedEnv(env, node.Spec.Env)
+		runtimeEnv := map[string]string{
 			"STRAVIN_RUNTIME_URL":   localSrv.RuntimeURL(),
 			"STRAVIN_CACHE_URL":     localSrv.CacheURL(),
 			"STRAVIN_RUNTIME_TOKEN": localSrv.RuntimeToken(),
 		}
-		maps.Copy(env, ir.Env)
-		maps.Copy(env, node.Spec.Env)
 
 		var pathDirs []string
 		state := make(map[string]string)
@@ -198,12 +199,13 @@ func RunLocalWorkflow(ctx context.Context, cfg LocalRunConfig) (LocalRunResult, 
 
 		for _, step := range node.Spec.Steps {
 			res, sErr := reg.Execute(ctx, StepExecRequest{
-				Step:     step,
-				WorkDir:  cfg.WorkDir,
-				Env:      cloneMap(env),
-				PathDirs: append([]string(nil), pathDirs...),
-				State:    cloneMap(state),
-				Secrets:  []string{localSrv.RuntimeToken()},
+				Step:       step,
+				WorkDir:    cfg.WorkDir,
+				Env:        cloneMap(env),
+				RuntimeEnv: cloneMap(runtimeEnv),
+				PathDirs:   append([]string(nil), pathDirs...),
+				State:      cloneMap(state),
+				Secrets:    []string{localSrv.RuntimeToken()},
 				OnLog: func(stepID, line string) {
 					if cfg.OnLog != nil {
 						cfg.OnLog(node.JobKey, stepID, line)

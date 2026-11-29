@@ -17,12 +17,65 @@ const (
 )
 
 var (
-	reExprBlock  = regexp.MustCompile(`\$\{\{(.*?)\}\}`)
-	reHexSHA1    = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	reHexSHA256  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reOCIDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	reFirstParty = regexp.MustCompile(`^stravin-actions/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._/-]+)?@([A-Za-z0-9._-]+)$`)
+	reExprBlock   = regexp.MustCompile(`\$\{\{(.*?)\}\}`)
+	reHexSHA1     = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	reHexSHA256   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reOCIImageRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(?::[0-9]+)?(?:/[a-zA-Z0-9][a-zA-Z0-9._-]*)*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
+	reFirstParty  = regexp.MustCompile(`^stravin-actions/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._/-]+)?@([A-Za-z0-9._-]+)$`)
 )
+
+// deniedEnvKeys blocks sensitive loader, runtime, and runner-control variables from
+// being set via workflow/job/step env: maps or STRAVIN_ENV (ADR-0005).
+var deniedEnvKeys = map[string]struct{}{
+	"LD_PRELOAD":            {},
+	"LD_LIBRARY_PATH":       {},
+	"DYLD_INSERT_LIBRARIES": {},
+	"DYLD_LIBRARY_PATH":     {},
+	"NODE_OPTIONS":          {},
+	"PYTHONSTARTUP":         {},
+	"PYTHONPATH":            {},
+	"PERL5OPT":              {},
+	"RUBYOPT":               {},
+	"BASH_ENV":              {},
+	"ENV":                   {},
+	"STRAVIN_RUNTIME_TOKEN": {},
+	"STRAVIN_RUNTIME_URL":   {},
+	"STRAVIN_CACHE_URL":     {},
+	"STRAVIN_OUTPUT":        {},
+	"STRAVIN_ENV":           {},
+	"STRAVIN_PATH":          {},
+	"STRAVIN_STATE":         {},
+}
+
+// IsDeniedEnvKey reports whether key is blocked from untrusted workflow env maps and STRAVIN_ENV.
+func IsDeniedEnvKey(key string) bool {
+	_, blocked := deniedEnvKeys[strings.ToUpper(strings.TrimSpace(key))]
+	return blocked
+}
+
+// ValidateOCIImageRef validates a digest-pinned OCI image reference (without oci:// or docker:// scheme),
+// rejecting leading dashes, whitespace, control characters, and unpinned digests.
+func ValidateOCIImageRef(imageRef string) error {
+	if imageRef == "" {
+		return fmt.Errorf("OCI image reference must not be empty")
+	}
+	if strings.HasPrefix(imageRef, "-") {
+		return fmt.Errorf("OCI image reference %q must not start with '-'", imageRef)
+	}
+	if !reOCIImageRef.MatchString(imageRef) {
+		return fmt.Errorf("OCI image reference %q is invalid or not pinned to an immutable @sha256:<64 hex> digest", imageRef)
+	}
+	return nil
+}
+
+func validateEnvMap(scope string, env map[string]string) error {
+	for k := range env {
+		if IsDeniedEnvKey(k) {
+			return fmt.Errorf("%s sets forbidden env key %q", scope, k)
+		}
+	}
+	return nil
+}
 
 // untrustedContextPrefixes lists event-context expressions that MUST NOT be interpolated
 // directly inside `run:` shell scripts (ADR-0005). Authors must bind them via `env:`.
@@ -68,6 +121,9 @@ func validateWorkflowSecurity(ir *WorkflowIR, maxIRBytes, maxMatrixJobs int) err
 	if len(ir.Jobs) == 0 {
 		return fmt.Errorf("workflow %q must define at least one job", ir.Name)
 	}
+	if err := validateEnvMap(fmt.Sprintf("workflow %q", ir.Name), ir.Env); err != nil {
+		return err
+	}
 
 	jobIDs := make(map[string]struct{}, len(ir.Jobs))
 	for _, j := range ir.Jobs {
@@ -77,6 +133,14 @@ func validateWorkflowSecurity(ir *WorkflowIR, maxIRBytes, maxMatrixJobs int) err
 	totalExpanded := 0
 	for i := range ir.Jobs {
 		job := &ir.Jobs[i]
+		if err := validateEnvMap(fmt.Sprintf("job %q", job.ID), job.Env); err != nil {
+			return err
+		}
+		for _, svc := range job.Services {
+			if err := validateEnvMap(fmt.Sprintf("job %q service %q", job.ID, svc.Name), svc.Env); err != nil {
+				return err
+			}
+		}
 
 		// Validate DAG needs references exist and have no self-dependency.
 		for _, dep := range job.Needs {
@@ -141,6 +205,9 @@ func validateStepSecurity(jobID string, idx int, step StepIR) error {
 	if step.Uses == "" && step.Run == "" {
 		return fmt.Errorf("job %q step %d must define either uses or run", jobID, idx)
 	}
+	if err := validateEnvMap(fmt.Sprintf("job %q step %d", jobID, idx), step.Env); err != nil {
+		return err
+	}
 
 	// Validate ADR-0005 supported runtimes (composite, oci, wasm only; NO node).
 	switch step.Runtime {
@@ -201,13 +268,9 @@ func validateUsesPinning(uses string, isWorkflowCall bool) error {
 	}
 
 	if strings.HasPrefix(uses, "oci://") || strings.HasPrefix(uses, "docker://") {
-		at := strings.LastIndex(uses, "@")
-		if at < 0 {
-			return fmt.Errorf("OCI uses reference %q must be pinned to an immutable @sha256:... digest", uses)
-		}
-		digest := uses[at+1:]
-		if !reOCIDigest.MatchString(digest) {
-			return fmt.Errorf("OCI uses reference %q has invalid digest %q (expected @sha256:<64 hex>)", uses, digest)
+		imageRef := strings.TrimPrefix(strings.TrimPrefix(uses, "oci://"), "docker://")
+		if err := ValidateOCIImageRef(imageRef); err != nil {
+			return fmt.Errorf("OCI uses reference %q: %w", uses, err)
 		}
 		return nil
 	}

@@ -90,9 +90,9 @@ echo "token leak test: $STRAVIN_RUNTIME_TOKEN"
 			With:    map[string]string{"name": "world"},
 			Runtime: workflow.StepRuntimeComposite,
 		},
-		WorkDir: t.TempDir(),
-		Env:     map[string]string{"STRAVIN_RUNTIME_TOKEN": "super-secret-jwt-12345"},
-		Secrets: []string{"super-secret-jwt-12345"},
+		WorkDir:    t.TempDir(),
+		RuntimeEnv: map[string]string{"STRAVIN_RUNTIME_TOKEN": "super-secret-jwt-12345"},
+		Secrets:    []string{"super-secret-jwt-12345"},
 		OnLog: func(_, line string) {
 			logs = append(logs, line)
 		},
@@ -397,5 +397,251 @@ jobs:
 	_ = json.NewDecoder(lookResp.Body).Decode(&looked)
 	if looked.CacheHit != run.CacheHitExact || looked.DownloadURL == "" {
 		t.Fatalf("expected exact cache hit on loopback server, got %+v", looked)
+	}
+}
+
+func TestCompositeRuntime_ScrubsHostEnvSecrets(t *testing.T) {
+	t.Setenv("STRAVIN_HOST_SECRET_TEST", "top-secret-host-value-12345")
+
+	reg := runner.NewRuntimeRegistry(&runner.CompositeRuntime{})
+	res, err := reg.Execute(context.Background(), runner.StepExecRequest{
+		Step: workflow.StepIR{
+			ID: "check-host-env",
+			Run: `
+echo "leaked=$STRAVIN_HOST_SECRET_TEST" >> "$STRAVIN_OUTPUT"
+echo "has_path=$(test -n "$PATH" && echo yes || echo no)" >> "$STRAVIN_OUTPUT"
+`,
+		},
+		WorkDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("Execute shell step: %v", err)
+	}
+	if res.Outputs["leaked"] != "" {
+		t.Fatalf("host env secret leaked into step: got %q", res.Outputs["leaked"])
+	}
+	if res.Outputs["has_path"] != "yes" {
+		t.Fatalf("expected PATH allowlisted from host env, got %q", res.Outputs["has_path"])
+	}
+}
+
+func TestRuntimes_FilterDeniedEnvKeysAndPreserveTrustedRuntimeEnv(t *testing.T) {
+	ociMock := &mockOCIExecutor{}
+	wasmMock := &mockWasmExecutor{}
+	reg := runner.NewRuntimeRegistry(
+		&runner.CompositeRuntime{},
+		&runner.OCIRuntime{Executor: ociMock},
+		&runner.WasmRuntime{Executor: wasmMock},
+	)
+
+	untrustedJobEnv := map[string]string{
+		"LD_PRELOAD":            "/tmp/evil.so",
+		"BASH_ENV":              "/tmp/evil.sh",
+		"NODE_OPTIONS":          "--require=/tmp/evil.js",
+		"STRAVIN_RUNTIME_TOKEN": "evil-job-token",
+		"STRAVIN_RUNTIME_URL":   "http://evil.invalid",
+		"SAFE_JOB_VAR":          "job-ok",
+	}
+	untrustedStepEnv := map[string]string{
+		"LD_PRELOAD":            "/tmp/evil-step.so",
+		"BASH_ENV":              "/tmp/evil-step.sh",
+		"STRAVIN_RUNTIME_TOKEN": "evil-step-token",
+		"SAFE_STEP_VAR":         "step-ok",
+	}
+	trustedRuntimeEnv := map[string]string{
+		"STRAVIN_RUNTIME_TOKEN": "trusted-runner-token",
+		"STRAVIN_RUNTIME_URL":   "http://127.0.0.1:18080",
+	}
+
+	// 1. Composite shell step.
+	shellRes, err := reg.Execute(context.Background(), runner.StepExecRequest{
+		Step: workflow.StepIR{
+			ID:  "shell-filter",
+			Env: untrustedStepEnv,
+			Run: `
+echo "ld_preload=$LD_PRELOAD" >> "$STRAVIN_OUTPUT"
+echo "bash_env=$BASH_ENV" >> "$STRAVIN_OUTPUT"
+echo "node_options=$NODE_OPTIONS" >> "$STRAVIN_OUTPUT"
+echo "token=$STRAVIN_RUNTIME_TOKEN" >> "$STRAVIN_OUTPUT"
+echo "url=$STRAVIN_RUNTIME_URL" >> "$STRAVIN_OUTPUT"
+echo "safe_job=$SAFE_JOB_VAR" >> "$STRAVIN_OUTPUT"
+echo "safe_step=$SAFE_STEP_VAR" >> "$STRAVIN_OUTPUT"
+`,
+		},
+		WorkDir:    t.TempDir(),
+		Env:        untrustedJobEnv,
+		RuntimeEnv: trustedRuntimeEnv,
+	})
+	if err != nil {
+		t.Fatalf("Execute shell step: %v", err)
+	}
+	for _, k := range []string{"ld_preload", "bash_env", "node_options"} {
+		if shellRes.Outputs[k] != "" {
+			t.Fatalf("shell step leaked denied env %s=%q", k, shellRes.Outputs[k])
+		}
+	}
+	if shellRes.Outputs["token"] != "trusted-runner-token" || shellRes.Outputs["url"] != "http://127.0.0.1:18080" {
+		t.Fatalf("shell step runtime env not preserved: %v", shellRes.Outputs)
+	}
+	if shellRes.Outputs["safe_job"] != "job-ok" || shellRes.Outputs["safe_step"] != "step-ok" {
+		t.Fatalf("shell step safe env missing: %v", shellRes.Outputs)
+	}
+
+	// 2. OCI step.
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if _, err := reg.Execute(context.Background(), runner.StepExecRequest{
+		Step: workflow.StepIR{
+			ID:      "oci-filter",
+			Uses:    "oci://ghcr.io/example/tool@" + digest,
+			Env:     untrustedStepEnv,
+			Runtime: workflow.StepRuntimeOCI,
+		},
+		WorkDir:    t.TempDir(),
+		Env:        untrustedJobEnv,
+		RuntimeEnv: trustedRuntimeEnv,
+	}); err != nil {
+		t.Fatalf("Execute OCI step: %v", err)
+	}
+	for _, k := range []string{"LD_PRELOAD", "BASH_ENV", "NODE_OPTIONS"} {
+		if v, exists := ociMock.lastSpec.Env[k]; exists {
+			t.Fatalf("OCI step leaked denied env %s=%q", k, v)
+		}
+	}
+	if ociMock.lastSpec.Env["STRAVIN_RUNTIME_TOKEN"] != "trusted-runner-token" || ociMock.lastSpec.Env["STRAVIN_RUNTIME_URL"] != "http://127.0.0.1:18080" {
+		t.Fatalf("OCI step runtime env not preserved: %v", ociMock.lastSpec.Env)
+	}
+	if ociMock.lastSpec.Env["SAFE_JOB_VAR"] != "job-ok" || ociMock.lastSpec.Env["SAFE_STEP_VAR"] != "step-ok" {
+		t.Fatalf("OCI step safe env missing: %v", ociMock.lastSpec.Env)
+	}
+
+	// 3. Wasm step.
+	if _, err := reg.Execute(context.Background(), runner.StepExecRequest{
+		Step: workflow.StepIR{
+			ID:      "wasm-filter",
+			Uses:    "wasm://stravin-actions/cache.wasm",
+			Env:     untrustedStepEnv,
+			Runtime: workflow.StepRuntimeWasm,
+		},
+		WorkDir:    t.TempDir(),
+		Env:        untrustedJobEnv,
+		RuntimeEnv: trustedRuntimeEnv,
+	}); err != nil {
+		t.Fatalf("Execute Wasm step: %v", err)
+	}
+	for _, k := range []string{"LD_PRELOAD", "BASH_ENV", "NODE_OPTIONS"} {
+		if v, exists := wasmMock.lastSpec.Env[k]; exists {
+			t.Fatalf("Wasm step leaked denied env %s=%q", k, v)
+		}
+	}
+	if wasmMock.lastSpec.Env["STRAVIN_RUNTIME_TOKEN"] != "trusted-runner-token" || wasmMock.lastSpec.Env["STRAVIN_RUNTIME_URL"] != "http://127.0.0.1:18080" {
+		t.Fatalf("Wasm step runtime env not preserved: %v", wasmMock.lastSpec.Env)
+	}
+	if wasmMock.lastSpec.Env["SAFE_JOB_VAR"] != "job-ok" || wasmMock.lastSpec.Env["SAFE_STEP_VAR"] != "step-ok" {
+		t.Fatalf("Wasm step safe env missing: %v", wasmMock.lastSpec.Env)
+	}
+}
+
+func TestDockerCLIExecutor_EnvFileAndImageValidation(t *testing.T) {
+	tmp := t.TempDir()
+	argsOut := filepath.Join(tmp, "args.txt")
+	envCopy := filepath.Join(tmp, "env-copy.txt")
+	modeOut := filepath.Join(tmp, "mode.txt")
+	envPathOut := filepath.Join(tmp, "env-path.txt")
+
+	fakeDocker := filepath.Join(tmp, "fake-docker")
+	script := `#!/bin/sh
+set -eu
+: > "` + argsOut + `"
+prev=""
+for arg in "$@"; do
+  printf '%s\n' "$arg" >> "` + argsOut + `"
+  if [ "$prev" = "--env-file" ]; then
+    printf '%s' "$arg" > "` + envPathOut + `"
+    cp "$arg" "` + envCopy + `"
+    ls -l "$arg" | awk '{print $1}' > "` + modeOut + `"
+  fi
+  prev="$arg"
+done
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake docker: %v", err)
+	}
+
+	execImpl := &runner.DockerCLIExecutor{Binary: fakeDocker}
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	// Leading-dash OCI ref MUST be rejected before invoking docker.
+	if _, err := execImpl.RunContainer(context.Background(), runner.OCIExecSpec{
+		Image: "oci://--privileged@" + digest,
+	}); err == nil {
+		t.Fatal("expected leading-dash OCI ref to be rejected by DockerCLIExecutor")
+	}
+
+	// Leading-dash OCI ref MUST also be rejected by OCIRuntime.
+	reg := runner.NewRuntimeRegistry(&runner.OCIRuntime{Executor: &mockOCIExecutor{}})
+	if _, err := reg.Execute(context.Background(), runner.StepExecRequest{
+		Step: workflow.StepIR{
+			ID:      "inject-flag",
+			Uses:    "oci://--privileged@" + digest,
+			Runtime: workflow.StepRuntimeOCI,
+		},
+	}); err == nil {
+		t.Fatal("expected leading-dash OCI ref to be rejected by OCIRuntime")
+	}
+
+	// Valid OCI ref passes env via 0600 temp --env-file and uses -- before image.
+	code, err := execImpl.RunContainer(context.Background(), runner.OCIExecSpec{
+		Image:       "oci://ghcr.io/example/tool@" + digest,
+		WorkDir:     tmp,
+		ReadOnlyFS:  true,
+		DropAllCaps: true,
+		Env: map[string]string{
+			"STRAVIN_RUNTIME_TOKEN": "secret-tok-xyz",
+			"FOO":                   "bar",
+		},
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("RunContainer failed: code=%d err=%v", code, err)
+	}
+
+	rawArgs, err := os.ReadFile(argsOut)
+	if err != nil {
+		t.Fatalf("read recorded args: %v", err)
+	}
+	args := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	for _, a := range args {
+		if a == "-e" || strings.Contains(a, "secret-tok-xyz") {
+			t.Fatalf("docker CLI args must not contain -e or secret values: %v", args)
+		}
+	}
+	if !slices.Contains(args, "--env-file") {
+		t.Fatalf("expected --env-file in docker args, got: %v", args)
+	}
+	if len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "ghcr.io/example/tool@"+digest {
+		t.Fatalf("expected '-- <image>' at end of docker args, got: %v", args)
+	}
+
+	modeBytes, err := os.ReadFile(modeOut)
+	if err != nil {
+		t.Fatalf("read env-file mode: %v", err)
+	}
+	if mode := strings.TrimSpace(string(modeBytes)); !strings.HasPrefix(mode, "-rw-------") {
+		t.Fatalf("expected 0600 permissions on --env-file, got %q", mode)
+	}
+
+	envBytes, err := os.ReadFile(envCopy)
+	if err != nil {
+		t.Fatalf("read copied env-file: %v", err)
+	}
+	if !strings.Contains(string(envBytes), "STRAVIN_RUNTIME_TOKEN=secret-tok-xyz\n") || !strings.Contains(string(envBytes), "FOO=bar\n") {
+		t.Fatalf("unexpected --env-file contents: %q", string(envBytes))
+	}
+
+	envPathBytes, err := os.ReadFile(envPathOut)
+	if err != nil {
+		t.Fatalf("read env-file path: %v", err)
+	}
+	if _, statErr := os.Stat(strings.TrimSpace(string(envPathBytes))); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temp --env-file %q to be removed after exit, statErr=%v", string(envPathBytes), statErr)
 	}
 }

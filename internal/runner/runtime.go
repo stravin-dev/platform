@@ -9,7 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,14 +23,23 @@ const (
 	cancelGraceWindow = 50 * time.Millisecond
 )
 
-// ociDigestPattern enforces immutable @sha256:<64-hex> digest pinning (ADR-0005).
-var ociDigestPattern = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+// allowedHostEnvKeys is the explicit minimal host environment allowlist inherited by shell steps.
+var allowedHostEnvKeys = []string{
+	"PATH",
+	"HOME",
+	"LANG",
+	"LC_ALL",
+	"TMPDIR",
+	"TZ",
+	"USER",
+}
 
 // StepExecRequest carries all inputs and mutable job state for executing one workflow step.
 type StepExecRequest struct {
 	Step       workflow.StepIR
 	WorkDir    string
 	Env        map[string]string
+	RuntimeEnv map[string]string
 	PathDirs   []string
 	State      map[string]string
 	Secrets    []string
@@ -154,8 +163,9 @@ func (c *CompositeRuntime) executeCompositeAction(ctx context.Context, req StepE
 		return StepExecResult{ExitCode: 1}, err
 	}
 
-	mergedEnv := cloneMap(req.Env)
-	maps.Copy(mergedEnv, req.Step.Env)
+	mergedEnv := make(map[string]string, len(req.Env)+len(req.Step.Env)+len(req.Step.With))
+	copyAllowedEnv(mergedEnv, req.Env)
+	copyAllowedEnv(mergedEnv, req.Step.Env)
 	for k, v := range req.Step.With {
 		mergedEnv["INPUT_"+normalizeInputName(k)] = v
 	}
@@ -173,6 +183,7 @@ func (c *CompositeRuntime) executeCompositeAction(ctx context.Context, req StepE
 			Step:       child,
 			WorkDir:    req.WorkDir,
 			Env:        cloneMap(mergedEnv),
+			RuntimeEnv: cloneMap(req.RuntimeEnv),
 			PathDirs:   append([]string(nil), pathDirs...),
 			State:      cloneMap(state),
 			Secrets:    req.Secrets,
@@ -222,7 +233,7 @@ func (c *CompositeRuntime) executeShellStep(ctx context.Context, req StepExecReq
 		_ = os.WriteFile(cf.State, []byte(sb.String()), 0o600)
 	}
 
-	envMap := buildProcessEnv(req.Env, req.Step.Env, cf.EnvVars(), req.PathDirs)
+	envMap := buildProcessEnv(req.Env, req.Step.Env, req.RuntimeEnv, cf.EnvVars(), req.PathDirs)
 	cmd := exec.Command("sh", "-e", "-c", req.Step.Run) //#nosec G204 -- executing workflow step script by design
 	if req.Step.WorkingDirectory != "" {
 		cmd.Dir = req.Step.WorkingDirectory
@@ -332,6 +343,11 @@ type DockerCLIExecutor struct {
 
 // RunContainer executes a hardened container (--rm --read-only --cap-drop=ALL).
 func (d *DockerCLIExecutor) RunContainer(ctx context.Context, spec OCIExecSpec) (int, error) {
+	imageRef := strings.TrimPrefix(strings.TrimSpace(spec.Image), "oci://")
+	if err := workflow.ValidateOCIImageRef(imageRef); err != nil {
+		return 1, err
+	}
+
 	bin := d.Binary
 	if bin == "" {
 		bin = "docker"
@@ -346,10 +362,15 @@ func (d *DockerCLIExecutor) RunContainer(ctx context.Context, spec OCIExecSpec) 
 	if spec.WorkDir != "" {
 		args = append(args, "-v", spec.WorkDir+":/workspace", "-w", "/workspace")
 	}
-	for k, v := range spec.Env {
-		args = append(args, "-e", k+"="+v)
+	if len(spec.Env) > 0 {
+		envFile, err := writeDockerEnvFile(spec.Env)
+		if err != nil {
+			return 1, err
+		}
+		defer func() { _ = os.Remove(envFile) }()
+		args = append(args, "--env-file", envFile)
 	}
-	args = append(args, strings.TrimPrefix(spec.Image, "oci://"))
+	args = append(args, "--", imageRef)
 
 	cmd := exec.CommandContext(ctx, bin, args...) //#nosec G204 -- controlled docker invocation
 	out, err := cmd.CombinedOutput()
@@ -368,6 +389,42 @@ func (d *DockerCLIExecutor) RunContainer(ctx context.Context, spec OCIExecSpec) 
 	return 0, nil
 }
 
+func writeDockerEnvFile(env map[string]string) (string, error) {
+	f, err := os.CreateTemp("", "stravin-docker-env-*")
+	if err != nil {
+		return "", fmt.Errorf("create docker env file: %w", err)
+	}
+	path := f.Name()
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("chmod docker env file: %w", err)
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := env[k]
+		if strings.ContainsAny(k, "=\r\n") || strings.ContainsAny(v, "\r\n") {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return "", fmt.Errorf("docker env entry %q contains invalid newline or delimiter", k)
+		}
+		if _, err := fmt.Fprintf(f, "%s=%s\n", k, v); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return "", fmt.Errorf("write docker env file: %w", err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close docker env file: %w", err)
+	}
+	return path, nil
+}
+
 // OCIRuntime executes digest-pinned OCI container actions (ADR-0005).
 type OCIRuntime struct {
 	Executor OCIExecutor
@@ -379,8 +436,9 @@ func (o *OCIRuntime) Name() workflow.StepRuntime { return workflow.StepRuntimeOC
 // Execute validates immutable @sha256 digest pinning and delegates to Executor.
 func (o *OCIRuntime) Execute(ctx context.Context, req StepExecRequest) (StepExecResult, error) {
 	image := strings.TrimSpace(req.Step.Uses)
-	if !ociDigestPattern.MatchString(image) {
-		return StepExecResult{ExitCode: 1}, fmt.Errorf("oci image %q must be pinned by immutable @sha256 digest", image)
+	imageRef := strings.TrimPrefix(image, "oci://")
+	if err := workflow.ValidateOCIImageRef(imageRef); err != nil {
+		return StepExecResult{ExitCode: 1}, err
 	}
 	execImpl := o.Executor
 	if execImpl == nil {
@@ -393,8 +451,10 @@ func (o *OCIRuntime) Execute(ctx context.Context, req StepExecRequest) (StepExec
 	}
 	defer cf.Cleanup()
 
-	env := cloneMap(req.Env)
-	maps.Copy(env, req.Step.Env)
+	env := make(map[string]string, len(req.Env)+len(req.Step.Env)+len(req.RuntimeEnv)+len(req.Step.With)+4)
+	copyAllowedEnv(env, req.Env)
+	copyAllowedEnv(env, req.Step.Env)
+	maps.Copy(env, req.RuntimeEnv)
 	maps.Copy(env, cf.EnvVars())
 	for k, v := range req.Step.With {
 		env["INPUT_"+normalizeInputName(k)] = v
@@ -460,8 +520,10 @@ func (w *WasmRuntime) Execute(ctx context.Context, req StepExecRequest) (StepExe
 	}
 	defer cf.Cleanup()
 
-	env := cloneMap(req.Env)
-	maps.Copy(env, req.Step.Env)
+	env := make(map[string]string, len(req.Env)+len(req.Step.Env)+len(req.RuntimeEnv)+len(req.Step.With)+4)
+	copyAllowedEnv(env, req.Env)
+	copyAllowedEnv(env, req.Step.Env)
+	maps.Copy(env, req.RuntimeEnv)
 	maps.Copy(env, cf.EnvVars())
 	for k, v := range req.Step.With {
 		env["INPUT_"+normalizeInputName(k)] = v
@@ -503,15 +565,25 @@ func cloneMap(in map[string]string) map[string]string {
 	return out
 }
 
-func buildProcessEnv(baseEnv, stepEnv, cmdFilesEnv map[string]string, extraPaths []string) map[string]string {
-	env := make(map[string]string)
-	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
+func copyAllowedEnv(dst, src map[string]string) {
+	for k, v := range src {
+		if IsDeniedEnvKey(k) {
+			continue
+		}
+		dst[k] = v
+	}
+}
+
+func buildProcessEnv(baseEnv, stepEnv, runtimeEnv, cmdFilesEnv map[string]string, extraPaths []string) map[string]string {
+	env := make(map[string]string, len(allowedHostEnvKeys)+len(baseEnv)+len(stepEnv)+len(runtimeEnv)+len(cmdFilesEnv))
+	for _, k := range allowedHostEnvKeys {
+		if v, ok := os.LookupEnv(k); ok {
 			env[k] = v
 		}
 	}
-	maps.Copy(env, baseEnv)
-	maps.Copy(env, stepEnv)
+	copyAllowedEnv(env, baseEnv)
+	copyAllowedEnv(env, stepEnv)
+	maps.Copy(env, runtimeEnv)
 	maps.Copy(env, cmdFilesEnv)
 	if len(extraPaths) > 0 {
 		prefix := strings.Join(extraPaths, string(os.PathListSeparator))
