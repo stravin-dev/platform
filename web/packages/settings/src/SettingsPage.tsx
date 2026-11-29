@@ -124,8 +124,8 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
         setPats(await client.listPats(principalId));
       } else if (section === "branches") {
         if (!repoId) return;
-        const policies = await client.listBranchPolicies(repoId).catch(() => []);
-        const current = policies.find((p) => p.branch_pattern === branchPattern) ?? policies[0];
+        const policies = await client.listBranchPolicies(repoId);
+        const current = policies.find((p) => p.branch_pattern === "main") ?? policies[0];
         if (current) {
           setBranchPattern(current.branch_pattern);
           setRequiredApprovals(current.required_approvals);
@@ -143,7 +143,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [branchPattern, client, principalId, repoId, section, session.authenticated, session.username]);
+  }, [client, principalId, repoId, section, session.authenticated, session.username]);
 
   useEffect(() => {
     void loadSectionData();

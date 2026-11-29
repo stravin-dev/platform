@@ -4,6 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -15,6 +18,66 @@ func TestRepoMigrations_PassGeoReadyGuardrails(t *testing.T) {
 	}
 	for _, v := range violations {
 		t.Errorf("Geo-Ready guardrail violation: %s", v.String())
+	}
+}
+
+func TestRepoMigrations_AllMountedInDockerCompose(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	composeBytes, err := os.ReadFile(filepath.Join(repoRoot, "docker-compose.yml"))
+	if err != nil {
+		t.Fatalf("read docker-compose.yml: %v", err)
+	}
+
+	mountRe := regexp.MustCompile(`\./(migrations/[^:\s]+\.sql):/docker-entrypoint-initdb\.d/([^:\s]+\.sql)`)
+	matches := mountRe.FindAllStringSubmatch(string(composeBytes), -1)
+
+	mountedOrder := make(map[string]string, len(matches))
+	for _, m := range matches {
+		src := filepath.ToSlash(m[1])
+		dst := m[2]
+		if prev, dup := mountedOrder[src]; dup {
+			t.Errorf("migration %s mounted multiple times in docker-compose.yml (%s and %s)", src, prev, dst)
+		}
+		mountedOrder[src] = dst
+	}
+
+	diskFiles, err := filepath.Glob(filepath.Join(repoRoot, "migrations", "*", "*.sql"))
+	if err != nil {
+		t.Fatalf("glob migrations/*/*.sql: %v", err)
+	}
+	if len(diskFiles) == 0 {
+		t.Fatal("expected at least one migration file under migrations/*/*.sql")
+	}
+	sort.Strings(diskFiles)
+
+	byService := make(map[string][]string)
+	for _, abs := range diskFiles {
+		rel, relErr := filepath.Rel(repoRoot, abs)
+		if relErr != nil {
+			t.Fatalf("rel(%q): %v", abs, relErr)
+		}
+		rel = filepath.ToSlash(rel)
+		if _, ok := mountedOrder[rel]; !ok {
+			t.Errorf("migration %s is NOT mounted in docker-compose.yml under /docker-entrypoint-initdb.d/", rel)
+			continue
+		}
+		parts := strings.Split(rel, "/")
+		if len(parts) == 3 {
+			byService[parts[1]] = append(byService[parts[1]], rel)
+		}
+	}
+
+	// Verify per-service version order in /docker-entrypoint-initdb.d/ lexicographic execution order.
+	for svc, files := range byService {
+		sort.Strings(files)
+		for i := 1; i < len(files); i++ {
+			prevDst := mountedOrder[files[i-1]]
+			currDst := mountedOrder[files[i]]
+			if prevDst >= currDst {
+				t.Errorf("service %s migrations mounted out of order: %s (%s) must sort before %s (%s)",
+					svc, files[i-1], prevDst, files[i], currDst)
+			}
+		}
 	}
 }
 
