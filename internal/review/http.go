@@ -57,9 +57,10 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleUpdatePR))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/close", h.withRepoRBAC(rbac.RoleWrite, h.handleClosePR))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reopen", h.withRepoRBAC(rbac.RoleWrite, h.handleReopenPR))
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/merge", h.withRepoRBAC(rbac.RoleWrite, h.handleMergePR))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/merge", h.withRepoRBAC(rbac.RoleMaintainer, h.handleMergePR))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/stack", h.withRepoRBAC(rbac.RoleRead, h.handleGetStack))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/diff", h.withRepoRBAC(rbac.RoleRead, h.handleGetPRDiff))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/commits", h.withRepoRBAC(rbac.RoleRead, h.handleListPRCommits))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleWrite, h.handleSubmitReview))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleRead, h.handleListReviews))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleWrite, h.handleCreateInlineComment))
@@ -281,6 +282,9 @@ func (h *Handler) handleReopenPR(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleMergePR(w http.ResponseWriter, r *http.Request) {
 	var in MergePRInput
 	_ = decodeOptionalJSON(r, &in)
+	if actor := rbac.ActorFromRequest(r); actor != "" {
+		in.ActorID = actor
+	}
 	res, err := h.svc.MergePR(r.Context(), r.PathValue("pr_id"), in)
 	if err != nil {
 		writeError(w, err)
@@ -305,6 +309,24 @@ func (h *Handler) handleGetPRDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, diff)
+}
+
+func (h *Handler) handleListPRCommits(w http.ResponseWriter, r *http.Request) {
+	var limit uint32
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || n == 0 {
+			writeError(w, ErrInvalidArgument)
+			return
+		}
+		limit = uint32(n)
+	}
+	resp, err := h.svc.ListPRCommits(r.Context(), r.PathValue("pr_id"), limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleGetBlob(w http.ResponseWriter, r *http.Request) {
@@ -721,6 +743,8 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase):
 		code = http.StatusConflict
+	case errors.Is(err, ErrPolicyBlocked):
+		code = http.StatusUnprocessableEntity
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }

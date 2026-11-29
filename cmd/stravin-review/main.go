@@ -61,6 +61,10 @@ func run() error {
 		keyProvider = &review.HTTPPublicKeyProvider{BaseURL: authURL}
 		opts = append(opts, review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authURL}))
 	}
+	if gateURL := strings.TrimSpace(os.Getenv("STRAVIN_GATE_URL")); gateURL != "" {
+		opts = append(opts, review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateURL, nil)))
+		tp.Logger.Info("configured Stravin Gate policy client", "url", gateURL)
+	}
 	opts = append(opts, review.WithSignatureVerifier(review.NewSignatureVerifier(keyProvider)))
 
 	coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_GRPC_ADDR"))

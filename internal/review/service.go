@@ -25,6 +25,7 @@ type Service struct {
 	commitFetcher  CommitPayloadFetcher
 	publisher      *ReviewEventPublisher
 	orgAuthorizer  OrgAuthorizer
+	gatePolicy     GatePolicyClient
 	routeMap       RouteMapPublisher
 	httpsCloneBase string
 	sshCloneBase   string
@@ -57,6 +58,11 @@ func WithEventPublisher(pub events.Publisher) ServiceOption {
 // WithOrgAuthorizer attaches an OrgAuthorizer backed by stravin-auth for repository lifecycle RBAC.
 func WithOrgAuthorizer(a OrgAuthorizer) ServiceOption {
 	return func(s *Service) { s.orgAuthorizer = a }
+}
+
+// WithGatePolicyClient attaches a GatePolicyClient backed by stravin-gate for branch protection checks on merge.
+func WithGatePolicyClient(c GatePolicyClient) ServiceOption {
+	return func(s *Service) { s.gatePolicy = c }
 }
 
 // WithRouteMapPublisher attaches a Valkey/in-memory route map publisher consumed by stravin-edge.
@@ -198,6 +204,19 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 		return nil, err
 	}
 
+	headOID := strings.TrimSpace(in.HeadCommitOID)
+	baseOID := strings.TrimSpace(in.BaseCommitOID)
+	if s.gitData != nil && (headOID == "" || baseOID == "") {
+		coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, in.RepoID)
+		coreCtx := tenant.WithTenant(ctx, coreTenant)
+		if headOID == "" {
+			headOID = s.resolveBranchCommitOID(coreCtx, coreTenant, coreRepo, source)
+		}
+		if baseOID == "" {
+			baseOID = s.resolveBranchCommitOID(coreCtx, coreTenant, coreRepo, target)
+		}
+	}
+
 	state := PRStateOpen
 	if in.Draft {
 		state = PRStateDraft
@@ -213,8 +232,8 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 		AuthorID:            strings.TrimSpace(in.AuthorID),
 		SourceBranch:        source,
 		TargetBranch:        target,
-		HeadCommitOID:       strings.TrimSpace(in.HeadCommitOID),
-		BaseCommitOID:       strings.TrimSpace(in.BaseCommitOID),
+		HeadCommitOID:       headOID,
+		BaseCommitOID:       baseOID,
 		ObjectFormat:        objFormat,
 		State:               state,
 		StackMergeMode:      mergeMode,
@@ -450,8 +469,11 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 		return nil, fmt.Errorf("%w: invalid merge_mode %q", ErrInvalidArgument, mode)
 	}
 
-	// Standalone PR: merge directly.
+	// Standalone PR: merge directly after verifying branch protection policy.
 	if pr.StackID == "" {
+		if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, pr.TargetBranch, in.ActorID, []*PullRequest{pr}); err != nil {
+			return nil, err
+		}
 		now := s.now()
 		pr.State = PRStateMerged
 		pr.UpdatedAt = now
@@ -496,6 +518,9 @@ func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr 
 	if len(unmerged) == 0 {
 		return nil, fmt.Errorf("%w: no open pull requests in stack", ErrInvalidState)
 	}
+	if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, unmerged[0].TargetBranch, actorID, unmerged); err != nil {
+		return nil, err
+	}
 
 	now := s.now()
 	for _, m := range unmerged {
@@ -536,6 +561,9 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 	}
 	if bottom.NeedsRebase {
 		return nil, fmt.Errorf("%w: bottom stack PR #%d needs rebase", ErrStackNeedsRebase, bottom.Number)
+	}
+	if err := s.enforceMergePolicy(ctx, tenantID, bottom.RepoID, bottom.TargetBranch, actorID, []*PullRequest{bottom}); err != nil {
+		return nil, err
 	}
 
 	now := s.now()
@@ -767,11 +795,105 @@ func (s *Service) GetCommitSignature(ctx context.Context, repoID, commitOID stri
 	return s.store.GetCommitSignature(ctx, tenantID, repoID, commitOID)
 }
 
-func splitCoreRepoKey(fallbackTenant, rawRepoID string) (coreTenant, coreRepo string) {
-	if owner, name, ok := strings.Cut(strings.TrimSpace(rawRepoID), "/"); ok && owner != "" && name != "" {
-		return owner, name
+func (s *Service) resolveCoreRepoKeys(ctx context.Context, fallbackTenant, rawRepoID string) (coreTenant, coreRepo string) {
+	trimmed := strings.TrimSpace(rawRepoID)
+	if idx := strings.LastIndex(trimmed, "/"); idx > 0 && idx < len(trimmed)-1 {
+		rawOwner := trimmed[:idx]
+		rawName := trimmed[idx+1:]
+		if s.store != nil {
+			if owner, oErr := ValidateOrgPath(rawOwner); oErr == nil {
+				if name, nErr := validateSlugPart("name", rawName); nErr == nil {
+					if repo, rErr := s.store.GetRepositoryByOwnerName(ctx, fallbackTenant, owner, name); rErr == nil && repo != nil {
+						return repo.CoreKeys()
+					}
+				}
+			}
+		}
+		return rawOwner, rawName
 	}
-	return fallbackTenant, rawRepoID
+	return fallbackTenant, trimmed
+}
+
+func (s *Service) resolveBranchOIDFromRefs(ctx context.Context, coreTenant, coreRepo, branch string) string {
+	norm := NormalizeBranch(branch)
+	if s.gitData == nil || norm == "" {
+		return ""
+	}
+	fullRef := "refs/heads/" + norm
+	refsResp, err := s.gitData.ListRefs(ctx, &ListRefsRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		Prefix:   fullRef,
+	})
+	if err != nil || refsResp == nil {
+		return ""
+	}
+	for _, ref := range refsResp.Refs {
+		if (ref.Name == fullRef || (ref.Kind == "branch" && ref.ShortName == norm)) && strings.TrimSpace(ref.TargetOID) != "" {
+			return strings.TrimSpace(ref.TargetOID)
+		}
+	}
+	return ""
+}
+
+func (s *Service) resolveBranchCommitOID(ctx context.Context, coreTenant, coreRepo, branch string) string {
+	norm := NormalizeBranch(branch)
+	if s.gitData == nil || norm == "" {
+		return ""
+	}
+	if oid := s.resolveBranchOIDFromRefs(ctx, coreTenant, coreRepo, norm); oid != "" {
+		return oid
+	}
+	logResp, err := s.gitData.GetCommitLog(ctx, &GetCommitLogRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		Ref:      norm,
+		Limit:    1,
+	})
+	if err == nil && logResp != nil && len(logResp.Commits) > 0 {
+		return strings.TrimSpace(logResp.Commits[0].OID)
+	}
+	return ""
+}
+
+func (s *Service) resolvePRCommitOIDs(ctx context.Context, tenantID string, pr *PullRequest, coreTenant, coreRepo string) (baseOID, headOID string) {
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	baseOID = strings.TrimSpace(pr.BaseCommitOID)
+	headOID = strings.TrimSpace(pr.HeadCommitOID)
+
+	if pr.ParentPullRequestID != "" {
+		if parent, pErr := s.store.GetPullRequest(ctx, tenantID, pr.ParentPullRequestID); pErr == nil {
+			if strings.TrimSpace(parent.HeadCommitOID) != "" {
+				baseOID = strings.TrimSpace(parent.HeadCommitOID)
+			} else if parent.SourceBranch != "" {
+				if resolved := s.resolveBranchCommitOID(coreCtx, coreTenant, coreRepo, parent.SourceBranch); resolved != "" {
+					baseOID = resolved
+				}
+			}
+		}
+	}
+
+	if pr.State.IsOpenLike() {
+		if liveHead := s.resolveBranchOIDFromRefs(coreCtx, coreTenant, coreRepo, pr.SourceBranch); liveHead != "" {
+			headOID = liveHead
+		} else if headOID == "" {
+			headOID = s.resolveBranchCommitOID(coreCtx, coreTenant, coreRepo, pr.SourceBranch)
+		}
+		if baseOID == "" {
+			baseOID = s.resolveBranchCommitOID(coreCtx, coreTenant, coreRepo, pr.TargetBranch)
+		}
+		if (headOID != "" && headOID != pr.HeadCommitOID) || (baseOID != "" && pr.ParentPullRequestID == "" && baseOID != pr.BaseCommitOID) {
+			updated := *pr
+			if headOID != "" {
+				updated.HeadCommitOID = headOID
+			}
+			if baseOID != "" && pr.ParentPullRequestID == "" {
+				updated.BaseCommitOID = baseOID
+			}
+			_ = s.store.UpdatePullRequest(ctx, &updated)
+		}
+	}
+	return baseOID, headOID
 }
 
 // GetPRDiff fetches the incremental diff for a PR from Core's GitData gRPC service.
@@ -788,20 +910,73 @@ func (s *Service) GetPRDiff(ctx context.Context, prID string) (*GetDiffResponse,
 	if err != nil {
 		return nil, err
 	}
-	baseOID := pr.BaseCommitOID
-	if pr.ParentPullRequestID != "" {
-		if parent, pErr := s.store.GetPullRequest(ctx, tenantID, pr.ParentPullRequestID); pErr == nil && parent.HeadCommitOID != "" {
-			baseOID = parent.HeadCommitOID
-		}
-	}
-	coreTenant, coreRepo := splitCoreRepoKey(tenantID, pr.RepoID)
+	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, pr.RepoID)
+	baseOID, headOID := s.resolvePRCommitOIDs(ctx, tenantID, pr, coreTenant, coreRepo)
 	return s.gitData.GetDiff(tenant.WithTenant(ctx, coreTenant), &GetDiffRequest{
 		TenantID: coreTenant,
 		RepoID:   coreRepo,
 		BaseOID:  baseOID,
-		HeadOID:  pr.HeadCommitOID,
+		HeadOID:  headOID,
 		ThreeDot: true,
 	})
+}
+
+// ListPRCommits returns the verified commit list on a pull request's head branch since its base commit.
+func (s *Service) ListPRCommits(ctx context.Context, prID string, limit uint32) (*RepoCommitsResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.gitData == nil {
+		return nil, fmt.Errorf("core gitdata client is not configured")
+	}
+	pr, err := s.store.GetPullRequest(ctx, tenantID, prID)
+	if err != nil {
+		return nil, err
+	}
+	if limit == 0 {
+		limit = DefaultCommitLogLimit
+	}
+	if limit > MaxCommitLogLimit {
+		limit = MaxCommitLogLimit
+	}
+
+	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, pr.RepoID)
+	baseOID, headOID := s.resolvePRCommitOIDs(ctx, tenantID, pr, coreTenant, coreRepo)
+	ref := headOID
+	if ref == "" {
+		ref = pr.SourceBranch
+	}
+
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	logResp, err := s.gitData.GetCommitLog(coreCtx, &GetCommitLogRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		Ref:      ref,
+		Limit:    limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	commits := make([]VerifiedCommit, 0)
+	if logResp != nil {
+		for i := range logResp.Commits {
+			c := logResp.Commits[i]
+			if baseOID != "" && c.OID == baseOID {
+				break
+			}
+			if vc := s.verifyCommitEntry(ctx, tenantID, pr.RepoID, &c); vc != nil {
+				commits = append(commits, *vc)
+			}
+		}
+	}
+	return &RepoCommitsResponse{
+		Ref:          pr.SourceBranch,
+		TotalCommits: uint64(len(commits)),
+		Commits:      commits,
+		HasMore:      false,
+	}, nil
 }
 
 // GetBlob streams raw blob bytes from Core's GitData gRPC service with mandatory tenant propagation.
@@ -813,7 +988,7 @@ func (s *Service) GetBlob(ctx context.Context, repoID, blobOID string, maxBytes 
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
-	coreTenant, coreRepo := splitCoreRepoKey(tenantID, repoID)
+	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, repoID)
 	return s.gitData.GetBlob(tenant.WithTenant(ctx, coreTenant), &GetBlobRequest{
 		TenantID: coreTenant,
 		RepoID:   coreRepo,
@@ -835,7 +1010,7 @@ func (s *Service) ListTree(ctx context.Context, req *ListTreeRequest) (*ListTree
 		return nil, fmt.Errorf("%w: ListTree request is nil", ErrInvalidArgument)
 	}
 	reqCopy := *req
-	coreTenant, coreRepo := splitCoreRepoKey(tenantID, reqCopy.RepoID)
+	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, reqCopy.RepoID)
 	reqCopy.TenantID = coreTenant
 	reqCopy.RepoID = coreRepo
 	return s.gitData.ListTree(tenant.WithTenant(ctx, coreTenant), &reqCopy)

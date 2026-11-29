@@ -76,6 +76,7 @@ var (
 	ErrUnauthorized     = errors.New("review: unauthorized")
 	ErrForbidden        = errors.New("review: forbidden")
 	ErrConflict         = errors.New("review: resource already exists")
+	ErrPolicyBlocked    = errors.New("review: blocked by branch protection policy")
 )
 
 // PullRequest is the core domain entity for a Stravin pull request.
