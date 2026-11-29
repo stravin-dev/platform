@@ -1,9 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { AuthProvider, StravinApiClient, type PullRequest } from "@stravin/ui";
+import { AuthProvider, StravinApiClient, type InlineComment, type PullRequest, type ReviewItem, type VerifiedCommit } from "@stravin/ui";
 import {
   BinaryMetadataRenderer,
+  PRDetailView,
   PullsPage,
   StackStrip,
   createDefaultDiffRendererRegistry,
@@ -391,5 +392,406 @@ describe("PullsPage deep-link selection (#129)", () => {
       expect(screen.getByText("feat: deep link pull requests")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
     });
+  });
+});
+
+describe("PRDetailView Overview & Commits tabs (#131)", () => {
+  const authedSession = {
+    authenticated: true,
+    user_id: "user-alice",
+    username: "alice",
+    tenant_id: "acme",
+  };
+
+  const basePr: PullRequest = {
+    id: "pr-131",
+    tenant_id: "acme",
+    repo_id: "acme/widgets",
+    number: 131,
+    title: "feat: overview timeline and grouped commits",
+    description: "Adds unified newest-first activity feed on Overview.",
+    author_id: "alice",
+    source_branch: "feat/overview",
+    target_branch: "main",
+    head_commit_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    base_commit_oid: "0000000000000000000000000000000000000000",
+    object_format: "sha1",
+    state: "OPEN",
+    stack_merge_mode: "FULL_STACK_ATOMIC",
+    needs_rebase: false,
+    head_signature_status: "VERIFIED",
+    created_at: "2026-11-27T08:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  };
+
+  const sampleCommits: VerifiedCommit[] = [
+    {
+      oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      short_oid: "aaaaaaa",
+      tree_oid: "t1",
+      parent_oids: ["0000000000000000000000000000000000000000"],
+      author_name: "alice",
+      author_email: "alice@users.noreply.stravin.local",
+      author_time: "2026-11-27T09:00:00Z",
+      committer_name: "alice",
+      committer_email: "alice@users.noreply.stravin.local",
+      committer_time: "2026-11-27T09:00:00Z",
+      subject: "feat: initial scaffold",
+      verified: true,
+      verification_status: "VERIFIED",
+      verification_reason: "valid signature",
+    },
+    {
+      oid: "cccccccccccccccccccccccccccccccccccccccc",
+      short_oid: "ccccccc",
+      tree_oid: "t2",
+      parent_oids: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+      author_name: "bob",
+      author_email: "bob@example.com",
+      author_time: "2026-11-29T07:30:00Z",
+      committer_name: "bob",
+      committer_email: "bob@example.com",
+      committer_time: "2026-11-29T07:30:00Z",
+      subject: "fix: edge case handling",
+      verified: false,
+      verification_status: "UNVERIFIED",
+      verification_reason: "unsigned",
+    },
+    {
+      oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      short_oid: "bbbbbbb",
+      tree_oid: "t3",
+      parent_oids: ["cccccccccccccccccccccccccccccccccccccccc"],
+      author_name: "alice",
+      author_email: "alice@users.noreply.stravin.local",
+      author_time: "2026-11-29T08:30:00Z",
+      committer_name: "alice",
+      committer_email: "alice@users.noreply.stravin.local",
+      committer_time: "2026-11-29T08:30:00Z",
+      subject: "refactor: polish timeline UI",
+      verified: true,
+      verification_status: "VERIFIED",
+      verification_reason: "valid signature",
+    },
+  ];
+
+  const sampleComments: InlineComment[] = [
+    {
+      id: "cmt-1",
+      tenant_id: "acme",
+      pull_request_id: "pr-131",
+      thread_id: "thr-1",
+      author_id: "carol",
+      file_path: "web/packages/review/src/PRDetailView.tsx",
+      line_number: 42,
+      commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      body: "Please sort newest first here.",
+      resolved: false,
+      outdated: false,
+      created_at: "2026-11-28T10:00:00Z",
+    },
+  ];
+
+  const sampleReviews: ReviewItem[] = [
+    {
+      id: "rev-1",
+      tenant_id: "acme",
+      pull_request_id: "pr-131",
+      reviewer_id: "dave",
+      decision: "CHANGES_REQUESTED",
+      summary: "Needs date grouping on Commits tab.",
+      created_at: "2026-11-28T12:00:00Z",
+    },
+    {
+      id: "rev-2",
+      tenant_id: "acme",
+      pull_request_id: "pr-131",
+      reviewer_id: "erin",
+      decision: "APPROVED",
+      summary: "Looks great now!",
+      created_at: "2026-11-29T09:00:00Z",
+    },
+  ];
+
+  function createDetailClient(opts?: {
+    pr?: PullRequest;
+    commits?: VerifiedCommit[];
+    comments?: InlineComment[];
+    reviews?: ReviewItem[];
+  }) {
+    const prData = opts?.pr ?? basePr;
+    const commitsData = opts?.commits ?? sampleCommits;
+    const commentsData = opts?.comments ?? sampleComments;
+    const reviewsData = opts?.reviews ?? sampleReviews;
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.includes("/diff")) {
+        return new Response(JSON.stringify({ base_oid: "", head_oid: "", files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/commits")) {
+        return new Response(
+          JSON.stringify({
+            ref: prData.source_branch,
+            total_commits: commitsData.length,
+            commits: commitsData,
+            has_more: false,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify({ reviews: reviewsData }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/threads/") && url.endsWith("/resolve") && method === "POST") {
+        return new Response(JSON.stringify({ resolved: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Partial<InlineComment>;
+        const created: InlineComment = {
+          id: "cmt-reply-1",
+          tenant_id: "acme",
+          pull_request_id: prData.id,
+          thread_id: body.thread_id ?? "thr-new",
+          author_id: body.author_id ?? "user-alice",
+          file_path: body.file_path ?? "",
+          line_number: body.line_number ?? 0,
+          commit_oid: body.commit_oid ?? prData.head_commit_oid,
+          body: body.body ?? "",
+          resolved: false,
+          outdated: false,
+          created_at: "2026-11-29T10:05:00Z",
+        };
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments")) {
+        return new Response(JSON.stringify({ comments: commentsData }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signature")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/pulls/${prData.id}`)) {
+        return new Response(
+          JSON.stringify({ pull_request: prData, stack_members: [prData] }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    return new StravinApiClient({ baseUrl: "", fetchImpl });
+  }
+
+  it("renames Conversation tab to Overview and renders description -> comment form -> newest-first mixed activity feed", async () => {
+    const mergedPr: PullRequest = {
+      ...basePr,
+      state: "MERGED",
+      updated_at: "2026-11-29T10:00:00Z",
+    };
+    const client = createDetailClient({ pr: mergedPr });
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const overviewTab = await screen.findByRole("tab", { name: /^Overview/i });
+    expect(overviewTab).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Conversation/i })).not.toBeInTheDocument();
+
+    fireEvent.click(overviewTab);
+
+    const descriptionEl = screen.getByText("Adds unified newest-first activity feed on Overview.");
+    const composerEl = screen.getByPlaceholderText(/Leave a review summary/i);
+    const timelineEl = screen.getByTestId("pr-overview-timeline");
+
+    // Description appears before composer, composer appears before timeline
+    expect(
+      descriptionEl.compareDocumentPosition(composerEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      composerEl.compareDocumentPosition(timelineEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const items = screen.getAllByTestId("pr-timeline-item");
+    expect(items.map((el) => el.getAttribute("data-activity-id"))).toEqual([
+      "state:merged",
+      "review:rev-2",
+      "commit:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "commit:cccccccccccccccccccccccccccccccccccccccc",
+      "review:rev-1",
+      "thread:thr-1",
+      "commit:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state:opened",
+    ]);
+
+    // Check badges/content in the timeline
+    expect(timelineEl).toHaveTextContent("Looks great now!");
+    expect(timelineEl).toHaveTextContent("Needs date grouping on Commits tab.");
+    expect(timelineEl).toHaveTextContent("Please sort newest first here.");
+    expect(timelineEl).toHaveTextContent("refactor: polish timeline UI");
+    expect(timelineEl).toHaveTextContent("bbbbbbb");
+  });
+
+  it("supports resolving and replying to a thread from the Overview activity feed", async () => {
+    const client = createDetailClient();
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Overview/i }));
+
+    const replyInput = screen.getByPlaceholderText("Reply to thread…");
+    fireEvent.change(replyInput, { target: { value: "Fixed in latest commit." } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+
+    expect(await screen.findByText("Fixed in latest commit.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(await screen.findByText("Resolved")).toBeInTheDocument();
+  });
+
+  it("removes Commit Verification from Commits tab and groups commits by date newest-first", async () => {
+    const client = createDetailClient();
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Commits/i }));
+
+    expect(screen.queryByText("Commit Verification")).not.toBeInTheDocument();
+
+    const groups = screen.getAllByTestId("commit-date-group");
+    expect(groups).toHaveLength(2);
+
+    const groupHeaders = groups.map((g) => g.querySelector("h3")?.textContent?.trim());
+    expect(groupHeaders).toEqual(["Commits on Nov 29, 2026", "Commits on Nov 27, 2026"]);
+
+    // Within Nov 29 group, newer commit (08:30) appears before older commit (07:30)
+    const nov29Text = groups[0]?.textContent ?? "";
+    expect(nov29Text.indexOf("refactor: polish timeline UI")).toBeGreaterThan(-1);
+    expect(nov29Text.indexOf("fix: edge case handling")).toBeGreaterThan(-1);
+    expect(nov29Text.indexOf("refactor: polish timeline UI")).toBeLessThan(
+      nov29Text.indexOf("fix: edge case handling"),
+    );
+
+    // Per-commit verification badges and short SHAs preserved
+    expect(groups[0]).toHaveTextContent("bbbbbbb");
+    expect(groups[0]).toHaveTextContent("ccccccc");
+    expect(groups[0]).toHaveTextContent("Verified");
+    expect(groups[0]).toHaveTextContent("Unverified");
+    expect(groups[1]).toHaveTextContent("aaaaaaa");
+    expect(groups[1]).toHaveTextContent("feat: initial scaffold");
+  });
+
+  it("handles identical timestamps deterministically and places undated commits last", async () => {
+    const tieTime = "2026-11-29T09:00:00Z";
+    const tieCommits: VerifiedCommit[] = [
+      {
+        ...sampleCommits[0]!,
+        oid: "1111111111111111111111111111111111111111",
+        short_oid: "1111111",
+        author_time: tieTime,
+        committer_time: tieTime,
+        subject: "chore: tie commit",
+      },
+      {
+        ...sampleCommits[1]!,
+        oid: "2222222222222222222222222222222222222222",
+        short_oid: "2222222",
+        author_time: "",
+        committer_time: "",
+        subject: "chore: undated commit",
+      },
+    ];
+    const tieReviews: ReviewItem[] = [
+      {
+        ...sampleReviews[1]!,
+        id: "rev-tie",
+        created_at: tieTime,
+      },
+    ];
+    const client = createDetailClient({
+      commits: tieCommits,
+      reviews: tieReviews,
+      comments: [],
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Overview/i }));
+    const items = screen.getAllByTestId("pr-timeline-item");
+    expect(items.map((el) => el.getAttribute("data-activity-id"))).toEqual([
+      "review:rev-tie",
+      "commit:1111111111111111111111111111111111111111",
+      "state:opened",
+      "commit:2222222222222222222222222222222222222222",
+    ]);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Commits/i }));
+    const groups = screen.getAllByTestId("commit-date-group");
+    expect(groups.map((g) => g.querySelector("h3")?.textContent?.trim())).toEqual([
+      "Commits on Nov 29, 2026",
+      "Commits (undated)",
+    ]);
   });
 });

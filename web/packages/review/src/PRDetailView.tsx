@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 import {
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -35,8 +36,16 @@ import {
   type DiffRenderer,
   type DiffRendererProps,
 } from "./diff/registry";
+import {
+  buildOverviewActivity,
+  commitAuthorAvatarUrl,
+  commitTimestamp,
+  formatRelativeTime,
+  groupCommitsByDate,
+  userAvatarUrl,
+} from "./prTimeline";
 
-type DetailTab = "conversation" | "commits" | "checks" | "files";
+type DetailTab = "overview" | "commits" | "checks" | "files";
 
 const rendererComponentCache = new Map<
   string,
@@ -165,6 +174,13 @@ export function PRDetailView({
   }, [comments]);
 
   const allThreads = useMemo(() => groupThreads(comments), [comments]);
+
+  const overviewActivity = useMemo(
+    () => (pr ? buildOverviewActivity({ pr, commits, reviews, threads: allThreads }) : []),
+    [pr, commits, reviews, allThreads],
+  );
+
+  const commitDateGroups = useMemo(() => groupCommitsByDate(commits), [commits]);
 
   const handleCreateComment = async (event: FormEvent) => {
     event.preventDefault();
@@ -481,8 +497,8 @@ export function PRDetailView({
       >
         {(
           [
-            ["conversation", `Conversation (${reviews.length})`],
-            ["commits", "Commits"],
+            ["overview", "Overview"],
+            ["commits", `Commits (${commits.length})`],
             ["checks", "Checks"],
             ["files", `Files Changed (${files.length})`],
           ] as const
@@ -515,7 +531,7 @@ export function PRDetailView({
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-4">
-          {tab === "conversation" && (
+          {tab === "overview" && (
             <>
               <Panel title="Description">
                 <p className="whitespace-pre-wrap text-sm text-text-primary">
@@ -559,55 +575,327 @@ export function PRDetailView({
                   </Button>
                 </form>
               </Panel>
+
+              <Panel title={`Activity (${overviewActivity.length})`}>
+                {overviewActivity.length === 0 ? (
+                  <p className="text-xs text-text-muted">No activity recorded yet.</p>
+                ) : (
+                  <ol
+                    data-testid="pr-overview-timeline"
+                    className="divide-y divide-border-subtle"
+                  >
+                    {overviewActivity.map((item) => {
+                      if (item.kind === "commit") {
+                        const c = item.commit;
+                        const shortOid = c.short_oid || c.oid.slice(0, 7);
+                        const ts = commitTimestamp(c);
+                        return (
+                          <li
+                            key={item.id}
+                            data-testid="pr-timeline-item"
+                            data-activity-id={item.id}
+                            className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                          >
+                            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <Avatar
+                                kind="user"
+                                src={commitAuthorAvatarUrl(
+                                  c.author_name,
+                                  c.author_email,
+                                  c.author_avatar_url,
+                                )}
+                                name={c.author_name || "Unknown author"}
+                                size="xs"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                                  <span className="font-mono font-medium text-text-primary">
+                                    {c.author_name || "Unknown author"}
+                                  </span>
+                                  <span>committed</span>
+                                  {ts && (
+                                    <time dateTime={ts} title={ts}>
+                                      {formatRelativeTime(ts)}
+                                    </time>
+                                  )}
+                                </div>
+                                <p className="truncate text-sm font-medium text-text-primary">
+                                  {c.subject || shortOid}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <VerifiedBadge
+                                status={c.verification_status}
+                                keyFingerprint={c.key_fingerprint}
+                                signerEmail={c.author_email}
+                                compact
+                              />
+                              <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted">
+                                {shortOid}
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      }
+
+                      if (item.kind === "review") {
+                        const rev = item.review;
+                        const decisionBadge =
+                          rev.decision === "APPROVED"
+                            ? { variant: "success" as const, label: "Approved" }
+                            : rev.decision === "CHANGES_REQUESTED"
+                              ? { variant: "danger" as const, label: "Changes Requested" }
+                              : { variant: "neutral" as const, label: "Commented" };
+                        return (
+                          <li
+                            key={item.id}
+                            data-testid="pr-timeline-item"
+                            data-activity-id={item.id}
+                            className="space-y-2 py-3 first:pt-0 last:pb-0"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs text-text-muted">
+                                <Avatar
+                                  kind="user"
+                                  src={userAvatarUrl(rev.reviewer_id)}
+                                  name={rev.reviewer_id || "Reviewer"}
+                                  size="xs"
+                                />
+                                <span className="font-mono font-medium text-text-primary">
+                                  {rev.reviewer_id}
+                                </span>
+                                <Badge variant={decisionBadge.variant}>
+                                  {decisionBadge.label}
+                                </Badge>
+                              </div>
+                              {rev.created_at && (
+                                <time
+                                  dateTime={rev.created_at}
+                                  title={rev.created_at}
+                                  className="text-xs text-text-muted"
+                                >
+                                  {formatRelativeTime(rev.created_at)}
+                                </time>
+                              )}
+                            </div>
+                            {rev.summary && (
+                              <p className="whitespace-pre-wrap rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary">
+                                {rev.summary}
+                              </p>
+                            )}
+                          </li>
+                        );
+                      }
+
+                      if (item.kind === "thread") {
+                        const first = item.comments[0];
+                        const resolved = Boolean(first?.resolved);
+                        const locationLabel = first?.file_path
+                          ? `${first.file_path}${first.line_number ? `:${first.line_number}` : ""}`
+                          : "General comment";
+                        return (
+                          <li
+                            key={item.id}
+                            data-testid="pr-timeline-item"
+                            data-activity-id={item.id}
+                            className="py-3 first:pt-0 last:pb-0"
+                          >
+                            <div className="rounded-md border border-border-subtle bg-canvas/50 p-3 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                                <span className="font-mono text-text-muted">
+                                  {locationLabel}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  {resolved && <Badge variant="success">Resolved</Badge>}
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => handleToggleThread(item.threadId, resolved)}
+                                  >
+                                    {resolved ? "Unresolve" : "Resolve"}
+                                  </Button>
+                                </div>
+                              </div>
+                              <ul className="mt-2 space-y-2">
+                                {item.comments.map((comment) => (
+                                  <li key={comment.id} className="space-y-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <Avatar
+                                          kind="user"
+                                          src={userAvatarUrl(comment.author_id)}
+                                          name={comment.author_id || "Author"}
+                                          size="xs"
+                                        />
+                                        <span className="font-mono text-[11px] font-medium text-text-primary">
+                                          {comment.author_id}
+                                        </span>
+                                      </div>
+                                      {comment.created_at && (
+                                        <time
+                                          dateTime={comment.created_at}
+                                          title={comment.created_at}
+                                          className="text-[11px] text-text-muted"
+                                        >
+                                          {formatRelativeTime(comment.created_at)}
+                                        </time>
+                                      )}
+                                    </div>
+                                    <p className="whitespace-pre-wrap pl-7 text-sm text-text-primary">
+                                      {comment.body}
+                                    </p>
+                                  </li>
+                                ))}
+                              </ul>
+                              <div className="mt-2.5 flex gap-2">
+                                <input
+                                  value={replyDrafts[item.threadId] ?? ""}
+                                  onChange={(e) =>
+                                    setReplyDrafts((prev) => ({
+                                      ...prev,
+                                      [item.threadId]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Reply to thread…"
+                                  className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-link"
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    handleReplyThread(
+                                      item.threadId,
+                                      first?.file_path ?? "",
+                                      first?.line_number ?? 0,
+                                    )
+                                  }
+                                >
+                                  Reply
+                                </Button>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      }
+
+                      const stateBadge =
+                        item.event === "merged"
+                          ? { variant: "success" as const, text: "merged this pull request" }
+                          : item.event === "closed"
+                            ? { variant: "danger" as const, text: "closed this pull request" }
+                            : { variant: "review" as const, text: "opened this pull request" };
+                      return (
+                        <li
+                          key={item.id}
+                          data-testid="pr-timeline-item"
+                          data-activity-id={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-text-muted first:pt-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Avatar
+                              kind="user"
+                              src={userAvatarUrl(item.actor)}
+                              name={item.actor}
+                              size="xs"
+                            />
+                            <span className="font-mono font-medium text-text-primary">
+                              {item.actor}
+                            </span>
+                            <Badge variant={stateBadge.variant}>
+                              {item.event.toUpperCase()}
+                            </Badge>
+                            <span>{stateBadge.text}</span>
+                          </div>
+                          {item.timestamp && (
+                            <time dateTime={item.timestamp} title={item.timestamp}>
+                              {formatRelativeTime(item.timestamp)}
+                            </time>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </Panel>
             </>
           )}
 
           {tab === "commits" && (
             <div className="space-y-4">
-              <Panel title="Commit Verification">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="font-mono text-xs text-text-primary">
-                      Head commit: {pr.head_commit_oid || "n/a"}
-                    </p>
-                    <p className="font-mono text-xs text-text-muted">
-                      Base commit: {pr.base_commit_oid || "n/a"} ({pr.object_format})
-                    </p>
-                  </div>
-                  <VerifiedBadge
-                    status={signature?.status ?? pr.head_signature_status}
-                    keyFingerprint={signature?.key_fingerprint}
-                    signerEmail={signature?.signer_principal_id}
-                  />
-                </div>
-              </Panel>
-              <Panel title={`Commits (${commits.length})`}>
-                {commits.length === 0 ? (
+              {commitDateGroups.length === 0 ? (
+                <Panel title="Commits (0)">
                   <p className="text-xs text-text-muted">No commits found for this pull request.</p>
-                ) : (
-                  <ul className="divide-y divide-border-subtle">
-                    {commits.map((c) => (
-                      <li key={c.oid} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="truncate text-sm font-medium text-text-primary">
-                            {c.subject || c.short_oid || c.oid.slice(0, 7)}
-                          </p>
-                          <p className="text-xs text-text-muted">
-                            {c.author_name || "Unknown author"}
-                            {c.author_time ? ` · ${c.author_time}` : ""}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <VerifiedBadge status={c.verification_status} compact />
-                          <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted">
-                            {c.short_oid || c.oid.slice(0, 7)}
-                          </span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Panel>
+                </Panel>
+              ) : (
+                commitDateGroups.map((group) => (
+                  <section
+                    key={group.key}
+                    data-testid="commit-date-group"
+                    className="space-y-2"
+                  >
+                    <h3 className="text-xs font-semibold text-text-muted">
+                      {group.label}
+                    </h3>
+                    <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface">
+                      <ul className="divide-y divide-border-subtle">
+                        {group.commits.map((c) => {
+                          const shortOid = c.short_oid || c.oid.slice(0, 7);
+                          const ts = commitTimestamp(c);
+                          return (
+                            <li
+                              key={c.oid}
+                              className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-surface-elevated/35 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <p className="truncate text-sm font-medium text-text-primary">
+                                  {c.subject || shortOid}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                                  <Avatar
+                                    kind="user"
+                                    src={commitAuthorAvatarUrl(
+                                      c.author_name,
+                                      c.author_email,
+                                      c.author_avatar_url,
+                                    )}
+                                    name={c.author_name || "Unknown author"}
+                                    size="xs"
+                                  />
+                                  <span className="font-mono font-medium text-text-primary">
+                                    {c.author_name || "Unknown author"}
+                                  </span>
+                                  {ts && (
+                                    <time dateTime={ts} title={ts}>
+                                      {formatRelativeTime(ts)}
+                                    </time>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <VerifiedBadge
+                                  status={c.verification_status}
+                                  keyFingerprint={c.key_fingerprint}
+                                  signerEmail={c.author_email}
+                                  compact
+                                />
+                                <span
+                                  title={c.oid}
+                                  className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted"
+                                >
+                                  {shortOid}
+                                </span>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  </section>
+                ))
+              )}
             </div>
           )}
 
@@ -965,7 +1253,7 @@ export function PRDetailView({
             size="sm"
             variant="secondary"
             disabled={busy}
-            onClick={() => setTab("conversation")}
+            onClick={() => setTab("overview")}
           >
             Review
           </Button>
