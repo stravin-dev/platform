@@ -226,9 +226,7 @@ func NewHTTPReviewMetaFetcher(baseURL string, client *http.Client) (*HTTPReviewM
 // GetPRMetadata fetches lightweight pull request metadata for OpenGraph tag injection.
 func (f *HTTPReviewMetaFetcher) GetPRMetadata(ctx context.Context, tenantID, actorID, repoID, prID string) (*PRMetadata, error) {
 	u := *f.baseURL
-	u.Path = strings.TrimRight(f.baseURL.Path, "/") +
-		"/v1/repos/" + url.PathEscape(repoID) +
-		"/pulls/" + url.PathEscape(prID)
+	setUpstreamPath(&u, "/v1/repos/"+url.PathEscape(repoID)+"/pulls/"+url.PathEscape(prID))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil) //nolint:gosec // G704: URL is built from operator-configured review upstream baseURL with PathEscape
 	if err != nil {

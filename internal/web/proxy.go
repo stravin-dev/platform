@@ -142,7 +142,11 @@ func (h *Handler) newUpstreamProxy(target *url.URL, pathRewriter func(string) st
 			pr.Out.Host = target.Host
 			if pathRewriter != nil {
 				pr.Out.URL.Path = pathRewriter(pr.In.URL.Path)
-				pr.Out.URL.RawPath = ""
+				if pr.In.URL.RawPath != "" {
+					pr.Out.URL.RawPath = pathRewriter(pr.In.URL.RawPath)
+				} else {
+					pr.Out.URL.RawPath = ""
+				}
 			}
 			sanitizeProxyHeaders(pr.Out.Header)
 

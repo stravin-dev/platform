@@ -832,15 +832,15 @@ function ShellLayout() {
               onNavigate={navigate}
             />
           ) : effectiveRoute.tab === "pulls" ? (
-            <PullsPage repoId={effectiveRoute.repo} />
+            <PullsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : effectiveRoute.tab === "actions" ? (
-            <ActionsPage repoId={effectiveRoute.repo} />
+            <ActionsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : effectiveRoute.tab === "queue" ? (
-            <MergeQueuePage repoId={effectiveRoute.repo} />
+            <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : effectiveRoute.tab === "search" ? (
-            <SearchPage repoId={effectiveRoute.repo} />
+            <SearchPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : (
-            <SettingsPage repoId={effectiveRoute.repo} />
+            <SettingsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           )}
         </Suspense>
       </main>

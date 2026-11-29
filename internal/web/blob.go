@@ -35,7 +35,7 @@ func (h *Handler) handleGetBlob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	repoID := strings.TrimSpace(r.PathValue("repo"))
-	if !isSafePathSegment(repoID) {
+	if !isSafeRepoIdentifier(repoID) {
 		writeJSONError(w, http.StatusBadRequest, "invalid repository identifier")
 		return
 	}
@@ -130,4 +130,23 @@ func isSafePathSegment(seg string) bool {
 		return false
 	}
 	return !strings.ContainsAny(seg, "/\\\x00")
+}
+
+// isSafeRepoIdentifier validates bare repo names ("bar") and org-qualified repo
+// paths ("hello/bar", "hello/world/bar") up to 5 org segments + 1 repo name.
+func isSafeRepoIdentifier(repoID string) bool {
+	trimmed := strings.TrimSpace(repoID)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") {
+		return false
+	}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) > 6 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "-" || !isSafePathSegment(p) {
+			return false
+		}
+	}
+	return true
 }
