@@ -228,6 +228,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 
 	mux.HandleFunc("POST /api/v1/orgs", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/resolve", h.handleOptionalAuthProfileProxy)
+	mux.HandleFunc("GET /api/v1/resolve", h.handleResolvePath)
 	mux.HandleFunc("GET /api/v1/orgs/{org}", h.handleOptionalAuthProfileProxy)
 	mux.HandleFunc("PUT /api/v1/orgs/{org}/avatar", h.handleAvatarUploadProxy)
 	mux.HandleFunc("DELETE /api/v1/orgs/{org}/avatar", h.handleRequiredAuthProfileProxy)

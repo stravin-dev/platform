@@ -76,26 +76,42 @@ function ShellLayout() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
+  const [resolvedBareRoute, setResolvedBareRoute] = useState<{
+    path: string;
+    authKey: boolean;
+    route: ParsedRoute;
+  } | null>(null);
   const createMenuRef = useRef<HTMLDivElement>(null);
 
-  const parsed: ParsedRoute = parseRoute(locationPath);
+  const parsed: ParsedRoute = useMemo(() => parseRoute(locationPath), [locationPath]);
+
+  const effectiveRoute: ParsedRoute =
+    parsed.kind === "resolve"
+      ? resolvedBareRoute &&
+        resolvedBareRoute.path === parsed.path &&
+        resolvedBareRoute.authKey === session.authenticated
+        ? resolvedBareRoute.route
+        : parsed
+      : parsed;
 
   const isRepoSurface =
-    parsed.kind === "code" || parsed.kind === "commits" || parsed.kind === "repo-tab";
+    effectiveRoute.kind === "code" ||
+    effectiveRoute.kind === "commits" ||
+    effectiveRoute.kind === "repo-tab";
   const activeOrg =
-    parsed.kind === "org" ||
-    parsed.kind === "code" ||
-    parsed.kind === "commits" ||
-    parsed.kind === "repo-tab"
-      ? parsed.org
+    effectiveRoute.kind === "org" ||
+    effectiveRoute.kind === "code" ||
+    effectiveRoute.kind === "commits" ||
+    effectiveRoute.kind === "repo-tab"
+      ? effectiveRoute.org
       : null;
-  const activeRepo = isRepoSurface ? parsed.repo : null;
+  const activeRepo = isRepoSurface ? effectiveRoute.repo : null;
 
   const activeRepoTab: "code" | RepoTabKind | null =
-    parsed.kind === "code" || parsed.kind === "commits"
+    effectiveRoute.kind === "code" || effectiveRoute.kind === "commits"
       ? "code"
-      : parsed.kind === "repo-tab"
-        ? parsed.tab
+      : effectiveRoute.kind === "repo-tab"
+        ? effectiveRoute.tab
         : null;
 
   useEffect(() => {
@@ -176,7 +192,101 @@ function ShellLayout() {
   );
 
   useEffect(() => {
-    if (parsed.kind !== "org" || typeof client.resolveOrgPath !== "function") {
+    if (parsed.kind !== "resolve") {
+      return;
+    }
+    const parts = parsed.path.split("/").filter(Boolean);
+    const fallbackRepoRoute: ParsedRoute = {
+      kind: "code",
+      org: parts.slice(0, -1).join("/"),
+      repo: parts[parts.length - 1] ?? "",
+      mode: "tree",
+      path: "",
+    };
+    if (typeof client.resolvePath !== "function") {
+      setResolvedBareRoute({
+        path: parsed.path,
+        authKey: session.authenticated,
+        route: fallbackRepoRoute,
+      });
+      return;
+    }
+    let active = true;
+    client
+      .resolvePath(parsed.path)
+      .then((res) => {
+        if (!active) return;
+        if (res.kind === "org") {
+          const canonical = res.canonical_path || res.org;
+          if (
+            res.redirect &&
+            canonical &&
+            canonical.toLowerCase() !== parsed.path.toLowerCase()
+          ) {
+            const target = `/${encodePathSegments(canonical)}`;
+            window.history.replaceState(null, "", target);
+            setResolvedBareRoute({
+              path: canonical,
+              authKey: session.authenticated,
+              route: { kind: "org", org: canonical },
+            });
+            setLocationPath(target);
+            return;
+          }
+          setResolvedBareRoute({
+            path: parsed.path,
+            authKey: session.authenticated,
+            route: { kind: "org", org: canonical },
+          });
+          return;
+        }
+        if (res.kind === "repo" && res.org && res.repo) {
+          setResolvedBareRoute({
+            path: parsed.path,
+            authKey: session.authenticated,
+            route: {
+              kind: "code",
+              org: res.org,
+              repo: res.repo,
+              mode: "tree",
+              path: "",
+            },
+          });
+          return;
+        }
+        setResolvedBareRoute({
+          path: parsed.path,
+          authKey: session.authenticated,
+          route: fallbackRepoRoute,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        // Fall back to RepoOverviewPage so private or unseeded repos still display
+        // the Sign-In prompt with returnTo preserved.
+        setResolvedBareRoute({
+          path: parsed.path,
+          authKey: session.authenticated,
+          route: fallbackRepoRoute,
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, parsed, session.authenticated]);
+
+  useEffect(() => {
+    if (parsed.kind !== "org") {
+      return;
+    }
+    // Gracefully canonicalize legacy incoming /o/{org_path} URLs without a reload.
+    if (locationPath.startsWith("/o/")) {
+      const canonicalURL = `/${encodePathSegments(parsed.org)}`;
+      if (window.location.pathname !== canonicalURL) {
+        window.history.replaceState(null, "", canonicalURL);
+      }
+    }
+    if (typeof client.resolveOrgPath !== "function") {
       return;
     }
     let active = true;
@@ -201,7 +311,7 @@ function ShellLayout() {
     return () => {
       active = false;
     };
-  }, [client, parsed]);
+  }, [client, locationPath, parsed]);
 
   const navigateRepoTab = (tab: "code" | RepoTabKind) => {
     if (!activeOrg || !activeRepo) return;
@@ -227,11 +337,11 @@ function ShellLayout() {
   }, [activeRepo, isRepoSurface, ownerRepos]);
 
   const ownerSegments: Array<{ label: string; href: string }> =
-    parsed.kind === "user"
+    effectiveRoute.kind === "user"
       ? [
           {
-            label: parsed.username,
-            href: `/u/${encodeURIComponent(parsed.username)}`,
+            label: effectiveRoute.username,
+            href: `/u/${encodeURIComponent(effectiveRoute.username)}`,
           },
         ]
       : activeOrg
@@ -240,10 +350,7 @@ function ShellLayout() {
             .filter(Boolean)
             .map((part, idx, parts) => ({
               label: part,
-              href:
-                idx === 0
-                  ? `/${encodePathSegments(part)}`
-                  : `/o/${encodePathSegments(parts.slice(0, idx + 1).join("/"))}`,
+              href: `/${encodePathSegments(parts.slice(0, idx + 1).join("/"))}`,
             }))
         : [];
 
@@ -563,29 +670,29 @@ function ShellLayout() {
           <div className="flex flex-col gap-1">
             {activeOrg && (
               <Button
-                variant={parsed.kind === "org" ? "secondary" : "ghost"}
-                onClick={() => navigate(`/${encodeURIComponent(activeOrg)}`)}
+                variant={effectiveRoute.kind === "org" ? "secondary" : "ghost"}
+                onClick={() => navigate(`/${encodePathSegments(activeOrg)}`)}
                 className="justify-start"
               >
                 Org: {activeOrg}
               </Button>
             )}
             <Button
-              variant={parsed.kind === "home" ? "secondary" : "ghost"}
+              variant={effectiveRoute.kind === "home" ? "secondary" : "ghost"}
               onClick={() => navigate("/")}
               className="justify-start"
             >
               Home
             </Button>
             <Button
-              variant={parsed.kind === "search" ? "secondary" : "ghost"}
+              variant={effectiveRoute.kind === "search" ? "secondary" : "ghost"}
               onClick={() => navigate("/search")}
               className="justify-start"
             >
               Code Search
             </Button>
             <Button
-              variant={parsed.kind === "settings" ? "secondary" : "ghost"}
+              variant={effectiveRoute.kind === "settings" ? "secondary" : "ghost"}
               onClick={() => navigate("/settings")}
               className="justify-start"
             >
@@ -594,21 +701,21 @@ function ShellLayout() {
             {session.authenticated && session.username && (
               <>
                 <Button
-                  variant={parsed.kind === "user" ? "secondary" : "ghost"}
+                  variant={effectiveRoute.kind === "user" ? "secondary" : "ghost"}
                   onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
                   className="justify-start"
                 >
                   Profile: {session.username}
                 </Button>
                 <Button
-                  variant={parsed.kind === "new-repo" ? "secondary" : "ghost"}
+                  variant={effectiveRoute.kind === "new-repo" ? "secondary" : "ghost"}
                   onClick={() => navigate("/new")}
                   className="justify-start"
                 >
                   + New Repository
                 </Button>
                 <Button
-                  variant={parsed.kind === "new-org" ? "secondary" : "ghost"}
+                  variant={effectiveRoute.kind === "new-org" ? "secondary" : "ghost"}
                   onClick={() => navigate("/orgs/new")}
                   className="justify-start"
                 >
@@ -628,57 +735,61 @@ function ShellLayout() {
             </div>
           }
         >
-          {parsed.kind === "home" ? (
+          {effectiveRoute.kind === "resolve" ? (
+            <div className="w-full text-sm text-text-muted">
+              Resolving {effectiveRoute.path}…
+            </div>
+          ) : effectiveRoute.kind === "home" ? (
             <DashboardPage onNavigate={navigate} />
-          ) : parsed.kind === "search" ? (
+          ) : effectiveRoute.kind === "search" ? (
             <SearchPage />
-          ) : parsed.kind === "settings" ? (
+          ) : effectiveRoute.kind === "settings" ? (
             <SettingsPage />
-          ) : parsed.kind === "new-repo" ? (
-            <CreateRepoPage defaultOwner={parsed.defaultOwner} onNavigate={navigate} />
-          ) : parsed.kind === "new-org" ? (
+          ) : effectiveRoute.kind === "new-repo" ? (
+            <CreateRepoPage defaultOwner={effectiveRoute.defaultOwner} onNavigate={navigate} />
+          ) : effectiveRoute.kind === "new-org" ? (
             <CreateOrgPage onNavigate={navigate} />
-          ) : parsed.kind === "accept-invitation" ? (
-            <AcceptInvitationPage token={parsed.token} onNavigate={navigate} />
-          ) : parsed.kind === "user" ? (
+          ) : effectiveRoute.kind === "accept-invitation" ? (
+            <AcceptInvitationPage token={effectiveRoute.token} onNavigate={navigate} />
+          ) : effectiveRoute.kind === "user" ? (
             <UserProfilePage
-              username={parsed.username}
-              initialTab={parsed.initialTab}
+              username={effectiveRoute.username}
+              initialTab={effectiveRoute.initialTab}
               onNavigate={navigate}
             />
-          ) : parsed.kind === "org" ? (
+          ) : effectiveRoute.kind === "org" ? (
             <OrgProfilePage
-              org={parsed.org}
-              initialTab={parsed.initialTab}
+              org={effectiveRoute.org}
+              initialTab={effectiveRoute.initialTab}
               onNavigate={navigate}
             />
-          ) : parsed.kind === "code" ? (
+          ) : effectiveRoute.kind === "code" ? (
             <RepoOverviewPage
-              org={parsed.org}
-              repo={parsed.repo}
-              initialRef={parsed.ref}
-              initialMode={parsed.mode}
-              initialPath={parsed.path}
+              org={effectiveRoute.org}
+              repo={effectiveRoute.repo}
+              initialRef={effectiveRoute.ref}
+              initialMode={effectiveRoute.mode}
+              initialPath={effectiveRoute.path}
               onNavigate={navigate}
             />
-          ) : parsed.kind === "commits" ? (
+          ) : effectiveRoute.kind === "commits" ? (
             <CommitLogPage
-              org={parsed.org}
-              repo={parsed.repo}
-              initialRef={parsed.ref}
-              initialPath={parsed.path}
+              org={effectiveRoute.org}
+              repo={effectiveRoute.repo}
+              initialRef={effectiveRoute.ref}
+              initialPath={effectiveRoute.path}
               onNavigate={navigate}
             />
-          ) : parsed.tab === "pulls" ? (
-            <PullsPage repoId={parsed.repo} />
-          ) : parsed.tab === "actions" ? (
-            <ActionsPage repoId={parsed.repo} />
-          ) : parsed.tab === "queue" ? (
-            <MergeQueuePage repoId={parsed.repo} />
-          ) : parsed.tab === "search" ? (
-            <SearchPage repoId={parsed.repo} />
+          ) : effectiveRoute.tab === "pulls" ? (
+            <PullsPage repoId={effectiveRoute.repo} />
+          ) : effectiveRoute.tab === "actions" ? (
+            <ActionsPage repoId={effectiveRoute.repo} />
+          ) : effectiveRoute.tab === "queue" ? (
+            <MergeQueuePage repoId={effectiveRoute.repo} />
+          ) : effectiveRoute.tab === "search" ? (
+            <SearchPage repoId={effectiveRoute.repo} />
           ) : (
-            <SettingsPage repoId={parsed.repo} />
+            <SettingsPage repoId={effectiveRoute.repo} />
           )}
         </Suspense>
       </main>

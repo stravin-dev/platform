@@ -283,7 +283,7 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     const yourOrgsHeading = screen.getByText("Your organizations");
     expect(yourOrgsHeading).toBeInTheDocument();
     const yourOrgsLinks = screen.getAllByRole("link", { name: "acme/platform" });
-    expect(yourOrgsLinks.some((link) => link.getAttribute("href") === "/o/acme/platform")).toBe(
+    expect(yourOrgsLinks.some((link) => link.getAttribute("href") === "/acme/platform")).toBe(
       true,
     );
     expect(screen.getByText("Explore")).toBeInTheDocument();
@@ -364,7 +364,7 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     });
   });
 
-  it("renders nested orgs in Your organizations with muted parent prefix, wbr boundary, bold leaf, and /o/ href", async () => {
+  it("renders nested orgs in Your organizations with muted parent prefix, wbr boundary, bold leaf, and canonical href", async () => {
     window.history.replaceState(null, "", "/");
     const client = createMockClient({ authenticated: true });
     (client.getDashboard as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -390,7 +390,7 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     );
 
     const orgLink = await screen.findByRole("link", { name: "hello/world" });
-    expect(orgLink).toHaveAttribute("href", "/o/hello/world");
+    expect(orgLink).toHaveAttribute("href", "/hello/world");
     expect(orgLink).toHaveClass("min-w-0", "flex-1");
 
     const mutedParent = orgLink.querySelector("span.font-normal.text-text-muted");

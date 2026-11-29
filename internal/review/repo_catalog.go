@@ -422,7 +422,7 @@ func (s *Service) UpsertRepository(ctx context.Context, in UpsertRepositoryInput
 	if err != nil {
 		return nil, err
 	}
-	ownerSlug, err := validateSlugPart("owner_slug", in.OwnerSlug)
+	ownerSlug, err := ValidateOrgPath(in.OwnerSlug)
 	if err != nil {
 		return nil, err
 	}

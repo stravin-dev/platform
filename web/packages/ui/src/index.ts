@@ -107,6 +107,7 @@ export {
   type CreateOrganizationInput,
   type MoveOrganizationInput,
   type OrgResolveResult,
+  type ResolvePathResult,
   type UpdateOrganizationInput,
   type OrgMemberView,
   type OrgMembership,

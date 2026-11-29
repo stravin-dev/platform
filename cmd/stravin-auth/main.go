@@ -100,16 +100,23 @@ func run() error {
 		tp.Logger.Info("configured s3 avatar object store", "endpoint", s3Endpoint, "bucket", envOr("STRAVIN_AVATAR_S3_BUCKET", "stravin-avatars"))
 	}
 
+	var repoChecker auth.RepoCollisionChecker
+	if reviewURL := strings.TrimSpace(os.Getenv("STRAVIN_REVIEW_URL")); reviewURL != "" {
+		repoChecker = &auth.HTTPRepoCollisionChecker{BaseURL: reviewURL}
+		tp.Logger.Info("configured stravin-review repo collision checker", "url", reviewURL)
+	}
+
 	svc, err := auth.NewService(auth.ServiceConfig{
 		Store: store,
 		WebAuthn: auth.NewWebAuthnVerifier(auth.WebAuthnConfig{
 			RPID:     envOr("STRAVIN_AUTH_RP_ID", "localhost"),
 			RPOrigin: envOr("STRAVIN_AUTH_RP_ORIGIN", "http://localhost:8080"),
 		}),
-		JWKS:        jwksMgr,
-		Revocations: revocations,
-		Events:      pub,
-		AvatarStore: avatarStore,
+		JWKS:                 jwksMgr,
+		Revocations:          revocations,
+		Events:               pub,
+		AvatarStore:          avatarStore,
+		RepoCollisionChecker: repoChecker,
 	})
 	if err != nil {
 		return err

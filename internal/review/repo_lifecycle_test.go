@@ -504,3 +504,101 @@ func TestRepoLifecycle_InitRepoAuthorIdentity(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateRepository_SubOrgCollisionAndFailClosed(t *testing.T) {
+	t.Run("in-memory authorizer blocks repo colliding with sibling sub-org", func(t *testing.T) {
+		store := NewMemoryStore()
+		authz := NewInMemoryOrgAuthorizer()
+		authz.SetOrg("acme", "acme", false, map[string]string{"usr_alice": "owner"})
+		authz.SetOrg("acme", "acme/eng", false, map[string]string{"usr_alice": "owner"})
+
+		svc := NewService(store, WithOrgAuthorizer(authz))
+		handler := NewHandler(svc)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/orgs/acme/repos", strings.NewReader(`{"name":"eng"}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict when sibling sub-org exists, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "sub-organization") {
+			t.Fatalf("expected clear collision error message, got %s", rec.Body.String())
+		}
+
+		// Non-colliding sibling repo succeeds.
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/acme/repos", strings.NewReader(`{"name":"api"}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 Created for non-colliding repo, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("HTTPOrgAuthorizer rejects collision and fails closed on auth 5xx", func(t *testing.T) {
+		resolveStatus := http.StatusOK
+		authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/orgs/acme":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"org_acme","slug":"acme","is_personal":false}`))
+			case "/v1/orgs/acme/members":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"members":[{"principal_id":"usr_alice","username":"alice","role":"owner"}]}`))
+			case "/v1/orgs/resolve":
+				w.WriteHeader(resolveStatus)
+				if resolveStatus == http.StatusOK {
+					_, _ = w.Write([]byte(`{"canonical_path":"acme/eng","redirect":false}`))
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer authServer.Close()
+
+		store := NewMemoryStore()
+		svc := NewService(store, WithOrgAuthorizer(&HTTPOrgAuthorizer{
+			BaseURL: authServer.URL,
+			Client:  authServer.Client(),
+		}))
+		handler := NewHandler(svc)
+
+		// 1. Sub-org (or redirect alias) exists -> 409 Conflict.
+		req := httptest.NewRequest(http.MethodPost, "/v1/orgs/acme/repos", strings.NewReader(`{"name":"eng"}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict from HTTPOrgAuthorizer, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// 2. stravin-auth returns 503 -> fail closed (must NOT create repo).
+		resolveStatus = http.StatusServiceUnavailable
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/acme/repos", strings.NewReader(`{"name":"eng"}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code == http.StatusCreated || rec.Code == http.StatusOK {
+			t.Fatalf("expected fail-closed error on auth 503, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if _, err := store.GetRepositoryByOwnerName(context.Background(), "acme", "acme", "eng"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected repo not to be created on auth 503, err=%v", err)
+		}
+
+		// 3. stravin-auth returns 404 -> creation succeeds.
+		resolveStatus = http.StatusNotFound
+		req = httptest.NewRequest(http.MethodPost, "/v1/orgs/acme/repos", strings.NewReader(`{"name":"eng"}`))
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 Created when resolve returns 404, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+}

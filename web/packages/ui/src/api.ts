@@ -789,6 +789,19 @@ export interface OrgResolveResult {
   requested_path: string;
 }
 
+export type ResolvePathResult =
+  | {
+      kind: "org";
+      org: string;
+      redirect?: boolean;
+      canonical_path?: string;
+    }
+  | {
+      kind: "repo";
+      org: string;
+      repo: string;
+    };
+
 export type TeamTargetType = "repo" | "org";
 
 export interface TeamRoleBinding {
@@ -2126,6 +2139,13 @@ export class StravinApiClient {
     const qs = new URLSearchParams({ path });
     return this.request<OrgResolveResult>(
       `/api/v1/orgs/resolve?${qs.toString()}`,
+    );
+  }
+
+  resolvePath(path: string): Promise<ResolvePathResult> {
+    const qs = new URLSearchParams({ path });
+    return this.request<ResolvePathResult>(
+      `/api/v1/resolve?${qs.toString()}`,
     );
   }
 
