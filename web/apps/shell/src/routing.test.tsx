@@ -27,10 +27,20 @@ describe("Shell URL router", () => {
     });
   });
 
-  it("routes /:org and /o/:org to Org Profile without colliding with reserved routes", () => {
+  it("routes bare 1-segment paths to resolve (preserving ?tab=) and legacy /o/:org to Org Profile without colliding with reserved routes", () => {
     expect(parseRoute("/acme")).toEqual({
-      kind: "org",
-      org: "acme",
+      kind: "resolve",
+      path: "acme",
+    });
+    expect(parseRoute("/benwart?tab=repositories")).toEqual({
+      kind: "resolve",
+      path: "benwart",
+      tab: "repositories",
+    });
+    expect(parseRoute("/benwart?tab=organizations")).toEqual({
+      kind: "resolve",
+      path: "benwart",
+      tab: "organizations",
     });
     expect(parseRoute("/o/acme")).toEqual({
       kind: "org",

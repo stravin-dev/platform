@@ -131,14 +131,14 @@ describe("Header user account dropdown menu", () => {
     };
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Profile" }));
-    expect(window.location.pathname + window.location.search).toBe("/u/alice");
+    expect(window.location.pathname + window.location.search).toBe("/alice");
     expect(within(header).queryByRole("menu", { name: "Account menu" })).not.toBeInTheDocument();
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Repositories" }));
-    expect(window.location.pathname + window.location.search).toBe("/u/alice?tab=repositories");
+    expect(window.location.pathname + window.location.search).toBe("/alice?tab=repositories");
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Organizations" }));
-    expect(window.location.pathname + window.location.search).toBe("/u/alice");
+    expect(window.location.pathname + window.location.search).toBe("/alice");
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Code Search" }));
     expect(window.location.pathname).toBe("/search");

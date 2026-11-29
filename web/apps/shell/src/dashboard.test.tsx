@@ -403,4 +403,36 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     const roleBadge = orgLink.parentElement?.querySelector("span.shrink-0.self-start");
     expect(roleBadge).toHaveTextContent("owner");
   });
+
+  it("emits bare /{username} links with zero /u/ hrefs across anonymous and authenticated dashboards (#94)", async () => {
+    window.history.replaceState(null, "", "/");
+    const anonClient = createMockClient({ authenticated: false });
+    const { container: anonContainer, unmount } = render(
+      <App client={anonClient} initialSession={{ authenticated: false }} />,
+    );
+
+    const anonUserLink = await screen.findByRole("link", { name: "Alice Engineer" });
+    expect(anonUserLink).toHaveAttribute("href", "/alice");
+    for (const a of Array.from(anonContainer.querySelectorAll("a"))) {
+      expect(a.getAttribute("href") ?? "").not.toContain("/u/");
+    }
+    unmount();
+
+    const authClient = createMockClient({ authenticated: true });
+    const { container: authContainer } = render(
+      <App
+        client={authClient}
+        initialSession={{ authenticated: true, user_id: "u_alice", username: "alice", role: "owner" }}
+      />,
+    );
+
+    expect(await screen.findByText(/Good (morning|afternoon|evening), alice/)).toBeInTheDocument();
+    const links = Array.from(authContainer.querySelectorAll("a")).map(
+      (a) => a.getAttribute("href") ?? "",
+    );
+    expect(links).toContain("/alice");
+    for (const href of links) {
+      expect(href).not.toContain("/u/");
+    }
+  });
 });

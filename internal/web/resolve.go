@@ -17,10 +17,11 @@ import (
 )
 
 // ResolvePathResponse is returned by GET /api/v1/resolve?path=... to disambiguate
-// bare multi-segment URLs into either an organization (with redirect metadata) or a repository.
+// bare 1-to-5 segment URLs into a user profile, an organization (with redirect metadata), or a repository.
 type ResolvePathResponse struct {
 	Kind          string `json:"kind"`
-	Org           string `json:"org"`
+	Username      string `json:"username,omitempty"`
+	Org           string `json:"org,omitempty"`
 	Repo          string `json:"repo,omitempty"`
 	Redirect      bool   `json:"redirect,omitempty"`
 	CanonicalPath string `json:"canonical_path,omitempty"`
@@ -32,7 +33,7 @@ func parseResolvableBarePath(raw string) ([]string, string, bool) {
 		return nil, "", false
 	}
 	parts := strings.Split(trimmed, "/")
-	if len(parts) < 2 || len(parts) > 5 {
+	if len(parts) < 1 || len(parts) > 5 {
 		return nil, "", false
 	}
 	for _, seg := range parts {
@@ -75,6 +76,14 @@ func (h *Handler) handleResolvePath(w http.ResponseWriter, r *http.Request) {
 			if canonical == "" {
 				canonical = cleanPath
 			}
+			if len(segments) == 1 && orgRes.Organization.IsPersonal {
+				writeJSON(w, http.StatusOK, ResolvePathResponse{
+					Kind:          "user",
+					Username:      canonical,
+					CanonicalPath: canonical,
+				})
+				return
+			}
 			writeJSON(w, http.StatusOK, ResolvePathResponse{
 				Kind:          "org",
 				Org:           canonical,
@@ -83,9 +92,30 @@ func (h *Handler) handleResolvePath(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if len(segments) == 1 {
+			userView, userFound, userErr := h.resolveUserFromAuth(r.Context(), tid, sess, secret, cleanPath)
+			if userErr != nil {
+				writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+				return
+			}
+			if userFound {
+				canonicalUser := strings.TrimSpace(userView.Username)
+				if canonicalUser == "" {
+					canonicalUser = cleanPath
+				}
+				writeJSON(w, http.StatusOK, ResolvePathResponse{
+					Kind:          "user",
+					Username:      canonicalUser,
+					CanonicalPath: canonicalUser,
+				})
+				return
+			}
+			writeJSONError(w, http.StatusNotFound, ErrNotFound.Error())
+			return
+		}
 	}
 
-	if h.reviewUpstream != nil {
+	if len(segments) >= 2 && h.reviewUpstream != nil {
 		owner := strings.Join(segments[:len(segments)-1], "/")
 		repoName := segments[len(segments)-1]
 		metaPath := "/v1/catalog/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repoName)
@@ -172,6 +202,56 @@ func (h *Handler) resolveOrgFromAuth(
 	var out auth.OrgResolveResult
 	if err := json.Unmarshal(body, &out); err != nil {
 		return auth.OrgResolveResult{}, false, err
+	}
+	return out, true, nil
+}
+
+func (h *Handler) resolveUserFromAuth(
+	ctx context.Context,
+	tenantID string,
+	sess *VerifiedSession,
+	sessionSecret string,
+	username string,
+) (auth.UserProfileView, bool, error) {
+	target := *h.authUpstream
+	setUpstreamPath(&target, "/v1/users/"+url.PathEscape(username))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil) //nolint:gosec // G704: operator-configured authUpstream
+	if err != nil {
+		return auth.UserProfileView{}, false, err
+	}
+	req.Header.Set(tenant.HeaderName, tenantID)
+	if sess != nil {
+		req.Header.Set(ActorHeaderName, sess.UserID)
+		req.Header.Set(PrincipalHeaderName, sess.UserID)
+		if sess.Role != "" {
+			req.Header.Set(RoleHeaderName, sess.Role)
+		}
+		if sessionSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+sessionSecret)
+		}
+	}
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+
+	resp, err := h.upstreamClient.Do(req) //nolint:gosec // operator-configured authUpstream
+	if err != nil {
+		return auth.UserProfileView{}, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamJSONBytes))
+	if err != nil {
+		return auth.UserProfileView{}, false, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return auth.UserProfileView{}, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return auth.UserProfileView{}, false, ErrUpstreamUnavailable
+	}
+	var out auth.UserProfileView
+	if err := json.Unmarshal(body, &out); err != nil {
+		return auth.UserProfileView{}, false, err
 	}
 	return out, true, nil
 }

@@ -71,12 +71,12 @@ export function UserAccountMenu({
   };
 
   const username = session.username ?? "";
-  const profilePath = username ? `/u/${encodeURIComponent(username)}` : "/";
+  const profilePath = username ? `/${encodeURIComponent(username)}` : "/";
   const reposPath = username
-    ? `/u/${encodeURIComponent(username)}?tab=repositories`
+    ? `/${encodeURIComponent(username)}?tab=repositories`
     : "/";
   const orgsPath = username
-    ? `/u/${encodeURIComponent(username)}`
+    ? `/${encodeURIComponent(username)}`
     : "/orgs/new";
 
   const selectRoute = (path: string) => {
