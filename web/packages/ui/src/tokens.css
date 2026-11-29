@@ -38,6 +38,12 @@
   --color-btn-primary-fg: #14181F;
   --color-btn-primary-hover-bg: #64C5B9;
   --color-btn-primary-hover-fg: #14181F;
+  --color-heatmap-0: #1B222C;
+  --color-heatmap-1: #163F3B;
+  --color-heatmap-2: #1C6E66;
+  --color-heatmap-3: #2A9D8F;
+  --color-heatmap-4: #64C5B9;
+  --color-heatmap-border: rgba(255, 255, 255, 0.05);
 
   /* Typography */
   --font-display: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
@@ -63,6 +69,12 @@
   --color-btn-primary-fg: #14181F;
   --color-btn-primary-hover-bg: #64C5B9;
   --color-btn-primary-hover-fg: #14181F;
+  --color-heatmap-0: #1B222C;
+  --color-heatmap-1: #163F3B;
+  --color-heatmap-2: #1C6E66;
+  --color-heatmap-3: #2A9D8F;
+  --color-heatmap-4: #64C5B9;
+  --color-heatmap-border: rgba(255, 255, 255, 0.05);
 }
 
 /* Light mode tokens — aligned to Zensical default scheme (extra.css) */
@@ -83,6 +95,12 @@
   --color-btn-primary-fg: #F7F6F2;
   --color-btn-primary-hover-bg: #1C6E66;
   --color-btn-primary-hover-fg: #F7F6F2;
+  --color-heatmap-0: #EAE7DF;
+  --color-heatmap-1: #B7E4DD;
+  --color-heatmap-2: #64C5B9;
+  --color-heatmap-3: #2A9D8F;
+  --color-heatmap-4: #1C6E66;
+  --color-heatmap-border: rgba(20, 24, 31, 0.08);
 }
 
 /* Pre-paint system light preference before JS hydrates data-theme */
@@ -104,6 +122,12 @@
     --color-btn-primary-fg: #F7F6F2;
     --color-btn-primary-hover-bg: #1C6E66;
     --color-btn-primary-hover-fg: #F7F6F2;
+    --color-heatmap-0: #EAE7DF;
+    --color-heatmap-1: #B7E4DD;
+    --color-heatmap-2: #64C5B9;
+    --color-heatmap-3: #2A9D8F;
+    --color-heatmap-4: #1C6E66;
+    --color-heatmap-border: rgba(20, 24, 31, 0.08);
   }
 }
 

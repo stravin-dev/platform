@@ -7,13 +7,18 @@ export interface ContributionHeatmapProps {
   to?: string;
 }
 
-const RAMP_COLORS = [
-  "#1B222C",
-  "#163F3B",
-  "#1C6E66",
-  "#2A9D8F",
-  "#64C5B9",
+const RAMP_TOKENS = [
+  "var(--color-heatmap-0)",
+  "var(--color-heatmap-1)",
+  "var(--color-heatmap-2)",
+  "var(--color-heatmap-3)",
+  "var(--color-heatmap-4)",
 ] as const;
+
+const CELL_OUTLINE_STYLE = {
+  outline: "1px solid var(--color-heatmap-border)",
+  outlineOffset: "-1px",
+} as const;
 
 const MONTH_NAMES = [
   "Jan",
@@ -125,13 +130,13 @@ export function ContributionHeatmap({
 
         <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
           <span>Less</span>
-          {RAMP_COLORS.map((hex, idx) => (
+          {RAMP_TOKENS.map((token, idx) => (
             <span
-              key={hex}
+              key={token}
               aria-hidden="true"
               data-heatmap-legend={idx}
               className="inline-block h-2.5 w-2.5 rounded-[2px]"
-              style={{ backgroundColor: hex }}
+              style={{ backgroundColor: token, ...CELL_OUTLINE_STYLE }}
             />
           ))}
           <span>More</span>
@@ -176,7 +181,7 @@ export function ContributionHeatmap({
                     data-level={cell.level}
                     title={`${cell.isoDate}: ${cell.count} contribution${cell.count === 1 ? "" : "s"} (${cell.commits} commits, ${cell.prs} PRs, ${cell.reviews} reviews, ${cell.merges} merges)`}
                     className="h-[11px] w-[11px] rounded-[2px] transition-opacity hover:opacity-85"
-                    style={{ backgroundColor: RAMP_COLORS[cell.level] }}
+                    style={{ backgroundColor: RAMP_TOKENS[cell.level], ...CELL_OUTLINE_STYLE }}
                   />
                 )),
               )}
