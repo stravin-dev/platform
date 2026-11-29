@@ -338,4 +338,61 @@ describe("New Pull Request branch dropdowns (#137)", () => {
     expect(screen.getByRole("button", { name: "Base branch" })).toHaveTextContent("trunk");
     expect(screen.getByRole("button", { name: "Head branch" })).toHaveTextContent("feat/nested");
   });
+
+  it("omits all stacked PR inputs, references, and payload fields from the New Pull Request form (#149)", async () => {
+    const onOpenPr = vi.fn();
+    const { client } = makeClient({
+      refsResponse: {
+        default_branch: "main",
+        branch_count: 2,
+        tag_count: 0,
+        refs: [
+          { name: "refs/heads/main", short_name: "main", target_oid: "aaa", kind: "branch", is_default: true },
+          { name: "refs/heads/feat/clean", short_name: "feat/clean", target_oid: "bbb", kind: "branch" },
+        ],
+      },
+      onOpenPr,
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="hello/bar" />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+
+    const headTrigger = screen.getByRole("button", { name: "Head branch" });
+    await waitFor(() => {
+      expect(headTrigger).toHaveTextContent("feat/clean");
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "Open Pull Request" });
+    expect(within(dialog).queryByLabelText(/stack/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/stack/i)).not.toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/stack|FULL_STACK_ATOMIC|BOTTOM_UP_CASCADE/i);
+
+    fireEvent.change(within(dialog).getByLabelText("Title"), {
+      target: { value: "feat: clean PR form" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Description"), {
+      target: { value: "No stacked PR fields" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Pull Request" }));
+
+    await waitFor(() => {
+      expect(onOpenPr).toHaveBeenCalledTimes(1);
+    });
+    const payload = onOpenPr.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload).toEqual({
+      title: "feat: clean PR form",
+      description: "No stacked PR fields",
+      author_id: "usr_alice",
+      source_branch: "feat/clean",
+      target_branch: "main",
+    });
+    expect(payload).not.toHaveProperty("stack_merge_mode");
+    expect(payload).not.toHaveProperty("stack_id");
+    expect(payload).not.toHaveProperty("parent_pr_id");
+  });
 });

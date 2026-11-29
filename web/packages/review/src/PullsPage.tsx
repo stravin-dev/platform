@@ -10,7 +10,6 @@ import {
   type PullRequest,
   type RefEntry,
   type SelectMenuOption,
-  type StackMergeMode,
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
 import { resolveDisplayUsername, userAvatarUrl } from "./prTimeline";
@@ -99,7 +98,6 @@ export function PullsPage({
   const [branches, setBranches] = useState<string[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchesError, setBranchesError] = useState<string | null>(null);
-  const [stackMergeMode, setStackMergeMode] = useState<StackMergeMode>("FULL_STACK_ATOMIC");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -227,7 +225,6 @@ export function PullsPage({
         author_id: session.user_id ?? "anonymous",
         source_branch: sourceBranch,
         target_branch: targetBranch,
-        stack_merge_mode: stackMergeMode,
       });
       setCreateOpen(false);
       setTitle("");
@@ -504,20 +501,6 @@ export function PullsPage({
                 {branchValidationMessage}
               </p>
             ))}
-          <div>
-            <label htmlFor="pr-merge-mode" className="block text-xs font-medium text-text-muted">
-              Stack merge mode
-            </label>
-            <select
-              id="pr-merge-mode"
-              value={stackMergeMode}
-              onChange={(e) => setStackMergeMode(e.target.value as StackMergeMode)}
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-link"
-            >
-              <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
-              <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>
-            </select>
-          </div>
           <div>
             <label htmlFor="pr-desc" className="block text-xs font-medium text-text-muted">
               Description
