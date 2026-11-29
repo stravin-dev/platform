@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   ApiError,
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -10,6 +11,7 @@ import {
   type StravinApiClient,
   type VerifiedCommit,
 } from "@stravin/ui";
+import { commitAuthorAvatarUrl } from "./commitAvatar";
 
 export interface CommitLogPageProps {
   org: string;
@@ -21,25 +23,6 @@ export interface CommitLogPageProps {
 }
 
 const COMMIT_PAGE_SIZE = 30;
-const AVATAR_COLORS = ["#2A9D8F", "#5B8DEF", "#D4A34B", "#E06D53", "#64C5B9", "#7A8B99"];
-
-function avatarBg(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? "#2A9D8F";
-}
-
-function initialsFor(name: string): string {
-  const cleaned = name.trim();
-  if (!cleaned) return "ST";
-  const parts = cleaned.split(/[\s_-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase();
-}
 
 function formatRelativeTime(iso?: string): string {
   if (!iso) return "";
@@ -292,13 +275,16 @@ export function CommitLogPage({
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-basalt-950"
-                        style={{ backgroundColor: avatarBg(commit.author_name || "stravin") }}
-                      >
-                        {initialsFor(commit.author_name || "ST")}
-                      </span>
+                      <Avatar
+                        kind="user"
+                        src={commitAuthorAvatarUrl(
+                          commit.author_name,
+                          commit.author_email,
+                          commit.author_avatar_url,
+                        )}
+                        name={commit.author_name || "Unknown author"}
+                        size="xs"
+                      />
                       <span className="font-mono font-medium text-text-primary">
                         {commit.author_name}
                       </span>

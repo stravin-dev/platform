@@ -994,6 +994,8 @@ export interface CommitSummary {
   short_oid: string;
   subject: string;
   author_name: string;
+  author_email?: string;
+  author_avatar_url?: string;
   author_time: string;
 }
 
@@ -1004,6 +1006,7 @@ export interface VerifiedCommit {
   parent_oids: string[];
   author_name: string;
   author_email: string;
+  author_avatar_url?: string;
   author_time: string;
   committer_name: string;
   committer_email: string;

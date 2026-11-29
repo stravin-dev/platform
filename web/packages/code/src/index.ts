@@ -7,6 +7,7 @@ export {
   CommitLogPage,
   type CommitLogPageProps,
 } from "./CommitLogPage";
+export { commitAuthorAvatarUrl } from "./commitAvatar";
 export {
   CodeBlobViewer,
   detectCodeLanguage,
