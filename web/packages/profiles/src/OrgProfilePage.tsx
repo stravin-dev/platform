@@ -1034,7 +1034,7 @@ export function OrgProfilePage({
                         key={m.principal_id}
                         type="button"
                         title={`${m.display_name || m.username} (@${m.username})`}
-                        onClick={() => go(`/u/${m.username}`)}
+                        onClick={() => go(`/${encodeURIComponent(m.username)}`)}
                         className="cursor-pointer rounded-full transition-transform hover:scale-105"
                       >
                         <Avatar
@@ -1177,7 +1177,7 @@ export function OrgProfilePage({
                     >
                       <button
                         type="button"
-                        onClick={() => go(`/u/${m.username}`)}
+                        onClick={() => go(`/${encodeURIComponent(m.username)}`)}
                         className="flex cursor-pointer items-center gap-3 text-left"
                       >
                         <Avatar
@@ -1628,7 +1628,7 @@ export function OrgProfilePage({
         onClose={() => setDeleteModalOpen(false)}
         onDeleted={() => {
           setDeleteModalOpen(false);
-          go(session.username ? `/u/${encodeURIComponent(session.username)}` : "/");
+          go(session.username ? `/${encodeURIComponent(session.username)}` : "/");
         }}
       />
     </div>

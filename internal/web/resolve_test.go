@@ -52,6 +52,18 @@ func TestBFFResolveBarePath(t *testing.T) {
 		t.Fatalf("CreateOrganization acme: %v", err)
 	}
 	if _, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
+		Slug:        "old-corp",
+		DisplayName: "Old Corp",
+	}); err != nil {
+		t.Fatalf("CreateOrganization old-corp: %v", err)
+	}
+	newCorpSlug := "new-corp"
+	if _, err := authSvc.MoveOrganization(ctx, alice.ID, "old-corp", auth.MoveOrganizationRequest{
+		Slug: &newCorpSlug,
+	}); err != nil {
+		t.Fatalf("MoveOrganization old-corp -> new-corp: %v", err)
+	}
+	if _, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
 		Slug:        "old-eng",
 		ParentPath:  "acme",
 		DisplayName: "Eng",
@@ -200,8 +212,53 @@ func TestBFFResolveBarePath(t *testing.T) {
 		t.Fatalf("acme/does-not-exist: expected 404, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 7. Invalid paths -> 400 Bad Request.
-	for _, bad := range []string{"", "acme", "a/b/c/d/e/f", "acme/../secret", "acme/-/settings"} {
+	// 7. 1-segment personal org / user -> kind: "user".
+	rec = callResolve("alice", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got = ResolvePathResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode alice: %v", err)
+	}
+	if got.Kind != "user" || got.Username != "alice" || got.CanonicalPath != "alice" || got.Org != "" {
+		t.Fatalf("unexpected 1-segment user resolve: %+v", got)
+	}
+
+	// 8. 1-segment non-personal org -> kind: "org".
+	rec = callResolve("acme", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("acme: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got = ResolvePathResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode acme: %v", err)
+	}
+	if got.Kind != "org" || got.Org != "acme" || got.CanonicalPath != "acme" || got.Redirect || got.Username != "" {
+		t.Fatalf("unexpected 1-segment org resolve: %+v", got)
+	}
+
+	// 9. 1-segment org redirect alias -> kind: "org" + redirect: true.
+	rec = callResolve("old-corp", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("old-corp: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got = ResolvePathResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode old-corp: %v", err)
+	}
+	if got.Kind != "org" || got.Org != "new-corp" || got.CanonicalPath != "new-corp" || !got.Redirect {
+		t.Fatalf("unexpected 1-segment org alias resolve: %+v", got)
+	}
+
+	// 10. 1-segment nonexistent -> 404.
+	rec = callResolve("nobody-here", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("nobody-here: expected 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 11. Invalid paths -> 400 Bad Request.
+	for _, bad := range []string{"", "-", "a/b/c/d/e/f", "acme/../secret", "acme/-/settings"} {
 		rec = callResolve(bad, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad path %q: expected 400, got %d: %s", bad, rec.Code, strings.TrimSpace(rec.Body.String()))

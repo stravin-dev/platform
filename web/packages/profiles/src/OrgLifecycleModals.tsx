@@ -725,7 +725,7 @@ export function CreateRepoPage({
             size="sm"
             onClick={() =>
               navigateTo(
-                username ? `/u/${encodeURIComponent(username)}` : "/",
+                username ? `/${encodeURIComponent(username)}` : "/",
                 onNavigate,
               )
             }
@@ -922,7 +922,7 @@ export function CreateOrgPage({
             size="sm"
             onClick={() =>
               navigateTo(
-                session.username ? `/u/${encodeURIComponent(session.username)}` : "/",
+                session.username ? `/${encodeURIComponent(session.username)}` : "/",
                 onNavigate,
               )
             }
@@ -1050,7 +1050,7 @@ export function AcceptInvitationPage({
                 size="sm"
                 onClick={() =>
                   navigateTo(
-                    session.username ? `/u/${encodeURIComponent(session.username)}` : "/",
+                    session.username ? `/${encodeURIComponent(session.username)}` : "/",
                     onNavigate,
                   )
                 }

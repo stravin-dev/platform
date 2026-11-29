@@ -32,9 +32,6 @@ function repoHref(repo: RepositoryItem, fallbackOwner = ""): string {
 
 function ownerHref(repo: RepositoryItem, fallbackOwner = ""): string {
   const owner = repo.owner_slug || fallbackOwner;
-  if (repo.owner_type === "user") {
-    return `/u/${encodeURIComponent(owner)}`;
-  }
   return `/${encodePathSegments(owner)}`;
 }
 
@@ -408,7 +405,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             ) : (
               <ul className="space-y-2.5">
                 {data.public_users.map((user) => {
-                  const href = `/u/${encodeURIComponent(user.username)}`;
+                  const href = `/${encodeURIComponent(user.username)}`;
                   return (
                     <li key={user.username} className="flex items-start gap-2.5 min-w-0">
                       <Avatar
@@ -446,7 +443,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   }
 
   // Logged-in 3-column Dashboard
-  const profilePath = `/u/${encodeURIComponent(username)}`;
+  const profilePath = `/${encodeURIComponent(username)}`;
 
   return (
     <div className="grid w-full grid-cols-1 gap-5 lg:grid-cols-[17rem_minmax(0,1fr)_18rem]">
@@ -765,7 +762,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                 </h3>
                 <ul className="mt-1.5 space-y-1.5">
                   {data.public_users.slice(0, 6).map((user) => {
-                    const href = `/u/${encodeURIComponent(user.username)}`;
+                    const href = `/${encodeURIComponent(user.username)}`;
                     return (
                       <li key={user.username} className="truncate">
                         <a

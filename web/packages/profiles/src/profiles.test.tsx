@@ -788,4 +788,41 @@ describe("CreateOrgPage slash blocking", () => {
     );
     expect(hints.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("navigates to bare /{username} (not /u/{username}) when clicking an org member (#94)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const memberAvatarBtn = await screen.findByTitle("Ben Wart (@benwart)");
+    fireEvent.click(memberAvatarBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/benwart");
+  });
 });

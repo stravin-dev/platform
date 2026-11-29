@@ -31,7 +31,12 @@ function mockRepos(owner: string, names: string[]): RepositoryItem[] {
 
 function createStubClient(
   orgRepos: Record<string, RepositoryItem[]> = {},
-  resolveMap: Record<string, { kind: "org"; org: string; redirect?: boolean; canonical_path?: string } | { kind: "repo"; org: string; repo: string }> = {},
+  resolveMap: Record<
+    string,
+    | { kind: "user"; username: string; canonical_path?: string }
+    | { kind: "org"; org: string; redirect?: boolean; canonical_path?: string }
+    | { kind: "repo"; org: string; repo: string }
+  > = {},
 ) {
   const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -65,8 +70,8 @@ function createStubClient(
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    return new Response(JSON.stringify({}), {
-      status: 200,
+    return new Response(JSON.stringify({ error: "not found" }), {
+      status: 404,
       headers: { "Content-Type": "application/json" },
     });
   });
@@ -86,9 +91,15 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
   });
 
   it("unifies header org and username link styling, formatting, and navigation (#52)", async () => {
-    const client = createStubClient({ acme: mockRepos("acme", ["widgets"]) });
+    const client = createStubClient(
+      { acme: mockRepos("acme", ["widgets"]) },
+      {
+        alice: { kind: "user", username: "alice", canonical_path: "alice" },
+        acme: { kind: "org", org: "acme", canonical_path: "acme", redirect: false },
+      },
+    );
 
-    // Render on user profile route /u/alice
+    // Render on legacy user profile route /u/alice -> canonicalizes to /alice with zero /u/ hrefs
     window.history.pushState(null, "", "/u/alice");
     const { unmount } = render(
       <App client={client} initialSession={{ authenticated: false }} />,
@@ -96,12 +107,13 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
     const header = screen.getByRole("banner");
     const userLink = within(header).getByRole("link", { name: "alice" });
-    expect(userLink).toHaveAttribute("href", "/u/alice");
+    expect(userLink).toHaveAttribute("href", "/alice");
+    expect(window.location.pathname).toBe("/alice");
     const userClassName = userLink.className;
 
-    // Clicking user link keeps SPA navigation on /u/alice
+    // Clicking user link keeps SPA navigation on /alice
     fireEvent.click(userLink);
-    expect(window.location.pathname).toBe("/u/alice");
+    expect(window.location.pathname).toBe("/alice");
     unmount();
 
     // Render on org route /acme
@@ -110,7 +122,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       <App client={client} initialSession={{ authenticated: false }} />,
     );
     const orgHeader = screen.getByRole("banner");
-    const orgLink = within(orgHeader).getByRole("link", { name: "acme" });
+    const orgLink = await within(orgHeader).findByRole("link", { name: "acme" });
     expect(orgLink).toHaveAttribute("href", "/acme");
     expect(orgLink.className).toBe(userClassName);
     unmountOrg();
@@ -125,6 +137,144 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
     fireEvent.click(repoOrgLink);
     expect(window.location.pathname).toBe("/acme");
+  });
+
+  it("resolves bare /{username} to UserProfilePage, bare /{org} to OrgProfilePage, and redirects legacy /u/{username} (#94)", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/resolve?")) {
+        const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+        const path = params.get("path") ?? "";
+        if (path === "alice") {
+          return new Response(
+            JSON.stringify({ kind: "user", username: "alice", canonical_path: "alice" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "acme") {
+          return new Response(
+            JSON.stringify({ kind: "org", org: "acme", canonical_path: "acme", redirect: false }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/v1/users/alice") {
+        return new Response(
+          JSON.stringify({
+            id: "u_alice",
+            username: "alice",
+            display_name: "Alice Developer",
+            bio: "Builds distributed systems",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: "",
+            follower_count: 1,
+            following_count: 0,
+            repo_count: 0,
+            organizations: [],
+            pinned_repo_ids: [],
+            created_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.startsWith("/api/v1/users/alice/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/users/alice/contributions")) {
+        return new Response(
+          JSON.stringify({ username: "alice", total_count: 0, days: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/v1/orgs/acme") {
+        return new Response(
+          JSON.stringify({
+            id: "o_acme",
+            slug: "acme",
+            full_path: "acme",
+            depth: 0,
+            display_name: "Acme Corporation",
+            description: "Anvil engineering",
+            is_personal: false,
+            member_count: 2,
+            team_count: 1,
+            pinned_repo_ids: [],
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.startsWith("/api/v1/orgs/acme/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/orgs/acme/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/orgs/acme/teams")) {
+        return new Response(JSON.stringify({ teams: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/orgs/acme/children")) {
+        return new Response(JSON.stringify({ organizations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+
+    // 1. Bare /alice resolves to UserProfilePage with header breadcrumb linking to /alice
+    window.history.pushState(null, "", "/alice");
+    const { container, unmount } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
+    expect(await screen.findByText("Alice Developer")).toBeInTheDocument();
+    expect(screen.getByText("@alice")).toBeInTheDocument();
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("link", { name: "alice" })).toHaveAttribute("href", "/alice");
+    for (const a of Array.from(container.querySelectorAll("a"))) {
+      expect(a.getAttribute("href") ?? "").not.toContain("/u/");
+    }
+    unmount();
+
+    // 2. Bare /acme resolves to OrgProfilePage with header breadcrumb linking to /acme
+    window.history.pushState(null, "", "/acme");
+    const { unmount: unmountOrg } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
+    expect(await screen.findByText("Acme Corporation")).toBeInTheDocument();
+    const orgHeader = screen.getAllByRole("banner")[0]!;
+    expect(within(orgHeader).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    unmountOrg();
+
+    // 3. Legacy /u/alice?tab=repositories replaces history to /alice?tab=repositories and renders UserProfilePage
+    window.history.pushState(null, "", "/u/alice?tab=repositories");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+    expect(await screen.findByText("Alice Developer")).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe("/alice?tab=repositories");
   });
 
   it("splits nested org paths into individually linked canonical breadcrumb segments with zero /o/ hrefs", async () => {

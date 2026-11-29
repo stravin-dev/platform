@@ -791,6 +791,11 @@ export interface OrgResolveResult {
 
 export type ResolvePathResult =
   | {
+      kind: "user";
+      username: string;
+      canonical_path?: string;
+    }
+  | {
       kind: "org";
       org: string;
       redirect?: boolean;

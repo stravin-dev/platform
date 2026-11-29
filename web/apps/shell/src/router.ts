@@ -11,7 +11,7 @@ export type ParsedRoute =
   | { kind: "settings" }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
-  | { kind: "resolve"; path: string }
+  | { kind: "resolve"; path: string; tab?: string }
   | { kind: "new-repo"; defaultOwner?: string }
   | { kind: "new-org"; parentPath?: string }
   | { kind: "accept-invitation"; token: string }
@@ -51,6 +51,26 @@ const RESERVED_TOP_LEVEL = new Set<string>([
   "invitations",
   "-",
 ]);
+
+export function parseUserTab(raw: string | undefined): UserTabKind | undefined {
+  if (raw === "overview" || raw === "repositories" || raw === "activity") {
+    return raw;
+  }
+  return undefined;
+}
+
+export function parseOrgTab(raw: string | undefined): OrgTabKind | undefined {
+  if (
+    raw === "overview" ||
+    raw === "repositories" ||
+    raw === "people" ||
+    raw === "teams" ||
+    raw === "settings"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
 
 function isRepoTab(seg: string): seg is RepoTabKind {
   return (
@@ -113,11 +133,7 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (first === "u" && segments[1]) {
     const params = new URLSearchParams(rawSearch);
-    const tab = params.get("tab")?.trim();
-    const initialTab: UserTabKind | undefined =
-      tab === "overview" || tab === "repositories" || tab === "activity"
-        ? tab
-        : undefined;
+    const initialTab = parseUserTab(params.get("tab")?.trim());
     return initialTab
       ? { kind: "user", username: segments[1], initialTab }
       : { kind: "user", username: segments[1] };
@@ -138,7 +154,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (segments.length === 1) {
     if (!RESERVED_TOP_LEVEL.has(first.toLowerCase())) {
-      return { kind: "org", org: first };
+      const params = new URLSearchParams(rawSearch);
+      const tab = params.get("tab")?.trim() || undefined;
+      return tab
+        ? { kind: "resolve", path: first, tab }
+        : { kind: "resolve", path: first };
     }
     return { kind: "home" };
   }

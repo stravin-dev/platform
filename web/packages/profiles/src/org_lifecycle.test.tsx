@@ -462,7 +462,7 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
 
     fireEvent.click(submitBtn);
     await waitFor(() => {
-      expect(onNavigate).toHaveBeenCalledWith("/u/benwart");
+      expect(onNavigate).toHaveBeenCalledWith("/benwart");
     });
     expect(deleteBody).toBe('{"confirm_org_slug":"acme"}');
 

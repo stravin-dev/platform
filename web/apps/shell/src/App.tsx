@@ -31,7 +31,9 @@ import {
 import { UserAccountMenu } from "./UserAccountMenu";
 import {
   encodePathSegments,
+  parseOrgTab,
   parseRoute,
+  parseUserTab,
   type ParsedRoute,
   type RepoTabKind,
 } from "./router";
@@ -78,6 +80,7 @@ function ShellLayout() {
   const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
   const [resolvedBareRoute, setResolvedBareRoute] = useState<{
     path: string;
+    tab?: string;
     authKey: boolean;
     route: ParsedRoute;
   } | null>(null);
@@ -89,6 +92,7 @@ function ShellLayout() {
     parsed.kind === "resolve"
       ? resolvedBareRoute &&
         resolvedBareRoute.path === parsed.path &&
+        (resolvedBareRoute.tab ?? "") === (parsed.tab ?? "") &&
         resolvedBareRoute.authKey === session.authenticated
         ? resolvedBareRoute.route
         : parsed
@@ -196,18 +200,26 @@ function ShellLayout() {
       return;
     }
     const parts = parsed.path.split("/").filter(Boolean);
-    const fallbackRepoRoute: ParsedRoute = {
-      kind: "code",
-      org: parts.slice(0, -1).join("/"),
-      repo: parts[parts.length - 1] ?? "",
-      mode: "tree",
-      path: "",
-    };
+    const orgTab = parseOrgTab(parsed.tab);
+    const userTab = parseUserTab(parsed.tab);
+    const fallbackRoute: ParsedRoute =
+      parts.length === 1
+        ? orgTab
+          ? { kind: "org", org: parts[0] ?? "", initialTab: orgTab }
+          : { kind: "org", org: parts[0] ?? "" }
+        : {
+            kind: "code",
+            org: parts.slice(0, -1).join("/"),
+            repo: parts[parts.length - 1] ?? "",
+            mode: "tree",
+            path: "",
+          };
     if (typeof client.resolvePath !== "function") {
       setResolvedBareRoute({
         path: parsed.path,
+        tab: parsed.tab,
         authKey: session.authenticated,
-        route: fallbackRepoRoute,
+        route: fallbackRoute,
       });
       return;
     }
@@ -216,33 +228,53 @@ function ShellLayout() {
       .resolvePath(parsed.path)
       .then((res) => {
         if (!active) return;
+        if (res.kind === "user") {
+          const canonicalUser = res.username || res.canonical_path || parsed.path;
+          const userRoute: ParsedRoute = userTab
+            ? { kind: "user", username: canonicalUser, initialTab: userTab }
+            : { kind: "user", username: canonicalUser };
+          setResolvedBareRoute({
+            path: parsed.path,
+            tab: parsed.tab,
+            authKey: session.authenticated,
+            route: userRoute,
+          });
+          return;
+        }
         if (res.kind === "org") {
           const canonical = res.canonical_path || res.org;
+          const orgRoute: ParsedRoute = orgTab
+            ? { kind: "org", org: canonical, initialTab: orgTab }
+            : { kind: "org", org: canonical };
           if (
             res.redirect &&
             canonical &&
             canonical.toLowerCase() !== parsed.path.toLowerCase()
           ) {
-            const target = `/${encodePathSegments(canonical)}`;
+            const query = parsed.tab ? `?tab=${encodeURIComponent(parsed.tab)}` : "";
+            const target = `/${encodePathSegments(canonical)}${query}`;
             window.history.replaceState(null, "", target);
             setResolvedBareRoute({
               path: canonical,
+              tab: parsed.tab,
               authKey: session.authenticated,
-              route: { kind: "org", org: canonical },
+              route: orgRoute,
             });
             setLocationPath(target);
             return;
           }
           setResolvedBareRoute({
             path: parsed.path,
+            tab: parsed.tab,
             authKey: session.authenticated,
-            route: { kind: "org", org: canonical },
+            route: orgRoute,
           });
           return;
         }
         if (res.kind === "repo" && res.org && res.repo) {
           setResolvedBareRoute({
             path: parsed.path,
+            tab: parsed.tab,
             authKey: session.authenticated,
             route: {
               kind: "code",
@@ -256,24 +288,41 @@ function ShellLayout() {
         }
         setResolvedBareRoute({
           path: parsed.path,
+          tab: parsed.tab,
           authKey: session.authenticated,
-          route: fallbackRepoRoute,
+          route: fallbackRoute,
         });
       })
       .catch(() => {
         if (!active) return;
-        // Fall back to RepoOverviewPage so private or unseeded repos still display
-        // the Sign-In prompt with returnTo preserved.
+        // Fall back to OrgProfilePage (1-segment) or RepoOverviewPage (multi-segment)
+        // so private or unseeded repos still display the Sign-In prompt with returnTo preserved.
         setResolvedBareRoute({
           path: parsed.path,
+          tab: parsed.tab,
           authKey: session.authenticated,
-          route: fallbackRepoRoute,
+          route: fallbackRoute,
         });
       });
     return () => {
       active = false;
     };
   }, [client, parsed, session.authenticated]);
+
+  useEffect(() => {
+    if (parsed.kind !== "user") {
+      return;
+    }
+    // Gracefully canonicalize legacy incoming /u/{username} URLs without a reload.
+    if (locationPath.startsWith("/u/")) {
+      const qIdx = locationPath.indexOf("?");
+      const query = qIdx >= 0 ? locationPath.slice(qIdx) : "";
+      const canonicalURL = `/${encodeURIComponent(parsed.username)}${query}`;
+      if (window.location.pathname + window.location.search !== canonicalURL) {
+        window.history.replaceState(null, "", canonicalURL);
+      }
+    }
+  }, [locationPath, parsed]);
 
   useEffect(() => {
     if (parsed.kind !== "org") {
@@ -341,7 +390,7 @@ function ShellLayout() {
       ? [
           {
             label: effectiveRoute.username,
-            href: `/u/${encodeURIComponent(effectiveRoute.username)}`,
+            href: `/${encodeURIComponent(effectiveRoute.username)}`,
           },
         ]
       : activeOrg
@@ -702,7 +751,7 @@ function ShellLayout() {
               <>
                 <Button
                   variant={effectiveRoute.kind === "user" ? "secondary" : "ghost"}
-                  onClick={() => navigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
+                  onClick={() => navigate(`/${encodeURIComponent(session.username ?? "")}`)}
                   className="justify-start"
                 >
                   Profile: {session.username}
@@ -755,12 +804,14 @@ function ShellLayout() {
             <UserProfilePage
               username={effectiveRoute.username}
               initialTab={effectiveRoute.initialTab}
+              client={client}
               onNavigate={navigate}
             />
           ) : effectiveRoute.kind === "org" ? (
             <OrgProfilePage
               org={effectiveRoute.org}
               initialTab={effectiveRoute.initialTab}
+              client={client}
               onNavigate={navigate}
             />
           ) : effectiveRoute.kind === "code" ? (
