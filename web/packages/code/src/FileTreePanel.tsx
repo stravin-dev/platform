@@ -172,16 +172,20 @@ export function FileTreePanel({
       ({
         height: "min(70vh, 640px)",
         width: "100%",
+        colorScheme: resolvedTheme,
         "--trees-bg-override": "var(--color-surface)",
-        "--trees-bg-muted-override": "var(--color-surface-elevated)",
+        "--trees-bg-muted-override": "var(--color-canvas)",
         "--trees-fg-override": "var(--color-text-primary)",
         "--trees-fg-muted-override": "var(--color-text-muted)",
         "--trees-border-color-override": "var(--color-border-subtle)",
         "--trees-accent-override": "var(--color-link)",
-        "--trees-selected-bg-override":
-          resolvedTheme === "light"
-            ? "rgba(28, 110, 102, 0.14)"
-            : "rgba(42, 157, 143, 0.22)",
+        "--trees-focus-ring-color-override": "var(--color-link)",
+        "--trees-selected-bg-override": "var(--color-surface)",
+        "--trees-selected-fg-override": "var(--color-link)",
+        "--trees-selected-focused-border-color-override": "var(--color-link)",
+        "--trees-search-bg-override": "var(--color-canvas)",
+        "--trees-input-bg-override": "var(--color-canvas)",
+        "--trees-search-fg-override": "var(--color-text-primary)",
         "--trees-border-radius-override": "0px",
       }) as CSSProperties,
     [resolvedTheme],
