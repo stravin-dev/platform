@@ -109,6 +109,57 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(window.location.pathname).toBe("/acme");
   });
 
+  it("splits nested org paths into individually linked header breadcrumb segments with '/' separators", () => {
+    const client = createStubClient({
+      "acme/eng/payments": mockRepos("acme/eng/payments", ["core"]),
+    });
+
+    // Sub-org route /o/hello/world -> Stravin / hello / world
+    window.history.pushState(null, "", "/o/hello/world");
+    const { unmount } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
+
+    const subOrgHeader = screen.getByRole("banner");
+    const helloLink = within(subOrgHeader).getByRole("link", { name: "hello" });
+    const worldLink = within(subOrgHeader).getByRole("link", { name: "world" });
+    expect(helloLink).toHaveAttribute("href", "/hello");
+    expect(worldLink).toHaveAttribute("href", "/o/hello/world");
+    expect(within(subOrgHeader).queryByRole("link", { name: "hello/world" })).not.toBeInTheDocument();
+    expect(within(subOrgHeader).getAllByText("/")).toHaveLength(2);
+
+    // Clicking parent org segment navigates to /hello
+    fireEvent.click(helloLink);
+    expect(window.location.pathname).toBe("/hello");
+    unmount();
+
+    // 3-level sub-org repo route -> Stravin / acme / eng / payments / [repo-switcher]
+    window.history.pushState(null, "", "/acme/eng/payments/core/-/tree/main");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const deepHeader = screen.getByRole("banner");
+    const acmeLink = within(deepHeader).getByRole("link", { name: "acme" });
+    const engLink = within(deepHeader).getByRole("link", { name: "eng" });
+    const paymentsLink = within(deepHeader).getByRole("link", { name: "payments" });
+
+    expect(acmeLink).toHaveAttribute("href", "/acme");
+    expect(engLink).toHaveAttribute("href", "/o/acme/eng");
+    expect(paymentsLink).toHaveAttribute("href", "/o/acme/eng/payments");
+    expect(
+      within(deepHeader).getByRole("button", { name: "Switch repository" }),
+    ).toBeInTheDocument();
+    expect(within(deepHeader).getAllByText("/")).toHaveLength(4);
+
+    // Clicking intermediate parent segment navigates to /o/acme/eng
+    fireEvent.click(engLink);
+    expect(window.location.pathname).toBe("/o/acme/eng");
+    expect(within(deepHeader).queryByRole("link", { name: "payments" })).not.toBeInTheDocument();
+
+    // Clicking root parent segment navigates to /acme
+    fireEvent.click(within(deepHeader).getByRole("link", { name: "acme" }));
+    expect(window.location.pathname).toBe("/acme");
+  });
+
   it("hides org/repo navigation and selectors outside user/org/repo routes (#56)", () => {
     const client = createStubClient();
     const nonOwnerRoutes = ["/", "/new", "/orgs/new", "/invitations/tok_123", "/search", "/settings"];
