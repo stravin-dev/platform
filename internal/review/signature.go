@@ -314,7 +314,7 @@ func (v *SignatureVerifier) verifyPGP(payload, sig, authorEmail, committerEmail 
 		res.Status = SignatureStatusKeyExpired
 		return res
 	}
-	if !emailMatchesKey(authorEmail, committerEmail, matchedKey, matchedEntity) {
+	if !emailMatchesKey(authorEmail, committerEmail, matchedKey) {
 		res.Status = SignatureStatusEmailMismatch
 		return res
 	}
@@ -423,7 +423,7 @@ func (v *SignatureVerifier) verifySSH(payload, sig, authorEmail, committerEmail 
 		res.Status = SignatureStatusKeyExpired
 		return res
 	}
-	if !emailMatchesKey(authorEmail, committerEmail, matchedKey, nil) {
+	if !emailMatchesKey(authorEmail, committerEmail, matchedKey) {
 		res.Status = SignatureStatusEmailMismatch
 		return res
 	}
@@ -449,7 +449,7 @@ func decodeSSHSigArmor(armored string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(clean.String())
 }
 
-func emailMatchesKey(authorEmail, committerEmail string, key *PublicKey, pgpEntity *openpgp.Entity) bool {
+func emailMatchesKey(authorEmail, committerEmail string, key *PublicKey) bool {
 	candidates := make([]string, 0, 2)
 	if e := strings.ToLower(strings.TrimSpace(committerEmail)); e != "" {
 		candidates = append(candidates, e)
@@ -461,19 +461,10 @@ func emailMatchesKey(authorEmail, committerEmail string, key *PublicKey, pgpEnti
 		return false
 	}
 
-	allowed := make(map[string]struct{}, len(key.VerifiedEmails)+2)
+	allowed := make(map[string]struct{}, len(key.VerifiedEmails))
 	for _, e := range key.VerifiedEmails {
 		if norm := strings.ToLower(strings.TrimSpace(e)); norm != "" {
 			allowed[norm] = struct{}{}
-		}
-	}
-	if pgpEntity != nil {
-		for _, ident := range pgpEntity.Identities {
-			if ident != nil && ident.UserId != nil {
-				if norm := strings.ToLower(strings.TrimSpace(ident.UserId.Email)); norm != "" {
-					allowed[norm] = struct{}{}
-				}
-			}
 		}
 	}
 
