@@ -12,9 +12,7 @@ import {
   AuthProvider,
   Badge,
   Button,
-  EmptyState,
   NotificationBell,
-  Panel,
   ResponsiveDrawer,
   StravinMark,
   ThemeProvider,
@@ -24,6 +22,7 @@ import {
   type SessionUser,
   type StravinApiClient,
 } from "@stravin/ui";
+import { DashboardPage } from "./DashboardPage";
 import {
   encodePathSegments,
   parseRoute,
@@ -60,149 +59,6 @@ const SettingsPage = lazy(() => import("@stravin/settings"));
 
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
-
-function HomePage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { session, loading, client, openAuthModal } = useAuth();
-  const [repos, setRepos] = useState<RepositoryItem[]>([]);
-  const [reposLoading, setReposLoading] = useState(false);
-
-  useEffect(() => {
-    if (!session.authenticated || !session.username) {
-      setRepos([]);
-      return;
-    }
-    let active = true;
-    setReposLoading(true);
-    client
-      .listUserRepos(session.username)
-      .then((list) => {
-        if (active) setRepos(list);
-      })
-      .catch(() => {
-        if (active) setRepos([]);
-      })
-      .finally(() => {
-        if (active) setReposLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [client, session.authenticated, session.username]);
-
-  if (loading) {
-    return (
-      <div className="w-full py-12 text-center text-sm text-text-muted">
-        Loading workspace…
-      </div>
-    );
-  }
-
-  if (!session.authenticated) {
-    return (
-      <div className="mx-auto max-w-2xl py-10">
-        <EmptyState
-          title="Welcome to Stravin"
-          description="Sign in or create an account to browse your repositories, open pull requests, run workflows, and search code."
-          action={
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button variant="primary" onClick={() => openAuthModal("signup")}>
-                Sign up
-              </Button>
-              <Button variant="ghost" onClick={() => openAuthModal("signin")}>
-                Sign in
-              </Button>
-            </div>
-          }
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="w-full space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-4">
-        <div>
-          <h1 className="font-display text-lg font-semibold text-text-primary">
-            Repositories
-          </h1>
-          <p className="text-xs text-text-muted">
-            Signed in as <span className="font-mono text-text-primary">{session.username}</span>
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="primary" onClick={() => onNavigate("/new")}>
-            New repository
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => onNavigate("/orgs/new")}>
-            New organization
-          </Button>
-          {session.username && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => onNavigate(`/u/${encodeURIComponent(session.username ?? "")}`)}
-            >
-              View profile
-            </Button>
-          )}
-        </div>
-      </header>
-
-      <Panel
-        title="Your Repositories"
-        actions={<Badge variant="neutral">{repos.length}</Badge>}
-      >
-        {reposLoading ? (
-          <p className="text-xs text-text-muted">Loading repositories…</p>
-        ) : repos.length === 0 ? (
-          <EmptyState
-            title="No repositories yet"
-            description="Create your first repository or organization to get started."
-            action={
-              <Button size="sm" variant="primary" onClick={() => onNavigate("/new")}>
-                Create repository
-              </Button>
-            }
-          />
-        ) : (
-          <ul className="divide-y divide-border-subtle">
-            {repos.map((repo) => {
-              const ownerSlug = repo.owner_slug || session.username || "";
-              const path = `/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(repo.name)}`;
-              return (
-                <li
-                  key={repo.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-                >
-                  <div className="min-w-0">
-                    <a
-                      href={path}
-                      onClick={(e) => {
-                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                          e.preventDefault();
-                          onNavigate(path);
-                        }
-                      }}
-                      className="font-mono text-sm font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
-                    >
-                      {repo.full_name || `${ownerSlug}/${repo.name}`}
-                    </a>
-                    {repo.description && (
-                      <p className="mt-0.5 text-xs text-text-muted">{repo.description}</p>
-                    )}
-                  </div>
-                  <Badge variant="neutral">
-                    {repo.visibility === "private" ? "Private" : "Public"}
-                  </Badge>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Panel>
-    </div>
-  );
-}
 
 function ShellLayout() {
   const { session, loading, client, signOut, openAuthModal } = useAuth();
@@ -756,7 +612,7 @@ function ShellLayout() {
           }
         >
           {parsed.kind === "home" ? (
-            <HomePage onNavigate={navigate} />
+            <DashboardPage onNavigate={navigate} />
           ) : parsed.kind === "search" ? (
             <SearchPage />
           ) : parsed.kind === "settings" ? (
@@ -815,9 +671,25 @@ export interface AppProps {
 }
 
 export function App({ client, initialSession }: AppProps = {}) {
+  const handleAuthSuccess = useCallback((returnTo?: string) => {
+    const target =
+      returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")
+        ? returnTo
+        : "/";
+    const current = window.location.pathname + window.location.search;
+    if (target !== current) {
+      window.history.pushState(null, "", target);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  }, []);
+
   return (
     <ThemeProvider>
-      <AuthProvider client={client} initialSession={initialSession}>
+      <AuthProvider
+        client={client}
+        initialSession={initialSession}
+        onAuthSuccess={handleAuthSuccess}
+      >
         <ShellLayout />
       </AuthProvider>
     </ThemeProvider>

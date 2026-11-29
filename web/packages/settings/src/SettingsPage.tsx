@@ -315,16 +315,20 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
   };
 
   if (!session.authenticated) {
+    const returnTo =
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : "/settings";
     return (
       <EmptyState
         title="Sign in to manage account settings"
         description="Create an account or sign in via stravin-auth to manage SSH keys, GPG commit-signing keys, Personal Access Tokens, and Passkeys."
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button variant="primary" onClick={() => openAuthModal("signup")}>
+            <Button variant="primary" onClick={() => openAuthModal("signup", { returnTo })}>
               Sign up
             </Button>
-            <Button variant="ghost" onClick={() => openAuthModal("signin")}>
+            <Button variant="ghost" onClick={() => openAuthModal("signin", { returnTo })}>
               Sign in
             </Button>
           </div>

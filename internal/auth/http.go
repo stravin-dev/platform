@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 
 	api := http.NewServeMux()
 	// Local principals & password sessions
+	api.HandleFunc("GET /v1/auth/public/directory", h.handlePublicDirectory)
 	api.HandleFunc("POST /v1/auth/principals", h.handleCreatePrincipal)
 	api.HandleFunc("GET /v1/auth/principals/{id}", h.handleGetPrincipal)
 	api.HandleFunc("POST /v1/auth/login/password", h.handlePasswordLogin)
@@ -1534,4 +1536,19 @@ func (h *HTTPHandler) handleGetPermissionProvenance(w http.ResponseWriter, r *ht
 		return
 	}
 	writeJSON(w, http.StatusOK, prov)
+}
+
+func (h *HTTPHandler) handlePublicDirectory(w http.ResponseWriter, r *http.Request) {
+	limit := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	dir, err := h.svc.GetPublicDirectory(r.Context(), limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dir)
 }

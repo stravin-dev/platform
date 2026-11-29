@@ -19,6 +19,10 @@ import {
 import { Button, StravinMark } from "./components";
 import { isWebAuthnSupported, runPasskeyLogin } from "./webauthn";
 
+export interface OpenAuthModalOptions {
+  returnTo?: string;
+}
+
 export interface AuthContextValue {
   session: SessionUser;
   loading: boolean;
@@ -26,7 +30,7 @@ export interface AuthContextValue {
   client: StravinApiClient;
   refresh: () => Promise<void>;
   signOut: () => Promise<void>;
-  openAuthModal: (mode?: "signin" | "signup") => void;
+  openAuthModal: (mode?: "signin" | "signup", opts?: OpenAuthModalOptions) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -34,12 +38,23 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export interface AuthProviderProps {
   client?: StravinApiClient;
   initialSession?: SessionUser;
+  onAuthSuccess?: (returnTo?: string) => void;
   children: ReactNode;
+}
+
+function sanitizeReturnTo(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 export function AuthProvider({
   client = apiClient,
   initialSession,
+  onAuthSuccess,
   children,
 }: AuthProviderProps) {
   const [session, setSession] = useState<SessionUser>(
@@ -49,6 +64,7 @@ export function AuthProvider({
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"signin" | "signup">("signin");
+  const pendingReturnToRef = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -74,10 +90,14 @@ export function AuthProvider({
     setSession({ authenticated: false });
   }, [client]);
 
-  const openAuthModal = useCallback((mode: "signin" | "signup" = "signin") => {
-    setModalMode(mode);
-    setModalOpen(true);
-  }, []);
+  const openAuthModal = useCallback(
+    (mode: "signin" | "signup" = "signin", opts?: OpenAuthModalOptions) => {
+      pendingReturnToRef.current = sanitizeReturnTo(opts?.returnTo);
+      setModalMode(mode);
+      setModalOpen(true);
+    },
+    [],
+  );
 
   return (
     <AuthContext.Provider
@@ -97,10 +117,16 @@ export function AuthProvider({
         mode={modalMode}
         client={client}
         onModeChange={setModalMode}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          pendingReturnToRef.current = undefined;
+          setModalOpen(false);
+        }}
         onAuthenticated={async () => {
+          const returnTo = pendingReturnToRef.current;
+          pendingReturnToRef.current = undefined;
           setModalOpen(false);
           await refresh();
+          onAuthSuccess?.(returnTo);
         }}
       />
     </AuthContext.Provider>
@@ -113,6 +139,10 @@ export function useAuth(): AuthContextValue {
     throw new Error("useAuth must be used within an AuthProvider");
   }
   return ctx;
+}
+
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext);
 }
 
 export interface AuthModalProps {

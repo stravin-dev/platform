@@ -210,6 +210,77 @@ type CreateOrgTeamRequest struct {
 	Description string `json:"description,omitempty"`
 }
 
+// PublicOrganizationSummary is the public-safe projection of a non-personal organization.
+type PublicOrganizationSummary struct {
+	ID          string `json:"id"`
+	Slug        string `json:"slug"`
+	FullPath    string `json:"full_path"`
+	DisplayName string `json:"display_name"`
+	Description string `json:"description"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+}
+
+// PublicUserSummary is the public-safe projection of a user profile (strictly no emails or secrets).
+type PublicUserSummary struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Bio         string `json:"bio"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+}
+
+// PublicDirectoryResponse is returned by GET /v1/auth/public/directory.
+type PublicDirectoryResponse struct {
+	Organizations []PublicOrganizationSummary `json:"organizations"`
+	Users         []PublicUserSummary         `json:"users"`
+}
+
+// GetPublicDirectory returns bounded lists of public non-personal organizations and public user profiles.
+// Private fields such as email addresses and password hashes are never included.
+func (s *Service) GetPublicDirectory(ctx context.Context, limit int) (PublicDirectoryResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return PublicDirectoryResponse{}, err
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	orgs, err := s.store.ListPublicOrganizations(ctx, tenantID, limit)
+	if err != nil {
+		return PublicDirectoryResponse{}, err
+	}
+	pubOrgs := make([]PublicOrganizationSummary, 0, len(orgs))
+	for _, org := range orgs {
+		if org.IsPersonal {
+			continue
+		}
+		pubOrgs = append(pubOrgs, PublicOrganizationSummary{
+			ID:          org.ID,
+			Slug:        org.Slug,
+			FullPath:    orgFullPath(org),
+			DisplayName: org.DisplayName,
+			Description: org.Description,
+			AvatarURL:   org.AvatarURL,
+		})
+	}
+
+	users, err := s.store.ListPublicUsers(ctx, tenantID, limit)
+	if err != nil {
+		return PublicDirectoryResponse{}, err
+	}
+	if users == nil {
+		users = []PublicUserSummary{}
+	}
+
+	return PublicDirectoryResponse{
+		Organizations: pubOrgs,
+		Users:         users,
+	}, nil
+}
+
 // --- Validation Helpers ---
 
 // ParseMembershipVisibility validates and normalizes a membership visibility value.

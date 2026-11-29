@@ -208,7 +208,7 @@ export function Panel({
       className={`rounded-lg border border-border-subtle bg-surface ${className}`}
     >
       {(title || actions) && (
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
           <div>
             {title && (
               <h2 className="font-display text-sm font-semibold text-text-primary">
@@ -220,7 +220,7 @@ export function Panel({
             )}
           </div>
           {actions && <div className="flex items-center gap-2">{actions}</div>}
-        </header>
+        </div>
       )}
       <div className="p-4">{children}</div>
     </section>

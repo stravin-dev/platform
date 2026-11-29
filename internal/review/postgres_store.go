@@ -143,6 +143,91 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 	return collectPRRows(rows)
 }
 
+func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID string, filter ListRecentPRsFilter) ([]*RecentPullRequest, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	joinClause := "LEFT JOIN"
+	visibilityClause := ""
+	if filter.PublicOnly {
+		joinClause = "INNER JOIN"
+		visibilityClause = " AND r.visibility = 'public'"
+	}
+
+	normalizedIDs := make([]string, 0, len(filter.RepoIDs))
+	for _, rid := range filter.RepoIDs {
+		if trimmed := strings.TrimSpace(rid); trimmed != "" {
+			normalizedIDs = append(normalizedIDs, trimmed)
+		}
+	}
+
+	query := fmt.Sprintf(`
+		SELECT
+			pr.tenant_id, pr.id, pr.repo_id, pr.number, pr.title, pr.description, pr.author_id,
+			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid,
+			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
+			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
+			pr.last_ref_ulid, pr.created_at, pr.updated_at,
+			COALESCE(r.owner_slug, ''), COALESCE(r.name, '')
+		FROM review.pull_requests pr
+		%s review.repositories r
+		  ON r.tenant_id = pr.tenant_id
+		 AND (r.id = pr.repo_id OR LOWER(r.owner_slug || '/' || r.name) = LOWER(pr.repo_id))
+		WHERE pr.tenant_id = $1
+		  AND pr.state IN ('OPEN', 'DRAFT')%s
+		  AND (cardinality($2::text[]) = 0
+		       OR pr.repo_id = ANY($2::text[])
+		       OR r.id = ANY($2::text[])
+		       OR LOWER(r.owner_slug || '/' || r.name) = ANY($2::text[]))
+		ORDER BY pr.updated_at DESC, pr.number DESC
+		LIMIT $3`, joinClause, visibilityClause)
+
+	rows, err := s.pool.Query(ctx, query, tenantID, normalizedIDs, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent pull requests: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]*RecentPullRequest, 0)
+	for rows.Next() {
+		var item RecentPullRequest
+		var state, mergeMode, sigStatus string
+		if scanErr := rows.Scan(
+			&item.TenantID, &item.ID, &item.RepoID, &item.Number, &item.Title, &item.Description, &item.AuthorID,
+			&item.SourceBranch, &item.TargetBranch, &item.HeadCommitOID, &item.BaseCommitOID,
+			&item.ObjectFormat, &state, &item.StackID, &item.ParentPullRequestID,
+			&item.StackPosition, &mergeMode, &item.NeedsRebase, &sigStatus,
+			&item.LastRefULID, &item.CreatedAt, &item.UpdatedAt,
+			&item.OwnerSlug, &item.RepoName,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		item.State = PRState(state)
+		item.StackMergeMode = StackMergeMode(mergeMode)
+		item.HeadSignatureStatus = SignatureStatus(sigStatus)
+		if item.OwnerSlug != "" && item.RepoName != "" {
+			item.RepoFullName = item.OwnerSlug + "/" + item.RepoName
+		} else if idx := strings.LastIndex(item.RepoID, "/"); idx > 0 {
+			item.OwnerSlug = item.RepoID[:idx]
+			item.RepoName = item.RepoID[idx+1:]
+			item.RepoFullName = item.RepoID
+		} else {
+			item.RepoName = item.RepoID
+			item.RepoFullName = item.RepoID
+		}
+		out = append(out, &item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *PostgresStore) ListOpenByRepo(ctx context.Context, tenantID, repoID string) ([]*PullRequest, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+prSelectColumns+`
 		FROM review.pull_requests
