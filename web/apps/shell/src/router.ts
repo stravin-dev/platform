@@ -35,6 +35,7 @@ export type ParsedRoute =
       org: string;
       repo: string;
       tab: RepoTabKind;
+      prId?: string;
     };
 
 const RESERVED_TOP_LEVEL = new Set<string>([
@@ -96,6 +97,15 @@ export function encodePathSegments(path: string): string {
     .filter(Boolean)
     .map((seg) => encodeURIComponent(seg))
     .join("/");
+}
+
+export function buildPullsPath(org: string, repo: string, prId?: string): string {
+  const orgUrl = encodePathSegments(org);
+  const repoUrl = encodeURIComponent(repo);
+  const base = org.includes("/")
+    ? `/${orgUrl}/${repoUrl}/-/pulls`
+    : `/${orgUrl}/${repoUrl}/pulls`;
+  return prId ? `${base}/${encodeURIComponent(prId)}` : base;
 }
 
 export function parseRoute(pathname: string, search = ""): ParsedRoute {
@@ -207,6 +217,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
         return { kind: "code", org, repo, mode: "tree", path: "" };
       }
       if (isRepoTab(action)) {
+        if (action === "pulls" && rest[1]) {
+          return { kind: "repo-tab", org, repo, tab: "pulls", prId: rest[1] };
+        }
         return { kind: "repo-tab", org, repo, tab: action };
       }
       if (action === "commits") {
@@ -249,6 +262,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   }
 
   if (isRepoTab(third)) {
+    if (third === "pulls" && segments[3]) {
+      return { kind: "repo-tab", org, repo, tab: "pulls", prId: segments[3] };
+    }
     return { kind: "repo-tab", org, repo, tab: third };
   }
 
@@ -273,6 +289,24 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       mode: third,
       ref: segments[3],
       path: segments.slice(4).join("/"),
+    };
+  }
+
+  // Nested org PR detail deep-link without /-/:
+  // /{org}/{suborg...}/{repo}/pulls/{prId} (org depth 1..3 -> 5..7 total segments)
+  if (
+    segments.length >= 5 &&
+    segments.length <= MAX_ORG_SEGMENTS + 3 &&
+    segments[segments.length - 2] === "pulls" &&
+    segments[segments.length - 1]
+  ) {
+    const prefix = segments.slice(0, -2);
+    return {
+      kind: "repo-tab",
+      org: prefix.slice(0, -1).join("/"),
+      repo: prefix[prefix.length - 1] ?? "",
+      tab: "pulls",
+      prId: segments[segments.length - 1]!,
     };
   }
 

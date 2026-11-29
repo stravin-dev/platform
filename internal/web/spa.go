@@ -82,14 +82,15 @@ func (h *Handler) readIndexHTML() string {
 	return string(raw)
 }
 
-// parsePRRoute matches both legacy /{tenant}/{repo}/pulls/{number}
-// and bounded nested-org /{org_path}/{repo}/-/pulls/{number} routes.
+// parsePRRoute matches legacy /{tenant}/{repo}/pulls/{id},
+// nested-org /{org_path}/{repo}/pulls/{id}, and bounded nested-org
+// /{org_path}/{repo}/-/pulls/{id} routes.
 func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 	trimmed := strings.Trim(path.Clean("/"+urlPath), "/")
 	parts := strings.Split(trimmed, "/")
 	for i, seg := range parts {
 		if seg == "-" {
-			// /{org_path...}/{repo}/-/pulls/{number}
+			// /{org_path...}/{repo}/-/pulls/{id}
 			if i >= 2 && i <= 6 && len(parts) == i+3 && parts[i+1] == "pulls" {
 				for _, p := range parts[:i] {
 					if !isSafePathSegment(p) {
@@ -104,13 +105,18 @@ func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 			return "", "", "", false
 		}
 	}
-	if len(parts) != 4 || parts[2] != "pulls" {
+	if len(parts) < 4 || len(parts) > 7 || parts[len(parts)-2] != "pulls" {
 		return "", "", "", false
 	}
-	if !isSafePathSegment(parts[0]) || !isSafePathSegment(parts[1]) || !isSafePathSegment(parts[3]) {
+	if len(parts) > 4 && (parts[2] == "tree" || parts[2] == "blob" || parts[2] == "commits") {
 		return "", "", "", false
 	}
-	return parts[0], parts[1], parts[3], true
+	for _, p := range parts {
+		if !isSafePathSegment(p) {
+			return "", "", "", false
+		}
+	}
+	return parts[0], parts[len(parts)-3], parts[len(parts)-1], true
 }
 
 func injectOpenGraphMeta(indexHTML, title, description, ogType string) string {
