@@ -207,6 +207,11 @@ func (h *Handler) handleReviewProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleRunProxy(w http.ResponseWriter, r *http.Request) {
+	// Never proxy stravin-run's internal loopback blob transfer plane through stravin-web.
+	if r.URL.Path == "/api/v1/run/blobs" || strings.HasPrefix(r.URL.Path, "/api/v1/run/blobs/") {
+		writeJSONError(w, http.StatusNotFound, "not found")
+		return
+	}
 	h.serveAuthenticatedProxy(w, r, h.runProxy)
 }
 

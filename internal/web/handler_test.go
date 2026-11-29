@@ -1192,3 +1192,29 @@ func TestNotifyStreamSSEProxy(t *testing.T) {
 		t.Fatalf("expected upstream notify SSE context to cancel on client disconnect")
 	}
 }
+
+func TestRunProxyBlocksBlobsEndpoints(t *testing.T) {
+	env := newTestEnv(t, false, nil, nil)
+	cookies, csrfToken, _ := env.createUserAndLogin(t, "acme", "blob-tester", "super-strong-password-1")
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/api/v1/run/blobs/download?key=other-tenant/art/1.tar.zst"},
+		{method: http.MethodPut, path: "/api/v1/run/blobs/upload/up-1/1"},
+		{method: http.MethodGet, path: "/api/v1/run/blobs"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Origin", "http://localhost:8080")
+		req.Header.Set(web.CSRFHeaderName, csrfToken)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.bff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s: status = %d, want 404 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

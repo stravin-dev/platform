@@ -229,7 +229,7 @@ func TestWiredDAGActivities_CancelRunRevokesLeasesAndMarksCancelled(t *testing.T
 	if elapsed := time.Since(cancelStart); elapsed > 200*time.Millisecond {
 		t.Fatalf("cancel propagation exceeded 200ms SLA: %v", elapsed)
 	}
-	if _, err := svc.Tokens().Verify(claim.Lease.RuntimeToken); !errors.Is(err, run.ErrUnauthenticated) {
+	if _, err := svc.Tokens().Verify(claim.Lease.RuntimeToken, run.AudienceRunRuntime); !errors.Is(err, run.ErrUnauthenticated) {
 		t.Fatalf("expected runtime token JTI revoked, got %v", err)
 	}
 

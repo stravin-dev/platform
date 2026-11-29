@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,13 @@ import (
 
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/tenant"
+)
+
+// Canonical JWT audiences minted and verified by TokenManager.
+const (
+	AudienceRunRuntime = "stravin-run-runtime"
+	AudienceRunCache   = "stravin-run-cache"
+	AudienceCoreEdge   = "stravin-core-edge"
 )
 
 // RuntimeTokenClaims matches the STRAVIN_RUNTIME_TOKEN JWT payload in run-artifacts-cache.md Section 4.1.
@@ -71,7 +79,7 @@ func (m *TokenManager) MintRuntimeToken(claims RuntimeTokenClaims, ttl time.Dura
 	if ttl <= 0 || ttl > MaxRuntimeTokenTTL {
 		ttl = MaxRuntimeTokenTTL
 	}
-	return m.mint(claims, []string{"stravin-run-runtime", "stravin-run-cache"}, ttl)
+	return m.mint(claims, []string{AudienceRunRuntime, AudienceRunCache}, ttl)
 }
 
 // MintGitReadToken issues a commit_oid-pinned git:read JWT bounded to TTL <= 120s (ADR-0002).
@@ -83,7 +91,7 @@ func (m *TokenManager) MintGitReadToken(claims RuntimeTokenClaims, ttl time.Dura
 		ttl = MaxGitTokenTTL
 	}
 	claims.Scopes = []string{"git:read"}
-	return m.mint(claims, []string{"stravin-core-edge"}, ttl)
+	return m.mint(claims, []string{AudienceCoreEdge}, ttl)
 }
 
 func (m *TokenManager) mint(claims RuntimeTokenClaims, aud []string, ttl time.Duration) (string, string, error) {
@@ -117,12 +125,31 @@ func (m *TokenManager) mint(claims RuntimeTokenClaims, aud []string, ttl time.Du
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), claims.JTI, nil
 }
 
-// Verify parses and validates signature, expiration, and jti revocation denylist.
-func (m *TokenManager) Verify(rawToken string) (RuntimeTokenClaims, error) {
+// Verify parses and validates JWT header (alg/typ), signature, issuer, expectedAudience, expiration, and jti revocation denylist.
+func (m *TokenManager) Verify(rawToken, expectedAudience string) (RuntimeTokenClaims, error) {
+	if strings.TrimSpace(expectedAudience) == "" {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: expected audience is required", ErrUnauthenticated)
+	}
 	parts := strings.Split(strings.TrimSpace(rawToken), ".")
 	if len(parts) != 3 {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: malformed token", ErrUnauthenticated)
 	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid header encoding", ErrUnauthenticated)
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid header", ErrUnauthenticated)
+	}
+	if header.Alg != "HS256" || header.Typ != "JWT" {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: unsupported token header", ErrUnauthenticated)
+	}
+
 	signingInput := parts[0] + "." + parts[1]
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -140,6 +167,12 @@ func (m *TokenManager) Verify(rawToken string) (RuntimeTokenClaims, error) {
 	var claims RuntimeTokenClaims
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid claims", ErrUnauthenticated)
+	}
+	if subtle.ConstantTimeCompare([]byte(claims.Issuer), []byte(m.issuer)) != 1 {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid issuer", ErrUnauthenticated)
+	}
+	if !slices.Contains(claims.Audience, expectedAudience) {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid audience", ErrUnauthenticated)
 	}
 	now := m.nowSource().Unix()
 	if claims.ExpiresAt <= now {
