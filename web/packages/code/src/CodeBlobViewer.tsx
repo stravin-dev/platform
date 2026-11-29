@@ -131,6 +131,7 @@ export function CodeBlobViewer({
       data-testid="code-blob-viewer"
       data-language={lang}
       data-theme={resolvedTheme}
+      style={{ colorScheme: resolvedTheme }}
       className="overflow-x-auto bg-canvas"
     >
       <File

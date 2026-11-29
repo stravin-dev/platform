@@ -32,6 +32,7 @@ import {
 import {
   CodeBlobViewer,
   CommitLogPage,
+  FileTreePanel,
   RepoOverviewPage,
   SafeHtmlRenderer,
   detectCodeLanguage,
@@ -490,6 +491,7 @@ describe("CodeBlobViewer & language detection (#55)", () => {
     expect(fileEl).toHaveAttribute("data-lang", "go");
     expect(fileEl).toHaveAttribute("data-theme-type", "light");
     expect(fileEl).toHaveTextContent("package main");
+    expect(screen.getByTestId("code-blob-viewer").style.colorScheme).toBe("light");
 
     rerender(
       <CodeBlobViewer
@@ -499,6 +501,67 @@ describe("CodeBlobViewer & language detection (#55)", () => {
       />,
     );
     expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-theme-type", "dark");
+    expect(screen.getByTestId("code-blob-viewer").style.colorScheme).toBe("dark");
+  });
+});
+
+describe("FileTreePanel theme colors", () => {
+  it("applies resolvedTheme colorScheme, search/input overrides, and matching selected/tree backgrounds", () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    const { rerender } = render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="light"
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const panel = screen.getByTestId("file-tree-panel");
+    const treeHost = panel.querySelector("[style]") as HTMLElement | null;
+    expect(treeHost).not.toBeNull();
+    expect(treeHost!.style.colorScheme).toBe("light");
+    expect(treeHost!.style.getPropertyValue("--trees-search-bg-override")).toBe(
+      "var(--color-canvas)",
+    );
+    expect(treeHost!.style.getPropertyValue("--trees-input-bg-override")).toBe(
+      "var(--color-canvas)",
+    );
+    expect(treeHost!.style.getPropertyValue("--trees-search-fg-override")).toBe(
+      "var(--color-text-primary)",
+    );
+    expect(treeHost!.style.getPropertyValue("--trees-bg-override")).toBe(
+      "var(--color-surface)",
+    );
+    expect(treeHost!.style.getPropertyValue("--trees-selected-bg-override")).toBe(
+      treeHost!.style.getPropertyValue("--trees-bg-override"),
+    );
+
+    rerender(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    expect(treeHost!.style.colorScheme).toBe("dark");
+    expect(treeHost!.style.getPropertyValue("--trees-selected-bg-override")).toBe(
+      "var(--color-surface)",
+    );
   });
 });
 
