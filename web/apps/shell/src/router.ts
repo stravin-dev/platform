@@ -1,5 +1,6 @@
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
 export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
+export type UserTabKind = "overview" | "repositories" | "activity";
 
 export const MAX_ORG_DEPTH = 3;
 const MAX_ORG_SEGMENTS = MAX_ORG_DEPTH + 1; // depth 0..3 -> 1..4 segments
@@ -8,7 +9,7 @@ export type ParsedRoute =
   | { kind: "home" }
   | { kind: "search" }
   | { kind: "settings" }
-  | { kind: "user"; username: string }
+  | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
   | { kind: "new-repo"; defaultOwner?: string }
   | { kind: "new-org"; parentPath?: string }
@@ -110,7 +111,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   }
 
   if (first === "u" && segments[1]) {
-    return { kind: "user", username: segments[1] };
+    const params = new URLSearchParams(rawSearch);
+    const tab = params.get("tab")?.trim();
+    const initialTab: UserTabKind | undefined =
+      tab === "overview" || tab === "repositories" || tab === "activity"
+        ? tab
+        : undefined;
+    return initialTab
+      ? { kind: "user", username: segments[1], initialTab }
+      : { kind: "user", username: segments[1] };
   }
 
   if (first === "o" && segments.length >= 2) {
