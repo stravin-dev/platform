@@ -180,6 +180,11 @@ export {
 } from "./notifications";
 
 export {
+  OrgPathLabel,
+  type OrgPathLabelProps,
+} from "./OrgPathLabel";
+
+export {
   SelectMenu,
   type SelectMenuOption,
   type SelectMenuProps,

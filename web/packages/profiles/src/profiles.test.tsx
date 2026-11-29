@@ -322,6 +322,61 @@ describe("UserProfilePage", () => {
     });
   });
 
+  it("renders nested organization full_path with OrgPathLabel and navigates to /o/ path", async () => {
+    const userWithNestedOrg: UserProfileView = {
+      ...SAMPLE_USER,
+      organizations: [
+        ...SAMPLE_USER.organizations,
+        {
+          org_id: "org_2",
+          slug: "world",
+          full_path: "hello/world",
+          display_name: "World Sub-org",
+          domain_verified: false,
+          role: "owner",
+          visibility: "public",
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(userWithNestedOrg);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: [] });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const nestedOrgButton = (await screen.findByTitle("hello/world")).closest("button");
+    expect(nestedOrgButton).not.toBeNull();
+    expect(nestedOrgButton?.querySelector("span.font-normal.text-text-muted")).toHaveTextContent(
+      "hello/",
+    );
+    expect(nestedOrgButton?.querySelector("wbr")).not.toBeNull();
+    expect(nestedOrgButton?.querySelector("span.font-semibold")).toHaveTextContent("world");
+
+    fireEvent.click(nestedOrgButton!);
+    expect(onNavigate).toHaveBeenCalledWith("/o/hello/world");
+  });
+
   it("renders graceful empty state when user is not seeded (404)", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);

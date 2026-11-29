@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  OrgPathLabel,
   Panel,
   StravinMark,
   useAuth,
@@ -39,7 +40,7 @@ function ownerHref(repo: RepositoryItem, fallbackOwner = ""): string {
 function orgHref(fullPath: string): string {
   return fullPath.includes("/")
     ? `/o/${encodePathSegments(fullPath)}`
-    : `/${encodePathSegments(fullPath)}`;
+    : `/${encodeURIComponent(fullPath)}`;
 }
 
 function prHref(pr: RecentPullRequest): string {
@@ -359,19 +360,22 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             ) : (
               <ul className="space-y-2.5">
                 {data.public_organizations.map((org) => {
-                  const href = orgHref(org.full_path || org.slug);
+                  const fullPath = org.full_path || org.slug;
+                  const href = orgHref(fullPath);
                   return (
                     <li key={org.id} className="min-w-0">
                       <a
                         href={href}
                         onClick={(e) => handleLinkClick(e, href)}
-                        className="block truncate font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                        className="block font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                       >
-                        {org.display_name || org.full_path || org.slug}
+                        <OrgPathLabel path={fullPath} />
                       </a>
-                      <p className="truncate font-mono text-[11px] text-text-muted">
-                        /{org.full_path || org.slug}
-                      </p>
+                      {org.display_name && org.display_name !== fullPath && (
+                        <p className="truncate text-[11px] text-text-muted">
+                          {org.display_name}
+                        </p>
+                      )}
                       {org.description && (
                         <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">
                           {org.description}
@@ -665,18 +669,22 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           ) : (
             <ul className="space-y-2">
               {data.organizations.map((org) => {
-                const path = org.full_path || org.slug;
-                const href = orgHref(path);
+                const fullPath = org.full_path || org.slug;
+                const href = orgHref(fullPath);
                 return (
-                  <li key={org.org_id} className="flex items-center justify-between gap-2">
+                  <li key={org.org_id} className="flex items-start justify-between gap-2">
                     <a
                       href={href}
                       onClick={(e) => handleLinkClick(e, href)}
-                      className="truncate font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                      className="min-w-0 flex-1 font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                     >
-                      {org.display_name || path}
+                      <OrgPathLabel path={fullPath} />
                     </a>
-                    {org.role && <Badge variant="neutral">{org.role}</Badge>}
+                    {org.role && (
+                      <Badge variant="neutral" className="shrink-0 self-start">
+                        {org.role}
+                      </Badge>
+                    )}
                   </li>
                 );
               })}
@@ -693,15 +701,16 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                 </h3>
                 <ul className="mt-1.5 space-y-1.5">
                   {data.public_organizations.slice(0, 6).map((org) => {
-                    const href = orgHref(org.full_path || org.slug);
+                    const fullPath = org.full_path || org.slug;
+                    const href = orgHref(fullPath);
                     return (
-                      <li key={org.id} className="truncate">
+                      <li key={org.id} className="min-w-0">
                         <a
                           href={href}
                           onClick={(e) => handleLinkClick(e, href)}
-                          className="font-mono text-xs text-link transition-colors hover:text-accent-fg hover:underline"
+                          className="block font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                         >
-                          {org.display_name || org.full_path || org.slug}
+                          <OrgPathLabel path={fullPath} />
                         </a>
                       </li>
                     );

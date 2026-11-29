@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  OrgPathLabel,
   SelectMenu,
   StravinMark,
   apiClient,
@@ -27,6 +28,18 @@ import {
 } from "./helpers";
 
 export type UserTab = "overview" | "repositories" | "activity";
+
+function orgRoutePath(fullPath: string): string {
+  if (fullPath.includes("/")) {
+    const encoded = fullPath
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    return `/o/${encoded}`;
+  }
+  return `/${encodeURIComponent(fullPath)}`;
+}
 
 const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [
   { value: "", label: "All" },
@@ -619,27 +632,34 @@ export function UserProfilePage({
               <p className="text-xs text-text-muted">No public organization memberships.</p>
             ) : (
               <div className="space-y-2">
-                {profile.organizations.map((org) => (
-                  <button
-                    key={org.org_id}
-                    type="button"
-                    onClick={() => go(`/${org.slug}`)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 text-left transition-colors hover:border-strata-teal/60"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <StravinMark className="h-5 w-5 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-xs font-semibold text-text-primary">
-                          {org.slug}
-                        </div>
-                        <div className="truncate text-[11px] text-text-muted">
-                          {org.display_name}
+                {profile.organizations.map((org) => {
+                  const fullPath = org.full_path || org.slug;
+                  return (
+                    <button
+                      key={org.org_id}
+                      type="button"
+                      onClick={() => go(orgRoutePath(fullPath))}
+                      className="flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 text-left transition-colors hover:border-strata-teal/60"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <StravinMark className="mt-0.5 h-5 w-5 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-mono text-xs font-semibold text-text-primary">
+                            <OrgPathLabel path={fullPath} />
+                          </div>
+                          {org.display_name && (
+                            <div className="truncate text-[11px] text-text-muted">
+                              {org.display_name}
+                            </div>
+                          )}
                         </div>
                       </div>
-                    </div>
-                    <Badge variant="core">{formatRoleLabel(org.role)}</Badge>
-                  </button>
-                ))}
+                      <Badge variant="core" className="shrink-0 self-start">
+                        {formatRoleLabel(org.role)}
+                      </Badge>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </section>
