@@ -121,7 +121,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
       const header = screen.getByRole("banner");
       expect(
-        within(header).queryByRole("combobox", { name: "Repository selector" }),
+        within(header).queryByRole("button", { name: "Switch repository" }),
       ).not.toBeInTheDocument();
       expect(
         within(header).queryByRole("navigation", { name: "Primary" }),
@@ -133,7 +133,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       fireEvent.click(
         within(header).getByRole("button", { name: "Open navigation menu" }),
       );
-      expect(screen.queryByLabelText("Repository")).not.toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "Repository" })).not.toBeInTheDocument();
       expect(screen.queryByText(/Org:/i)).not.toBeInTheDocument();
 
       unmount();
@@ -148,20 +148,23 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/widgets");
     render(<App client={client} initialSession={{ authenticated: false }} />);
 
-    const selector = screen.getByRole("combobox", { name: "Repository selector" });
+    const trigger = screen.getByRole("button", { name: "Switch repository" });
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole("menu", { name: "Switch repository" });
     await waitFor(() => {
-      const options = Array.from(selector.querySelectorAll("option")).map(
-        (opt) => opt.textContent,
-      );
-      expect(options).toEqual(["widgets", "gadgets"]);
+      const items = within(menu)
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent?.trim());
+      expect(items).toEqual(["widgets", "gadgets"]);
     });
 
-    const optionTexts = Array.from(selector.querySelectorAll("option")).map(
-      (opt) => opt.textContent,
-    );
-    expect(optionTexts).not.toContain("platform");
-    expect(optionTexts).not.toContain("core");
-    expect(optionTexts).not.toContain("architecture");
+    const itemTexts = within(menu)
+      .getAllByRole("menuitemradio")
+      .map((item) => item.textContent?.trim());
+    expect(itemTexts).not.toContain("platform");
+    expect(itemTexts).not.toContain("core");
+    expect(itemTexts).not.toContain("architecture");
   });
 
   it("renders the 3-state theme toggle in the top header and updates html data-theme (#57)", () => {
