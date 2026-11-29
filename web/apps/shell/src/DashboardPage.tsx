@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -363,24 +364,34 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                   const fullPath = org.full_path || org.slug;
                   const href = orgHref(fullPath);
                   return (
-                    <li key={org.id} className="min-w-0">
-                      <a
-                        href={href}
-                        onClick={(e) => handleLinkClick(e, href)}
-                        className="block font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
-                      >
-                        <OrgPathLabel path={fullPath} />
-                      </a>
-                      {org.display_name && org.display_name !== fullPath && (
-                        <p className="truncate text-[11px] text-text-muted">
-                          {org.display_name}
-                        </p>
-                      )}
-                      {org.description && (
-                        <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">
-                          {org.description}
-                        </p>
-                      )}
+                    <li key={org.id} className="flex items-start gap-2.5 min-w-0">
+                      <Avatar
+                        kind="org"
+                        src={org.avatar_url}
+                        seed={fullPath}
+                        name={org.display_name || fullPath}
+                        size="sm"
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <a
+                          href={href}
+                          onClick={(e) => handleLinkClick(e, href)}
+                          className="block font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                        >
+                          <OrgPathLabel path={fullPath} />
+                        </a>
+                        {org.display_name && org.display_name !== fullPath && (
+                          <p className="truncate text-[11px] text-text-muted">
+                            {org.display_name}
+                          </p>
+                        )}
+                        {org.description && (
+                          <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">
+                            {org.description}
+                          </p>
+                        )}
+                      </div>
                     </li>
                   );
                 })}
@@ -401,20 +412,30 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                 {data.public_users.map((user) => {
                   const href = `/u/${encodeURIComponent(user.username)}`;
                   return (
-                    <li key={user.username} className="min-w-0">
-                      <a
-                        href={href}
-                        onClick={(e) => handleLinkClick(e, href)}
-                        className="block truncate text-xs font-semibold text-text-primary transition-colors hover:text-link hover:underline"
-                      >
-                        {user.display_name || user.username}
-                      </a>
-                      <p className="truncate font-mono text-[11px] text-text-muted">
-                        @{user.username}
-                      </p>
-                      {user.bio && (
-                        <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">{user.bio}</p>
-                      )}
+                    <li key={user.username} className="flex items-start gap-2.5 min-w-0">
+                      <Avatar
+                        kind="user"
+                        src={user.avatar_url}
+                        seed={user.username}
+                        name={user.display_name || user.username}
+                        size="sm"
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <a
+                          href={href}
+                          onClick={(e) => handleLinkClick(e, href)}
+                          className="block truncate text-xs font-semibold text-text-primary transition-colors hover:text-link hover:underline"
+                        >
+                          {user.display_name || user.username}
+                        </a>
+                        <p className="truncate font-mono text-[11px] text-text-muted">
+                          @{user.username}
+                        </p>
+                        {user.bio && (
+                          <p className="mt-0.5 line-clamp-2 text-xs text-text-muted">{user.bio}</p>
+                        )}
+                      </div>
                     </li>
                   );
                 })}
@@ -439,12 +460,14 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             onClick={(e) => handleLinkClick(e, profilePath)}
             className="flex items-center gap-2.5 text-left transition-colors hover:text-link"
           >
-            <span
-              aria-hidden="true"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-strata-teal/50 bg-strata-teal/20 font-mono text-xs font-semibold text-text-primary"
-            >
-              {(username || "ST").slice(0, 2).toUpperCase()}
-            </span>
+            <Avatar
+              kind="user"
+              src={session.avatar_url}
+              seed={username}
+              name={username || "ST"}
+              size="md"
+              className="border-strata-teal/50"
+            />
             <div className="min-w-0">
               <p className="truncate font-mono text-sm font-semibold text-text-primary">
                 @{username}
@@ -676,8 +699,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                     <a
                       href={href}
                       onClick={(e) => handleLinkClick(e, href)}
-                      className="min-w-0 flex-1 font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                      className="flex min-w-0 flex-1 items-start gap-2 font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                     >
+                      <Avatar
+                        kind="org"
+                        src={org.avatar_url}
+                        seed={fullPath}
+                        name={org.display_name || fullPath}
+                        alt=""
+                        size="xs"
+                        className="mt-0.5"
+                      />
                       <OrgPathLabel path={fullPath} />
                     </a>
                     {org.role && (
@@ -708,8 +740,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                         <a
                           href={href}
                           onClick={(e) => handleLinkClick(e, href)}
-                          className="block font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
+                          className="flex items-start gap-2 font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                         >
+                          <Avatar
+                            kind="org"
+                            src={org.avatar_url}
+                            seed={fullPath}
+                            name={org.display_name || fullPath}
+                            alt=""
+                            size="xs"
+                            className="mt-0.5"
+                          />
                           <OrgPathLabel path={fullPath} />
                         </a>
                       </li>
@@ -732,10 +773,20 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                         <a
                           href={href}
                           onClick={(e) => handleLinkClick(e, href)}
-                          className="text-xs text-text-primary transition-colors hover:text-link hover:underline"
+                          className="inline-flex max-w-full items-center gap-2 text-xs text-text-primary transition-colors hover:text-link hover:underline"
                         >
-                          {user.display_name || user.username}{" "}
-                          <span className="font-mono text-text-muted">@{user.username}</span>
+                          <Avatar
+                            kind="user"
+                            src={user.avatar_url}
+                            seed={user.username}
+                            name={user.display_name || user.username}
+                            alt=""
+                            size="xs"
+                          />
+                          <span className="truncate">
+                            {user.display_name || user.username}{" "}
+                            <span className="font-mono text-text-muted">@{user.username}</span>
+                          </span>
                         </a>
                       </li>
                     );

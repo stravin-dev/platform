@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   ApiError,
+  AvatarUploader,
   Badge,
   Button,
   EmptyState,
@@ -15,6 +16,7 @@ import {
   type RequiredCheck,
   type SSHPublicKey,
   type StackMergeMode,
+  type UserProfileView,
 } from "@stravin/ui";
 import {
   EnterpriseSSOSettingsPanel,
@@ -23,6 +25,7 @@ import {
 } from "./Wave4SettingsPanels";
 
 type SettingsSection =
+  | "profile"
   | "ssh"
   | "gpg"
   | "pats"
@@ -33,6 +36,7 @@ type SettingsSection =
   | "security";
 
 const SECTIONS: { id: SettingsSection; label: string; blurb: string }[] = [
+  { id: "profile", label: "Profile & Avatar", blurb: "Custom avatar image & deterministic gradient mesh" },
   { id: "ssh", label: "SSH Keys", blurb: "Git transport auth & SSH commit signing" },
   { id: "gpg", label: "GPG Keys", blurb: "OpenPGP public keys for Verified badges" },
   { id: "pats", label: "Personal Access Tokens", blurb: "Scoped strv_pat_ credentials" },
@@ -57,10 +61,11 @@ export interface SettingsPageProps {
 }
 
 export function SettingsPage({ repoId }: SettingsPageProps) {
-  const { session, client, openAuthModal, signOut } = useAuth();
+  const { session, client, refresh, openAuthModal, signOut } = useAuth();
   const [section, setSection] = useState<SettingsSection>("ssh");
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  const [userProfile, setUserProfile] = useState<UserProfileView | null>(null);
   const [sshKeys, setSshKeys] = useState<SSHPublicKey[]>([]);
   const [gpgKeys, setGpgKeys] = useState<GPGPublicKey[]>([]);
   const [pats, setPats] = useState<PersonalAccessToken[]>([]);
@@ -107,7 +112,11 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      if (section === "ssh") {
+      if (section === "profile") {
+        if (session.username) {
+          setUserProfile(await client.getUserProfile(session.username));
+        }
+      } else if (section === "ssh") {
         setSshKeys(await client.listSshKeys(principalId));
       } else if (section === "gpg") {
         setGpgKeys(await client.listGpgKeys(principalId));
@@ -134,7 +143,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [branchPattern, client, principalId, repoId, section, session.authenticated]);
+  }, [branchPattern, client, principalId, repoId, section, session.authenticated, session.username]);
 
   useEffect(() => {
     void loadSectionData();
@@ -415,6 +424,27 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
             <p role="status" className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link">
               {statusMsg}
             </p>
+          )}
+
+          {section === "profile" && session.username && (
+            <Panel title="Avatar">
+              <AvatarUploader
+                kind="user"
+                name={userProfile?.display_name || session.username}
+                seed={session.username}
+                avatarUrl={userProfile?.avatar_url ?? session.avatar_url}
+                onUpload={async (file) => {
+                  const updated = await client.uploadUserAvatar(session.username!, file);
+                  setUserProfile(updated);
+                  await refresh().catch(() => undefined);
+                }}
+                onDelete={async () => {
+                  const updated = await client.deleteUserAvatar(session.username!);
+                  setUserProfile(updated);
+                  await refresh().catch(() => undefined);
+                }}
+              />
+            </Panel>
           )}
 
           {section === "ssh" && (

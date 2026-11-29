@@ -20,6 +20,7 @@ export interface SessionUser {
   user_id?: string;
   username?: string;
   email?: string;
+  avatar_url?: string;
   role?: string;
   expires_at?: string;
   csrf_token?: string;
@@ -1841,6 +1842,65 @@ export class StravinApiClient {
         method: "PATCH",
         body: input,
       },
+    );
+  }
+
+  private async uploadAvatarFile<T>(path: string, file: File): Promise<T> {
+    const form = new FormData();
+    form.append("file", file);
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    const csrf = readCsrfCookie() || this.cachedCsrfToken;
+    if (csrf) {
+      headers[CSRF_HEADER_NAME] = csrf;
+    }
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "PUT",
+      credentials: "include",
+      headers,
+      body: form,
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    const isJson = contentType.includes("application/json");
+    const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
+    if (!res.ok) {
+      const errMsg =
+        payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+          ? payload.error
+          : typeof payload === "string" && payload.trim()
+            ? payload.trim()
+            : `Request failed with status ${res.status}`;
+      throw new ApiError(res.status, errMsg);
+    }
+    return payload as T;
+  }
+
+  uploadUserAvatar(username: string, file: File): Promise<UserProfileView> {
+    return this.uploadAvatarFile<UserProfileView>(
+      `/api/v1/users/${encodeURIComponent(username)}/avatar`,
+      file,
+    );
+  }
+
+  deleteUserAvatar(username: string): Promise<UserProfileView> {
+    return this.request<UserProfileView>(
+      `/api/v1/users/${encodeURIComponent(username)}/avatar`,
+      { method: "DELETE" },
+    );
+  }
+
+  uploadOrgAvatar(orgPath: string, file: File): Promise<OrganizationView> {
+    return this.uploadAvatarFile<OrganizationView>(
+      `/api/v1/orgs/${encodeURIComponent(orgPath)}/avatar`,
+      file,
+    );
+  }
+
+  deleteOrgAvatar(orgPath: string): Promise<OrganizationView> {
+    return this.request<OrganizationView>(
+      `/api/v1/orgs/${encodeURIComponent(orgPath)}/avatar`,
+      { method: "DELETE" },
     );
   }
 

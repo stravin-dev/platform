@@ -70,6 +70,7 @@ func (c *HTTPAuthClient) VerifySession(ctx context.Context, tenantID, sessionSec
 	var out struct {
 		Session   auth.Session   `json:"session"`
 		Principal auth.Principal `json:"principal"`
+		AvatarURL string         `json:"avatar_url,omitempty"`
 		Role      string         `json:"role,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&out); err != nil {
@@ -78,12 +79,17 @@ func (c *HTTPAuthClient) VerifySession(ctx context.Context, tenantID, sessionSec
 	if out.Session.TenantID == "" || out.Principal.ID == "" {
 		return nil, ErrUnauthenticated
 	}
+	avatarURL := out.AvatarURL
+	if avatarURL == "" && out.Principal.Username != "" {
+		avatarURL = auth.DefaultUserAvatarURL(out.Principal.Username)
+	}
 	return &VerifiedSession{
 		SessionID: out.Session.ID,
 		TenantID:  out.Session.TenantID,
 		UserID:    out.Principal.ID,
 		Username:  out.Principal.Username,
 		Email:     out.Principal.Email,
+		AvatarURL: avatarURL,
 		Role:      out.Role,
 		ExpiresAt: out.Session.ExpiresAt,
 	}, nil

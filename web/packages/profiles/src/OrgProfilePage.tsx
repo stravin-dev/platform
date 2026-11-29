@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  Avatar,
+  AvatarUploader,
   Badge,
   Button,
   EmptyState,
   SelectMenu,
-  StravinMark,
   apiClient,
   useAuth,
   type OrgInvitation,
@@ -35,11 +36,9 @@ import {
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
 import {
   aggregateLanguages,
-  avatarColor,
   displayHost,
   formatRelativeTime,
   formatRoleLabel,
-  initialsFor,
   languageColor,
   primaryLanguageOf,
   safeHttpsUrl,
@@ -339,7 +338,6 @@ export function OrgProfilePage({
   }
 
   const safeWebsite = safeHttpsUrl(profile.website_url);
-  const safeAvatar = safeHttpsUrl(profile.avatar_url);
   const callerMember = session.authenticated
     ? members.find(
         (m) => m.username.toLowerCase() === session.username?.toLowerCase(),
@@ -633,17 +631,14 @@ export function OrgProfilePage({
       {/* Organization Header Band */}
       <header className="flex flex-col justify-between gap-4 rounded-xl border border-border-subtle bg-surface p-5 md:flex-row md:items-center">
         <div className="flex min-w-0 items-start gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-canvas p-2.5">
-            {safeAvatar ? (
-              <img
-                src={safeAvatar}
-                alt={`${profile.display_name} logo`}
-                className="h-full w-full rounded object-cover"
-              />
-            ) : (
-              <StravinMark className="h-9 w-9" />
-            )}
-          </div>
+          <Avatar
+            kind="org"
+            src={profile.avatar_url}
+            seed={orgFullPath}
+            name={profile.display_name || profile.slug}
+            alt={`${profile.display_name || profile.slug} avatar`}
+            size="xl"
+          />
 
           <div className="min-w-0 space-y-1">
             {orgPathSegments.length > 1 && (
@@ -917,9 +912,16 @@ export function OrgProfilePage({
                             <button
                               type="button"
                               onClick={() => go(`/o/${childPath}`)}
-                              className="cursor-pointer truncate font-mono text-xs font-semibold text-glacier-mint hover:underline"
+                              className="flex min-w-0 cursor-pointer items-center gap-2 font-mono text-xs font-semibold text-glacier-mint hover:underline"
                             >
-                              {child.display_name || child.slug}
+                              <Avatar
+                                kind="org"
+                                src={child.avatar_url}
+                                seed={childPath}
+                                name={child.display_name || child.slug}
+                                size="xs"
+                              />
+                              <span className="truncate">{child.display_name || child.slug}</span>
                             </button>
                             <Badge variant="neutral">Depth {child.depth ?? orgDepth + 1}</Badge>
                           </div>
@@ -1033,10 +1035,15 @@ export function OrgProfilePage({
                         type="button"
                         title={`${m.display_name || m.username} (@${m.username})`}
                         onClick={() => go(`/u/${m.username}`)}
-                        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full font-mono text-[11px] font-semibold text-basalt-950 transition-transform hover:scale-105"
-                        style={{ backgroundColor: avatarColor(m.username) }}
+                        className="cursor-pointer rounded-full transition-transform hover:scale-105"
                       >
-                        {initialsFor(m.display_name || m.username)}
+                        <Avatar
+                          kind="user"
+                          src={m.avatar_url}
+                          seed={m.username}
+                          name={m.display_name || m.username}
+                          size="md"
+                        />
                       </button>
                     ))}
                   </div>
@@ -1173,13 +1180,13 @@ export function OrgProfilePage({
                         onClick={() => go(`/u/${m.username}`)}
                         className="flex cursor-pointer items-center gap-3 text-left"
                       >
-                        <span
-                          aria-hidden="true"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full font-mono text-xs font-semibold text-basalt-950"
-                          style={{ backgroundColor: avatarColor(m.username) }}
-                        >
-                          {initialsFor(m.display_name || m.username)}
-                        </span>
+                        <Avatar
+                          kind="user"
+                          src={m.avatar_url}
+                          seed={m.username}
+                          name={m.display_name || m.username}
+                          size="lg"
+                        />
                         <div>
                           <div className="text-sm font-medium text-text-primary hover:text-link">
                             {m.display_name || m.username}
@@ -1462,6 +1469,28 @@ export function OrgProfilePage({
 
       {tab === "settings" && (
         <div className="space-y-5">
+          {isAdmin && (
+            <section className="rounded-lg border border-border-subtle bg-surface p-5">
+              <h2 className="mb-3 font-display text-sm font-semibold text-text-primary">
+                Organization Avatar
+              </h2>
+              <AvatarUploader
+                kind="org"
+                name={profile.display_name || profile.slug}
+                seed={orgFullPath}
+                avatarUrl={profile.avatar_url}
+                onUpload={async (file) => {
+                  const updated = await client.uploadOrgAvatar(orgFullPath, file);
+                  setProfile(updated);
+                }}
+                onDelete={async () => {
+                  const updated = await client.deleteOrgAvatar(orgFullPath);
+                  setProfile(updated);
+                }}
+              />
+            </section>
+          )}
+
           <section className="rounded-lg border border-border-subtle bg-surface p-5">
             <h2 className="font-display text-sm font-semibold text-text-primary">
               Organization Settings

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type FocusEvent as ReactFocusEvent } from "react";
-import { Badge, type SessionUser } from "@stravin/ui";
+import { Avatar, Badge, type SessionUser } from "@stravin/ui";
 
 export interface UserAccountMenuProps {
   session: SessionUser;
@@ -71,7 +71,6 @@ export function UserAccountMenu({
   };
 
   const username = session.username ?? "";
-  const initials = (username || "ST").slice(0, 2).toUpperCase();
   const profilePath = username ? `/u/${encodeURIComponent(username)}` : "/";
   const reposPath = username
     ? `/u/${encodeURIComponent(username)}?tab=repositories`
@@ -95,12 +94,14 @@ export function UserAccountMenu({
         onClick={() => onOpenChange(!open)}
         className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-transparent px-1.5 py-1 transition-colors hover:border-border-subtle hover:bg-surface-elevated"
       >
-        <span
-          aria-hidden="true"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-strata-teal/50 bg-strata-teal/20 font-mono text-[11px] font-semibold text-text-primary"
-        >
-          {initials}
-        </span>
+        <Avatar
+          kind="user"
+          src={session.avatar_url}
+          seed={username}
+          name={username || "ST"}
+          size="sm"
+          className="h-7 w-7 border-strata-teal/50"
+        />
         <span className="hidden font-mono text-xs text-text-primary sm:inline">
           {username}
         </span>
@@ -122,12 +123,14 @@ export function UserAccountMenu({
         >
           {/* Header block */}
           <div className="flex items-center gap-2.5 px-2 py-1.5">
-            <span
-              aria-hidden="true"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-strata-teal/50 bg-strata-teal/20 font-mono text-xs font-semibold text-text-primary"
-            >
-              {initials}
-            </span>
+            <Avatar
+              kind="user"
+              src={session.avatar_url}
+              seed={username}
+              name={username || "ST"}
+              size="md"
+              className="border-strata-teal/50"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="truncate font-mono text-xs font-semibold text-text-primary">

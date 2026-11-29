@@ -66,6 +66,7 @@ type VerifiedSession struct {
 	UserID    string    `json:"user_id"`
 	Username  string    `json:"username"`
 	Email     string    `json:"email"`
+	AvatarURL string    `json:"avatar_url,omitempty"`
 	Role      string    `json:"role,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 }

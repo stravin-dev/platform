@@ -263,7 +263,7 @@ func (s *Service) GetPublicDirectory(ctx context.Context, limit int) (PublicDire
 			FullPath:    orgFullPath(org),
 			DisplayName: org.DisplayName,
 			Description: org.Description,
-			AvatarURL:   org.AvatarURL,
+			AvatarURL:   resolveOrgAvatarURL(orgFullPath(org), org.AvatarURL),
 		})
 	}
 
@@ -273,6 +273,9 @@ func (s *Service) GetPublicDirectory(ctx context.Context, limit int) (PublicDire
 	}
 	if users == nil {
 		users = []PublicUserSummary{}
+	}
+	for i := range users {
+		users[i].AvatarURL = resolveUserAvatarURL(users[i].Username, users[i].AvatarURL)
 	}
 
 	return PublicDirectoryResponse{
@@ -441,7 +444,7 @@ func (s *Service) GetUserProfile(ctx context.Context, username, callerPrincipalI
 		Company:             profile.Company,
 		Location:            profile.Location,
 		WebsiteURL:          profile.WebsiteURL,
-		AvatarURL:           profile.AvatarURL,
+		AvatarURL:           resolveUserAvatarURL(target.Username, profile.AvatarURL),
 		PinnedRepoIDs:       profile.PinnedRepoIDs,
 		FollowerCount:       followers,
 		FollowingCount:      following,
@@ -525,7 +528,7 @@ func (s *Service) visibleUserOrgs(ctx context.Context, tenantID, targetPrincipal
 			Slug:           org.Slug,
 			FullPath:       orgFullPath(org),
 			DisplayName:    org.DisplayName,
-			AvatarURL:      org.AvatarURL,
+			AvatarURL:      resolveOrgAvatarURL(orgFullPath(org), org.AvatarURL),
 			VerifiedDomain: org.VerifiedDomain,
 			DomainVerified: org.DomainVerified,
 			Role:           role,
@@ -1023,7 +1026,7 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		DomainVerified: org.DomainVerified,
 		Location:       org.Location,
 		WebsiteURL:     org.WebsiteURL,
-		AvatarURL:      org.AvatarURL,
+		AvatarURL:      resolveOrgAvatarURL(orgFullPath(org), org.AvatarURL),
 		PinnedRepoIDs:  org.PinnedRepoIDs,
 		IsPersonal:     org.IsPersonal,
 		MemberCount:    memberCount,
@@ -1490,7 +1493,7 @@ func (s *Service) ListOrganizationMembers(ctx context.Context, slug, callerPrinc
 			PrincipalID: p.ID,
 			Username:    p.Username,
 			DisplayName: displayName,
-			AvatarURL:   avatarURL,
+			AvatarURL:   resolveUserAvatarURL(p.Username, avatarURL),
 			Role:        role,
 			Visibility:  m.Visibility,
 			CreatedAt:   m.CreatedAt,

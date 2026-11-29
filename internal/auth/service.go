@@ -32,28 +32,32 @@ type trackedJTI struct {
 
 // ServiceConfig wires dependencies for standalone stravin-auth.
 type ServiceConfig struct {
-	Store        Store
-	Hasher       *PasswordHasher
-	WebAuthn     *WebAuthnVerifier
-	JWKS         *JWKSManager
-	Revocations  RevocationStore
-	Events       events.Publisher
-	EgressClient *http.Client
-	Now          func() time.Time
-	MaxOrgDepth  int
+	Store           Store
+	Hasher          *PasswordHasher
+	WebAuthn        *WebAuthnVerifier
+	JWKS            *JWKSManager
+	Revocations     RevocationStore
+	Events          events.Publisher
+	EgressClient    *http.Client
+	AvatarStore     AvatarObjectStore
+	AvatarGenerator AvatarGenerator
+	Now             func() time.Time
+	MaxOrgDepth     int
 }
 
 // Service is the GoF Facade implementing standalone stravin-auth operations.
 type Service struct {
-	store        Store
-	hasher       *PasswordHasher
-	webauthn     *WebAuthnVerifier
-	jwks         *JWKSManager
-	revocations  RevocationStore
-	events       events.Publisher
-	egressClient *http.Client
-	now          func() time.Time
-	maxOrgDepth  int
+	store          Store
+	hasher         *PasswordHasher
+	webauthn       *WebAuthnVerifier
+	jwks           *JWKSManager
+	revocations    RevocationStore
+	events         events.Publisher
+	egressClient   *http.Client
+	avatarStore    AvatarObjectStore
+	avatarResolver *AvatarResolver
+	now            func() time.Time
+	maxOrgDepth    int
 
 	idpCacheMu   sync.RWMutex
 	idpCache     map[tenantKey]IdentityProvider
@@ -91,6 +95,12 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.EgressClient == nil {
 		cfg.EgressClient = NewSafeHTTPClient(defaultEgressTimeout)
 	}
+	if cfg.AvatarStore == nil {
+		cfg.AvatarStore = NewMemoryAvatarObjectStore()
+	}
+	if cfg.AvatarGenerator == nil {
+		cfg.AvatarGenerator = GradientMeshGenerator{}
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -116,6 +126,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		revocations:     cfg.Revocations,
 		events:          cfg.Events,
 		egressClient:    cfg.EgressClient,
+		avatarStore:     cfg.AvatarStore,
+		avatarResolver:  NewAvatarResolver(cfg.AvatarStore, cfg.AvatarGenerator),
 		now:             cfg.Now,
 		maxOrgDepth:     maxOrgDepth,
 		idpCache:        make(map[tenantKey]IdentityProvider),

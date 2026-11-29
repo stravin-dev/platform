@@ -176,4 +176,128 @@ describe("SettingsPage", () => {
       await screen.findByText('Saved branch protection policy for "main".'),
     ).toBeInTheDocument();
   });
+
+  it("uploads, replaces, and deletes user avatar in Profile & Avatar section", async () => {
+    let avatarUrl = "/api/v1/avatars/users/alice";
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/v1/users/alice" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            principal_id: "usr-1",
+            tenant_id: "default",
+            username: "alice",
+            display_name: "Alice",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: avatarUrl,
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-11-27T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/users/alice/avatar" && method === "PUT") {
+        avatarUrl = "/api/v1/avatars/users/alice?v=userv1";
+        return new Response(
+          JSON.stringify({
+            principal_id: "usr-1",
+            tenant_id: "default",
+            username: "alice",
+            display_name: "Alice",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: avatarUrl,
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-11-27T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/users/alice/avatar" && method === "DELETE") {
+        avatarUrl = "/api/v1/avatars/users/alice";
+        return new Response(
+          JSON.stringify({
+            principal_id: "usr-1",
+            tenant_id: "default",
+            username: "alice",
+            display_name: "Alice",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: avatarUrl,
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-11-27T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/me") {
+        return new Response(
+          JSON.stringify({ ...signedInSession, avatar_url: avatarUrl }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ keys: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SettingsPage />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getAllByText("Profile & Avatar")[0]!);
+    const input = await screen.findByLabelText("Upload profile avatar");
+
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "me.png", {
+      type: "image/png",
+    });
+    fireEvent.change(input, { target: { files: [pngFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Replace avatar" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove custom avatar" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Upload avatar" })).toBeInTheDocument();
+    });
+  });
 });

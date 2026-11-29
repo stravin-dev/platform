@@ -145,6 +145,22 @@ export {
 } from "./api";
 
 export {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
+  Avatar,
+  AvatarUploader,
+  MAX_AVATAR_BYTES,
+  defaultAvatarUrl,
+  hasCustomAvatarVersion,
+  isSafeAvatarSrc,
+  validateAvatarFile,
+  type AvatarKind,
+  type AvatarProps,
+  type AvatarSize,
+  type AvatarUploaderProps,
+} from "./Avatar";
+
+export {
   AuthModal,
   AuthProvider,
   useAuth,
