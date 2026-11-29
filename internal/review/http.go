@@ -12,17 +12,29 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// HandlerOption customizes a review HTTP Handler.
+type HandlerOption func(*Handler)
+
+// WithRBACChecker wires a stravin-auth RBAC checker for defense-in-depth repo authorization.
+func WithRBACChecker(checker rbac.Checker) HandlerOption {
+	return func(h *Handler) {
+		h.rbac = checker
+	}
+}
 
 // Handler exposes stravin-review HTTP API endpoints with mandatory tenant middleware and OTel instrumentation.
 type Handler struct {
 	svc        *Service
+	rbac       rbac.Checker
 	reqCounter metric.Int64Counter
 }
 
 // NewHandler creates an HTTP handler wired to svc.
-func NewHandler(svc *Service) http.Handler {
+func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	meter := otel.Meter("stravin-review")
 	counter, _ := meter.Int64Counter(
 		"stravin.review.http.requests",
@@ -32,43 +44,48 @@ func NewHandler(svc *Service) http.Handler {
 		svc:        svc,
 		reqCounter: counter,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
 
 	api := http.NewServeMux()
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls", h.handleOpenPR)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls", h.handleListPRs)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}", h.handleGetPR)
-	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}", h.handleUpdatePR)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/close", h.handleClosePR)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reopen", h.handleReopenPR)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/merge", h.handleMergePR)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/stack", h.handleGetStack)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/diff", h.handleGetPRDiff)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleSubmitReview)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleListReviews)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.handleCreateInlineComment)
-	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.handleListInlineComments)
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.handleResolveThread(true))
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.handleResolveThread(false))
-	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.handleGetBlob)
-	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.handleListTree)
-	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.handleVerifySignature)
-	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.handleGetSignature)
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls", h.withRepoRBAC(rbac.RoleWrite, h.handleOpenPR))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls", h.withRepoRBAC(rbac.RoleRead, h.handleListPRs))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}", h.withRepoRBAC(rbac.RoleRead, h.handleGetPR))
+	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleUpdatePR))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/close", h.withRepoRBAC(rbac.RoleWrite, h.handleClosePR))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reopen", h.withRepoRBAC(rbac.RoleWrite, h.handleReopenPR))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/merge", h.withRepoRBAC(rbac.RoleWrite, h.handleMergePR))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/stack", h.withRepoRBAC(rbac.RoleRead, h.handleGetStack))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/diff", h.withRepoRBAC(rbac.RoleRead, h.handleGetPRDiff))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleWrite, h.handleSubmitReview))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleRead, h.handleListReviews))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleWrite, h.handleCreateInlineComment))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleRead, h.handleListInlineComments))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.withRepoRBAC(rbac.RoleWrite, h.handleResolveThread(true)))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.withRepoRBAC(rbac.RoleWrite, h.handleResolveThread(false)))
+	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.withRepoRBAC(rbac.RoleRead, h.handleGetBlob))
+	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.withRepoRBAC(rbac.RoleRead, h.handleListTree))
+	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.withRepoRBAC(rbac.RoleWrite, h.handleVerifySignature))
+	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.withRepoRBAC(rbac.RoleRead, h.handleGetSignature))
 
 	// Repository catalog & GitData code browser endpoints (Wave 5)
 	api.HandleFunc("GET /v1/catalog/repos/public", h.handleListPublicRepositories)
 	api.HandleFunc("GET /v1/catalog/pulls/recent", h.handleListRecentPullRequests)
-	api.HandleFunc("PUT /v1/catalog/repos/{org}/{repo}", h.handleUpsertRepository)
+	api.HandleFunc("PUT /v1/catalog/repos/{org}/{repo}", h.withCatalogRepoRBAC(rbac.RoleAdmin, h.handleUpsertRepository))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}", h.handleGetRepository)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/overview", h.handleGetRepoOverview)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/refs", h.handleListRepoRefs)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.handleGetRepoTree)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.handleGetRepoBlob)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.handleGetRepoReadme)
-	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/commits", h.handleGetRepoCommits)
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/overview", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoOverview))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/refs", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleListRepoRefs))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoTree))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoBlob))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoReadme))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/commits", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoCommits))
 	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
 	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
 	api.HandleFunc("POST /v1/orgs/{org}/repos", h.handleCreateOrgRepo)
-	api.HandleFunc("DELETE /v1/orgs/{org}/repos", h.handleCascadeDeleteOrgRepos)
+	api.HandleFunc("DELETE /v1/orgs/{org}/repos", h.withOrgAdminRBAC(h.handleCascadeDeleteOrgRepos))
 	api.HandleFunc("DELETE /v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
 
 	root := http.NewServeMux()
@@ -100,6 +117,69 @@ func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (h *Handler) withRepoRBAC(minRole string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.rbac != nil {
+			repoID := strings.TrimSpace(r.PathValue("repo_id"))
+			if minRole == rbac.RoleRead && h.isPublicRepo(r, repoID) {
+				next(w, r)
+				return
+			}
+			if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, minRole); !ok {
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) withCatalogRepoRBAC(minRole string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.rbac != nil {
+			org := strings.TrimSpace(r.PathValue("org"))
+			repo := strings.TrimSpace(r.PathValue("repo"))
+			repoID := org + "/" + repo
+			if minRole == rbac.RoleRead && h.isPublicRepo(r, repoID) {
+				next(w, r)
+				return
+			}
+			if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, minRole); !ok {
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) withOrgAdminRBAC(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.rbac != nil {
+			org := strings.TrimSpace(r.PathValue("org"))
+			target := rbac.OrgWildcardRepo
+			if org != "" {
+				target = org + "/*"
+			}
+			if status, msg, ok := rbac.EnforceRequest(r, h.rbac, target, rbac.RoleAdmin); !ok {
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) isPublicRepo(r *http.Request, repoID string) bool {
+	if idx := strings.LastIndex(repoID, "/"); idx > 0 && idx < len(repoID)-1 {
+		repo, err := h.svc.GetRepository(r.Context(), repoID[:idx], repoID[idx+1:])
+		if err == nil && repo.Visibility == RepoVisibilityPublic {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) handleOpenPR(w http.ResponseWriter, r *http.Request) {

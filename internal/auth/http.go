@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,6 +185,8 @@ func (h *HTTPHandler) handleCreatePrincipal(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
+	// Never trust self-asserted email verification on public HTTP self-registration.
+	req.EmailVerified = false
 	p, err := h.svc.CreatePrincipal(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
@@ -279,7 +282,12 @@ func (h *HTTPHandler) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.
 		writeError(w, err)
 		return
 	}
-	res, err := h.svc.BeginPasskeyRegistration(r.Context(), req.PrincipalID)
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, req.PrincipalID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.BeginPasskeyRegistration(r.Context(), targetID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -288,6 +296,16 @@ func (h *HTTPHandler) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.
 }
 
 func (h *HTTPHandler) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	isAdmin, err := h.isTenantAdmin(r.Context(), caller.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		Challenge string `json:"challenge"`
 		RegistrationPayload
@@ -296,7 +314,7 @@ func (h *HTTPHandler) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http
 		writeError(w, err)
 		return
 	}
-	cred, err := h.svc.FinishPasskeyRegistration(r.Context(), req.Challenge, req.RegistrationPayload)
+	cred, err := h.svc.FinishPasskeyRegistrationForCaller(r.Context(), caller.ID, isAdmin, req.Challenge, req.RegistrationPayload)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -347,7 +365,12 @@ func (h *HTTPHandler) handleRegisterSSHKey(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
-	key, err := h.svc.RegisterSSHKey(r.Context(), req.PrincipalID, req.Title, req.PublicKeyMaterial, req.SigningEnabled)
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, req.PrincipalID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	key, err := h.svc.RegisterSSHKey(r.Context(), targetID, req.Title, req.PublicKeyMaterial, req.SigningEnabled)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -356,7 +379,12 @@ func (h *HTTPHandler) handleRegisterSSHKey(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *HTTPHandler) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := h.svc.ListSSHKeys(r.Context(), r.URL.Query().Get("principal_id"))
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, r.URL.Query().Get("principal_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	keys, err := h.svc.ListSSHKeys(r.Context(), targetID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -365,7 +393,29 @@ func (h *HTTPHandler) handleListSSHKeys(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HTTPHandler) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.DeleteSSHKey(r.Context(), r.PathValue("id")); err != nil {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	keyID := r.PathValue("id")
+	key, err := h.svc.GetSSHKeyByID(r.Context(), keyID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if key.PrincipalID != caller.ID {
+		isAdmin, adminErr := h.isTenantAdmin(r.Context(), caller.ID)
+		if adminErr != nil {
+			writeError(w, adminErr)
+			return
+		}
+		if !isAdmin {
+			writeError(w, ErrForbidden)
+			return
+		}
+	}
+	if err := h.svc.DeleteSSHKey(r.Context(), keyID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -400,7 +450,12 @@ func (h *HTTPHandler) handleRegisterGPGKey(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
-	key, err := h.svc.RegisterGPGKey(r.Context(), req.PrincipalID, req.ArmoredKey)
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, req.PrincipalID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	key, err := h.svc.RegisterGPGKey(r.Context(), targetID, req.ArmoredKey)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -409,7 +464,12 @@ func (h *HTTPHandler) handleRegisterGPGKey(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *HTTPHandler) handleListGPGKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := h.svc.ListGPGKeys(r.Context(), r.URL.Query().Get("principal_id"))
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, r.URL.Query().Get("principal_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	keys, err := h.svc.ListGPGKeys(r.Context(), targetID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -418,7 +478,29 @@ func (h *HTTPHandler) handleListGPGKeys(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HTTPHandler) handleDeleteGPGKey(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.DeleteGPGKey(r.Context(), r.PathValue("id")); err != nil {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	keyID := r.PathValue("id")
+	key, err := h.svc.GetGPGKeyByID(r.Context(), keyID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if key.PrincipalID != caller.ID {
+		isAdmin, adminErr := h.isTenantAdmin(r.Context(), caller.ID)
+		if adminErr != nil {
+			writeError(w, adminErr)
+			return
+		}
+		if !isAdmin {
+			writeError(w, ErrForbidden)
+			return
+		}
+	}
+	if err := h.svc.DeleteGPGKey(r.Context(), keyID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -436,7 +518,12 @@ func (h *HTTPHandler) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	res, err := h.svc.CreatePAT(r.Context(), req.PrincipalID, req.Name, req.Scopes, req.ExpiresAt)
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, req.PrincipalID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.CreatePAT(r.Context(), targetID, req.Name, req.Scopes, req.ExpiresAt)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -445,7 +532,12 @@ func (h *HTTPHandler) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleListPATs(w http.ResponseWriter, r *http.Request) {
-	pats, err := h.svc.ListPATs(r.Context(), r.URL.Query().Get("principal_id"))
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, r.URL.Query().Get("principal_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	pats, err := h.svc.ListPATs(r.Context(), targetID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -474,7 +566,29 @@ func (h *HTTPHandler) handleVerifyPAT(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleRevokePAT(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.RevokePAT(r.Context(), r.PathValue("id")); err != nil {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	tokenID := r.PathValue("id")
+	pat, err := h.svc.GetPATByID(r.Context(), tokenID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if pat.PrincipalID != caller.ID {
+		isAdmin, adminErr := h.isTenantAdmin(r.Context(), caller.ID)
+		if adminErr != nil {
+			writeError(w, adminErr)
+			return
+		}
+		if !isAdmin {
+			writeError(w, ErrForbidden)
+			return
+		}
+	}
+	if err := h.svc.RevokePAT(r.Context(), tokenID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -487,6 +601,31 @@ func (h *HTTPHandler) handleSTSExchange(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
+	targetID, err := h.resolveSelfOrAdminPrincipal(r, req.PrincipalID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	req.PrincipalID = targetID
+	scopes, err := ValidatePATScopes(req.Scopes)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	minRole := minimumRoleForSTSScopes(scopes)
+	repoTarget := strings.TrimSpace(req.RepoID)
+	if repoTarget == "" {
+		repoTarget = OrgWildcardRepo
+	}
+	allowed, _, err := h.svc.CheckPermission(r.Context(), targetID, repoTarget, minRole)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !allowed {
+		writeError(w, ErrForbidden)
+		return
+	}
 	minted, err := h.svc.ExchangeToken(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
@@ -496,6 +635,10 @@ func (h *HTTPHandler) handleSTSExchange(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HTTPHandler) handleRevokeJTI(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		JTI                 string `json:"jti"`
 		PrincipalID         string `json:"principal_id,omitempty"`
@@ -521,6 +664,10 @@ func (h *HTTPHandler) handleRevokeJTI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleRevokePrincipal(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		Reason     string   `json:"reason,omitempty"`
 		Deactivate bool     `json:"deactivate"`
@@ -539,6 +686,10 @@ func (h *HTTPHandler) handleRevokePrincipal(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *HTTPHandler) handleRotateJWKS(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	kid, err := h.svc.RotateJWKS(r.Context())
 	if err != nil {
 		writeError(w, err)
@@ -548,6 +699,10 @@ func (h *HTTPHandler) handleRotateJWKS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleSetRoleBinding(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		PrincipalID string `json:"principal_id"`
 		RepoID      string `json:"repo_id"`
@@ -566,6 +721,10 @@ func (h *HTTPHandler) handleSetRoleBinding(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *HTTPHandler) handleDeleteRoleBinding(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		PrincipalID string `json:"principal_id"`
 		RepoID      string `json:"repo_id"`
@@ -685,6 +844,10 @@ func (h *HTTPHandler) handleListSSOProviders(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *HTTPHandler) handleUpsertSSOProvider(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req UpsertSSOProviderRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -699,6 +862,10 @@ func (h *HTTPHandler) handleUpsertSSOProvider(w http.ResponseWriter, r *http.Req
 }
 
 func (h *HTTPHandler) handleDeleteSSOProvider(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := h.svc.DeleteSSOProvider(r.Context(), r.PathValue("provider_id")); err != nil {
 		writeError(w, err)
 		return
@@ -739,6 +906,10 @@ func (h *HTTPHandler) handleCompleteSSOLogin(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *HTTPHandler) handleCreateSCIMToken(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req struct {
 		IdPID string `json:"idp_id,omitempty"`
 		Name  string `json:"name"`
@@ -756,6 +927,10 @@ func (h *HTTPHandler) handleCreateSCIMToken(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *HTTPHandler) handleRevokeSCIMToken(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := h.svc.RevokeSCIMToken(r.Context(), r.PathValue("id")); err != nil {
 		writeError(w, err)
 		return
@@ -982,6 +1157,71 @@ func (h *HTTPHandler) authenticateCaller(r *http.Request) (Principal, bool, erro
 		return p, true, nil
 	}
 	return Principal{}, false, nil
+}
+
+func (h *HTTPHandler) requireCaller(r *http.Request) (Principal, error) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		return Principal{}, err
+	}
+	if !ok {
+		return Principal{}, ErrUnauthorized
+	}
+	return caller, nil
+}
+
+func (h *HTTPHandler) isTenantAdmin(ctx context.Context, principalID string) (bool, error) {
+	allowed, _, err := h.svc.CheckPermission(ctx, principalID, OrgWildcardRepo, RoleAdmin)
+	return allowed, err
+}
+
+func (h *HTTPHandler) requireTenantAdmin(r *http.Request) error {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		return err
+	}
+	allowed, err := h.isTenantAdmin(r.Context(), caller.ID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (h *HTTPHandler) resolveSelfOrAdminPrincipal(r *http.Request, requestedID string) (string, error) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		return "", err
+	}
+	targetID := strings.TrimSpace(requestedID)
+	if targetID == "" || targetID == caller.ID {
+		return caller.ID, nil
+	}
+	allowed, err := h.isTenantAdmin(r.Context(), caller.ID)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", ErrForbidden
+	}
+	return targetID, nil
+}
+
+func minimumRoleForSTSScopes(scopes []string) Role {
+	minRole := RoleRead
+	for _, s := range scopes {
+		switch s {
+		case ScopeAdmin:
+			return RoleAdmin
+		case ScopeGitWrite, ScopeReviewWrite:
+			minRole = HigherRole(minRole, RoleWrite)
+		case ScopeGitRead, ScopeGitBundleRead, ScopeReviewRead:
+			minRole = HigherRole(minRole, RoleRead)
+		}
+	}
+	return minRole
 }
 
 func (h *HTTPHandler) handleGetUserProfile(w http.ResponseWriter, r *http.Request) {

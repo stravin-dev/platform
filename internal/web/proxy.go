@@ -159,6 +159,9 @@ func (h *Handler) newUpstreamProxy(target *url.URL, pathRewriter func(string) st
 				if sess.Email != "" {
 					pr.Out.Header.Set(EmailHeaderName, sess.Email)
 				}
+				if secret := sessionSecretFromContext(pr.In.Context()); secret != "" {
+					pr.Out.Header.Set("Authorization", "Bearer "+secret)
+				}
 			} else if tid, err := tenant.FromContext(pr.In.Context()); err == nil {
 				pr.Out.Header.Set(tenant.HeaderName, tid)
 			}
@@ -181,54 +184,8 @@ func (h *Handler) newUpstreamProxy(target *url.URL, pathRewriter func(string) st
 	}
 }
 
-func (h *Handler) handleAuthProxy(w http.ResponseWriter, r *http.Request) {
-	if h.authProxy == nil {
-		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
-
-	if isPublicAuthProxyRoute(r.Method, r.URL.Path) {
-		tid := h.resolveLoginTenant(r)
-		h.authProxy.ServeHTTP(w, r.WithContext(tenant.WithTenant(r.Context(), tid)))
-		return
-	}
-
-	sess, err := h.authenticateRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
-		return
-	}
-	h.authProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
-}
-
-func (h *Handler) handleReviewProxy(w http.ResponseWriter, r *http.Request) {
-	h.serveAuthenticatedProxy(w, r, h.reviewProxy)
-}
-
-func (h *Handler) handleRunProxy(w http.ResponseWriter, r *http.Request) {
-	// Never proxy stravin-run's internal loopback blob transfer plane through stravin-web.
-	if r.URL.Path == "/api/v1/run/blobs" || strings.HasPrefix(r.URL.Path, "/api/v1/run/blobs/") {
-		writeJSONError(w, http.StatusNotFound, "not found")
-		return
-	}
-	h.serveAuthenticatedProxy(w, r, h.runProxy)
-}
-
-func (h *Handler) handleGateProxy(w http.ResponseWriter, r *http.Request) {
-	h.serveAuthenticatedProxy(w, r, h.gateProxy)
-}
-
-func (h *Handler) handleWebhooksProxy(w http.ResponseWriter, r *http.Request) {
-	h.serveAuthenticatedProxy(w, r, h.webhooksProxy)
-}
-
 func (h *Handler) handleNotifyProxy(w http.ResponseWriter, r *http.Request) {
 	h.serveAuthenticatedProxy(w, r, h.notifyProxy)
-}
-
-func (h *Handler) handleIndexProxy(w http.ResponseWriter, r *http.Request) {
-	h.serveAuthenticatedProxy(w, r, h.indexProxy)
 }
 
 func (h *Handler) serveAuthenticatedProxy(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy) {
@@ -359,19 +316,6 @@ func rewritePrefixedV1Path(inPath, prefix string) string {
 		trimmed = "/" + trimmed
 	}
 	return "/v1" + trimmed
-}
-
-func isPublicAuthProxyRoute(method, path string) bool {
-	if method == http.MethodGet && path == "/api/v1/auth/sso/providers" {
-		return true
-	}
-	if method != http.MethodPost {
-		return false
-	}
-	if path == "/api/v1/auth/passkeys/login/begin" || path == "/api/v1/auth/principals" {
-		return true
-	}
-	return strings.HasPrefix(path, "/api/v1/auth/sso/") && strings.HasSuffix(path, "/begin")
 }
 
 func sanitizeProxyHeaders(h http.Header) {

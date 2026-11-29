@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"stravin.dev/platform/internal/index"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -59,10 +60,15 @@ func run() error {
 		tp.Logger.Info("connected to NATS JetStream for STRAVIN_CORE ingestion", "url", natsURL)
 	}
 
+	var handlerOpts []index.HandlerOption
+	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
+		handlerOpts = append(handlerOpts, index.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
+	}
+
 	addr := envOr("STRAVIN_INDEX_ADDR", ":8087")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-index", index.NewHandler(engine)),
+		Handler:           telemetry.HTTPMiddleware("stravin-index", index.NewHandler(engine, handlerOpts...)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

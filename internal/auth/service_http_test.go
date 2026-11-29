@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -47,21 +46,29 @@ func (f *fakePublisher) list() []recordedEvent {
 }
 
 func doJSONReq(t *testing.T, handler http.Handler, method, path, tenantID string, body any) *httptest.ResponseRecorder {
+	return doAuthJSONReq(t, handler, method, path, tenantID, "", body)
+}
+
+func createTestTenantAdminToken(t *testing.T, svc *Service, tenantID string) string {
 	t.Helper()
-	var buf bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			t.Fatalf("encode request body: %v", err)
-		}
+	ctx := tenant.WithTenant(context.Background(), tenantID)
+	admin, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username:      "tenant-admin",
+		Email:         "tenant-admin@" + tenantID + ".dev",
+		EmailVerified: true,
+		Password:      "admin-secret-passphrase",
+	})
+	if err != nil {
+		t.Fatalf("create tenant admin: %v", err)
 	}
-	req := httptest.NewRequest(method, path, &buf)
-	req.Header.Set("Content-Type", "application/json")
-	if tenantID != "" {
-		req.Header.Set(tenant.HeaderName, tenantID)
+	if _, err := svc.SetRoleBinding(ctx, admin.ID, OrgWildcardRepo, RoleAdmin); err != nil {
+		t.Fatalf("bind tenant admin role: %v", err)
 	}
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return rec
+	res, err := svc.LoginWithPassword(ctx, "tenant-admin", "admin-secret-passphrase", time.Hour)
+	if err != nil {
+		t.Fatalf("login tenant admin: %v", err)
+	}
+	return res.SessionSecret
 }
 
 func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
@@ -153,8 +160,15 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected 401 after session revoke, got %d", rec.Code)
 	}
 
-	// 4. WebAuthn Passkey registration & login over HTTP
-	regBegin := doJSONReq(t, handler, http.MethodPost, "/v1/auth/passkeys/register/begin", "acme", map[string]any{
+	// 4. WebAuthn Passkey registration & login over HTTP (requires authenticated caller)
+	aliceLogin2, err := svc.LoginWithPassword(tenant.WithTenant(context.Background(), "acme"), "alice", "super-secret-passphrase", time.Hour)
+	if err != nil {
+		t.Fatalf("re-login alice: %v", err)
+	}
+	aliceBearer := aliceLogin2.SessionSecret
+	adminBearer := createTestTenantAdminToken(t, svc, "acme")
+
+	regBegin := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/passkeys/register/begin", "acme", aliceBearer, map[string]any{
 		"principal_id": alice.ID,
 	})
 	if regBegin.Code != http.StatusOK {
@@ -168,7 +182,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	_, regCD := buildClientDataJSON(t, "webauthn.create", regOpts.Challenge, "https://stravin.local")
 	attObj := buildAttestationObject("stravin.local", credID, encodeCOSEEd25519(pkPub), 1)
 
-	regFinish := doJSONReq(t, handler, http.MethodPost, "/v1/auth/passkeys/register/finish", "acme", map[string]any{
+	regFinish := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/passkeys/register/finish", "acme", aliceBearer, map[string]any{
 		"challenge":          regOpts.Challenge,
 		"client_data_json":   regCD,
 		"attestation_object": attObj,
@@ -203,7 +217,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 
 	// 5. SSH & GPG key CRUD + duplicate rejection + /v1/auth/ssh/resolve
 	sshMat := generateTestSSHEd25519(t)
-	sshRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/ssh-keys", "acme", map[string]any{
+	sshRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/ssh-keys", "acme", aliceBearer, map[string]any{
 		"principal_id":        alice.ID,
 		"title":               "laptop",
 		"public_key_material": sshMat,
@@ -216,7 +230,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	_ = json.Unmarshal(sshRec.Body.Bytes(), &sshKey)
 
 	// Duplicate SSH key in same tenant must return 409 Conflict
-	if dup := doJSONReq(t, handler, http.MethodPost, "/v1/auth/ssh-keys", "acme", map[string]any{
+	if dup := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/ssh-keys", "acme", aliceBearer, map[string]any{
 		"principal_id":        alice.ID,
 		"title":               "dup",
 		"public_key_material": sshMat,
@@ -235,7 +249,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	}
 
 	gpgArmored := buildTestArmoredGPGKey(t, "Alice <alice@acme.dev>", 0x22)
-	gpgRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/gpg-keys", "acme", map[string]any{
+	gpgRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/gpg-keys", "acme", aliceBearer, map[string]any{
 		"principal_id": alice.ID,
 		"armored_key":  gpgArmored,
 	})
@@ -244,7 +258,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	}
 
 	// 6. PAT mint, verify with scope, revoke
-	patRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/pats", "acme", map[string]any{
+	patRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/pats", "acme", aliceBearer, map[string]any{
 		"principal_id": alice.ID,
 		"name":         "ci-reader",
 		"scopes":       []string{ScopeGitRead, ScopeReviewRead},
@@ -259,7 +273,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	}
 
 	// List PATs must never leak plaintext or hash
-	listPATRec := doJSONReq(t, handler, http.MethodGet, "/v1/auth/pats?principal_id="+alice.ID, "acme", nil)
+	listPATRec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/auth/pats?principal_id="+alice.ID, "acme", aliceBearer, nil)
 	if strings.Contains(listPATRec.Body.String(), patRes.PlaintextSecret) {
 		t.Fatal("PAT listing leaked plaintext secret")
 	}
@@ -277,7 +291,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected 403 for missing git:write scope, got %d", rec.Code)
 	}
 	// Revoke PAT
-	if rec := doJSONReq(t, handler, http.MethodDelete, "/v1/auth/pats/"+patRes.Token.ID, "acme", nil); rec.Code != http.StatusOK {
+	if rec := doAuthJSONReq(t, handler, http.MethodDelete, "/v1/auth/pats/"+patRes.Token.ID, "acme", aliceBearer, nil); rec.Code != http.StatusOK {
 		t.Fatalf("revoke PAT status = %d", rec.Code)
 	}
 	if rec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/pats/verify", "acme", map[string]any{
@@ -286,8 +300,16 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected 401 for revoked PAT, got %d", rec.Code)
 	}
 
-	// 7. STS JWT Exchange + Instant Valkey jti & NATS Revocation + JWKS Rotation
-	stsRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/sts/exchange", "acme", map[string]any{
+	// 7. STS JWT Exchange (requires repo RBAC) + Instant Valkey jti & NATS Revocation + JWKS Rotation
+	if rec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/rbac/bindings", "acme", adminBearer, map[string]any{
+		"principal_id": alice.ID,
+		"repo_id":      "monorepo",
+		"role":         "maintainer",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("set role binding status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	stsRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/sts/exchange", "acme", aliceBearer, map[string]any{
 		"principal_id": alice.ID,
 		"audience":     "stravin-edge",
 		"repo_id":      "monorepo",
@@ -300,7 +322,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	var minted MintedToken
 	_ = json.Unmarshal(stsRec.Body.Bytes(), &minted)
 
-	revRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/tokens/revoke", "acme", map[string]any{
+	revRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/tokens/revoke", "acme", adminBearer, map[string]any{
 		"jti":                   minted.JTI,
 		"principal_id":          alice.ID,
 		"reason":                "user_logout",
@@ -313,7 +335,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected jti revoked in Valkey store, got (%v, %v)", isRev, err)
 	}
 
-	rotRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/jwks/rotate", "acme", nil)
+	rotRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/jwks/rotate", "acme", adminBearer, nil)
 	if rotRec.Code != http.StatusOK {
 		t.Fatalf("rotate jwks status = %d", rotRec.Code)
 	}
@@ -326,14 +348,7 @@ func TestHTTPHandler_EndToEndFlowsAndTenantIsolation(t *testing.T) {
 	var bob Principal
 	_ = json.Unmarshal(bobRec.Body.Bytes(), &bob)
 
-	if rec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/rbac/bindings", "acme", map[string]any{
-		"principal_id": alice.ID,
-		"repo_id":      "monorepo",
-		"role":         "maintainer",
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("set role binding status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if rec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/rbac/bindings", "acme", map[string]any{
+	if rec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/rbac/bindings", "acme", adminBearer, map[string]any{
 		"principal_id": bob.ID,
 		"repo_id":      "monorepo",
 		"role":         "read",

@@ -18,6 +18,7 @@ import (
 	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -123,9 +124,14 @@ func runServer() error {
 		tp.Logger.Warn("TEMPORAL_ADDRESS not set; using InProcessOrchestrator fallback")
 	}
 
+	var handlerOpts []run.HandlerOption
+	if authURL := strings.TrimSpace(os.Getenv("STRAVIN_AUTH_URL")); authURL != "" {
+		handlerOpts = append(handlerOpts, run.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc)),
+		Handler:           telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc, handlerOpts...)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

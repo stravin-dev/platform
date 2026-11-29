@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"stravin.dev/platform/internal/auth"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -42,6 +43,11 @@ func (h *Handler) handleGetBlob(w http.ResponseWriter, r *http.Request) {
 	oid := strings.TrimSpace(r.PathValue("oid"))
 	if !isValidHexOID(oid) {
 		writeJSONError(w, http.StatusBadRequest, "invalid blob oid: expected 40 or 64 hex characters")
+		return
+	}
+
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, repoID, auth.RoleRead) {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
 		return
 	}
 

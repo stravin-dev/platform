@@ -34,17 +34,20 @@ type Store interface {
 	// SSH Public Keys
 	CreateSSHKey(ctx context.Context, k SSHPublicKey) error
 	ListSSHKeys(ctx context.Context, tenantID, principalID string) ([]SSHPublicKey, error)
+	GetSSHKeyByID(ctx context.Context, tenantID, keyID string) (SSHPublicKey, error)
 	GetSSHKeyByFingerprint(ctx context.Context, tenantID, fingerprint string) (SSHPublicKey, error)
 	DeleteSSHKey(ctx context.Context, tenantID, keyID string) error
 
 	// GPG Public Keys
 	CreateGPGKey(ctx context.Context, k GPGPublicKey) error
 	ListGPGKeys(ctx context.Context, tenantID, principalID string) ([]GPGPublicKey, error)
+	GetGPGKeyByID(ctx context.Context, tenantID, keyID string) (GPGPublicKey, error)
 	DeleteGPGKey(ctx context.Context, tenantID, keyID string) error
 
 	// Personal Access Tokens
 	CreatePAT(ctx context.Context, t PersonalAccessToken) error
 	ListPATs(ctx context.Context, tenantID, principalID string) ([]PersonalAccessToken, error)
+	GetPATByID(ctx context.Context, tenantID, tokenID string) (PersonalAccessToken, error)
 	GetPATByHash(ctx context.Context, tenantID, tokenHash string) (PersonalAccessToken, error)
 	RevokePAT(ctx context.Context, tenantID, tokenID string, revokedAt time.Time) error
 	RevokeAllPrincipalPATs(ctx context.Context, tenantID, principalID string, revokedAt time.Time) error

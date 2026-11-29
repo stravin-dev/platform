@@ -14,8 +14,19 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// HandlerOption customizes an index HTTP Handler.
+type HandlerOption func(*Handler)
+
+// WithRBACChecker wires a stravin-auth RBAC checker for defense-in-depth repo authorization.
+func WithRBACChecker(checker rbac.Checker) HandlerOption {
+	return func(h *Handler) {
+		h.rbac = checker
+	}
+}
 
 // ErrorEnvelope is the canonical platform error response payload.
 type ErrorEnvelope struct {
@@ -28,11 +39,12 @@ type ErrorEnvelope struct {
 // Handler exposes stravin-index's HTTP API with mandatory pkg/tenant.HTTPMiddleware isolation.
 type Handler struct {
 	engine     *Engine
+	rbac       rbac.Checker
 	reqCounter metric.Int64Counter
 }
 
 // NewHandler wires all stravin-index HTTP routes.
-func NewHandler(engine *Engine) http.Handler {
+func NewHandler(engine *Engine, opts ...HandlerOption) http.Handler {
 	meter := otel.Meter("stravin-index")
 	counter, _ := meter.Int64Counter(
 		"stravin.index.http.requests",
@@ -41,6 +53,11 @@ func NewHandler(engine *Engine) http.Handler {
 	h := &Handler{
 		engine:     engine,
 		reqCounter: counter,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
 	}
 
 	tenanted := http.NewServeMux()
@@ -84,6 +101,10 @@ func (h *Handler) handleReindex(w http.ResponseWriter, r *http.Request) {
 	if repo := strings.TrimSpace(r.PathValue("repo")); repo != "" {
 		req.RepoID = repo
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, req.RepoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
 	status, err := h.engine.Reindex(r.Context(), req)
 	if err != nil {
 		writeError(w, r, err)
@@ -94,6 +115,10 @@ func (h *Handler) handleReindex(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	repo := strings.TrimSpace(r.PathValue("repo"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repo, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
 	refName := strings.TrimSpace(r.URL.Query().Get("ref"))
 	status, err := h.engine.GetStatus(r.Context(), repo, refName)
 	if err != nil {
@@ -110,6 +135,14 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		for _, part := range strings.Split(raw, ",") {
 			if trimmed := strings.TrimSpace(part); trimmed != "" {
 				repoIDs = append(repoIDs, trimmed)
+			}
+		}
+	}
+	if h.rbac != nil {
+		for _, rid := range repoIDs {
+			if status, msg, ok := rbac.EnforceRequest(r, h.rbac, rid, rbac.RoleRead); !ok {
+				writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+				return
 			}
 		}
 	}
@@ -138,6 +171,29 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if h.rbac != nil {
+		tenantID, _ := tenant.FromContext(r.Context())
+		actorID := rbac.ActorFromRequest(r)
+		if actorID == "" {
+			writeJSON(w, http.StatusUnauthorized, ErrorEnvelope{Code: "UNAUTHENTICATED", Message: "authentication required"})
+			return
+		}
+		allowedCache := make(map[string]bool)
+		filtered := make([]CodeSearchHit, 0, len(res.Hits))
+		for _, hit := range res.Hits {
+			allowed, cached := allowedCache[hit.RepoID]
+			if !cached {
+				ok, checkErr := h.rbac.CheckPermission(r.Context(), tenantID, actorID, hit.RepoID, rbac.RoleRead)
+				allowed = checkErr == nil && ok
+				allowedCache[hit.RepoID] = allowed
+			}
+			if allowed {
+				filtered = append(filtered, hit)
+			}
+		}
+		res.Hits = filtered
+		res.TotalMatchCount = len(filtered)
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -145,6 +201,10 @@ func (h *Handler) handleHover(w http.ResponseWriter, r *http.Request) {
 	req, err := parseSymbolPositionQuery(r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, req.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
 		return
 	}
 	res, err := h.engine.Hover(r.Context(), req)
@@ -159,6 +219,10 @@ func (h *Handler) handleDefinition(w http.ResponseWriter, r *http.Request) {
 	req, err := parseSymbolPositionQuery(r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, req.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
 		return
 	}
 	res, err := h.engine.GotoDefinition(r.Context(), req)
