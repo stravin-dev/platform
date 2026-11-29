@@ -204,6 +204,17 @@ describe("ContributionHeatmap", () => {
 
     const activeCell = container.querySelector('[data-date="2026-11-26"]');
     expect(activeCell).toHaveAttribute("data-level", "4");
+    expect((activeCell as HTMLElement).style.backgroundColor).toBe("var(--color-heatmap-4)");
+
+    const emptyCell = container.querySelector('[data-date="2026-11-27"]');
+    expect(emptyCell).toHaveAttribute("data-level", "0");
+    expect((emptyCell as HTMLElement).style.backgroundColor).toBe("var(--color-heatmap-0)");
+
+    for (let i = 0; i < 5; i += 1) {
+      const swatch = container.querySelector(`[data-heatmap-legend="${i}"]`);
+      expect(swatch).not.toBeNull();
+      expect((swatch as HTMLElement).style.backgroundColor).toBe(`var(--color-heatmap-${i})`);
+    }
   });
 });
 
