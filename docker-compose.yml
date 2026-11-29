@@ -298,6 +298,8 @@ services:
       STRAVIN_NOTIFY_URL: "http://stravin-notify:8086"
       STRAVIN_INDEX_URL: "http://stravin-index:8087"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_CORE_EDGE_URL: "${STRAVIN_CORE_EDGE_URL:-http://stravin-edge:8080}"
+      STRAVIN_CORE_EDGE_TOKEN: "${STRAVIN_CORE_EDGE_TOKEN:-stravin-local-platform-token}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       STRAVIN_WEB_ALLOWED_ORIGINS: "${STRAVIN_WEB_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173,https://stravin-web.platform.orb.local,http://stravin-web.platform.orb.local}"
       STRAVIN_WEB_SECURE_COOKIES: "${STRAVIN_WEB_SECURE_COOKIES:-false}"

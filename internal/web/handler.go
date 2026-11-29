@@ -37,6 +37,7 @@ type Handler struct {
 	webhooksProxy      *httputil.ReverseProxy
 	notifyProxy        *httputil.ReverseProxy
 	indexProxy         *httputil.ReverseProxy
+	coreEdgeProxy      *httputil.ReverseProxy
 	authUpstream       *url.URL
 	reviewUpstream     *url.URL
 	runUpstream        *url.URL
@@ -44,6 +45,7 @@ type Handler struct {
 	webhooksUpstream   *url.URL
 	notifyUpstream     *url.URL
 	indexUpstream      *url.URL
+	coreEdgeUpstream   *url.URL
 	otlpTracesUpstream *url.URL
 	allowedOrigins     map[string]bool
 	upstreamClient     *http.Client
@@ -190,6 +192,15 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		h.indexProxy = h.newUpstreamProxy(indexURL, func(inPath string) string {
 			return strings.TrimPrefix(inPath, "/api")
 		})
+	}
+
+	if strings.TrimSpace(cfg.CoreEdgeUpstreamURL) != "" {
+		edgeURL, err := parseUpstreamURL(cfg.CoreEdgeUpstreamURL)
+		if err != nil {
+			return nil, fmt.Errorf("core edge upstream: %w", err)
+		}
+		h.coreEdgeUpstream = edgeURL
+		h.coreEdgeProxy = h.newCoreEdgeProxy(edgeURL, sseTransport)
 	}
 
 	if strings.TrimSpace(cfg.OTLPTracesUpstreamURL) != "" {
@@ -378,7 +389,13 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		metric.WithDescription("Total HTTP requests handled by stravin-web"),
 	)
 
-	var root http.Handler = mux
+	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isGitSmartHTTPPath(requestRawPath(r)) || isGitSmartHTTPPath(r.URL.Path) {
+			h.handleGitSmartHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	root = CSRFMiddleware(cfg.AllowedOrigins, cfg.SecureCookies)(root)
 	root = SecurityHeadersMiddleware(cfg.SecureCookies)(root)
 	root = TraceMiddleware(counter)(root)
