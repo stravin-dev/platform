@@ -102,6 +102,7 @@ export function PRDetailView({
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [viewedFiles, setViewedFiles] = useState<Set<string>>(new Set());
   const [mergeMode, setMergeMode] = useState<StackMergeMode>("FULL_STACK_ATOMIC");
+  const [deleteSourceBranch, setDeleteSourceBranch] = useState(false);
   const [metaDrawerOpen, setMetaDrawerOpen] = useState(false);
 
   const [activeAnchor, setActiveAnchor] = useState<CommentAnchor | null>(null);
@@ -160,6 +161,7 @@ export function PRDetailView({
 
   useEffect(() => {
     setTab("overview");
+    setDeleteSourceBranch(false);
   }, [repoId, prId]);
 
   useEffect(() => {
@@ -281,9 +283,15 @@ export function PRDetailView({
     setError(null);
     setNotice(null);
     try {
+      const shouldDeleteSource =
+        pr.state === "OPEN" &&
+        Boolean(pr.source_branch) &&
+        pr.source_branch !== pr.target_branch &&
+        deleteSourceBranch;
       const res = await client.mergePullRequest(repoId, pr.id, {
         merge_mode: modeOverride ?? mergeMode,
         actor_id: session.user_id ?? "anonymous",
+        ...(shouldDeleteSource ? { delete_source_branch: true } : {}),
       });
       setNotice(
         `Merged ${res.merged_prs.length} PR(s) via ${res.merge_mode}${
@@ -403,6 +411,23 @@ export function PRDetailView({
           </p>
           {isOpenLike ? (
             <div className="flex flex-col gap-2">
+              {pr.state === "OPEN" &&
+                Boolean(pr.source_branch) &&
+                pr.source_branch !== pr.target_branch && (
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={deleteSourceBranch}
+                      disabled={busy}
+                      onChange={(e) => setDeleteSourceBranch(e.target.checked)}
+                      className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
+                    />
+                    <span className="min-w-0 truncate">
+                      Delete source branch{" "}
+                      <span className="font-mono text-text-muted">({pr.source_branch})</span>
+                    </span>
+                  </label>
+                )}
               <Button
                 variant="primary"
                 disabled={busy || pr.needs_rebase}

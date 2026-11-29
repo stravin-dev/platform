@@ -245,4 +245,35 @@ describe("Shell URL router", () => {
       path: "pulls/foo",
     });
   });
+
+  it("routes top-level and nested org /{org}/{repo}/branches to BranchesPage (#145)", () => {
+    expect(parseRoute("/acme/widgets/branches")).toEqual({
+      kind: "branches",
+      org: "acme",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/eng/widgets/branches")).toEqual({
+      kind: "branches",
+      org: "acme/eng",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/branches")).toEqual({
+      kind: "branches",
+      org: "acme/eng/payments",
+      repo: "ledger",
+    });
+    expect(parseRoute("/acme/eng/widgets/-/branches")).toEqual({
+      kind: "branches",
+      org: "acme/eng",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/widgets/tree/main/branches")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "widgets",
+      mode: "tree",
+      ref: "main",
+      path: "branches",
+    });
+  });
 });

@@ -669,6 +669,82 @@ func (s *Service) executeCoreMerge(
 	return strings.TrimSpace(resp.MergeCommitOID), nil
 }
 
+// DeleteBranch deletes a non-default, unprotected branch from stravin-core via GitData.DeleteRef.
+func (s *Service) DeleteBranch(ctx context.Context, repoID, branch, actorID string) (*DeleteRefResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repoID = strings.TrimSpace(repoID)
+	normBranch := NormalizeBranch(branch)
+	if repoID == "" || normBranch == "" || strings.Contains(normBranch, "..") || strings.HasPrefix(normBranch, "/") || strings.HasSuffix(normBranch, "/") {
+		return nil, fmt.Errorf("%w: repo_id and valid branch are required", ErrInvalidArgument)
+	}
+
+	idx := strings.LastIndex(repoID, "/")
+	if idx <= 0 || idx >= len(repoID)-1 {
+		return nil, fmt.Errorf("%w: repo_id must be in org/repo format", ErrInvalidArgument)
+	}
+	owner, err := ValidateOrgPath(repoID[:idx])
+	if err != nil {
+		return nil, err
+	}
+	name, err := validateSlugPart("name", repoID[idx+1:])
+	if err != nil {
+		return nil, err
+	}
+	repo, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, owner, name)
+	if err != nil {
+		return nil, err
+	}
+
+	defaultBranch := NormalizeBranch(repo.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	if normBranch == defaultBranch {
+		return nil, fmt.Errorf("%w: cannot delete default branch %q", ErrConflict, normBranch)
+	}
+
+	if s.gatePolicy != nil {
+		policy, pErr := s.gatePolicy.GetBranchPolicy(ctx, tenantID, repoID, normBranch, actorID)
+		if pErr != nil {
+			return nil, fmt.Errorf("%w: failed to verify branch protection policy for %q: %w", ErrConflict, normBranch, pErr)
+		}
+		if policy != nil {
+			return nil, fmt.Errorf("%w: cannot delete protected branch %q", ErrConflict, normBranch)
+		}
+	}
+
+	if s.gitData == nil {
+		return nil, fmt.Errorf("gitdata client is not configured")
+	}
+	coreTenant, coreRepo := repo.CoreKeys()
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	resp, err := s.gitData.DeleteRef(coreCtx, &DeleteRefRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		RefName:  normBranch,
+	})
+	if err != nil {
+		if st, ok := status.FromError(err); ok {
+			switch st.Code() {
+			case codes.NotFound:
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, st.Message())
+			case codes.FailedPrecondition:
+				return nil, fmt.Errorf("%w: %s", ErrConflict, st.Message())
+			case codes.InvalidArgument:
+				return nil, fmt.Errorf("%w: %s", ErrInvalidArgument, st.Message())
+			}
+		}
+		return nil, fmt.Errorf("delete branch in core: %w", err)
+	}
+	if resp == nil {
+		return &DeleteRefResponse{Deleted: true, RefName: "refs/heads/" + normBranch}, nil
+	}
+	return resp, nil
+}
+
 func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr *PullRequest, strategy string, in MergePRInput) (*MergePRResult, error) {
 	actorID := in.ActorID
 	members, err := s.store.ListByStack(ctx, tenantID, pr.StackID)

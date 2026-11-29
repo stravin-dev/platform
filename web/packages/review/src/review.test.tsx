@@ -978,4 +978,86 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     const commenterAvatar = screen.getByRole("img", { name: "commenter-bob avatar" });
     expect(commenterAvatar).toHaveAttribute("src", "/api/v1/avatars/users/commenter-bob");
   });
+
+  it("passes delete_source_branch: true to mergePullRequest when the Delete source branch checkbox is checked (#145)", async () => {
+    const openPr: PullRequest = {
+      id: "pr-145",
+      tenant_id: "default",
+      repo_id: "hello/bar",
+      number: 145,
+      title: "Delete source branch option",
+      description: "Adds checkbox",
+      author_id: "u1",
+      author_username: "alice",
+      source_branch: "feat/delete-branch",
+      target_branch: "main",
+      head_commit_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      base_commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      object_format: "sha1",
+      state: "OPEN",
+      stack_merge_mode: "FULL_STACK_ATOMIC",
+      needs_rebase: false,
+      head_signature_status: "UNVERIFIED",
+      created_at: "2026-11-29T10:00:00Z",
+      updated_at: "2026-11-29T10:00:00Z",
+    };
+
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "getPullRequest").mockResolvedValue({
+      pull_request: openPr,
+      stack_members: [openPr],
+    });
+    vi.spyOn(client, "getPullRequestDiff").mockResolvedValue({
+      base_oid: openPr.base_commit_oid,
+      head_oid: openPr.head_commit_oid,
+      files: [],
+    });
+    vi.spyOn(client, "listPullRequestCommits").mockResolvedValue({
+      ref: openPr.source_branch,
+      total_commits: 0,
+      commits: [],
+      has_more: false,
+    });
+    vi.spyOn(client, "listReviews").mockResolvedValue([]);
+    vi.spyOn(client, "listComments").mockResolvedValue([]);
+    vi.spyOn(client, "getCommitSignature").mockRejectedValue(new Error("none"));
+    const mergeSpy = vi.spyOn(client, "mergePullRequest").mockResolvedValue({
+      merged_prs: [{ ...openPr, state: "MERGED" }],
+      merge_mode: "FULL_STACK_ATOMIC",
+    });
+
+    render(
+      <AuthProvider
+        client={client}
+        initialSession={{
+          authenticated: true,
+          tenant_id: "default",
+          user_id: "u1",
+          username: "alice",
+        }}
+      >
+        <PRDetailView
+          repoId="hello/bar"
+          prId="pr-145"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const checkboxes = await screen.findAllByRole("checkbox", {
+      name: /Delete source branch/i,
+    });
+    fireEvent.click(checkboxes[0]!);
+
+    const mergeBtns = screen.getAllByRole("button", { name: /^Merge #145$/i });
+    fireEvent.click(mergeBtns[0]!);
+
+    await screen.findByRole("status");
+    expect(mergeSpy).toHaveBeenCalledWith("hello/bar", "pr-145", {
+      merge_mode: "FULL_STACK_ATOMIC",
+      actor_id: "u1",
+      delete_source_branch: true,
+    });
+  });
 });

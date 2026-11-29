@@ -7,6 +7,10 @@ export {
   CommitLogPage,
   type CommitLogPageProps,
 } from "./CommitLogPage";
+export {
+  BranchesPage,
+  type BranchesPageProps,
+} from "./BranchesPage";
 export { commitAuthorAvatarUrl } from "./commitAvatar";
 export {
   CodeBlobViewer,

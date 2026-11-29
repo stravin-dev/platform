@@ -30,6 +30,7 @@ import {
   type RepoTreeResponse,
 } from "@stravin/ui";
 import {
+  BranchesPage,
   CodeBlobViewer,
   CommitLogPage,
   FileTreePanel,
@@ -979,5 +980,80 @@ describe("commitAuthorAvatarUrl (#92)", () => {
     expect(commitAuthorAvatarUrl("benwart", "ben@stravin.dev", "javascript:alert(1)")).toBe(
       "/api/v1/avatars/users/benwart",
     );
+  });
+});
+
+describe("Branches navigation and BranchesPage (#145)", () => {
+  it("clicking either the branch count number or the word 'branches' on RepoOverviewPage navigates to /{org}/{repo}/branches", async () => {
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "getRepoOverview").mockResolvedValue(SAMPLE_OVERVIEW);
+    vi.spyOn(client, "getRepoReadme").mockResolvedValue({
+      ref: "main",
+      path: "README.md",
+      oid: "b_readme",
+      size_bytes: 12,
+      raw_markdown: "Hello",
+      sanitized_html: "<p>Hello</p>",
+    });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="acme/sub"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    const branchesBtn = await screen.findByRole("button", { name: /12 branches/i });
+    const countStrong = within(branchesBtn).getByText("12");
+    fireEvent.click(countStrong);
+    fireEvent.click(branchesBtn);
+
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+    expect(onNavigate).toHaveBeenNthCalledWith(1, "/acme/sub/core/branches");
+    expect(onNavigate).toHaveBeenNthCalledWith(2, "/acme/sub/core/branches");
+  });
+
+  it("lists branches, disables delete on default branch, and deletes non-default branch on confirmation", async () => {
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "listRepoRefs").mockResolvedValue({
+      default_branch: "main",
+      head_oid: "a8f31c9000000000000000000000000000000000",
+      branch_count: 2,
+      tag_count: 1,
+      refs: SAMPLE_OVERVIEW.refs,
+    });
+    const deleteSpy = vi
+      .spyOn(client, "deleteRepoBranch")
+      .mockResolvedValue({ deleted: true, ref_name: "refs/heads/feat/lsm-pack" });
+    const onNavigate = vi.fn();
+
+    render(
+      <BranchesPage
+        org="stravin-dev"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: "main" })).toBeInTheDocument();
+    expect(screen.getByText("default")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete branch main" })).toBeDisabled();
+
+    const deleteFeatBtn = screen.getByRole("button", { name: "Delete branch feat/lsm-pack" });
+    expect(deleteFeatBtn).toBeEnabled();
+    fireEvent.click(deleteFeatBtn);
+
+    const confirmBtn = screen.getByRole("button", { name: "Confirm delete" });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("stravin-dev/core", "feat/lsm-pack");
+      expect(screen.queryByRole("button", { name: "feat/lsm-pack" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Deleted branch feat/lsm-pack.");
   });
 });

@@ -25,7 +25,9 @@ type fakeCoreGitDataServer struct {
 	lastDiffReq      *GetDiffRequest
 	lastInitReq      *InitRepoRequest
 	lastMergeReq     *MergeRefsRequest
+	lastDeleteReq    *DeleteRefRequest
 	mergeErr         error
+	deleteErr        error
 }
 
 type fakeGitDataHandler interface {
@@ -35,6 +37,7 @@ type fakeGitDataHandler interface {
 	ListRefs(context.Context, *ListRefsRequest) (*ListRefsResponse, error)
 	GetCommitLog(context.Context, *GetCommitLogRequest) (*GetCommitLogResponse, error)
 	MergeRefs(context.Context, *MergeRefsRequest) (*MergeRefsResponse, error)
+	DeleteRef(context.Context, *DeleteRefRequest) (*DeleteRefResponse, error)
 	GetBlob(*GetBlobRequest, grpc.ServerStream) error
 }
 
@@ -158,6 +161,20 @@ func (f *fakeCoreGitDataServer) MergeRefs(ctx context.Context, req *MergeRefsReq
 	}, nil
 }
 
+func (f *fakeCoreGitDataServer) DeleteRef(ctx context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error) {
+	f.captureMetadata(ctx)
+	cp := *req
+	f.lastDeleteReq = &cp
+	if f.deleteErr != nil {
+		return nil, f.deleteErr
+	}
+	return &DeleteRefResponse{
+		Deleted:     true,
+		RefName:     req.RefName,
+		PreviousOID: "2222222222222222222222222222222222222222",
+	}, nil
+}
+
 func (f *fakeCoreGitDataServer) GetBlob(_ *GetBlobRequest, stream grpc.ServerStream) error {
 	if err := stream.SendMsg(&BlobChunk{Data: []byte("hello "), TotalBytes: 11}); err != nil {
 		return err
@@ -235,6 +252,16 @@ func startFakeCoreGRPCServer(t *testing.T) (*fakeCoreGitDataServer, string, func
 						return nil, err
 					}
 					return s.(fakeGitDataHandler).MergeRefs(ctx, in)
+				},
+			},
+			{
+				MethodName: "DeleteRef",
+				Handler: func(s any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					in := new(DeleteRefRequest)
+					if err := dec(in); err != nil {
+						return nil, err
+					}
+					return s.(fakeGitDataHandler).DeleteRef(ctx, in)
 				},
 			},
 		},

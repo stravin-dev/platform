@@ -63,6 +63,10 @@ func (s *stubCoreGitData) MergeRefs(_ context.Context, req *review.MergeRefsRequ
 	return &review.MergeRefsResponse{MergeCommitOID: "merge1", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
 }
 
+func (s *stubCoreGitData) DeleteRef(_ context.Context, req *review.DeleteRefRequest) (*review.DeleteRefResponse, error) {
+	return &review.DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev1"}, nil
+}
+
 func newBrowserTestEnv(t *testing.T, gd review.GitDataClient) *testEnv {
 	t.Helper()
 	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})

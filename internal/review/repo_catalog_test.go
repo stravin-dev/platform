@@ -85,6 +85,12 @@ func (s *stubBrowserGitData) MergeRefs(_ context.Context, req *MergeRefsRequest)
 	return &MergeRefsResponse{MergeCommitOID: "merge1", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
 }
 
+func (s *stubBrowserGitData) DeleteRef(_ context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
+	return &DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev1"}, nil
+}
+
 func generateTestSSHSignature(t *testing.T, payload string) (armoredPub string, armoredSig string) {
 	t.Helper()
 	pubRaw, privRaw, err := ed25519.GenerateKey(rand.Reader)
