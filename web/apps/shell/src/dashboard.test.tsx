@@ -280,8 +280,12 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     expect(screen.getByText("Top repositories")).toBeInTheDocument();
     expect(screen.getByText("Pull requests")).toBeInTheDocument();
     expect(screen.getByText("Harden auth middleware")).toBeInTheDocument();
-    expect(screen.getByText("Your organizations")).toBeInTheDocument();
-    expect(screen.getByText("Acme Platform")).toBeInTheDocument();
+    const yourOrgsHeading = screen.getByText("Your organizations");
+    expect(yourOrgsHeading).toBeInTheDocument();
+    const yourOrgsLinks = screen.getAllByRole("link", { name: "acme/platform" });
+    expect(yourOrgsLinks.some((link) => link.getAttribute("href") === "/o/acme/platform")).toBe(
+      true,
+    );
     expect(screen.getByText("Explore")).toBeInTheDocument();
 
     // Instant repo filter narrows the repository list
@@ -358,5 +362,45 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
       expect(window.location.pathname).toBe("/");
       expect(screen.getByText(/Good (morning|afternoon|evening), alice/)).toBeInTheDocument();
     });
+  });
+
+  it("renders nested orgs in Your organizations with muted parent prefix, wbr boundary, bold leaf, and /o/ href", async () => {
+    window.history.replaceState(null, "", "/");
+    const client = createMockClient({ authenticated: true });
+    (client.getDashboard as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...AUTH_DASHBOARD,
+      organizations: [
+        {
+          org_id: "org_hello_world",
+          slug: "world",
+          full_path: "hello/world",
+          display_name: "World Team",
+          domain_verified: false,
+          role: "owner",
+          visibility: "private",
+        },
+      ],
+    });
+
+    render(
+      <App
+        client={client}
+        initialSession={{ authenticated: true, user_id: "u_alice", username: "alice", role: "owner" }}
+      />,
+    );
+
+    const orgLink = await screen.findByRole("link", { name: "hello/world" });
+    expect(orgLink).toHaveAttribute("href", "/o/hello/world");
+    expect(orgLink).toHaveClass("min-w-0", "flex-1");
+
+    const mutedParent = orgLink.querySelector("span.font-normal.text-text-muted");
+    expect(mutedParent).toHaveTextContent("hello/");
+    expect(mutedParent?.nextElementSibling?.tagName).toBe("WBR");
+
+    const boldLeaf = orgLink.querySelector("span.font-semibold");
+    expect(boldLeaf).toHaveTextContent("world");
+
+    const roleBadge = orgLink.parentElement?.querySelector("span.shrink-0.self-start");
+    expect(roleBadge).toHaveTextContent("owner");
   });
 });
