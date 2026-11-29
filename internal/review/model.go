@@ -162,6 +162,12 @@ func NormalizeBranch(branch string) string {
 	return strings.TrimPrefix(b, "refs/heads/")
 }
 
+// NormalizeTag strips a leading "refs/tags/" prefix so tag comparisons are canonical.
+func NormalizeTag(tag string) string {
+	t := strings.TrimSpace(tag)
+	return strings.TrimPrefix(t, "refs/tags/")
+}
+
 // ValidObjectFormat reports whether format is "sha1" or "sha256".
 func ValidObjectFormat(format string) bool {
 	return format == "sha1" || format == "sha256"

@@ -276,4 +276,35 @@ describe("Shell URL router", () => {
       path: "branches",
     });
   });
+
+  it("routes top-level and nested org /{org}/{repo}/tags to TagsPage (#147)", () => {
+    expect(parseRoute("/acme/widgets/tags")).toEqual({
+      kind: "tags",
+      org: "acme",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/eng/widgets/tags")).toEqual({
+      kind: "tags",
+      org: "acme/eng",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/tags")).toEqual({
+      kind: "tags",
+      org: "acme/eng/payments",
+      repo: "ledger",
+    });
+    expect(parseRoute("/acme/eng/widgets/-/tags")).toEqual({
+      kind: "tags",
+      org: "acme/eng",
+      repo: "widgets",
+    });
+    expect(parseRoute("/acme/widgets/tree/main/tags")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "widgets",
+      mode: "tree",
+      ref: "main",
+      path: "tags",
+    });
+  });
 });

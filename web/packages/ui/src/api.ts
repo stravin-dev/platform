@@ -1501,6 +1501,21 @@ export class StravinApiClient {
     );
   }
 
+  deleteRepoTag(
+    repoId: string,
+    tag: string,
+  ): Promise<{ deleted: boolean; ref_name: string; previous_oid?: string }> {
+    const encodedTag = tag
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    return this.request<{ deleted: boolean; ref_name: string; previous_oid?: string }>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/tags/${encodedTag}`,
+      { method: "DELETE" },
+    );
+  }
+
   getCommitSignature(repoId: string, commitOid: string): Promise<CommitSignature> {
     return this.request<CommitSignature>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/commits/${encodeURIComponent(commitOid)}/signature`,

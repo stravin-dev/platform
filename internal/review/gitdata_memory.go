@@ -354,8 +354,9 @@ func (m *InMemoryGitDataClient) DeleteRef(_ context.Context, req *DeleteRefReque
 		return nil, status.Error(codes.InvalidArgument, "gitdata: ref_name is required")
 	}
 	fullRef := rawRef
+	hasRefsPrefix := strings.HasPrefix(rawRef, "refs/")
 	shortRef := NormalizeBranch(rawRef)
-	if !strings.HasPrefix(rawRef, "refs/") {
+	if !hasRefsPrefix {
 		fullRef = "refs/heads/" + shortRef
 	}
 
@@ -366,7 +367,8 @@ func (m *InMemoryGitDataClient) DeleteRef(_ context.Context, req *DeleteRefReque
 		return nil, status.Error(codes.NotFound, "repository not found")
 	}
 	for i, ref := range repo.refs {
-		if ref.Name == fullRef || ref.ShortName == shortRef {
+		matched := ref.Name == fullRef || (!hasRefsPrefix && ref.Kind != "tag" && ref.ShortName == shortRef)
+		if matched {
 			if req.ExpectedOID != "" && ref.TargetOID != req.ExpectedOID {
 				return nil, status.Error(codes.FailedPrecondition, "ref OID mismatch")
 			}
