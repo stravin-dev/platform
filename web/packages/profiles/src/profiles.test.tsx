@@ -428,4 +428,82 @@ describe("OrgProfilePage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Teams/i }));
     expect(await screen.findByText("Organization membership required")).toBeInTheDocument();
   });
+
+  it("uses full_path when deleting a nested sub-org", async () => {
+    const nestedOrg: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org_sub_1",
+      slug: "world",
+      full_path: "hello/world",
+      display_name: "World Sub-Org",
+      depth: 1,
+    };
+    const ownerMembers: OrgMemberView[] = [
+      {
+        ...SAMPLE_MEMBERS[0]!,
+        org_id: "org_sub_1",
+        role: "owner",
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "owner" });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld") && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld")) {
+        return jsonResponse(nestedOrg);
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld/repos")) {
+        return jsonResponse({ repositories: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld/members")) {
+        return jsonResponse({ members: ownerMembers });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld/teams")) {
+        return jsonResponse({ teams: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld/children")) {
+        return jsonResponse({ children: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const deleteOrgSpy = vi.spyOn(client, "deleteOrg");
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage
+          org="hello/world"
+          initialTab="settings"
+          client={client}
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("World Sub-Org")).toBeInTheDocument();
+    const dangerZone = screen.getByRole("region", { name: "Danger Zone" });
+    expect(dangerZone).toHaveTextContent("@hello/world");
+
+    fireEvent.click(
+      within(dangerZone).getByRole("button", { name: "Delete this organization" }),
+    );
+
+    const confirmInput = screen.getByLabelText("Confirm organization slug");
+    fireEvent.change(confirmInput, { target: { value: "hello/world" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete organization" }));
+
+    await waitFor(() => {
+      expect(deleteOrgSpy).toHaveBeenCalledWith("hello/world", "hello/world");
+    });
+  });
 });

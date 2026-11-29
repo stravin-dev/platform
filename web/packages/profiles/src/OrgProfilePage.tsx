@@ -285,8 +285,9 @@ export function OrgProfilePage({
     setSavingSettings(true);
     setSettingsMsg(null);
     setError(null);
+    const orgPath = profile.full_path || profile.slug;
     try {
-      const updated = await client.updateOrgProfile(profile.slug, {
+      const updated = await client.updateOrgProfile(orgPath, {
         display_name: editName,
         description: editDesc,
         location: editLocation,
@@ -453,7 +454,7 @@ export function OrgProfilePage({
     setMemberError(null);
     try {
       const updated = await client.updateOrgMemberRole(
-        profile.slug,
+        orgFullPath,
         member.username,
         nextRole,
       );
@@ -475,7 +476,7 @@ export function OrgProfilePage({
     setMemberBusy(member.username);
     setMemberError(null);
     try {
-      await client.removeOrgMember(profile.slug, member.username);
+      await client.removeOrgMember(orgFullPath, member.username);
       setMembers((prev) => prev.filter((m) => m.username !== member.username));
     } catch (err) {
       setMemberError(
@@ -490,7 +491,7 @@ export function OrgProfilePage({
     setInviteBusy(inviteId);
     setMemberError(null);
     try {
-      await client.revokeOrgInvitation(profile.slug, inviteId);
+      await client.revokeOrgInvitation(orgFullPath, inviteId);
       setInvitations((prev) => prev.filter((inv) => inv.id !== inviteId));
     } catch (err) {
       setMemberError(
@@ -562,7 +563,7 @@ export function OrgProfilePage({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => go(`/${repo.owner_slug || profile.slug}/${repo.name}`)}
+                      onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
                       className="cursor-pointer font-mono text-sm font-semibold text-glacier-mint hover:underline"
                     >
                       {repo.name}
@@ -704,7 +705,7 @@ export function OrgProfilePage({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => go(`/new?owner=${encodeURIComponent(profile.slug)}`)}
+                onClick={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
               >
                 + New Repository
               </Button>
@@ -926,7 +927,7 @@ export function OrgProfilePage({
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => go(`/${repo.owner_slug || profile.slug}/${repo.name}`)}
+                              onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
                               className="cursor-pointer truncate font-mono text-sm font-semibold text-glacier-mint hover:underline"
                             >
                               {repo.name}
@@ -1508,7 +1509,7 @@ export function OrgProfilePage({
                   </p>
                   <p className="text-xs text-text-muted">
                     Permanently deletes{" "}
-                    <strong className="text-text-primary">@{profile.slug}</strong> and all{" "}
+                    <strong className="text-text-primary">@{orgFullPath}</strong> and all{" "}
                     <strong className="text-text-primary">
                       {repos.length} repositor{repos.length === 1 ? "y" : "ies"}
                     </strong>{" "}
@@ -1530,7 +1531,7 @@ export function OrgProfilePage({
 
       <InviteMemberModal
         open={inviteModalOpen}
-        orgSlug={profile.slug}
+        orgSlug={orgFullPath}
         canInviteOwner={isOwner}
         client={client}
         onClose={() => setInviteModalOpen(false)}
@@ -1542,7 +1543,7 @@ export function OrgProfilePage({
 
       <DeleteOrgModal
         open={deleteModalOpen}
-        orgSlug={profile.slug}
+        orgSlug={orgFullPath}
         orgDisplayName={profile.display_name || profile.slug}
         repoCount={repos.length}
         client={client}
