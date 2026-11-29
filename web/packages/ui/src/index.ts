@@ -180,6 +180,12 @@ export {
 } from "./notifications";
 
 export {
+  SelectMenu,
+  type SelectMenuOption,
+  type SelectMenuProps,
+} from "./SelectMenu";
+
+export {
   THEME_STORAGE_KEY,
   ThemeProvider,
   ThemeToggle,

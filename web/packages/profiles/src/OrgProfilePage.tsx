@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  SelectMenu,
   StravinMark,
   apiClient,
   useAuth,
@@ -14,6 +15,7 @@ import {
   type OrganizationView,
   type PermissionProvenanceEntry,
   type RepositoryItem,
+  type SelectMenuOption,
   type StravinApiClient,
   type TeamRoleBinding,
   type TeamTargetType,
@@ -49,6 +51,18 @@ export interface OrgProfilePageProps {
 type OrgTab = "overview" | "repositories" | "people" | "teams" | "settings";
 
 const MAX_SUBORG_DEPTH = 3;
+
+const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [
+  { value: "", label: "All" },
+  { value: "public", label: "Public" },
+  { value: "private", label: "Private" },
+];
+
+const REPO_SORT_OPTIONS: readonly SelectMenuOption<"updated" | "name" | "stars">[] = [
+  { value: "updated", label: "Updated" },
+  { value: "name", label: "Name" },
+  { value: "stars", label: "Stars" },
+];
 
 export function OrgProfilePage({
   org,
@@ -271,8 +285,9 @@ export function OrgProfilePage({
     setSavingSettings(true);
     setSettingsMsg(null);
     setError(null);
+    const orgPath = profile.full_path || profile.slug;
     try {
-      const updated = await client.updateOrgProfile(profile.slug, {
+      const updated = await client.updateOrgProfile(orgPath, {
         display_name: editName,
         description: editDesc,
         location: editLocation,
@@ -439,7 +454,7 @@ export function OrgProfilePage({
     setMemberError(null);
     try {
       const updated = await client.updateOrgMemberRole(
-        profile.slug,
+        orgFullPath,
         member.username,
         nextRole,
       );
@@ -461,7 +476,7 @@ export function OrgProfilePage({
     setMemberBusy(member.username);
     setMemberError(null);
     try {
-      await client.removeOrgMember(profile.slug, member.username);
+      await client.removeOrgMember(orgFullPath, member.username);
       setMembers((prev) => prev.filter((m) => m.username !== member.username));
     } catch (err) {
       setMemberError(
@@ -476,7 +491,7 @@ export function OrgProfilePage({
     setInviteBusy(inviteId);
     setMemberError(null);
     try {
-      await client.revokeOrgInvitation(profile.slug, inviteId);
+      await client.revokeOrgInvitation(orgFullPath, inviteId);
       setInvitations((prev) => prev.filter((inv) => inv.id !== inviteId));
     } catch (err) {
       setMemberError(
@@ -498,39 +513,34 @@ export function OrgProfilePage({
           placeholder={`Find a repository in ${profile.slug}…`}
           className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
         />
-        <select
-          aria-label="Filter by type"
+        <SelectMenu
+          ariaLabel="Filter by type"
+          prefix="Type"
+          menuTitle="Select type"
           value={repoType}
-          onChange={(e) => setRepoType(e.target.value as "" | "public" | "private")}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="">Type: All</option>
-          <option value="public">Public</option>
-          <option value="private">Private</option>
-        </select>
-        <select
-          aria-label="Filter by language"
+          options={REPO_TYPE_OPTIONS}
+          onChange={setRepoType}
+        />
+        <SelectMenu
+          ariaLabel="Filter by language"
+          prefix="Language"
+          menuTitle="Select language"
           value={repoLang}
-          onChange={(e) => setRepoLang(e.target.value)}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="">Language: All</option>
-          {availableLanguages.map((lang) => (
-            <option key={lang} value={lang}>
-              {lang}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Sort repositories"
+          options={[
+            { value: "", label: "All" },
+            ...availableLanguages.map((lang) => ({ value: lang, label: lang })),
+          ]}
+          onChange={setRepoLang}
+        />
+        <SelectMenu
+          ariaLabel="Sort repositories"
+          prefix="Sort"
+          menuTitle="Select order"
+          align="right"
           value={repoSort}
-          onChange={(e) => setRepoSort(e.target.value as "updated" | "name" | "stars")}
-          className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        >
-          <option value="updated">Sort: Updated</option>
-          <option value="name">Sort: Name</option>
-          <option value="stars">Sort: Stars</option>
-        </select>
+          options={REPO_SORT_OPTIONS}
+          onChange={setRepoSort}
+        />
       </div>
 
       {filteredRepos.length === 0 ? (
@@ -553,7 +563,7 @@ export function OrgProfilePage({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => go(`/${repo.owner_slug || profile.slug}/${repo.name}`)}
+                      onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
                       className="cursor-pointer font-mono text-sm font-semibold text-glacier-mint hover:underline"
                     >
                       {repo.name}
@@ -695,7 +705,7 @@ export function OrgProfilePage({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => go(`/new?owner=${encodeURIComponent(profile.slug)}`)}
+                onClick={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
               >
                 + New Repository
               </Button>
@@ -917,7 +927,7 @@ export function OrgProfilePage({
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => go(`/${repo.owner_slug || profile.slug}/${repo.name}`)}
+                              onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
                               className="cursor-pointer truncate font-mono text-sm font-semibold text-glacier-mint hover:underline"
                             >
                               {repo.name}
@@ -1499,7 +1509,7 @@ export function OrgProfilePage({
                   </p>
                   <p className="text-xs text-text-muted">
                     Permanently deletes{" "}
-                    <strong className="text-text-primary">@{profile.slug}</strong> and all{" "}
+                    <strong className="text-text-primary">@{orgFullPath}</strong> and all{" "}
                     <strong className="text-text-primary">
                       {repos.length} repositor{repos.length === 1 ? "y" : "ies"}
                     </strong>{" "}
@@ -1521,7 +1531,7 @@ export function OrgProfilePage({
 
       <InviteMemberModal
         open={inviteModalOpen}
-        orgSlug={profile.slug}
+        orgSlug={orgFullPath}
         canInviteOwner={isOwner}
         client={client}
         onClose={() => setInviteModalOpen(false)}
@@ -1533,7 +1543,7 @@ export function OrgProfilePage({
 
       <DeleteOrgModal
         open={deleteModalOpen}
-        orgSlug={profile.slug}
+        orgSlug={orgFullPath}
         orgDisplayName={profile.display_name || profile.slug}
         repoCount={repos.length}
         client={client}
