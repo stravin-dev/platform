@@ -63,6 +63,8 @@ func run() error {
 		WebhooksUpstreamURL:   envOr("STRAVIN_WEBHOOKS_URL", "http://stravin-webhooks:8085"),
 		NotifyUpstreamURL:     envOr("STRAVIN_NOTIFY_URL", "http://stravin-notify:8086"),
 		IndexUpstreamURL:      envOr("STRAVIN_INDEX_URL", "http://stravin-index:8087"),
+		CoreEdgeUpstreamURL:   envOr("STRAVIN_CORE_EDGE_URL", "http://stravin-edge:8080"),
+		CoreEdgeToken:         strings.TrimSpace(os.Getenv("STRAVIN_CORE_EDGE_TOKEN")),
 		OTLPTracesUpstreamURL: strings.TrimSpace(os.Getenv("STRAVIN_OTLP_HTTP_TRACES_URL")),
 		AllowedOrigins:        parseCSVEnv("STRAVIN_WEB_ALLOWED_ORIGINS"),
 		SecureCookies:         strings.EqualFold(os.Getenv("STRAVIN_WEB_SECURE_COOKIES"), "true"),

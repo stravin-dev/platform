@@ -95,6 +95,105 @@ func (c *HTTPAuthClient) VerifySession(ctx context.Context, tenantID, sessionSec
 	}, nil
 }
 
+// VerifyPAT validates a personal access token and optional required scope via POST /v1/auth/pats/verify.
+func (c *HTTPAuthClient) VerifyPAT(ctx context.Context, tenantID, token, requiredScope string) (*VerifiedSession, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(token) == "" {
+		return nil, ErrUnauthenticated
+	}
+	payload, err := json.Marshal(map[string]string{
+		"token":          token,
+		"required_scope": requiredScope,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.newPOSTJSONRequest(ctx, "/v1/auth/pats/verify", tenantID, payload)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, ErrUnauthenticated
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, ErrForbidden
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: auth pat verify status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+
+	var out struct {
+		Principal auth.Principal `json:"principal"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("%w: decode pat verify response: %w", ErrUpstreamUnavailable, err)
+	}
+	if out.Principal.ID == "" {
+		return nil, ErrUnauthenticated
+	}
+	tid := strings.TrimSpace(out.Principal.TenantID)
+	if tid == "" {
+		tid = tenantID
+	}
+	return &VerifiedSession{
+		TenantID: tid,
+		UserID:   out.Principal.ID,
+		Username: out.Principal.Username,
+		Email:    out.Principal.Email,
+	}, nil
+}
+
+// ExchangeCoreToken mints a short-lived Ed25519 JWT for stravin-edge via POST /v1/auth/sts/exchange.
+func (c *HTTPAuthClient) ExchangeCoreToken(ctx context.Context, tenantID, bearerSecret, principalID, coreRepoID string, scopes []string) (string, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(bearerSecret) == "" || strings.TrimSpace(principalID) == "" {
+		return "", ErrUnauthenticated
+	}
+	payload, err := json.Marshal(auth.ExchangeTokenRequest{
+		PrincipalID: principalID,
+		Audience:    auth.DefaultAudience,
+		RepoID:      coreRepoID,
+		Scopes:      scopes,
+		TTLSeconds:  300,
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := c.newPOSTJSONRequest(ctx, "/v1/auth/sts/exchange", tenantID, payload)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearerSecret)
+	resp, err := c.client.Do(req) //nolint:gosec // URL is constructed from operator-configured upstream baseURL
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", ErrUnauthenticated
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return "", ErrForbidden
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: auth sts exchange status %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+
+	var minted auth.MintedToken
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&minted); err != nil {
+		return "", fmt.Errorf("%w: decode sts exchange response: %w", ErrUpstreamUnavailable, err)
+	}
+	if strings.TrimSpace(minted.AccessToken) == "" {
+		return "", ErrUpstreamUnavailable
+	}
+	return minted.AccessToken, nil
+}
+
 // LoginWithPassword forwards a password login request to stravin-auth.
 func (c *HTTPAuthClient) LoginWithPassword(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error) {
 	return c.postLogin(ctx, "/v1/auth/login/password", tenantID, rawBody)

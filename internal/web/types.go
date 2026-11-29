@@ -86,9 +86,11 @@ type PRMetadata struct {
 	State       string `json:"state"`
 }
 
-// AuthClient abstracts session verification, login, revocation, and RBAC checks against stravin-auth.
+// AuthClient abstracts session verification, login, revocation, PAT verification, STS exchange, and RBAC checks against stravin-auth.
 type AuthClient interface {
 	VerifySession(ctx context.Context, tenantID, sessionSecret string) (*VerifiedSession, error)
+	VerifyPAT(ctx context.Context, tenantID, token, requiredScope string) (*VerifiedSession, error)
+	ExchangeCoreToken(ctx context.Context, tenantID, bearerSecret, principalID, coreRepoID string, scopes []string) (string, error)
 	LoginWithPassword(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error)
 	FinishPasskeyLogin(ctx context.Context, tenantID string, rawBody []byte) (*LoginResponse, int, []byte, error)
 	RevokeSession(ctx context.Context, tenantID, sessionSecret string) error
@@ -114,6 +116,8 @@ type Config struct {
 	WebhooksUpstreamURL   string
 	NotifyUpstreamURL     string
 	IndexUpstreamURL      string
+	CoreEdgeUpstreamURL   string
+	CoreEdgeToken         string
 	OTLPTracesUpstreamURL string
 	AllowedOrigins        []string
 	SecureCookies         bool
