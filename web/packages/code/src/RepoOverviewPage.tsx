@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -16,6 +17,7 @@ import {
   type TreeEntryWithCommit,
   type VerifiedCommit,
 } from "@stravin/ui";
+import { commitAuthorAvatarUrl } from "./commitAvatar";
 import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
 import { CodeBlobViewer } from "./CodeBlobViewer";
 import { FileTreePanel } from "./FileTreePanel";
@@ -912,14 +914,17 @@ export function RepoOverviewPage({
               {/* Latest Commit Bar */}
               {treeCommit && (
                 <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface/80 px-4 py-2.5 text-xs">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-basalt-950"
-                      style={{ backgroundColor: avatarBg(treeCommit.author_name || "stravin") }}
-                    >
-                      {initialsFor(treeCommit.author_name || "ST")}
-                    </span>
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <Avatar
+                      kind="user"
+                      src={commitAuthorAvatarUrl(
+                        treeCommit.author_name,
+                        treeCommit.author_email,
+                        treeCommit.author_avatar_url,
+                      )}
+                      name={treeCommit.author_name || "Unknown author"}
+                      size="xs"
+                    />
                     <span className="shrink-0 font-mono font-semibold text-text-primary">
                       {treeCommit.author_name}
                     </span>

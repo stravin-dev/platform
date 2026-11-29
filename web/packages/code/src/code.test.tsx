@@ -35,6 +35,7 @@ import {
   FileTreePanel,
   RepoOverviewPage,
   SafeHtmlRenderer,
+  commitAuthorAvatarUrl,
   detectCodeLanguage,
   sortTreeEntries,
 } from "./index";
@@ -462,6 +463,46 @@ describe("RepoOverviewPage", () => {
     expect(within(treeSection).getByRole("button", { name: "README.md" })).toBeInTheDocument();
     expect(within(treeSection).queryByRole("button", { name: "cmd" })).not.toBeInTheDocument();
   });
+
+  it("renders circular user avatar on the latest-commit bar and falls back to initials for non-slug authors (#92)", async () => {
+    const { client } = createMockClient();
+    const { unmount } = render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+
+    const avatarImg = await screen.findByRole("img", { name: "benwart avatar" });
+    expect(avatarImg.tagName.toLowerCase()).toBe("img");
+    expect(avatarImg).toHaveAttribute("src", "/api/v1/avatars/users/benwart");
+    expect(avatarImg).toHaveAttribute("data-avatar-kind", "user");
+    expect(avatarImg.className).toContain("rounded-full");
+    unmount();
+
+    // Non-slug author name with external email falls back to initials without a broken <img>
+    const nonSlugOverview: RepoOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      latest_commit: {
+        ...SAMPLE_OVERVIEW.latest_commit!,
+        author_name: "Jane Doe",
+        author_email: "jane@example.com",
+      },
+    };
+    const fallbackFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/overview") {
+        return jsonResponse(nonSlugOverview);
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/readme") {
+        return jsonResponse(SAMPLE_README);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const fallbackClient = new StravinApiClient({ fetchImpl: fallbackFetch });
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={fallbackClient} />);
+
+    const fallbackAvatar = await screen.findByRole("img", { name: "Jane Doe avatar" });
+    expect(fallbackAvatar.tagName.toLowerCase()).toBe("span");
+    expect(fallbackAvatar).toHaveTextContent("JD");
+    expect(fallbackAvatar).toHaveAttribute("data-avatar-kind", "user");
+    expect(fallbackAvatar.className).toContain("rounded-full");
+  });
 });
 
 describe("CodeBlobViewer & language detection (#55)", () => {
@@ -661,5 +702,92 @@ describe("CommitLogPage (#53)", () => {
         expect.anything(),
       );
     });
+  });
+
+  it("renders circular user avatars on each commit row with noreply and initials fallbacks (#92)", async () => {
+    const commitsWithFallbacks: RepoCommitsResponse = {
+      ...SAMPLE_COMMITS,
+      commits: [
+        ...SAMPLE_COMMITS.commits,
+        {
+          oid: "c0e53f2000000000000000000000000000000000",
+          short_oid: "c0e53f2",
+          tree_oid: "t2",
+          parent_oids: [],
+          author_name: "Jane Doe",
+          author_email: "jane@example.com",
+          author_time: "2026-11-25T08:00:00Z",
+          committer_name: "Jane Doe",
+          committer_email: "jane@example.com",
+          committer_time: "2026-11-25T08:00:00Z",
+          subject: "docs: add contributor notes",
+          verified: false,
+          verification_status: "UNVERIFIED",
+          verification_reason: "unsigned",
+        },
+        {
+          oid: "d1f64a3000000000000000000000000000000000",
+          short_oid: "d1f64a3",
+          tree_oid: "t3",
+          parent_oids: [],
+          author_name: "Sam Rivera",
+          author_email: "sam_r@users.noreply.stravin.local",
+          author_time: "2026-11-24T08:00:00Z",
+          committer_name: "Sam Rivera",
+          committer_email: "sam_r@users.noreply.stravin.local",
+          committer_time: "2026-11-24T08:00:00Z",
+          subject: "fix: noreply author email",
+          verified: false,
+          verification_status: "UNVERIFIED",
+          verification_reason: "unsigned",
+        },
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(commitsWithFallbacks));
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<CommitLogPage org="stravin-dev" repo="core" initialRef="main" client={client} />);
+
+    const benAvatar = await screen.findByRole("img", { name: "benwart avatar" });
+    expect(benAvatar.tagName.toLowerCase()).toBe("img");
+    expect(benAvatar).toHaveAttribute("src", "/api/v1/avatars/users/benwart");
+    expect(benAvatar).toHaveAttribute("data-avatar-kind", "user");
+    expect(benAvatar.className).toContain("rounded-full");
+
+    const elenaAvatar = screen.getByRole("img", { name: "elena avatar" });
+    expect(elenaAvatar.tagName.toLowerCase()).toBe("img");
+    expect(elenaAvatar).toHaveAttribute("src", "/api/v1/avatars/users/elena");
+
+    const janeAvatar = screen.getByRole("img", { name: "Jane Doe avatar" });
+    expect(janeAvatar.tagName.toLowerCase()).toBe("span");
+    expect(janeAvatar).toHaveTextContent("JD");
+    expect(janeAvatar.className).toContain("rounded-full");
+
+    const samAvatar = screen.getByRole("img", { name: "Sam Rivera avatar" });
+    expect(samAvatar.tagName.toLowerCase()).toBe("img");
+    expect(samAvatar).toHaveAttribute("src", "/api/v1/avatars/users/sam_r");
+  });
+});
+
+describe("commitAuthorAvatarUrl (#92)", () => {
+  it("resolves explicit avatar URL, safe username slug, noreply email, and undefined fallback", () => {
+    expect(
+      commitAuthorAvatarUrl("Jane Doe", "jane@example.com", "/api/v1/avatars/users/jane?v=abc"),
+    ).toBe("/api/v1/avatars/users/jane?v=abc");
+    expect(commitAuthorAvatarUrl("benwart", "ben@stravin.dev")).toBe(
+      "/api/v1/avatars/users/benwart",
+    );
+    expect(commitAuthorAvatarUrl("elena.dev_1-2", "elena@example.com")).toBe(
+      "/api/v1/avatars/users/elena.dev_1-2",
+    );
+    expect(commitAuthorAvatarUrl("Jane Doe", "jane.doe@users.noreply.stravin.local")).toBe(
+      "/api/v1/avatars/users/jane.doe",
+    );
+    expect(commitAuthorAvatarUrl("Jane Doe", "jane@example.com")).toBeUndefined();
+    expect(commitAuthorAvatarUrl("   ", "")).toBeUndefined();
+    expect(commitAuthorAvatarUrl("Jane Doe", "bad space@users.noreply.stravin.local")).toBeUndefined();
+    expect(commitAuthorAvatarUrl("benwart", "ben@stravin.dev", "javascript:alert(1)")).toBe(
+      "/api/v1/avatars/users/benwart",
+    );
   });
 });
