@@ -694,12 +694,23 @@ export function RepoOverviewPage({
                   </strong>{" "}
                   branch{overview.branch_count === 1 ? "" : "es"}
                 </button>
-                <span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tagsUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/tags`;
+                    if (onNavigate) {
+                      onNavigate(tagsUrl);
+                    } else if (typeof window !== "undefined") {
+                      window.history.pushState(null, "", tagsUrl);
+                    }
+                  }}
+                  className="cursor-pointer transition-colors hover:text-link hover:underline"
+                >
                   <strong className="font-semibold text-text-primary">
                     {overview.tag_count}
                   </strong>{" "}
                   tag{overview.tag_count === 1 ? "" : "s"}
-                </span>
+                </button>
               </div>
             </div>
 

@@ -669,18 +669,7 @@ func (s *Service) executeCoreMerge(
 	return strings.TrimSpace(resp.MergeCommitOID), nil
 }
 
-// DeleteBranch deletes a non-default, unprotected branch from stravin-core via GitData.DeleteRef.
-func (s *Service) DeleteBranch(ctx context.Context, repoID, branch, actorID string) (*DeleteRefResponse, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	repoID = strings.TrimSpace(repoID)
-	normBranch := NormalizeBranch(branch)
-	if repoID == "" || normBranch == "" || strings.Contains(normBranch, "..") || strings.HasPrefix(normBranch, "/") || strings.HasSuffix(normBranch, "/") {
-		return nil, fmt.Errorf("%w: repo_id and valid branch are required", ErrInvalidArgument)
-	}
-
+func (s *Service) resolveCatalogRepoByID(ctx context.Context, tenantID, repoID string) (*Repository, error) {
 	idx := strings.LastIndex(repoID, "/")
 	if idx <= 0 || idx >= len(repoID)-1 {
 		return nil, fmt.Errorf("%w: repo_id must be in org/repo format", ErrInvalidArgument)
@@ -693,7 +682,36 @@ func (s *Service) DeleteBranch(ctx context.Context, repoID, branch, actorID stri
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, owner, name)
+	return s.store.GetRepositoryByOwnerName(ctx, tenantID, owner, name)
+}
+
+func mapDeleteRefError(kind string, err error) error {
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.NotFound:
+			return fmt.Errorf("%w: %s", ErrNotFound, st.Message())
+		case codes.FailedPrecondition:
+			return fmt.Errorf("%w: %s", ErrConflict, st.Message())
+		case codes.InvalidArgument:
+			return fmt.Errorf("%w: %s", ErrInvalidArgument, st.Message())
+		}
+	}
+	return fmt.Errorf("delete %s in core: %w", kind, err)
+}
+
+// DeleteBranch deletes a non-default, unprotected branch from stravin-core via GitData.DeleteRef.
+func (s *Service) DeleteBranch(ctx context.Context, repoID, branch, actorID string) (*DeleteRefResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repoID = strings.TrimSpace(repoID)
+	normBranch := NormalizeBranch(branch)
+	if repoID == "" || normBranch == "" || strings.Contains(normBranch, "..") || strings.HasPrefix(normBranch, "/") || strings.HasSuffix(normBranch, "/") {
+		return nil, fmt.Errorf("%w: repo_id and valid branch are required", ErrInvalidArgument)
+	}
+
+	repo, err := s.resolveCatalogRepoByID(ctx, tenantID, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -727,20 +745,54 @@ func (s *Service) DeleteBranch(ctx context.Context, repoID, branch, actorID stri
 		RefName:  normBranch,
 	})
 	if err != nil {
-		if st, ok := status.FromError(err); ok {
-			switch st.Code() {
-			case codes.NotFound:
-				return nil, fmt.Errorf("%w: %s", ErrNotFound, st.Message())
-			case codes.FailedPrecondition:
-				return nil, fmt.Errorf("%w: %s", ErrConflict, st.Message())
-			case codes.InvalidArgument:
-				return nil, fmt.Errorf("%w: %s", ErrInvalidArgument, st.Message())
-			}
-		}
-		return nil, fmt.Errorf("delete branch in core: %w", err)
+		return nil, mapDeleteRefError("branch", err)
 	}
 	if resp == nil {
 		return &DeleteRefResponse{Deleted: true, RefName: "refs/heads/" + normBranch}, nil
+	}
+	return resp, nil
+}
+
+// DeleteTag deletes a tag from stravin-core via GitData.DeleteRef.
+func (s *Service) DeleteTag(ctx context.Context, repoID, tag string) (*DeleteRefResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repoID = strings.TrimSpace(repoID)
+	normTag := NormalizeTag(tag)
+	if repoID == "" || normTag == "" ||
+		strings.HasPrefix(normTag, "refs/") ||
+		strings.Contains(normTag, "..") ||
+		strings.Contains(normTag, "//") ||
+		strings.ContainsAny(normTag, " \t\r\n~^:?*[\\") ||
+		strings.HasPrefix(normTag, "/") ||
+		strings.HasSuffix(normTag, "/") ||
+		strings.HasSuffix(normTag, ".lock") {
+		return nil, fmt.Errorf("%w: repo_id and valid tag are required", ErrInvalidArgument)
+	}
+
+	repo, err := s.resolveCatalogRepoByID(ctx, tenantID, repoID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.gitData == nil {
+		return nil, fmt.Errorf("gitdata client is not configured")
+	}
+	coreTenant, coreRepo := repo.CoreKeys()
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	fullRef := "refs/tags/" + normTag
+	resp, err := s.gitData.DeleteRef(coreCtx, &DeleteRefRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		RefName:  fullRef,
+	})
+	if err != nil {
+		return nil, mapDeleteRefError("tag", err)
+	}
+	if resp == nil {
+		return &DeleteRefResponse{Deleted: true, RefName: fullRef}, nil
 	}
 	return resp, nil
 }

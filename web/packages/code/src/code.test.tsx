@@ -36,6 +36,7 @@ import {
   FileTreePanel,
   RepoOverviewPage,
   SafeHtmlRenderer,
+  TagsPage,
   commitAuthorAvatarUrl,
   detectCodeLanguage,
   sortTreeEntries,
@@ -1055,5 +1056,91 @@ describe("Branches navigation and BranchesPage (#145)", () => {
       expect(screen.queryByRole("button", { name: "feat/lsm-pack" })).not.toBeInTheDocument();
     });
     expect(screen.getByRole("status")).toHaveTextContent("Deleted branch feat/lsm-pack.");
+  });
+});
+
+describe("Tags navigation and TagsPage (#147)", () => {
+  it("clicking either the tag count number or the word 'tags' on RepoOverviewPage navigates to /{org}/{repo}/tags", async () => {
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "getRepoOverview").mockResolvedValue(SAMPLE_OVERVIEW);
+    vi.spyOn(client, "getRepoReadme").mockResolvedValue({
+      ref: "main",
+      path: "README.md",
+      oid: "b_readme",
+      size_bytes: 12,
+      raw_markdown: "Hello",
+      sanitized_html: "<p>Hello</p>",
+    });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="acme/sub"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    const tagsBtn = await screen.findByRole("button", { name: /18 tags/i });
+    const countStrong = within(tagsBtn).getByText("18");
+    fireEvent.click(countStrong);
+    fireEvent.click(tagsBtn);
+
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+    expect(onNavigate).toHaveBeenNthCalledWith(1, "/acme/sub/core/tags");
+    expect(onNavigate).toHaveBeenNthCalledWith(2, "/acme/sub/core/tags");
+  });
+
+  it("lists tags, navigates to browse code at tag, and deletes a tag on inline confirmation", async () => {
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "listRepoRefs").mockResolvedValue({
+      default_branch: "main",
+      head_oid: SAMPLE_OVERVIEW.head_oid,
+      branch_count: 2,
+      tag_count: 2,
+      refs: [
+        ...SAMPLE_OVERVIEW.refs,
+        {
+          name: "refs/tags/release/v2.0.0",
+          short_name: "release/v2.0.0",
+          target_oid: SAMPLE_OVERVIEW.refs[1]!.target_oid,
+          kind: "tag",
+        },
+      ],
+    });
+    const deleteSpy = vi
+      .spyOn(client, "deleteRepoTag")
+      .mockResolvedValue({ deleted: true, ref_name: "refs/tags/release/v2.0.0" });
+    const onNavigate = vi.fn();
+
+    render(
+      <TagsPage
+        org="stravin-dev"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    const tagLink = await screen.findByRole("button", { name: "v1.12.1" });
+    expect(screen.getByText("a8f31c9")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "main" })).not.toBeInTheDocument();
+
+    fireEvent.click(tagLink);
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/tree/v1.12.1");
+
+    const deleteTagBtn = screen.getByRole("button", { name: "Delete tag release/v2.0.0" });
+    expect(deleteTagBtn).toBeEnabled();
+    fireEvent.click(deleteTagBtn);
+
+    const confirmBtn = screen.getByRole("button", { name: "Confirm delete" });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("stravin-dev/core", "release/v2.0.0");
+      expect(screen.queryByRole("button", { name: "release/v2.0.0" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Deleted tag release/v2.0.0.");
   });
 });

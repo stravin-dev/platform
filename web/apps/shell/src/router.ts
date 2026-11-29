@@ -36,6 +36,11 @@ export type ParsedRoute =
       repo: string;
     }
   | {
+      kind: "tags";
+      org: string;
+      repo: string;
+    }
+  | {
       kind: "repo-tab";
       org: string;
       repo: string;
@@ -230,6 +235,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       if (action === "branches") {
         return { kind: "branches", org, repo };
       }
+      if (action === "tags") {
+        return { kind: "tags", org, repo };
+      }
       if (action === "commits") {
         const ref = rest.length >= 2 ? rest.slice(1).join("/") : undefined;
         const params = new URLSearchParams(rawSearch);
@@ -280,6 +288,10 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     return { kind: "branches", org, repo };
   }
 
+  if (third === "tags" && segments.length === 3) {
+    return { kind: "tags", org, repo };
+  }
+
   if (third === "commits") {
     const ref = segments.length >= 4 ? segments.slice(3).join("/") : undefined;
     const params = new URLSearchParams(rawSearch);
@@ -304,16 +316,17 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     };
   }
 
-  // Nested org branches route without /-/:
-  // /{org}/{suborg...}/{repo}/branches (org depth 1..3 -> 4..6 total segments)
+  // Nested org branches/tags routes without /-/:
+  // /{org}/{suborg...}/{repo}/(branches|tags) (org depth 1..3 -> 4..6 total segments)
   if (
     segments.length >= 4 &&
     segments.length <= MAX_ORG_SEGMENTS + 2 &&
-    segments[segments.length - 1] === "branches"
+    (segments[segments.length - 1] === "branches" || segments[segments.length - 1] === "tags")
   ) {
     const prefix = segments.slice(0, -1);
+    const kind = segments[segments.length - 1] === "tags" ? "tags" : "branches";
     return {
-      kind: "branches",
+      kind,
       org: prefix.slice(0, -1).join("/"),
       repo: prefix[prefix.length - 1] ?? "",
     };

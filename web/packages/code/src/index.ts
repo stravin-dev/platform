@@ -11,6 +11,10 @@ export {
   BranchesPage,
   type BranchesPageProps,
 } from "./BranchesPage";
+export {
+  TagsPage,
+  type TagsPageProps,
+} from "./TagsPage";
 export { commitAuthorAvatarUrl } from "./commitAvatar";
 export {
   CodeBlobViewer,

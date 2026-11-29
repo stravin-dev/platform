@@ -70,6 +70,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.withRepoRBAC(rbac.RoleRead, h.handleGetBlob))
 	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.withRepoRBAC(rbac.RoleRead, h.handleListTree))
 	api.HandleFunc("DELETE /v1/repos/{repo_id}/branches/{branch...}", h.withRepoRBAC(rbac.RoleWrite, h.handleDeleteBranch))
+	api.HandleFunc("DELETE /v1/repos/{repo_id}/tags/{tag...}", h.withRepoRBAC(rbac.RoleWrite, h.handleDeleteTag))
 	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.withRepoRBAC(rbac.RoleWrite, h.handleVerifySignature))
 	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.withRepoRBAC(rbac.RoleRead, h.handleGetSignature))
 
@@ -419,6 +420,15 @@ func (h *Handler) handleDeleteBranch(w http.ResponseWriter, r *http.Request) {
 		actorID, _ = extractCallerIdentity(r)
 	}
 	resp, err := h.svc.DeleteBranch(r.Context(), r.PathValue("repo_id"), r.PathValue("branch"), actorID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
+	resp, err := h.svc.DeleteTag(r.Context(), r.PathValue("repo_id"), r.PathValue("tag"))
 	if err != nil {
 		writeError(w, err)
 		return
