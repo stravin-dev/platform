@@ -10,17 +10,29 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// HandlerOption customizes a gate HTTP Handler.
+type HandlerOption func(*Handler)
+
+// WithRBACChecker wires a stravin-auth RBAC checker for defense-in-depth repo authorization.
+func WithRBACChecker(checker rbac.Checker) HandlerOption {
+	return func(h *Handler) {
+		h.rbac = checker
+	}
+}
 
 // Handler exposes stravin-gate HTTP API endpoints with mandatory tenant.HTTPMiddleware and OTel tracing.
 type Handler struct {
 	svc        *Service
+	rbac       rbac.Checker
 	reqCounter metric.Int64Counter
 }
 
 // NewHandler creates an HTTP handler wired to svc.
-func NewHandler(svc *Service) http.Handler {
+func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	meter := otel.Meter("stravin-gate")
 	counter, _ := meter.Int64Counter(
 		"stravin.gate.http.requests",
@@ -29,6 +41,11 @@ func NewHandler(svc *Service) http.Handler {
 	h := &Handler{
 		svc:        svc,
 		reqCounter: counter,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
 	}
 
 	api := http.NewServeMux()
@@ -80,12 +97,17 @@ func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
 }
 
 func (h *Handler) handleSetBranchPolicy(w http.ResponseWriter, r *http.Request) {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
 	var in SetBranchPolicyInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, err)
 		return
 	}
-	in.RepoID = r.PathValue("repo_id")
+	in.RepoID = repoID
 	policy, err := h.svc.SetBranchPolicy(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -95,7 +117,12 @@ func (h *Handler) handleSetBranchPolicy(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleListBranchPolicies(w http.ResponseWriter, r *http.Request) {
-	policies, err := h.svc.ListBranchPolicies(r.Context(), r.PathValue("repo_id"))
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	policies, err := h.svc.ListBranchPolicies(r.Context(), repoID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -104,7 +131,12 @@ func (h *Handler) handleListBranchPolicies(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) handleGetBranchPolicy(w http.ResponseWriter, r *http.Request) {
-	policy, err := h.svc.GetBranchPolicy(r.Context(), r.PathValue("repo_id"), r.PathValue("branch_pattern"))
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	policy, err := h.svc.GetBranchPolicy(r.Context(), repoID, r.PathValue("branch_pattern"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -116,6 +148,10 @@ func (h *Handler) handleEvaluatePolicy(w http.ResponseWriter, r *http.Request) {
 	var in EvaluatePolicyInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, err)
+		return
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	res, err := h.svc.EvaluatePolicy(r.Context(), in)
@@ -136,6 +172,10 @@ func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleWrite); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
 	entry, err := h.svc.EnqueuePR(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -145,7 +185,12 @@ func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetQueue(w http.ResponseWriter, r *http.Request) {
-	status, err := h.svc.GetQueue(r.Context(), r.PathValue("repo_id"), r.PathValue("target_branch"))
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	status, err := h.svc.GetQueue(r.Context(), repoID, r.PathValue("target_branch"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -154,7 +199,12 @@ func (h *Handler) handleGetQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleResumeQueue(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.ResumeQueue(r.Context(), r.PathValue("repo_id"), r.PathValue("target_branch")); err != nil {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	if err := h.svc.ResumeQueue(r.Context(), repoID, r.PathValue("target_branch")); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -167,13 +217,29 @@ func (h *Handler) handleGetQueueEntry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, entry.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
 	writeJSON(w, http.StatusOK, entry)
 }
 
 func (h *Handler) handleEvictEntry(w http.ResponseWriter, r *http.Request) {
+	entryID := r.PathValue("queue_entry_id")
+	if h.rbac != nil {
+		existing, err := h.svc.GetQueueEntry(r.Context(), entryID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, existing.RepoID, rbac.RoleWrite); !ok {
+			writeJSON(w, status, map[string]string{"error": msg})
+			return
+		}
+	}
 	var in EvictEntryInput
 	_ = decodeOptionalJSON(r, &in)
-	in.QueueEntryID = r.PathValue("queue_entry_id")
+	in.QueueEntryID = entryID
 	entry, err := h.svc.EvictEntry(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -188,6 +254,10 @@ func (h *Handler) handleGetSpeculativeBatch(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, batch.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"batch":    batch,
 		"verdicts": verdicts,
@@ -198,6 +268,10 @@ func (h *Handler) handleRecordVerdict(w http.ResponseWriter, r *http.Request) {
 	var in RecordVerdictInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, err)
+		return
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, rbac.OrgWildcardRepo, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	res, err := h.svc.RecordVerdict(r.Context(), in)

@@ -18,6 +18,7 @@ import (
 	"stravin.dev/platform/internal/gate"
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -115,10 +116,15 @@ func run() error {
 		}()
 	}
 
+	var handlerOpts []gate.HandlerOption
+	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
+		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
+	}
+
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-gate", gate.NewHandler(svc)),
+		Handler:           telemetry.HTTPMiddleware("stravin-gate", gate.NewHandler(svc, handlerOpts...)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

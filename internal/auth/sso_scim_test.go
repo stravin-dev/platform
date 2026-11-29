@@ -320,9 +320,10 @@ func TestNativeOIDC_AlgorithmsPKCEStateReplayAndSoleIssuer(t *testing.T) {
 				t.Fatal(err)
 			}
 			handler := NewHTTPHandler(svc, true)
+			adminBearer := createTestTenantAdminToken(t, svc, "acme")
 
 			// 1. Configure OIDC provider via PUT /v1/auth/sso/providers
-			putRec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", map[string]any{
+			putRec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", adminBearer, map[string]any{
 				"id":            "idp_corp",
 				"protocol":      "oidc",
 				"display_name":  "Corp OIDC",
@@ -439,9 +440,10 @@ func TestGoogleOIDCPreset_HostedDomainAndUnverifiedEmailAndNoAutoLink(t *testing
 		t.Fatal(err)
 	}
 	handler := NewHTTPHandler(svc, true)
+	adminBearer := createTestTenantAdminToken(t, svc, "acme")
 
 	// Configure provider with Google preset + hd lock ("acme.com") using mock issuer URL
-	putRec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", map[string]any{
+	putRec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", adminBearer, map[string]any{
 		"id":            "idp_google",
 		"preset":        "google",
 		"issuer_url":    idpSrv.srv.URL,
@@ -573,8 +575,9 @@ func TestWorkOSSSOAdapter_EndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := NewHTTPHandler(svc, true)
+	adminBearer := createTestTenantAdminToken(t, svc, "acme")
 
-	putRec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", map[string]any{
+	putRec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", adminBearer, map[string]any{
 		"id":                   "idp_workos",
 		"protocol":             "workos",
 		"display_name":         "Okta via WorkOS",
@@ -656,9 +659,10 @@ func TestSCIM2_UserGroupCRUDAndInstantDeprovisioningRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := NewHTTPHandler(svc, true)
+	adminBearer := createTestTenantAdminToken(t, svc, "acme")
 
 	// 1. Mint scoped SCIM bearer token for tenant "acme"
-	tokRec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/scim/tokens", "acme", map[string]any{
+	tokRec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/auth/scim/tokens", "acme", adminBearer, map[string]any{
 		"idp_id": "idp_okta",
 		"name":   "okta-scim-prod",
 	})
@@ -816,9 +820,10 @@ func TestWorkOSDirectorySyncAdapter_SignatureVerificationAndDeprovisioningEquiva
 		t.Fatal(err)
 	}
 	handler := NewHTTPHandler(svc, true)
+	adminBearer := createTestTenantAdminToken(t, svc, "acme")
 
 	webhookSecret := "whsec_test_stravin_workos_secret"
-	putRec := doJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", map[string]any{
+	putRec := doAuthJSONReq(t, handler, http.MethodPut, "/v1/auth/sso/providers", "acme", adminBearer, map[string]any{
 		"id":                    "idp_wos_dir",
 		"protocol":              "workos",
 		"display_name":          "WorkOS DirSync",

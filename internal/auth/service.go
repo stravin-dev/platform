@@ -367,6 +367,16 @@ func (s *Service) BeginPasskeyRegistration(ctx context.Context, principalID stri
 
 // FinishPasskeyRegistration verifies attestation and persists the new PasskeyCredential.
 func (s *Service) FinishPasskeyRegistration(ctx context.Context, challenge string, payload RegistrationPayload) (PasskeyCredential, error) {
+	return s.finishPasskeyRegistration(ctx, "", true, challenge, payload)
+}
+
+// FinishPasskeyRegistrationForCaller verifies attestation and ensures the registration challenge
+// belongs to callerID unless isAdmin is true.
+func (s *Service) FinishPasskeyRegistrationForCaller(ctx context.Context, callerID string, isAdmin bool, challenge string, payload RegistrationPayload) (PasskeyCredential, error) {
+	return s.finishPasskeyRegistration(ctx, callerID, isAdmin, challenge, payload)
+}
+
+func (s *Service) finishPasskeyRegistration(ctx context.Context, callerID string, isAdmin bool, challenge string, payload RegistrationPayload) (PasskeyCredential, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return PasskeyCredential{}, err
@@ -374,6 +384,9 @@ func (s *Service) FinishPasskeyRegistration(ctx context.Context, challenge strin
 	ch, err := s.store.ConsumePasskeyChallenge(ctx, tenantID, strings.TrimSpace(challenge), PasskeyChallengeRegistration, s.now().UTC())
 	if err != nil {
 		return PasskeyCredential{}, err
+	}
+	if !isAdmin && strings.TrimSpace(callerID) != ch.PrincipalID {
+		return PasskeyCredential{}, ErrForbidden
 	}
 	verified, err := s.webauthn.VerifyRegistration(ch.Challenge, payload)
 	if err != nil {
@@ -580,6 +593,15 @@ func (s *Service) ResolveSSHKey(ctx context.Context, fingerprint string) (SSHPub
 	return k, p, nil
 }
 
+// GetSSHKeyByID fetches an SSH public key by ID within the caller's tenant.
+func (s *Service) GetSSHKeyByID(ctx context.Context, keyID string) (SSHPublicKey, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return SSHPublicKey{}, err
+	}
+	return s.store.GetSSHKeyByID(ctx, tenantID, strings.TrimSpace(keyID))
+}
+
 // DeleteSSHKey removes an SSH public key from the tenant.
 func (s *Service) DeleteSSHKey(ctx context.Context, keyID string) error {
 	tenantID, err := tenant.FromContext(ctx)
@@ -636,6 +658,15 @@ func (s *Service) ListGPGKeys(ctx context.Context, principalID string) ([]GPGPub
 		return nil, err
 	}
 	return s.store.ListGPGKeys(ctx, tenantID, strings.TrimSpace(principalID))
+}
+
+// GetGPGKeyByID fetches a GPG public key by ID within the caller's tenant.
+func (s *Service) GetGPGKeyByID(ctx context.Context, keyID string) (GPGPublicKey, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return GPGPublicKey{}, err
+	}
+	return s.store.GetGPGKeyByID(ctx, tenantID, strings.TrimSpace(keyID))
 }
 
 // DeleteGPGKey removes a GPG public key from the tenant.
@@ -748,6 +779,15 @@ func (s *Service) VerifyPAT(ctx context.Context, plaintextSecret, requiredScope 
 		return PersonalAccessToken{}, Principal{}, ErrForbidden
 	}
 	return tok, p, nil
+}
+
+// GetPATByID fetches a PAT by ID within the caller's tenant.
+func (s *Service) GetPATByID(ctx context.Context, tokenID string) (PersonalAccessToken, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return PersonalAccessToken{}, err
+	}
+	return s.store.GetPATByID(ctx, tenantID, strings.TrimSpace(tokenID))
 }
 
 // RevokePAT immediately revokes a PAT by ID.

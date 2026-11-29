@@ -1,0 +1,257 @@
+package web_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"stravin.dev/platform/internal/auth"
+	"stravin.dev/platform/internal/gate"
+	"stravin.dev/platform/internal/index"
+	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/internal/run"
+	"stravin.dev/platform/internal/web"
+	"stravin.dev/platform/internal/webhooks"
+	"stravin.dev/platform/pkg/rbac"
+	"stravin.dev/platform/pkg/tenant"
+	"stravin.dev/platform/pkg/workflow"
+)
+
+func TestSecurity_BFFProxyAllowlistsAndCrossUserRepoRBAC(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	checker := rbac.NewHTTPChecker(authSrv.URL, authSrv.Client())
+
+	reviewSvc := review.NewService(review.NewMemoryStore())
+	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc, review.WithRBACChecker(checker)))
+	t.Cleanup(reviewSrv.Close)
+
+	gateSvc := gate.NewService(gate.NewMemoryStore())
+	gateSrv := httptest.NewServer(gate.NewHandler(gateSvc, gate.WithRBACChecker(checker)))
+	t.Cleanup(gateSrv.Close)
+
+	webhooksSvc, err := webhooks.NewService(webhooks.NewMemoryStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	webhooksSrv := httptest.NewServer(webhooks.NewHandler(webhooksSvc, webhooks.WithRBACChecker(checker)))
+	t.Cleanup(webhooksSrv.Close)
+
+	runSvc := run.NewService(run.NewMemoryStore())
+	runSrv := httptest.NewServer(run.NewHandler(runSvc, run.WithRBACChecker(checker)))
+	t.Cleanup(runSrv.Close)
+
+	indexEngine := index.NewEngine()
+	if _, err := indexEngine.Reindex(ctx, index.ReindexRequest{
+		RepoID: "secret-repo", RefName: "refs/heads/main", CommitOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Files: []index.FileChange{{Path: "secret.go", Content: "package secret\nconst APIKey = \"top-secret-token\"\n"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := indexEngine.Reindex(ctx, index.ReindexRequest{
+		RepoID: "shared-repo", RefName: "refs/heads/main", CommitOID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Files: []index.FileChange{{Path: "shared.go", Content: "package shared\nconst APIKey = \"shared-token\"\n"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	indexSrv := httptest.NewServer(index.NewHandler(indexEngine, index.WithRBACChecker(checker)))
+	t.Cleanup(indexSrv.Close)
+
+	oid := "0123456789abcdef0123456789abcdef01234567"
+	blobs := &stubBlobFetcher{
+		blobs: map[string][]byte{
+			"acme/secret-repo/" + oid: []byte("top-secret-blob"),
+		},
+	}
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:     authSrv.URL,
+		ReviewUpstreamURL:   reviewSrv.URL,
+		GateUpstreamURL:     gateSrv.URL,
+		WebhooksUpstreamURL: webhooksSrv.URL,
+		RunUpstreamURL:      runSrv.URL,
+		IndexUpstreamURL:    indexSrv.URL,
+		AllowedOrigins:      []string{"http://localhost:8080"},
+		DefaultTenantID:     "acme",
+		BlobFetcher:         blobs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "alice-strong-pass")
+	bobCookies, bobCSRF, bobID := env.createUserAndLogin(t, "acme", "bob", "bob-strong-pass")
+
+	// Alice owns secret-repo; Bob has access ONLY to shared-repo.
+	if _, err := authSvc.SetRoleBinding(ctx, aliceID, "secret-repo", auth.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authSvc.SetRoleBinding(ctx, bobID, "shared-repo", auth.RoleRead); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed resources in secret-repo as Alice.
+	pr, err := reviewSvc.OpenPR(ctx, review.OpenPRInput{
+		RepoID: "secret-repo", Title: "Secret PR", SourceBranch: "feat", TargetBranch: "main",
+		HeadCommitOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		BaseCommitOID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		ObjectFormat:  "sha1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfRun, _, err := runSvc.CreateWorkflowRun(ctx, run.CreateRunInput{
+		RepoID: "secret-repo", WorkflowPath: ".stravin/ci.yml", TriggerEvent: "push", RefName: "refs/heads/main",
+		CommitOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Spec: workflow.WorkflowIR{
+			Name: "ci",
+			Jobs: []workflow.JobIR{{ID: "test", Name: "test", Steps: []workflow.StepIR{{Name: "run", Run: "echo ok"}}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epRes, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "secret-repo", URL: "https://example.com/hook", Events: []string{"push"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendAs := func(cookies []*http.Cookie, csrf, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Cross-user same-tenant private-repo access denied (403/404) for Bob across all services + handleGetBlob.
+	crossUserCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"handleGetBlob", http.MethodGet, "/api/v1/repos/acme/secret-repo/blobs/" + oid, ""},
+		{"review get PR", http.MethodGet, "/api/v1/review/repos/secret-repo/pulls/" + pr.ID, ""},
+		{"review get PR diff", http.MethodGet, "/api/v1/review/repos/secret-repo/pulls/" + pr.ID + "/diff", ""},
+		{"review open PR", http.MethodPost, "/api/v1/review/repos/secret-repo/pulls", `{"title":"pwn"}`},
+		{"review merge PR", http.MethodPost, "/api/v1/review/repos/secret-repo/pulls/" + pr.ID + "/merge", `{}`},
+		{"index search explicit private repo", http.MethodGet, "/api/v1/index/search?q=APIKey&repo_id=secret-repo", ""},
+		{"index hover private repo", http.MethodGet, "/api/v1/index/hover?repo_id=secret-repo&path=secret.go", ""},
+		{"index status private repo", http.MethodGet, "/api/v1/index/repos/secret-repo/status", ""},
+		{"gate list policies", http.MethodGet, "/api/v1/gate/repos/secret-repo/policies", ""},
+		{"gate set policy", http.MethodPut, "/api/v1/gate/repos/secret-repo/policies", `{"branch_pattern":"main"}`},
+		{"gate enqueue PR", http.MethodPost, "/api/v1/gate/queues/entries", `{"repo_id":"secret-repo","pr_id":"1"}`},
+		{"webhooks list", http.MethodGet, "/api/v1/webhooks/endpoints?repo_id=secret-repo", ""},
+		{"webhooks create", http.MethodPost, "/api/v1/webhooks/endpoints", `{"repo_id":"secret-repo","url":"https://evil.example/hook"}`},
+		{"webhooks delete by id", http.MethodDelete, "/api/v1/webhooks/endpoints/" + epRes.Endpoint.ID, ""},
+		{"run list", http.MethodGet, "/api/v1/run/runs?repo_id=secret-repo", ""},
+		{"run create", http.MethodPost, "/api/v1/run/runs", `{"repo_id":"secret-repo","workflow_name":"ci"}`},
+		{"run get by id", http.MethodGet, "/api/v1/run/runs/" + wfRun.ID, ""},
+		{"run cancel by id", http.MethodPost, "/api/v1/run/runs/" + wfRun.ID + "/cancel", `{}`},
+	}
+	for _, tc := range crossUserCases {
+		t.Run("bob_denied_"+tc.name, func(t *testing.T) {
+			rec := sendAs(bobCookies, bobCSRF, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+				t.Fatalf("%s %s: got %d (%s), want 403 or 404", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 2. Tenant-wide /api/v1/index/search filters out unauthorized secret-repo hits, keeping shared-repo hits.
+	searchRec := sendAs(bobCookies, bobCSRF, http.MethodGet, "/api/v1/index/search?q=APIKey", "")
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("bob tenant-wide search status = %d: %s", searchRec.Code, searchRec.Body.String())
+	}
+	var searchOut struct {
+		Hits []struct {
+			RepoID string `json:"repo_id"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &searchOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(searchOut.Hits) != 1 || searchOut.Hits[0].RepoID != "shared-repo" {
+		t.Fatalf("expected only shared-repo hit for bob, got %+v", searchOut.Hits)
+	}
+
+	// 3. Internal control-plane endpoints are ALWAYS blocked (403) at the BFF even for authenticated repo admins (Alice).
+	internalBlockedCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"auth sts exchange", http.MethodPost, "/api/v1/auth/sts/exchange", `{}`},
+		{"auth jwks rotate", http.MethodPost, "/api/v1/auth/jwks/rotate", `{}`},
+		{"auth rbac check", http.MethodPost, "/api/v1/auth/rbac/check", `{}`},
+		{"auth rbac filter", http.MethodPost, "/api/v1/auth/rbac/filter", `{}`},
+		{"auth rbac bindings", http.MethodPut, "/api/v1/auth/rbac/bindings", `{}`},
+		{"auth ssh resolve", http.MethodPost, "/api/v1/auth/ssh/resolve", `{}`},
+		{"auth pats verify", http.MethodPost, "/api/v1/auth/pats/verify", `{}`},
+		{"auth sessions verify", http.MethodPost, "/api/v1/auth/sessions/verify", `{}`},
+		{"auth scim users", http.MethodGet, "/api/v1/auth/scim/v2/Users", ""},
+		{"auth revoke principal", http.MethodPost, "/api/v1/auth/principals/" + bobID + "/revoke", `{}`},
+		{"auth revoke jti", http.MethodPost, "/api/v1/auth/tokens/revoke", `{}`},
+		{"review cascade delete org repos", http.MethodDelete, "/api/v1/review/orgs/acme/repos", ""},
+		{"review catalog upsert", http.MethodPut, "/api/v1/review/catalog/repos/acme/secret-repo", `{}`},
+		{"review raw blob", http.MethodGet, "/api/v1/review/repos/secret-repo/blobs/" + oid, ""},
+		{"run claim lease", http.MethodPost, "/api/v1/run/runner/leases", `{}`},
+		{"run loopback blob", http.MethodGet, "/api/v1/run/blobs/download", ""},
+		{"gate record verdict", http.MethodPost, "/api/v1/gate/verdicts", `{}`},
+		{"index reindex", http.MethodPost, "/api/v1/index/repos/secret-repo/reindex", `{}`},
+	}
+	for _, tc := range internalBlockedCases {
+		t.Run("internal_blocked_"+tc.name, func(t *testing.T) {
+			rec := sendAs(aliceCookies, aliceCSRF, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+				t.Fatalf("%s %s: got %d (%s), want 403 or 404", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 4. Alice (repo admin) succeeds on her own secret-repo across handleGetBlob and proxied services,
+	//    and can manage her own PATs through the BFF (proving Bearer session forwarding works).
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/repos/acme/secret-repo/blobs/"+oid, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice handleGetBlob: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/review/repos/secret-repo/pulls/"+pr.ID, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice review get PR: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/run/runs/"+wfRun.ID, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice run get: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/webhooks/endpoints?repo_id=secret-repo", ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice webhooks list: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/auth/pats", `{"name":"my-pat","scopes":["git:read"]}`); rec.Code != http.StatusCreated {
+		t.Fatalf("alice create own PAT via BFF: got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Bob cannot create a PAT for Alice through the BFF either.
+	if rec := sendAs(bobCookies, bobCSRF, http.MethodPost, "/api/v1/auth/pats", `{"principal_id":"`+aliceID+`","name":"hijack","scopes":["git:read"]}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("bob create PAT for alice via BFF: got %d, want 403", rec.Code)
+	}
+}

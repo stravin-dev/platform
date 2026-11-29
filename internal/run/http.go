@@ -14,8 +14,19 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// HandlerOption customizes a run HTTP Handler.
+type HandlerOption func(*Handler)
+
+// WithRBACChecker wires a stravin-auth RBAC checker for defense-in-depth repo authorization.
+func WithRBACChecker(checker rbac.Checker) HandlerOption {
+	return func(h *Handler) {
+		h.rbac = checker
+	}
+}
 
 // ErrorEnvelope is the canonical platform error payload (run-artifacts-cache.md Section 9.1).
 type ErrorEnvelope struct {
@@ -28,11 +39,12 @@ type ErrorEnvelope struct {
 // Handler exposes stravin-run's HTTP API with mandatory tenant middleware and OTel instrumentation.
 type Handler struct {
 	svc        *Service
+	rbac       rbac.Checker
 	reqCounter metric.Int64Counter
 }
 
 // NewHandler wires all stravin-run HTTP routes (runs, job-leases, SSE logs, artifacts, cache, loopback blobs).
-func NewHandler(svc *Service) http.Handler {
+func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	meter := otel.Meter("stravin-run")
 	counter, _ := meter.Int64Counter(
 		"stravin.run.http.requests",
@@ -41,6 +53,11 @@ func NewHandler(svc *Service) http.Handler {
 	h := &Handler{
 		svc:        svc,
 		reqCounter: counter,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
 	}
 
 	// Routes requiring X-Stravin-Tenant-ID via pkg/tenant.HTTPMiddleware.
@@ -115,6 +132,10 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleWrite); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
 	wfRun, jobs, err := h.svc.CreateWorkflowRun(r.Context(), in)
 	if err != nil {
 		writeError(w, r, err)
@@ -124,8 +145,17 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+	target := repoID
+	if target == "" {
+		target = rbac.OrgWildcardRepo
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, target, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
 	filter := ListRunsFilter{
-		RepoID: r.URL.Query().Get("repo_id"),
+		RepoID: repoID,
 		Status: RunStatus(strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))),
 	}
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -152,15 +182,31 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, wfRun.RepoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": wfRun, "jobs": jobs})
 }
 
 func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("run_id")
+	if h.rbac != nil {
+		wfRun, _, err := h.svc.GetWorkflowRun(r.Context(), runID)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, wfRun.RepoID, rbac.RoleWrite); !ok {
+			writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+			return
+		}
+	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
 	_ = decodeJSON(r, &body)
-	wfRun, err := h.svc.CancelWorkflowRun(r.Context(), r.PathValue("run_id"), body.Reason)
+	wfRun, err := h.svc.CancelWorkflowRun(r.Context(), runID, body.Reason)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -234,6 +280,22 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobID := r.PathValue("job_id")
+	if h.rbac != nil {
+		job, jobErr := h.svc.store.GetJob(r.Context(), tenantID, jobID)
+		if jobErr != nil {
+			writeError(w, r, jobErr)
+			return
+		}
+		wfRun, _, runErr := h.svc.GetWorkflowRun(r.Context(), job.RunID)
+		if runErr != nil {
+			writeError(w, r, runErr)
+			return
+		}
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, wfRun.RepoID, rbac.RoleRead); !ok {
+			writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+			return
+		}
+	}
 	snapshot, ch, unsub := h.svc.Logs().Subscribe(r.Context(), tenantID, jobID)
 	defer unsub()
 

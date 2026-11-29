@@ -361,6 +361,20 @@ func (s *PostgresStore) ListSSHKeys(ctx context.Context, tenantID, principalID s
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) GetSSHKeyByID(ctx context.Context, tenantID, keyID string) (SSHPublicKey, error) {
+	var k SSHPublicKey
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, principal_id, title, algorithm, fingerprint, public_key_material, signing_enabled, created_at
+		FROM auth.public_keys
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, keyID,
+	).Scan(&k.TenantID, &k.ID, &k.PrincipalID, &k.Title, &k.Algorithm, &k.Fingerprint, &k.PublicKeyMaterial, &k.SigningEnabled, &k.CreatedAt)
+	if err != nil {
+		return SSHPublicKey{}, mapPGError(err)
+	}
+	return k, nil
+}
+
 func (s *PostgresStore) GetSSHKeyByFingerprint(ctx context.Context, tenantID, fingerprint string) (SSHPublicKey, error) {
 	var k SSHPublicKey
 	err := s.pool.QueryRow(ctx, `
@@ -438,6 +452,20 @@ func (s *PostgresStore) ListGPGKeys(ctx context.Context, tenantID, principalID s
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) GetGPGKeyByID(ctx context.Context, tenantID, keyID string) (GPGPublicKey, error) {
+	var k GPGPublicKey
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, principal_id, key_id, fingerprint, algorithm, emails, armored_key, created_at
+		FROM auth.gpg_keys
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, keyID,
+	).Scan(&k.TenantID, &k.ID, &k.PrincipalID, &k.KeyID, &k.Fingerprint, &k.Algorithm, &k.Emails, &k.ArmoredKey, &k.CreatedAt)
+	if err != nil {
+		return GPGPublicKey{}, mapPGError(err)
+	}
+	return k, nil
+}
+
 func (s *PostgresStore) DeleteGPGKey(ctx context.Context, tenantID, keyID string) error {
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM auth.gpg_keys
@@ -485,6 +513,20 @@ func (s *PostgresStore) ListPATs(ctx context.Context, tenantID, principalID stri
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetPATByID(ctx context.Context, tenantID, tokenID string) (PersonalAccessToken, error) {
+	var t PersonalAccessToken
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, principal_id, name, token_prefix, token_hash, scopes, expires_at, revoked_at, created_at
+		FROM auth.personal_access_tokens
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, tokenID,
+	).Scan(&t.TenantID, &t.ID, &t.PrincipalID, &t.Name, &t.TokenPrefix, &t.TokenHash, &t.Scopes, &t.ExpiresAt, &t.RevokedAt, &t.CreatedAt)
+	if err != nil {
+		return PersonalAccessToken{}, mapPGError(err)
+	}
+	return t, nil
 }
 
 func (s *PostgresStore) GetPATByHash(ctx context.Context, tenantID, tokenHash string) (PersonalAccessToken, error) {

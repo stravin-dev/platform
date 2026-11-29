@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 
+	"stravin.dev/platform/internal/auth"
 	"stravin.dev/platform/pkg/telemetry"
 )
 
@@ -39,7 +40,10 @@ type Handler struct {
 	authUpstream       *url.URL
 	reviewUpstream     *url.URL
 	runUpstream        *url.URL
+	gateUpstream       *url.URL
+	webhooksUpstream   *url.URL
 	notifyUpstream     *url.URL
+	indexUpstream      *url.URL
 	otlpTracesUpstream *url.URL
 	allowedOrigins     map[string]bool
 	upstreamClient     *http.Client
@@ -149,6 +153,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gate upstream: %w", err)
 		}
+		h.gateUpstream = gateURL
 		h.gateProxy = h.newUpstreamProxy(gateURL, func(inPath string) string {
 			return rewritePrefixedV1Path(inPath, "/api/v1/gate")
 		})
@@ -159,6 +164,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("webhooks upstream: %w", err)
 		}
+		h.webhooksUpstream = webhooksURL
 		h.webhooksProxy = h.newUpstreamProxy(webhooksURL, func(inPath string) string {
 			return strings.TrimPrefix(inPath, "/api")
 		})
@@ -180,6 +186,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("index upstream: %w", err)
 		}
+		h.indexUpstream = indexURL
 		h.indexProxy = h.newUpstreamProxy(indexURL, func(inPath string) string {
 			return strings.TrimPrefix(inPath, "/api")
 		})
@@ -275,14 +282,92 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls", h.handlePublicOrAuthRepoPulls)
 	mux.HandleFunc("GET /api/v1/review/v1/repos/{repo_id}/pulls", h.handlePublicOrAuthRepoPulls)
 
-	// Proxied platform APIs
-	mux.HandleFunc("/api/v1/auth/", h.handleAuthProxy)
-	mux.HandleFunc("/api/v1/review/", h.handleReviewProxy)
-	mux.HandleFunc("/api/v1/run/", h.handleRunProxy)
-	mux.HandleFunc("/api/v1/gate/", h.handleGateProxy)
-	mux.HandleFunc("/api/v1/webhooks/", h.handleWebhooksProxy)
+	// Explicit allowlisted stravin-auth browser routes (blocks internal control-plane endpoints)
+	mux.HandleFunc("POST /api/v1/auth/principals", h.handlePublicAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/public/directory", h.handlePublicAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/login/begin", h.handlePublicAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/sso/providers", h.handlePublicAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/sso/{provider_id}/begin", h.handlePublicAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/sso/{provider_id}/callback", h.handlePublicAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/register/begin", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/register/finish", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/ssh-keys", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/ssh-keys", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/auth/ssh-keys/{id}", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/gpg-keys", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/gpg-keys", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/auth/gpg-keys/{id}", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/pats", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/pats", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/auth/pats/{id}", h.handleAuthenticatedAuthProxy)
+	mux.HandleFunc("PUT /api/v1/auth/sso/providers", h.handleAdminAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/auth/sso/providers/{provider_id}", h.handleAdminAuthProxy)
+	mux.HandleFunc("POST /api/v1/auth/scim/tokens", h.handleAdminAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/auth/scim/tokens/{id}", h.handleAdminAuthProxy)
+	mux.HandleFunc("/api/v1/auth/", h.handleBlockedProxyRoute)
+
+	// Explicit allowlisted stravin-review browser routes with repository RBAC
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("PATCH /api/v1/review/repos/{repo_id}/pulls/{pr_id}", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/close", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/reopen", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/merge", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/stack", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/diff", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/tree", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/commits/{commit_oid}/signature", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("/api/v1/review/", h.handleBlockedProxyRoute)
+
+	// Explicit allowlisted stravin-run browser routes with repository RBAC
+	mux.HandleFunc("GET /api/v1/run/runs", h.handleRunListProxy)
+	mux.HandleFunc("POST /api/v1/run/runs", h.handleRunCreateProxy)
+	mux.HandleFunc("GET /api/v1/run/runs/{run_id}", h.handleRunByIDProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/run/runs/{run_id}/cancel", h.handleRunByIDProxy(auth.RoleWrite))
+	mux.HandleFunc("GET /api/v1/run/runs/{run_id}/artifacts", h.handleRunByIDProxy(auth.RoleRead))
+	mux.HandleFunc("/api/v1/run/blobs", h.handleNotFoundProxyRoute)
+	mux.HandleFunc("/api/v1/run/blobs/", h.handleNotFoundProxyRoute)
+	mux.HandleFunc("/api/v1/run/", h.handleBlockedProxyRoute)
+
+	// Explicit allowlisted stravin-gate browser routes with repository RBAC
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/queues/{target_branch}", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/queues/{target_branch}/resume", h.handleGateRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/gate/queues/entries", h.handleGateEnqueueProxy)
+	mux.HandleFunc("DELETE /api/v1/gate/queues/entries/{queue_entry_id}", h.handleGateEvictProxy)
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/policies", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/policies/{branch_pattern}", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("PUT /api/v1/gate/repos/{repo_id}/policies", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("/api/v1/gate/", h.handleBlockedProxyRoute)
+
+	// Explicit allowlisted stravin-webhooks browser routes with repository admin RBAC
+	mux.HandleFunc("GET /api/v1/webhooks/endpoints", h.handleWebhooksListProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/endpoints", h.handleWebhooksCreateProxy)
+	mux.HandleFunc("GET /api/v1/webhooks/endpoints/{id}", h.handleWebhooksEndpointByIDProxy)
+	mux.HandleFunc("PATCH /api/v1/webhooks/endpoints/{id}", h.handleWebhooksEndpointByIDProxy)
+	mux.HandleFunc("DELETE /api/v1/webhooks/endpoints/{id}", h.handleWebhooksEndpointByIDProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/endpoints/{id}/ping", h.handleWebhooksEndpointByIDProxy)
+	mux.HandleFunc("GET /api/v1/webhooks/endpoints/{id}/deliveries", h.handleWebhooksEndpointByIDProxy)
+	mux.HandleFunc("GET /api/v1/webhooks/dlq", h.handleWebhooksDLQProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/dlq/{id}/replay", h.handleWebhooksDLQProxy)
+	mux.HandleFunc("POST /api/v1/webhooks/deliveries/{id}/replay", h.handleWebhooksDLQProxy)
+	mux.HandleFunc("/api/v1/webhooks/", h.handleBlockedProxyRoute)
+
+	// Notifications proxy
 	mux.HandleFunc("/api/v1/notify/", h.handleNotifyProxy)
-	mux.HandleFunc("/api/v1/index/", h.handleIndexProxy)
+
+	// Explicit allowlisted stravin-index browser routes with repository RBAC & search scoping
+	mux.HandleFunc("GET /api/v1/index/search", h.handleIndexSearchProxy)
+	mux.HandleFunc("GET /api/v1/index/hover", h.handleIndexSymbolProxy)
+	mux.HandleFunc("GET /api/v1/index/definition", h.handleIndexSymbolProxy)
+	mux.HandleFunc("GET /api/v1/index/repos/{repo}/status", h.handleIndexStatusProxy)
+	mux.HandleFunc("/api/v1/index/", h.handleBlockedProxyRoute)
 
 	// Static React 19 SPA + thin Go OpenGraph / SEO meta injection
 	mux.HandleFunc("/", h.handleSPA)

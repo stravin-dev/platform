@@ -14,6 +14,7 @@ import (
 	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/internal/web"
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/tenant"
 )
 
 type captureAuthEvents struct {
@@ -379,6 +380,9 @@ func TestBFF_CreateOrgRepo_ForwardsVerifiedIdentityAndStripsSpoofedHeaders(t *te
 	}
 
 	// 2. Reverse-proxied route (POST /api/v1/review/...) strips spoofed X-Stravin-Username / X-Stravin-Email and injects verified ones.
+	if _, err := authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), aliceID, "repo_1", auth.RoleWrite); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
 	proxyReq := httptest.NewRequest(http.MethodPost, "/api/v1/review/repos/repo_1/pulls", strings.NewReader(`{"title":"hi"}`))
 	proxyReq.Header.Set("Content-Type", "application/json")
 	proxyReq.Header.Set("Origin", "http://localhost:8080")

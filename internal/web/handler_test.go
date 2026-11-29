@@ -427,6 +427,9 @@ func TestProxyStripsSpoofedHeadersAndPropagatesIdentityAndTrace(t *testing.T) {
 
 	env := &testEnv{bff: bff, authSvc: authSvc}
 	cookies, csrfToken, userID := env.createUserAndLogin(t, "acme", "carol", "super-secure-password")
+	if _, err := authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), userID, "core", auth.RoleWrite); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/review/repos/core/pulls", strings.NewReader(`{"title":"hi"}`))
 	req.Header.Set("Origin", "http://localhost:8080")
@@ -507,7 +510,7 @@ func TestBlobProxyTenantIsolationOIDValidationAndSVGAttachment(t *testing.T) {
 	}
 
 	env := newTestEnv(t, false, blobs, nil)
-	cookies, _, _ := env.createUserAndLogin(t, "acme", "dave", "strong-passphrase-123")
+	cookies, _, daveID := env.createUserAndLogin(t, "acme", "dave", "strong-passphrase-123")
 
 	t.Run("unauthenticated rejected", func(t *testing.T) {
 		rec := httptest.NewRecorder()
@@ -542,6 +545,9 @@ func TestBlobProxyTenantIsolationOIDValidationAndSVGAttachment(t *testing.T) {
 	})
 
 	t.Run("safe raster PNG served inline with sandbox CSP", func(t *testing.T) {
+		if _, err := env.authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), daveID, "core", auth.RoleRead); err != nil {
+			t.Fatalf("SetRoleBinding: %v", err)
+		}
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/repos/acme/core/blobs/"+sha1OID, nil)
 		for _, c := range cookies {
 			req.AddCookie(c)
@@ -655,7 +661,10 @@ func TestSPAServingFallbackAndEscapedOpenGraphMeta(t *testing.T) {
 
 func TestEndToEndReviewProxyIntegration(t *testing.T) {
 	env := newTestEnv(t, false, nil, nil)
-	cookies, csrfToken, _ := env.createUserAndLogin(t, "acme", "frank", "my-password-12345")
+	cookies, csrfToken, frankID := env.createUserAndLogin(t, "acme", "frank", "my-password-12345")
+	if _, err := env.authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), frankID, "platform", auth.RoleWrite); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
 
 	// Open a PR through stravin-web -> stravin-review
 	payload := `{"title":"Wave 2 BFF","description":"Testing BFF proxy","source_branch":"feat/bff","target_branch":"main","head_commit_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_commit_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","object_format":"sha1"}`
@@ -736,6 +745,9 @@ func TestRunAndGateProxiesAuthCSRFAndTenantPropagation(t *testing.T) {
 
 	env := &testEnv{bff: bff, authSvc: authSvc}
 	cookies, csrfToken, userID := env.createUserAndLogin(t, "acme", "grace", "strong-passphrase-999")
+	if _, err := authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), userID, "core", auth.RoleWrite); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
 
 	// Unauthenticated GET rejected with 401
 	for _, path := range []string{"/api/v1/run/runs", "/api/v1/gate/repos/core/queues/main"} {
@@ -975,6 +987,9 @@ func TestWave4WebhooksNotifyIndexProxies(t *testing.T) {
 
 	env := &testEnv{bff: bff, authSvc: authSvc}
 	cookies, csrfToken, userID := env.createUserAndLogin(t, "acme", "ivan", "strong-passphrase-2026")
+	if _, err := authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), userID, auth.OrgWildcardRepo, auth.RoleAdmin); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
 
 	// Unauthenticated GET rejected with 401
 	for _, path := range []string{

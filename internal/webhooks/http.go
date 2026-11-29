@@ -12,19 +12,31 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
 
 const maxRequestBodyBytes = 1 << 20 // 1 MiB
 
+// HandlerOption customizes a webhooks HTTP Handler.
+type HandlerOption func(*Handler)
+
+// WithRBACChecker wires a stravin-auth RBAC checker for defense-in-depth repo admin authorization.
+func WithRBACChecker(checker rbac.Checker) HandlerOption {
+	return func(h *Handler) {
+		h.rbac = checker
+	}
+}
+
 // Handler exposes stravin-webhooks HTTP APIs with mandatory tenant.HTTPMiddleware and OTel tracing.
 type Handler struct {
 	svc        *Service
+	rbac       rbac.Checker
 	reqCounter metric.Int64Counter
 }
 
 // NewHandler wires HTTP routes for stravin-webhooks.
-func NewHandler(svc *Service) http.Handler {
+func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	meter := otel.Meter("stravin-webhooks")
 	counter, _ := meter.Int64Counter(
 		"stravin.webhooks.http.requests",
@@ -33,6 +45,11 @@ func NewHandler(svc *Service) http.Handler {
 	h := &Handler{
 		svc:        svc,
 		reqCounter: counter,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
 	}
 
 	api := http.NewServeMux()
@@ -81,10 +98,40 @@ func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (h *Handler) enforceRepoAdmin(w http.ResponseWriter, r *http.Request, repoID string) bool {
+	if h.rbac == nil {
+		return true
+	}
+	target := repoID
+	if target == "" {
+		target = rbac.OrgWildcardRepo
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, target, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return false
+	}
+	return true
+}
+
+func (h *Handler) enforceEndpointAdmin(w http.ResponseWriter, r *http.Request, endpointID string) bool {
+	if h.rbac == nil {
+		return true
+	}
+	ep, err := h.svc.GetEndpoint(r.Context(), endpointID)
+	if err != nil {
+		writeError(w, err)
+		return false
+	}
+	return h.enforceRepoAdmin(w, r, ep.RepoID)
+}
+
 func (h *Handler) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 	var in CreateEndpointInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, err)
+		return
+	}
+	if !h.enforceRepoAdmin(w, r, in.RepoID) {
 		return
 	}
 	res, err := h.svc.CreateEndpoint(r.Context(), in)
@@ -97,6 +144,9 @@ func (h *Handler) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	repoID := r.URL.Query().Get("repo_id")
+	if !h.enforceRepoAdmin(w, r, repoID) {
+		return
+	}
 	endpoints, err := h.svc.ListEndpoints(r.Context(), repoID)
 	if err != nil {
 		writeError(w, err)
@@ -111,16 +161,23 @@ func (h *Handler) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !h.enforceRepoAdmin(w, r, ep.RepoID) {
+		return
+	}
 	writeJSON(w, http.StatusOK, ep)
 }
 
 func (h *Handler) handleUpdateEndpoint(w http.ResponseWriter, r *http.Request) {
+	endpointID := r.PathValue("id")
+	if !h.enforceEndpointAdmin(w, r, endpointID) {
+		return
+	}
 	var in UpdateEndpointInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, err)
 		return
 	}
-	in.EndpointID = r.PathValue("id")
+	in.EndpointID = endpointID
 	res, err := h.svc.UpdateEndpoint(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -130,7 +187,11 @@ func (h *Handler) handleUpdateEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDeleteEndpoint(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.DeleteEndpoint(r.Context(), r.PathValue("id")); err != nil {
+	endpointID := r.PathValue("id")
+	if !h.enforceEndpointAdmin(w, r, endpointID) {
+		return
+	}
+	if err := h.svc.DeleteEndpoint(r.Context(), endpointID); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -138,7 +199,11 @@ func (h *Handler) handleDeleteEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handlePingEndpoint(w http.ResponseWriter, r *http.Request) {
-	delivery, err := h.svc.PingEndpoint(r.Context(), r.PathValue("id"))
+	endpointID := r.PathValue("id")
+	if !h.enforceEndpointAdmin(w, r, endpointID) {
+		return
+	}
+	delivery, err := h.svc.PingEndpoint(r.Context(), endpointID)
 	if err != nil {
 		if delivery.ID != "" {
 			writeJSON(w, http.StatusBadGateway, map[string]any{
@@ -154,9 +219,13 @@ func (h *Handler) handlePingEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListDeliveries(w http.ResponseWriter, r *http.Request) {
+	endpointID := r.PathValue("id")
+	if !h.enforceEndpointAdmin(w, r, endpointID) {
+		return
+	}
 	statusFilter := DeliveryStatus(r.URL.Query().Get("status"))
 	limit := parseLimit(r.URL.Query().Get("limit"), 50)
-	deliveries, err := h.svc.ListDeliveries(r.Context(), r.PathValue("id"), statusFilter, limit)
+	deliveries, err := h.svc.ListDeliveries(r.Context(), endpointID, statusFilter, limit)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -166,6 +235,13 @@ func (h *Handler) handleListDeliveries(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleListDLQ(w http.ResponseWriter, r *http.Request) {
 	endpointID := r.URL.Query().Get("endpoint_id")
+	if endpointID != "" {
+		if !h.enforceEndpointAdmin(w, r, endpointID) {
+			return
+		}
+	} else if !h.enforceRepoAdmin(w, r, r.URL.Query().Get("repo_id")) {
+		return
+	}
 	limit := parseLimit(r.URL.Query().Get("limit"), 50)
 	entries, err := h.svc.ListDLQEntries(r.Context(), endpointID, limit)
 	if err != nil {
@@ -176,6 +252,9 @@ func (h *Handler) handleListDLQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleReplayDLQ(w http.ResponseWriter, r *http.Request) {
+	if !h.enforceRepoAdmin(w, r, r.URL.Query().Get("repo_id")) {
+		return
+	}
 	delivery, err := h.svc.ReplayDLQ(r.Context(), r.PathValue("id"))
 	if err != nil {
 		if delivery.ID != "" {

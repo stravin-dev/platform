@@ -319,6 +319,16 @@ func (s *MemoryStore) ListSSHKeys(_ context.Context, tenantID, principalID strin
 	return out, nil
 }
 
+func (s *MemoryStore) GetSSHKeyByID(_ context.Context, tenantID, keyID string) (SSHPublicKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	k, ok := s.sshKeys[tenantKey{tenantID, keyID}]
+	if !ok {
+		return SSHPublicKey{}, ErrNotFound
+	}
+	return k, nil
+}
+
 func (s *MemoryStore) GetSSHKeyByFingerprint(_ context.Context, tenantID, fingerprint string) (SSHPublicKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -367,6 +377,17 @@ func (s *MemoryStore) ListGPGKeys(_ context.Context, tenantID, principalID strin
 	return out, nil
 }
 
+func (s *MemoryStore) GetGPGKeyByID(_ context.Context, tenantID, keyID string) (GPGPublicKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	k, ok := s.gpgKeys[tenantKey{tenantID, keyID}]
+	if !ok {
+		return GPGPublicKey{}, ErrNotFound
+	}
+	k.Emails = append([]string(nil), k.Emails...)
+	return k, nil
+}
+
 func (s *MemoryStore) DeleteGPGKey(_ context.Context, tenantID, keyID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -402,6 +423,17 @@ func (s *MemoryStore) ListPATs(_ context.Context, tenantID, principalID string) 
 		}
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) GetPATByID(_ context.Context, tenantID, tokenID string) (PersonalAccessToken, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.pats[tenantKey{tenantID, tokenID}]
+	if !ok {
+		return PersonalAccessToken{}, ErrNotFound
+	}
+	t.Scopes = append([]string(nil), t.Scopes...)
+	return t, nil
 }
 
 func (s *MemoryStore) GetPATByHash(_ context.Context, tenantID, tokenHash string) (PersonalAccessToken, error) {
