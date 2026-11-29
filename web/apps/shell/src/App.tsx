@@ -1,4 +1,5 @@
 import {
+  Fragment,
   Suspense,
   lazy,
   useCallback,
@@ -225,20 +226,26 @@ function ShellLayout() {
     return buildRepoSwitcherEntries(ownerRepos, activeRepo);
   }, [activeRepo, isRepoSurface, ownerRepos]);
 
-  const ownerSegment =
+  const ownerSegments: Array<{ label: string; href: string }> =
     parsed.kind === "user"
-      ? {
-          label: parsed.username,
-          href: `/u/${encodeURIComponent(parsed.username)}`,
-        }
+      ? [
+          {
+            label: parsed.username,
+            href: `/u/${encodeURIComponent(parsed.username)}`,
+          },
+        ]
       : activeOrg
-        ? {
-            label: activeOrg,
-            href: activeOrg.includes("/")
-              ? `/o/${encodePathSegments(activeOrg)}`
-              : `/${encodePathSegments(activeOrg)}`,
-          }
-        : null;
+        ? activeOrg
+            .split("/")
+            .filter(Boolean)
+            .map((part, idx, parts) => ({
+              label: part,
+              href:
+                idx === 0
+                  ? `/${encodePathSegments(part)}`
+                  : `/o/${encodePathSegments(parts.slice(0, idx + 1).join("/"))}`,
+            }))
+        : [];
 
   return (
     <div className="min-h-screen w-full bg-canvas text-text-primary">
@@ -266,20 +273,20 @@ function ShellLayout() {
               </span>
             </a>
 
-            {ownerSegment && (
-              <>
+            {ownerSegments.map((seg) => (
+              <Fragment key={seg.href}>
                 <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
                   /
                 </span>
                 <a
-                  href={ownerSegment.href}
-                  onClick={(e) => handleLinkClick(e, ownerSegment.href)}
+                  href={seg.href}
+                  onClick={(e) => handleLinkClick(e, seg.href)}
                   className={OWNER_LINK_CLASS}
                 >
-                  {ownerSegment.label}
+                  {seg.label}
                 </a>
-              </>
-            )}
+              </Fragment>
+            ))}
 
             {isRepoSurface && activeOrg && activeRepo && (
               <>
