@@ -43,6 +43,9 @@ EXPOSE 8084
 ENTRYPOINT ["/usr/local/bin/stravin-gate"]
 
 FROM base AS runner
+RUN apk add --no-cache git python3 py3-pip bash \
+ && pip3 install --no-cache-dir --break-system-packages pre-commit \
+ && pre-commit --version
 COPY --from=builder /out/stravin-runner /usr/local/bin/stravin-runner
 ENTRYPOINT ["/usr/local/bin/stravin-runner"]
 

@@ -533,6 +533,23 @@ func (m *MemoryStore) GetRepositoryByOwnerName(_ context.Context, tenantID, owne
 	return cloneRepository(repo), nil
 }
 
+func (m *MemoryStore) GetRepositoryByCoreKeys(_ context.Context, tenantID, coreTenantID, coreRepoID string) (*Repository, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ct := strings.TrimSpace(coreTenantID)
+	cr := strings.TrimSpace(coreRepoID)
+	for _, r := range m.repos {
+		if r.TenantID != tenantID {
+			continue
+		}
+		if (r.CoreTenantID == ct && r.CoreRepoID == cr) ||
+			(strings.EqualFold(r.OwnerSlug, ct) && strings.EqualFold(r.Name, cr)) {
+			return cloneRepository(r), nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 func (m *MemoryStore) ListRepositories(_ context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -17,6 +18,9 @@ import (
 	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// ErrNoQueuedJob indicates stravin-run currently has no matching queued job to lease.
+var ErrNoQueuedJob = errors.New("no queued job available")
 
 // AgentConfig configures stravin-runner's Phase 1 pull-lease worker loop.
 type AgentConfig struct {
@@ -29,11 +33,15 @@ type AgentConfig struct {
 	JobID              string
 	Ephemeral          bool
 	WorkDir            string
+	CoreEdgeURL        string
+	CoreEdgeToken      string
+	PollInterval       time.Duration
 	HeartbeatInterval  time.Duration
 	CacheURLOverride   string
 	RuntimeURLOverride string
 	HTTPClient         *http.Client
 	Registry           *RuntimeRegistry
+	Logger             *slog.Logger
 }
 
 // Agent executes jobs leased from stravin-run over the Phase 1 pull-lease HTTP protocol.
@@ -47,6 +55,12 @@ type Agent struct {
 func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = 100 * time.Millisecond
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = time.Second
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 	if cfg.CacheURLOverride == "" {
 		cfg.CacheURLOverride = strings.TrimSpace(os.Getenv("STRAVIN_CACHE_URL"))
@@ -151,9 +165,50 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 		outputs    = make(map[string]string)
 		logSeq     int64
 		conclusion = run.ConclusionSuccess
+		workDir    = a.cfg.WorkDir
 	)
 
-	if claim.Job.Spec != nil {
+	appendMaskedLog := func(stepID, line string) {
+		logSeq++
+		masked := MaskSecrets(line, []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken})
+		_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
+			Sequence:  logSeq,
+			StepID:    stepID,
+			Data:      masked + "\n",
+			Timestamp: time.Now().UTC(),
+		})
+	}
+
+	checkoutFailed := false
+	if strings.TrimSpace(a.cfg.CoreEdgeURL) != "" && (strings.TrimSpace(claim.CommitOID) != "" || strings.TrimSpace(claim.RefName) != "") {
+		tmpDir, tmpErr := os.MkdirTemp("", "stravin-runner-ws-*")
+		if tmpErr != nil {
+			appendMaskedLog("checkout", "failed to create workspace: "+tmpErr.Error())
+			conclusion = run.ConclusionFailure
+			checkoutFailed = true
+		} else {
+			defer func() { _ = os.RemoveAll(tmpDir) }()
+			workDir = tmpDir
+			repoURL, urlErr := buildRepoCloneURL(a.cfg.CoreEdgeURL, claim.CoreTenantID, claim.CoreRepoID, claim.Lease.RepoID)
+			if urlErr != nil {
+				appendMaskedLog("checkout", "failed to resolve clone URL: "+urlErr.Error())
+				conclusion = run.ConclusionFailure
+				checkoutFailed = true
+			} else if coErr := checkoutCommit(execCtx, workDir, repoURL, a.cfg.CoreEdgeToken, claim.RefName, claim.CommitOID, func(line string) {
+				appendMaskedLog("checkout", line)
+			}); coErr != nil {
+				appendMaskedLog("checkout", "checkout failed: "+coErr.Error())
+				if errors.Is(coErr, context.Canceled) || execCtx.Err() != nil {
+					conclusion = run.ConclusionCancelled
+				} else {
+					conclusion = run.ConclusionFailure
+				}
+				checkoutFailed = true
+			}
+		}
+	}
+
+	if !checkoutFailed && claim.Job.Spec != nil {
 		for _, step := range claim.Job.Spec.Steps {
 			if execCtx.Err() != nil {
 				conclusion = run.ConclusionCancelled
@@ -166,12 +221,12 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 			}
 			res, stepErr := a.registry.Execute(execCtx, StepExecRequest{
 				Step:       step,
-				WorkDir:    a.cfg.WorkDir,
+				WorkDir:    workDir,
 				Env:        cloneMap(jobEnv),
 				RuntimeEnv: runtimeEnv,
 				PathDirs:   append([]string(nil), pathDirs...),
 				State:      cloneMap(state),
-				Secrets:    []string{getToken(), claim.Lease.GitReadToken},
+				Secrets:    []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken},
 				OnLog: func(stepID, line string) {
 					logSeq++
 					_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
@@ -213,6 +268,33 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 		return conclusion, err
 	}
 	return conclusion, nil
+}
+
+// RunLoop continuously polls stravin-run for queued jobs and executes them until ctx is cancelled.
+func (a *Agent) RunLoop(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		conc, err := a.RunOnce(ctx)
+		if err == nil {
+			a.cfg.Logger.InfoContext(ctx, "completed leased job",
+				"pool", a.cfg.RunnerPool, "instance_id", a.cfg.RunnerInstanceID, "conclusion", conc)
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(err, ErrNoQueuedJob) {
+			a.cfg.Logger.WarnContext(ctx, "runner lease poll failed",
+				"pool", a.cfg.RunnerPool, "instance_id", a.cfg.RunnerInstanceID, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(a.cfg.PollInterval):
+		}
+	}
 }
 
 func (a *Agent) claimLease(ctx context.Context) (run.ClaimLeaseResult, error) {
@@ -282,6 +364,9 @@ func (a *Agent) postJSON(ctx context.Context, path string, payload, dst any) err
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusNotFound && path == "/v1/runner/leases" {
+			return fmt.Errorf("%w: %s", ErrNoQueuedJob, strings.TrimSpace(string(body)))
+		}
 		return fmt.Errorf("stravin-run %s returned %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if dst != nil {

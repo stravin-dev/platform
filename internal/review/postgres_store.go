@@ -669,6 +669,20 @@ func (s *PostgresStore) GetRepositoryByOwnerName(ctx context.Context, tenantID, 
 	return scanRepository(row)
 }
 
+func (s *PostgresStore) GetRepositoryByCoreKeys(ctx context.Context, tenantID, coreTenantID, coreRepoID string) (*Repository, error) {
+	ct := strings.TrimSpace(coreTenantID)
+	cr := strings.TrimSpace(coreRepoID)
+	row := s.pool.QueryRow(ctx, `SELECT `+repoSelectColumns+`
+		FROM review.repositories
+		WHERE tenant_id = $1
+		  AND ((core_tenant_id = $2 AND core_repo_id = $3)
+		    OR (owner_slug = $4 AND name = $5))
+		LIMIT 1`,
+		tenantID, ct, cr, strings.ToLower(ct), strings.ToLower(cr),
+	)
+	return scanRepository(row)
+}
+
 func (s *PostgresStore) ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+repoSelectColumns+`
 		FROM review.repositories

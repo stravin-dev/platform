@@ -44,6 +44,7 @@ type Store interface {
 	UpsertRepository(ctx context.Context, repo *Repository) error
 	CreateRepository(ctx context.Context, repo *Repository) error
 	GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error)
+	GetRepositoryByCoreKeys(ctx context.Context, tenantID, coreTenantID, coreRepoID string) (*Repository, error)
 	ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error)
 	DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error
 	DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error)

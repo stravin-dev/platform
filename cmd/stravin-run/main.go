@@ -11,15 +11,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
+	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/tenant"
 )
 
 func main() {
@@ -49,7 +54,11 @@ func runServer() error {
 			return poolErr
 		}
 		defer pool.Close()
-		store = run.NewPostgresStore(pool)
+		pgStore := run.NewPostgresStore(pool)
+		if schemaErr := pgStore.EnsureSchema(ctx); schemaErr != nil {
+			return schemaErr
+		}
+		store = pgStore
 		tp.Logger.Info("connected to Geo-Ready Postgres store")
 	}
 
@@ -82,6 +91,35 @@ func runServer() error {
 		tp.Logger.Info("configured S3 presigned blob storage", "bucket", s3Bucket)
 	}
 
+	var repoResolver run.RepoResolver
+	if reviewURL := strings.TrimSpace(os.Getenv("STRAVIN_REVIEW_URL")); reviewURL != "" {
+		repoResolver = run.NewHTTPReviewRepoResolver(reviewURL, nil)
+		opts = append(opts, run.WithRepoResolver(repoResolver))
+		tp.Logger.Info("configured review catalog resolver", "url", reviewURL)
+	}
+
+	var gitFetcher run.GitWorkflowFetcher
+	coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_GRPC_ADDR"))
+	if coreAddr == "" {
+		coreAddr = strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR"))
+	}
+	if coreAddr != "" {
+		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
+		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if dialErr != nil {
+			return dialErr
+		}
+		defer func() { _ = conn.Close() }()
+		gitFetcher = &coreGitWorkflowAdapter{
+			client: review.NewCoreGitDataClient(
+				conn,
+				review.WithInternalGRPCToken(os.Getenv(review.EnvInternalGRPCToken)),
+			),
+		}
+		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
+	}
+
+	var js jetstream.JetStream
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		nc, pub, natsErr := events.Connect(natsURL)
 		if natsErr != nil {
@@ -89,6 +127,12 @@ func runServer() error {
 		}
 		defer nc.Close()
 		opts = append(opts, run.WithEventPublisher(pub))
+
+		jsConn, jsErr := jetstream.New(nc)
+		if jsErr != nil {
+			return jsErr
+		}
+		js = jsConn
 		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
 	}
 
@@ -109,6 +153,25 @@ func runServer() error {
 	}
 
 	svc := run.NewService(store, opts...)
+
+	if js != nil && gitFetcher != nil {
+		consumer := run.NewCoreRefConsumer(svc, gitFetcher, repoResolver, tp.Logger)
+		go func() {
+			for {
+				cErr := consumer.StartJetStream(ctx, js)
+				if cErr == nil || errors.Is(cErr, context.Canceled) || ctx.Err() != nil {
+					return
+				}
+				tp.Logger.Warn("STRAVIN_CORE push consumer retry", "err", cErr)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(3 * time.Second):
+				}
+			}
+		}()
+		tp.Logger.Info("started STRAVIN_CORE push-event workflow consumer")
+	}
 
 	if temporalClient != nil {
 		w := worker.New(temporalClient, run.TaskQueueRunDAG, worker.Options{})
@@ -179,4 +242,38 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+type coreGitWorkflowAdapter struct {
+	client *review.CoreGitDataClient
+}
+
+func (a *coreGitWorkflowAdapter) ListWorkflowTree(ctx context.Context, coreTenantID, coreRepoID, commitOID, dirPath string) (string, []run.WorkflowTreeEntry, error) {
+	resp, err := a.client.ListTree(tenant.WithTenant(ctx, coreTenantID), &review.ListTreeRequest{
+		TenantID:  coreTenantID,
+		RepoID:    coreRepoID,
+		CommitOID: commitOID,
+		Path:      dirPath,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	entries := make([]run.WorkflowTreeEntry, 0, len(resp.Entries))
+	for _, e := range resp.Entries {
+		entries = append(entries, run.WorkflowTreeEntry{
+			Name: e.Name,
+			Type: e.Type,
+			OID:  e.OID,
+		})
+	}
+	return resp.TreeOID, entries, nil
+}
+
+func (a *coreGitWorkflowAdapter) GetBlob(ctx context.Context, coreTenantID, coreRepoID, blobOID string, maxBytes uint64) ([]byte, error) {
+	return a.client.GetBlob(tenant.WithTenant(ctx, coreTenantID), &review.GetBlobRequest{
+		TenantID: coreTenantID,
+		RepoID:   coreRepoID,
+		BlobOID:  blobOID,
+		MaxBytes: maxBytes,
+	})
 }

@@ -26,6 +26,7 @@ services:
       - ./migrations/review/0004_immutable_core_ids.sql:/docker-entrypoint-initdb.d/14-review-immutable-core-ids.sql:ro
       - ./migrations/gate/0002_gate_extensions.sql:/docker-entrypoint-initdb.d/15-gate-extensions.sql:ro
       - ./migrations/review/0005_pr_merge_commit.sql:/docker-entrypoint-initdb.d/16-review-pr-merge-commit.sql:ro
+      - ./migrations/run/0002_job_spec.sql:/docker-entrypoint-initdb.d/17-run-job-spec.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
@@ -146,6 +147,7 @@ services:
       TEMPORAL_ADDRESS: "${TEMPORAL_ADDRESS:-temporal:7233}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
@@ -156,6 +158,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    networks:
+      - platform-net
+      - stravin-core
+
+  stravin-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    command: ["--ephemeral=false"]
+    depends_on:
+      stravin-run:
+        condition: service_healthy
+    environment:
+      STRAVIN_RUN_URL: "http://stravin-run:8083"
+      STRAVIN_CORE_EDGE_URL: "${STRAVIN_CORE_EDGE_URL:-http://stravin-edge:8080}"
+      STRAVIN_CORE_EDGE_TOKEN: "${STRAVIN_CORE_EDGE_TOKEN:-stravin-local-platform-token}"
+      STRAVIN_TENANT_ID: "${STRAVIN_TENANT_ID:-default}"
+      STRAVIN_RUNNER_POOL: "${STRAVIN_RUNNER_POOL:-hosted-default}"
+      STRAVIN_RUNNER_INSTANCE_ID: "${STRAVIN_RUNNER_INSTANCE_ID:-runner-local-1}"
+      STRAVIN_RUNNER_LABELS: "${STRAVIN_RUNNER_LABELS:-ubuntu-latest,linux,local,self-hosted,stravin-local}"
     networks:
       - platform-net
       - stravin-core

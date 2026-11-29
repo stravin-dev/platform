@@ -24,6 +24,7 @@ type Service struct {
 	logs                      *LogBroker
 	orchestrator              Orchestrator
 	workflowCallResolver      *WorkflowCallResolver
+	repoResolver              RepoResolver
 	events                    *RunEventPublisher
 	baseURL                   string
 	cacheQuota                int64
@@ -60,6 +61,11 @@ func WithOrchestrator(o Orchestrator) ServiceOption {
 // WithWorkflowCallResolver enables Wave 4 reusable workflow_call subgraph resolution.
 func WithWorkflowCallResolver(r *WorkflowCallResolver) ServiceOption {
 	return func(s *Service) { s.workflowCallResolver = r }
+}
+
+// WithRepoResolver wires a catalog repository resolver for Core storage key resolution.
+func WithRepoResolver(r RepoResolver) ServiceOption {
+	return func(s *Service) { s.repoResolver = r }
 }
 
 // WithEventPublisher enables STRAVIN_RUN JetStream event emission.
@@ -183,6 +189,8 @@ func (s *Service) ResolvePlacement(tenantID, repoID, runnerPool string, labels [
 // CreateRunInput holds parameters to launch a new workflow run.
 type CreateRunInput struct {
 	RepoID         string              `json:"repo_id"`
+	CoreTenantID   string              `json:"core_tenant_id,omitempty"`
+	CoreRepoID     string              `json:"core_repo_id,omitempty"`
 	WorkflowPath   string              `json:"workflow_path"`
 	TriggerEvent   string              `json:"trigger_event"`
 	RefName        string              `json:"ref_name"`
@@ -252,6 +260,8 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 		ID:             "run_" + runUUID,
 		TenantID:       tenantID,
 		RepoID:         in.RepoID,
+		CoreTenantID:   in.CoreTenantID,
+		CoreRepoID:     in.CoreRepoID,
 		WorkflowPath:   in.WorkflowPath,
 		WorkflowName:   in.Spec.Name,
 		TriggerEvent:   in.TriggerEvent,
@@ -511,8 +521,12 @@ type ClaimLeaseInput struct {
 
 // ClaimLeaseResult returns the 6-tuple-bound lease, job metadata, and short-lived tokens.
 type ClaimLeaseResult struct {
-	Lease RunnerLease `json:"lease"`
-	Job   WorkflowJob `json:"job"`
+	Lease        RunnerLease `json:"lease"`
+	Job          WorkflowJob `json:"job"`
+	CommitOID    string      `json:"commit_oid,omitempty"`
+	RefName      string      `json:"ref_name,omitempty"`
+	CoreTenantID string      `json:"core_tenant_id,omitempty"`
+	CoreRepoID   string      `json:"core_repo_id,omitempty"`
 }
 
 // ClaimJobLease claims a queued job for the runner's authorized pool, enforcing strict pool isolation
@@ -623,7 +637,23 @@ func (s *Service) ClaimJobLease(ctx context.Context, in ClaimLeaseInput) (ClaimL
 		return ClaimLeaseResult{}, err
 	}
 
-	return ClaimLeaseResult{Lease: lease, Job: job}, nil
+	coreTenantID := wfRun.CoreTenantID
+	coreRepoID := wfRun.CoreRepoID
+	if (coreTenantID == "" || coreRepoID == "") && s.repoResolver != nil {
+		if meta, rErr := s.repoResolver.ResolveByFullName(ctx, tenantID, wfRun.RepoID); rErr == nil {
+			coreTenantID = meta.CoreTenantID
+			coreRepoID = meta.CoreRepoID
+		}
+	}
+
+	return ClaimLeaseResult{
+		Lease:        lease,
+		Job:          job,
+		CommitOID:    wfRun.CommitOID,
+		RefName:      wfRun.RefName,
+		CoreTenantID: coreTenantID,
+		CoreRepoID:   coreRepoID,
+	}, nil
 }
 
 // HeartbeatInput carries the 6-tuple lease binding for heartbeat & cancel-poll.
