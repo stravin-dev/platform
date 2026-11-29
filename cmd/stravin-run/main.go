@@ -59,7 +59,11 @@ func runServer() error {
 	opts = append(opts, run.WithBaseURL(baseURL))
 
 	if blobDir := os.Getenv("STRAVIN_RUN_BLOB_DIR"); blobDir != "" {
-		localBlobs, bErr := run.NewLocalBlobStorage(blobDir, baseURL)
+		var blobOpts []run.LocalBlobOption
+		if secret := os.Getenv("STRAVIN_RUN_BLOB_SIGNING_SECRET"); secret != "" {
+			blobOpts = append(blobOpts, run.WithBlobSigningSecret([]byte(secret)))
+		}
+		localBlobs, bErr := run.NewLocalBlobStorage(blobDir, baseURL, blobOpts...)
 		if bErr != nil {
 			return bErr
 		}

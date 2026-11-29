@@ -3,8 +3,10 @@ package run
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +19,9 @@ import (
 	"time"
 )
 
+// DefaultMaxUploadPartBytes caps each local loopback multipart upload part (64 MiB).
+const DefaultMaxUploadPartBytes int64 = 64 * 1024 * 1024
+
 // BlobStorage abstracts artifact and cache blob transfer so local loopback disk
 // and scaled-out cloud direct-to-S3 presigned URLs share one wire contract.
 type BlobStorage interface {
@@ -27,15 +32,39 @@ type BlobStorage interface {
 	DeleteObject(ctx context.Context, objectKey string) error
 }
 
+// LocalBlobOption configures a LocalBlobStorage instance.
+type LocalBlobOption func(*LocalBlobStorage)
+
+// WithBlobSigningSecret sets the HMAC-SHA256 secret used to sign local blob presigned URLs.
+func WithBlobSigningSecret(secret []byte) LocalBlobOption {
+	return func(s *LocalBlobStorage) {
+		if len(secret) > 0 {
+			s.signingSecret = append([]byte(nil), secret...)
+		}
+	}
+}
+
+// WithMaxUploadPartBytes sets the maximum allowed body size per uploaded part.
+func WithMaxUploadPartBytes(maxBytes int64) LocalBlobOption {
+	return func(s *LocalBlobStorage) {
+		if maxBytes > 0 {
+			s.maxUploadPartSize = maxBytes
+		}
+	}
+}
+
 // LocalBlobStorage stores multipart uploads and finalized objects on local disk
 // and serves them over loopback HTTP for local development and stravin-runner local.
 type LocalBlobStorage struct {
-	rootDir string
-	baseURL string
+	rootDir           string
+	baseURL           string
+	signingSecret     []byte
+	maxUploadPartSize int64
+	nowSource         func() time.Time
 }
 
 // NewLocalBlobStorage creates a LocalBlobStorage rooted at rootDir and advertised at baseURL.
-func NewLocalBlobStorage(rootDir, baseURL string) (*LocalBlobStorage, error) {
+func NewLocalBlobStorage(rootDir, baseURL string, opts ...LocalBlobOption) (*LocalBlobStorage, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return nil, fmt.Errorf("%w: blob root dir is required", ErrInvalidArgument)
 	}
@@ -49,10 +78,23 @@ func NewLocalBlobStorage(rootDir, baseURL string) (*LocalBlobStorage, error) {
 	if err := os.MkdirAll(filepath.Join(absRoot, "objects"), 0o750); err != nil {
 		return nil, fmt.Errorf("create blob objects dir: %w", err)
 	}
-	return &LocalBlobStorage{
-		rootDir: absRoot,
-		baseURL: strings.TrimRight(baseURL, "/"),
-	}, nil
+	s := &LocalBlobStorage{
+		rootDir:           absRoot,
+		baseURL:           strings.TrimRight(baseURL, "/"),
+		maxUploadPartSize: DefaultMaxUploadPartBytes,
+		nowSource:         func() time.Time { return time.Now().UTC() },
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if len(s.signingSecret) == 0 {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return nil, fmt.Errorf("generate blob signing secret: %w", err)
+		}
+		s.signingSecret = secret
+	}
+	return s, nil
 }
 
 // SetBaseURL updates the advertised loopback HTTP base URL (useful when binding port 0).
@@ -63,21 +105,26 @@ func (s *LocalBlobStorage) SetBaseURL(baseURL string) {
 // Mode returns "loopback_put" per run-artifacts-cache.md Section 5.1.
 func (s *LocalBlobStorage) Mode() string { return "loopback_put" }
 
-// MintUploadParts returns loopback PUT URLs for [startPart, startPart+count).
+// MintUploadParts returns HMAC-signed loopback PUT URLs for [startPart, startPart+count).
 func (s *LocalBlobStorage) MintUploadParts(_ context.Context, _, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error) {
 	if startPart < 1 || count < 1 || startPart+count-1 > MaxMultipartParts {
 		return nil, fmt.Errorf("%w: invalid part range start=%d count=%d", ErrInvalidArgument, startPart, count)
 	}
+	if _, err := s.safePartPath(uploadID, startPart); err != nil {
+		return nil, err
+	}
 	if ttl <= 0 || ttl > MaxUploadURLTTL {
 		ttl = MaxUploadURLTTL
 	}
-	exp := time.Now().UTC().Add(ttl)
+	exp := s.nowSource().Add(ttl)
+	expUnix := exp.Unix()
 	parts := make([]PresignedPart, 0, count)
 	for i := range count {
 		pn := startPart + i
+		sig := s.signURL(http.MethodPut, uploadPartResource(uploadID, pn), expUnix)
 		parts = append(parts, PresignedPart{
 			PartNumber: pn,
-			UploadURL:  fmt.Sprintf("%s/v1/blobs/upload/%s/%d", s.baseURL, url.PathEscape(uploadID), pn),
+			UploadURL:  fmt.Sprintf("%s/v1/blobs/upload/%s/%d?exp=%d&sig=%s", s.baseURL, url.PathEscape(uploadID), pn, expUnix, sig),
 			ExpiresAt:  exp,
 		})
 	}
@@ -144,7 +191,7 @@ func (s *LocalBlobStorage) CompleteUpload(_ context.Context, objectKey, uploadID
 	return nil
 }
 
-// MintDownloadURL returns a loopback GET URL for objectKey.
+// MintDownloadURL returns an HMAC-signed loopback GET URL for objectKey.
 func (s *LocalBlobStorage) MintDownloadURL(_ context.Context, objectKey string, ttl time.Duration) (string, time.Time, error) {
 	if _, err := s.safeObjectPath(objectKey); err != nil {
 		return "", time.Time{}, err
@@ -152,8 +199,13 @@ func (s *LocalBlobStorage) MintDownloadURL(_ context.Context, objectKey string, 
 	if ttl <= 0 || ttl > MaxDownloadURLTTL {
 		ttl = MaxDownloadURLTTL
 	}
-	exp := time.Now().UTC().Add(ttl)
-	u := fmt.Sprintf("%s/v1/blobs/download?key=%s", s.baseURL, url.QueryEscape(objectKey))
+	exp := s.nowSource().Add(ttl)
+	expUnix := exp.Unix()
+	q := url.Values{}
+	q.Set("key", objectKey)
+	q.Set("exp", strconv.FormatInt(expUnix, 10))
+	q.Set("sig", s.signURL(http.MethodGet, downloadResource(objectKey), expUnix))
+	u := fmt.Sprintf("%s/v1/blobs/download?%s", s.baseURL, q.Encode())
 	return u, exp, nil
 }
 
@@ -177,6 +229,10 @@ func (s *LocalBlobStorage) HandleUploadPart(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "invalid part_number", http.StatusBadRequest)
 		return
 	}
+	if err := s.verifyURLSignature(http.MethodPut, uploadPartResource(uploadID, partNum), r.URL.Query()); err != nil {
+		http.Error(w, "invalid or expired signature", http.StatusForbidden)
+		return
+	}
 	partPath, err := s.safePartPath(uploadID, partNum)
 	if err != nil {
 		http.Error(w, "invalid upload_id", http.StatusBadRequest)
@@ -186,18 +242,42 @@ func (s *LocalBlobStorage) HandleUploadPart(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //#nosec G304,G703 -- validated path
+	f, err := os.CreateTemp(filepath.Dir(partPath), "part-*.tmp") //#nosec G703 -- path validated under rootDir
 	if err != nil {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath) //#nosec G703 -- path validated under rootDir
+		}
+	}()
+
+	r.Body = http.MaxBytesReader(w, r.Body, s.maxUploadPartSize)
 	h := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(f, h), r.Body)
 	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil {
+	if copyErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(copyErr, &maxErr) {
+			http.Error(w, "upload part exceeds maximum size", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "write part failed", http.StatusInternalServerError)
 		return
 	}
+	if closeErr != nil {
+		http.Error(w, "write part failed", http.StatusInternalServerError)
+		return
+	}
+	if err := os.Rename(tmpPath, partPath); err != nil { //#nosec G703 -- paths validated under rootDir
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	cleanup = false
+
 	etag := `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
@@ -205,7 +285,12 @@ func (s *LocalBlobStorage) HandleUploadPart(w http.ResponseWriter, r *http.Reque
 
 // HandleDownload serves GET /v1/blobs/download?key=<objectKey> for loopback transfers.
 func (s *LocalBlobStorage) HandleDownload(w http.ResponseWriter, r *http.Request) {
-	key := r.URL.Query().Get("key")
+	q := r.URL.Query()
+	key := q.Get("key")
+	if err := s.verifyURLSignature(http.MethodGet, downloadResource(key), q); err != nil {
+		http.Error(w, "invalid or expired signature", http.StatusForbidden)
+		return
+	}
 	objPath, err := s.safeObjectPath(key)
 	if err != nil {
 		http.Error(w, "invalid key", http.StatusBadRequest)
@@ -224,6 +309,48 @@ func (s *LocalBlobStorage) HandleDownload(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/zstd")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
+}
+
+func uploadPartResource(uploadID string, partNumber int) string {
+	return fmt.Sprintf("/v1/blobs/upload/%s/%d", uploadID, partNumber)
+}
+
+func downloadResource(objectKey string) string {
+	return "/v1/blobs/download:" + objectKey
+}
+
+func (s *LocalBlobStorage) signURL(method, resource string, expUnix int64) string {
+	mac := hmac.New(sha256.New, s.signingSecret)
+	_, _ = mac.Write([]byte(method + "\x00" + resource + "\x00" + strconv.FormatInt(expUnix, 10)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *LocalBlobStorage) verifyURLSignature(method, resource string, q url.Values) error {
+	expStr := q.Get("exp")
+	sigHex := q.Get("sig")
+	if expStr == "" || sigHex == "" {
+		return ErrUnauthenticated
+	}
+	expUnix, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return ErrUnauthenticated
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return ErrUnauthenticated
+	}
+	expectedHex := s.signURL(method, resource, expUnix)
+	expectedSig, err := hex.DecodeString(expectedHex)
+	if err != nil {
+		return ErrUnauthenticated
+	}
+	if !hmac.Equal(gotSig, expectedSig) {
+		return ErrUnauthenticated
+	}
+	if expUnix <= s.nowSource().Unix() {
+		return ErrUnauthenticated
+	}
+	return nil
 }
 
 func (s *LocalBlobStorage) safePartPath(uploadID string, partNumber int) (string, error) {

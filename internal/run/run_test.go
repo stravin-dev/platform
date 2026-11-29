@@ -371,7 +371,7 @@ func TestLease_PoolIsolationSixTupleCancelAndSSELogs(t *testing.T) {
 	}
 
 	// Verify runtime token jti was immediately revoked.
-	if _, err := svc.Tokens().Verify(claim.Lease.RuntimeToken); !errors.Is(err, run.ErrUnauthenticated) {
+	if _, err := svc.Tokens().Verify(claim.Lease.RuntimeToken, run.AudienceRunRuntime); !errors.Is(err, run.ErrUnauthenticated) {
 		t.Fatalf("expected revoked token to fail with ErrUnauthenticated, got %v", err)
 	}
 

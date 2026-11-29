@@ -284,13 +284,13 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) authenticateRuntimeToken(r *http.Request) (RuntimeTokenClaims, *http.Request, error) {
+func (h *Handler) authenticateRuntimeToken(r *http.Request, expectedAudience string) (RuntimeTokenClaims, *http.Request, error) {
 	authz := strings.TrimSpace(r.Header.Get("Authorization"))
 	raw, ok := strings.CutPrefix(authz, "Bearer ")
 	if !ok || strings.TrimSpace(raw) == "" {
 		return RuntimeTokenClaims{}, r, fmt.Errorf("%w: bearer token required", ErrUnauthenticated)
 	}
-	claims, err := h.svc.Tokens().Verify(raw)
+	claims, err := h.svc.Tokens().Verify(raw, expectedAudience)
 	if err != nil {
 		return RuntimeTokenClaims{}, r, err
 	}
@@ -305,7 +305,7 @@ func (h *Handler) authenticateRuntimeToken(r *http.Request) (RuntimeTokenClaims,
 }
 
 func (h *Handler) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunRuntime)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -324,7 +324,7 @@ func (h *Handler) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleMintArtifactParts(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunRuntime)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -348,7 +348,7 @@ func (h *Handler) handleMintArtifactParts(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleFinalizeArtifact(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunRuntime)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -367,7 +367,7 @@ func (h *Handler) handleFinalizeArtifact(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunRuntime)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -381,7 +381,7 @@ func (h *Handler) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunRuntime)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -395,7 +395,7 @@ func (h *Handler) handleDownloadArtifact(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleLookupCache(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -414,7 +414,7 @@ func (h *Handler) handleLookupCache(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleReserveCache(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -433,7 +433,7 @@ func (h *Handler) handleReserveCache(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleMintCacheParts(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -457,7 +457,7 @@ func (h *Handler) handleMintCacheParts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCommitCache(w http.ResponseWriter, r *http.Request) {
-	claims, r, err := h.authenticateRuntimeToken(r)
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
 	if err != nil {
 		writeError(w, r, err)
 		return
