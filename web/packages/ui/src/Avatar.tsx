@@ -20,7 +20,7 @@ const SIZE_CLASSES: Record<AvatarSize, string> = {
   md: "h-8 w-8 text-xs",
   lg: "h-9 w-9 text-xs",
   xl: "h-14 w-14 text-base",
-  "2xl": "h-20 w-20 text-2xl lg:h-32 lg:w-32 lg:text-4xl",
+  "2xl": "h-20 w-20 text-2xl sm:h-24 sm:w-24 sm:text-3xl lg:h-auto lg:w-full lg:aspect-square lg:text-6xl",
 };
 
 function shapeClass(kind: AvatarKind, size: AvatarSize): string {

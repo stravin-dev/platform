@@ -483,7 +483,7 @@ export function UserProfilePage({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[250px_minmax(0,1fr)] 2xl:grid-cols-[280px_minmax(0,1fr)]">
         {/* Left Profile Rail */}
         <aside className="space-y-5">
-          <div className="flex flex-row items-center gap-4 lg:flex-col lg:items-start">
+          <div className="flex items-center gap-4 lg:flex-col lg:items-stretch lg:gap-4">
             <Avatar
               kind="user"
               src={profile.avatar_url}
