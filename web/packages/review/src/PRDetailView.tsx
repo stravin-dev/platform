@@ -22,6 +22,7 @@ import {
   type ReviewDecision,
   type ReviewItem,
   type StackMergeMode,
+  type VerifiedCommit,
 } from "@stravin/ui";
 import { StackStrip } from "./StackStrip";
 import { MergeQueueBox } from "@stravin/gate";
@@ -79,6 +80,7 @@ export function PRDetailView({
   const [pr, setPr] = useState<PullRequest | null>(null);
   const [stackMembers, setStackMembers] = useState<PullRequest[]>([]);
   const [files, setFiles] = useState<DiffFileDescriptor[]>([]);
+  const [commits, setCommits] = useState<VerifiedCommit[]>([]);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [comments, setComments] = useState<InlineComment[]>([]);
   const [signature, setSignature] = useState<CommitSignature | null>(null);
@@ -113,9 +115,13 @@ export function PRDetailView({
     setLoading(true);
     setError(null);
     try {
-      const [detail, diffRes, reviewList, commentList] = await Promise.all([
+      const [detail, diffRes, commitsRes, reviewList, commentList] = await Promise.all([
         client.getPullRequest(repoId, prId),
         client.getPullRequestDiff(repoId, prId).catch(() => ({ base_oid: "", head_oid: "", files: [] })),
+        (typeof client.listPullRequestCommits === "function"
+          ? client.listPullRequestCommits(repoId, prId)
+          : Promise.resolve({ ref: "", total_commits: 0, commits: [], has_more: false })
+        ).catch(() => ({ ref: "", total_commits: 0, commits: [], has_more: false })),
         client.listReviews(repoId, prId).catch(() => []),
         client.listComments(repoId, prId).catch(() => []),
       ]);
@@ -123,6 +129,7 @@ export function PRDetailView({
       setStackMembers(detail.stack_members ?? []);
       setMergeMode(detail.pull_request.stack_merge_mode || "FULL_STACK_ATOMIC");
       setFiles((diffRes.files ?? []).map(toDiffFileDescriptor));
+      setCommits(commitsRes.commits ?? []);
       setReviews(reviewList);
       setComments(commentList);
 
@@ -556,23 +563,52 @@ export function PRDetailView({
           )}
 
           {tab === "commits" && (
-            <Panel title="Commit Verification">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <p className="font-mono text-xs text-text-primary">
-                    Head commit: {pr.head_commit_oid || "n/a"}
-                  </p>
-                  <p className="font-mono text-xs text-text-muted">
-                    Base commit: {pr.base_commit_oid || "n/a"} ({pr.object_format})
-                  </p>
+            <div className="space-y-4">
+              <Panel title="Commit Verification">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="font-mono text-xs text-text-primary">
+                      Head commit: {pr.head_commit_oid || "n/a"}
+                    </p>
+                    <p className="font-mono text-xs text-text-muted">
+                      Base commit: {pr.base_commit_oid || "n/a"} ({pr.object_format})
+                    </p>
+                  </div>
+                  <VerifiedBadge
+                    status={signature?.status ?? pr.head_signature_status}
+                    keyFingerprint={signature?.key_fingerprint}
+                    signerEmail={signature?.signer_principal_id}
+                  />
                 </div>
-                <VerifiedBadge
-                  status={signature?.status ?? pr.head_signature_status}
-                  keyFingerprint={signature?.key_fingerprint}
-                  signerEmail={signature?.signer_principal_id}
-                />
-              </div>
-            </Panel>
+              </Panel>
+              <Panel title={`Commits (${commits.length})`}>
+                {commits.length === 0 ? (
+                  <p className="text-xs text-text-muted">No commits found for this pull request.</p>
+                ) : (
+                  <ul className="divide-y divide-border-subtle">
+                    {commits.map((c) => (
+                      <li key={c.oid} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="truncate text-sm font-medium text-text-primary">
+                            {c.subject || c.short_oid || c.oid.slice(0, 7)}
+                          </p>
+                          <p className="text-xs text-text-muted">
+                            {c.author_name || "Unknown author"}
+                            {c.author_time ? ` · ${c.author_time}` : ""}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <VerifiedBadge status={c.verification_status} compact />
+                          <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted">
+                            {c.short_oid || c.oid.slice(0, 7)}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+            </div>
           )}
 
           {tab === "checks" && (

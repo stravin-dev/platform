@@ -1405,6 +1405,12 @@ export class StravinApiClient {
     );
   }
 
+  listPullRequestCommits(repoId: string, prId: string): Promise<RepoCommitsResponse> {
+    return this.request<RepoCommitsResponse>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/commits`,
+    );
+  }
+
   async listReviews(repoId: string, prId: string): Promise<ReviewItem[]> {
     const res = await this.request<{ reviews: ReviewItem[] | null }>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/reviews`,

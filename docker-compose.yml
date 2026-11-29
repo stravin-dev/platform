@@ -113,6 +113,7 @@ services:
       DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=review"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_GATE_URL: "http://stravin-gate:8084"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
