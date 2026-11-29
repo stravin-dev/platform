@@ -582,7 +582,9 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
           headers: { "Content-Type": "application/json" },
         });
       }
-      const matched = allPrs.find((p) => url.endsWith(`/pulls/${p.id}`));
+      const matched = allPrs.find(
+        (p) => url.endsWith(`/pulls/${p.id}`) || url.endsWith(`/pulls/${p.number}`),
+      );
       if (matched) {
         return new Response(JSON.stringify({ pull_request: matched, stack_members: [matched] }), {
           status: 200,
@@ -609,12 +611,16 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       tenant_id: "acme",
     };
 
-    // 1. Start on PR list, click PR -> URL updates to /acme/widgets/pulls/pr-42
+    // 1. Start on PR list, click PR -> URL updates to /acme/widgets/pulls/42 and opens Overview tab
     window.history.pushState(null, "", "/acme/widgets/pulls");
     const { unmount } = render(<App client={client} initialSession={authedSession} />);
     const prRow = await screen.findByText("feat: deep link PR view");
     fireEvent.click(prRow.closest("button")!);
-    expect(window.location.pathname).toBe("/acme/widgets/pulls/pr-42");
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42");
+    expect(await screen.findByRole("tab", { name: /^Overview/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
     // 2. Click Back -> URL returns to /acme/widgets/pulls
     const backButton = await screen.findByRole("button", { name: /← Pull Requests/i });
@@ -624,7 +630,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
     // 3. Browser Forward/Back popstate syncs selected PR cleanly
     act(() => {
-      window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
+      window.history.pushState(null, "", "/acme/widgets/pulls/42");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
@@ -638,7 +644,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       expect(screen.getByText("feat: deep link PR view")).toBeInTheDocument();
     });
 
-    // 4. Creating a new PR updates the address bar to its deep link
+    // 4. Creating a new PR updates the address bar to its numeric deep link
     fireEvent.click(screen.getByRole("button", { name: "+ New Pull Request" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Head branch" })).toHaveTextContent("feat/new-link");
@@ -648,22 +654,32 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     });
     fireEvent.click(screen.getByRole("button", { name: "Create Pull Request" }));
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/acme/widgets/pulls/pr-99");
+      expect(window.location.pathname).toBe("/acme/widgets/pulls/99");
     });
     unmount();
 
-    // 5. Direct refresh on top-level deep link renders PR detail view directly
-    window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
+    // 5. Direct refresh on top-level numeric deep link renders PR detail view on Overview tab
+    window.history.pushState(null, "", "/acme/widgets/pulls/42");
     const { unmount: unmountDirect } = render(<App client={client} initialSession={authedSession} />);
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
     expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
     unmountDirect();
 
-    // 6. Direct refresh on nested org deep link (without /-/ and with /-/) renders PR detail view directly
-    window.history.pushState(null, "", "/acme/eng/widgets/pulls/pr-42");
+    // 5b. Direct refresh on legacy UUID deep link still renders PR detail view on Overview tab
+    window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
+    const { unmount: unmountLegacy } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
+    unmountLegacy();
+
+    // 6. Direct refresh on nested org numeric deep link renders PR detail view on Overview tab
+    window.history.pushState(null, "", "/acme/eng/widgets/pulls/42");
     const { unmount: unmountNested } = render(<App client={client} initialSession={authedSession} />);
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
     expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button", { name: /← Pull Requests/i }));
     expect(window.location.pathname).toBe("/acme/eng/widgets/-/pulls");
     unmountNested();

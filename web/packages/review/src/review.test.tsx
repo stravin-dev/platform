@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { AuthProvider, StravinApiClient, type InlineComment, type PullRequest, type ReviewItem, type VerifiedCommit } from "@stravin/ui";
 import {
   BinaryMetadataRenderer,
@@ -244,7 +244,7 @@ describe("StackStrip", () => {
     expect(screen.getByText("#102")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("#101").closest("button")!);
-    expect(onSelectPr).toHaveBeenCalledWith("pr-1");
+    expect(onSelectPr).toHaveBeenCalledWith("101");
 
     fireEvent.change(screen.getByLabelText("Stack merge mode"), {
       target: { value: "BOTTOM_UP_CASCADE" },
@@ -322,7 +322,9 @@ describe("PullsPage deep-link selection (#129)", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      const matched = prs.find((p) => url.endsWith(`/pulls/${p.id}`));
+      const matched = prs.find(
+        (p) => url.endsWith(`/pulls/${p.id}`) || url.endsWith(`/pulls/${p.number}`),
+      );
       if (matched) {
         return new Response(JSON.stringify({ pull_request: matched, stack_members: [matched] }), {
           status: 200,
@@ -344,7 +346,7 @@ describe("PullsPage deep-link selection (#129)", () => {
     tenant_id: "acme",
   };
 
-  it("notifies onSelectPr on click, back, and PR creation, and syncs when initialPrId changes", async () => {
+  it("notifies onSelectPr with PR number on click, opens Overview tab by default, and supports legacy UUID bookmarks", async () => {
     const client = createReviewClient();
     const onSelectPr = vi.fn();
 
@@ -356,20 +358,29 @@ describe("PullsPage deep-link selection (#129)", () => {
 
     const prButton = await screen.findByText("feat: deep link pull requests");
     fireEvent.click(prButton.closest("button")!);
-    expect(onSelectPr).toHaveBeenCalledWith("pr-uuid-1");
+    expect(onSelectPr).toHaveBeenCalledWith("1");
+
+    // Opens on Overview tab by default (not Files Changed)
+    const overviewTab = await screen.findByRole("tab", { name: /^Overview/i });
+    expect(overviewTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /^Files Changed/i })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
 
     // Back button returns to list and notifies onSelectPr(null)
     const backBtn = await screen.findByRole("button", { name: /← Pull Requests/i });
     fireEvent.click(backBtn);
     expect(onSelectPr).toHaveBeenCalledWith(null);
 
-    // Rerendering with initialPrId opens PRDetailView directly
+    // Rerendering with legacy UUID initialPrId still opens PRDetailView directly on Overview
     rerender(
       <AuthProvider client={client} initialSession={authedSession}>
         <PullsPage repoId="acme/widgets" initialPrId="pr-uuid-1" onSelectPr={onSelectPr} />
       </AuthProvider>,
     );
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
 
     // Rerendering back to initialPrId={null} (e.g. browser Back popstate) returns to the list
     rerender(
@@ -380,18 +391,97 @@ describe("PullsPage deep-link selection (#129)", () => {
     expect(await screen.findByText("feat: deep link pull requests")).toBeInTheDocument();
   });
 
-  it("resolves numeric initialPrId to the matching PR's internal ID", async () => {
-    const client = createReviewClient();
+  it("loads numeric initialPrId directly on Overview tab even for MERGED PRs not in the OPEN list", async () => {
+    const mergedPr: PullRequest = {
+      ...samplePr,
+      id: "pr-uuid-merged-5",
+      number: 5,
+      title: "feat: merged direct link",
+      state: "MERGED",
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/pulls?") || url.endsWith("/pulls")) {
+        // Default OPEN list does NOT contain the merged PR.
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/diff")) {
+        return new Response(JSON.stringify({ base_oid: "", head_oid: "", files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify({ reviews: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments")) {
+        return new Response(JSON.stringify({ comments: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signature")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/pulls/5")) {
+        return new Response(JSON.stringify({ pull_request: mergedPr, stack_members: [mergedPr] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+
     render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId="5" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("feat: merged direct link")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("resets active tab back to Overview when switching to a different PR", async () => {
+    const secondPr: PullRequest = {
+      ...samplePr,
+      id: "pr-uuid-2",
+      number: 2,
+      title: "feat: second stacked PR",
+    };
+    const client = createReviewClient([samplePr, secondPr]);
+
+    const { rerender } = render(
       <AuthProvider client={client} initialSession={authedSession}>
         <PullsPage repoId="acme/widgets" initialPrId="1" />
       </AuthProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByText("feat: deep link pull requests")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
-    });
+    const filesTab = await screen.findByRole("tab", { name: /^Files Changed/i });
+    fireEvent.click(filesTab);
+    expect(filesTab).toHaveAttribute("aria-selected", "true");
+
+    rerender(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" initialPrId="2" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("feat: second stacked PR")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
   });
 });
 

@@ -95,7 +95,7 @@ export function PRDetailView({
   const [comments, setComments] = useState<InlineComment[]>([]);
   const [signature, setSignature] = useState<CommitSignature | null>(null);
 
-  const [tab, setTab] = useState<DetailTab>("files");
+  const [tab, setTab] = useState<DetailTab>("overview");
   const [viewMode, setViewMode] = useState<"split" | "unified">(() =>
     typeof window !== "undefined" && window.innerWidth < 1024 ? "unified" : "split",
   );
@@ -157,6 +157,10 @@ export function PRDetailView({
       setLoading(false);
     }
   }, [client, prId, repoId]);
+
+  useEffect(() => {
+    setTab("overview");
+  }, [repoId, prId]);
 
   useEffect(() => {
     void loadAll();

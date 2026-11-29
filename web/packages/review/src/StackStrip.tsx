@@ -58,7 +58,7 @@ export function StackStrip({
                 <button
                   type="button"
                   aria-current={isCurrent ? "step" : undefined}
-                  onClick={() => onSelectPr(member.id)}
+                  onClick={() => onSelectPr(String(member.number))}
                   className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-xs transition-colors ${
                     isCurrent
                       ? "border-accent-review bg-accent-review/15 text-text-primary"

@@ -215,17 +215,6 @@ export function PullsPage({
     [onSelectPr],
   );
 
-  const resolvedPrId = useMemo(() => {
-    if (!selectedPrId) return null;
-    const exact = prs.find((p) => p.id === selectedPrId);
-    if (exact) return exact.id;
-    if (/^\d+$/.test(selectedPrId)) {
-      const byNumber = prs.find((p) => String(p.number) === selectedPrId);
-      if (byNumber) return byNumber.id;
-    }
-    return selectedPrId;
-  }, [prs, selectedPrId]);
-
   const handleOpenPr = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmitPr) return;
@@ -244,7 +233,7 @@ export function PullsPage({
       setTitle("");
       setDescription("");
       setSourceBranch("");
-      selectPr(created.id);
+      selectPr(String(created.number));
       await loadPulls();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to open pull request");
@@ -272,11 +261,11 @@ export function PullsPage({
     );
   }
 
-  if (resolvedPrId) {
+  if (selectedPrId) {
     return (
       <PRDetailView
         repoId={repoId}
-        prId={resolvedPrId}
+        prId={selectedPrId}
         onBack={() => {
           selectPr(null);
           void loadPulls();
@@ -374,7 +363,7 @@ export function PullsPage({
               <li key={pr.id}>
                 <button
                   type="button"
-                  onClick={() => selectPr(pr.id)}
+                  onClick={() => selectPr(String(pr.number))}
                   className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-elevated/50"
                 >
                   <div className="min-w-0 space-y-1">
