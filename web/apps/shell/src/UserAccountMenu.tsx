@@ -1,10 +1,5 @@
 import { useEffect, useRef, type FocusEvent as ReactFocusEvent } from "react";
-import {
-  Badge,
-  useTheme,
-  type SessionUser,
-  type ThemePreference,
-} from "@stravin/ui";
+import { Badge, type SessionUser } from "@stravin/ui";
 
 export interface UserAccountMenuProps {
   session: SessionUser;
@@ -13,12 +8,6 @@ export interface UserAccountMenuProps {
   onNavigate: (path: string) => void;
   onSignOut: () => void;
 }
-
-const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = [
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-  { value: "system", label: "System" },
-];
 
 const MENU_ITEM_CLASS =
   "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated";
@@ -47,7 +36,6 @@ export function UserAccountMenu({
   onNavigate,
   onSignOut,
 }: UserAccountMenuProps) {
-  const { preference, setPreference } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -232,55 +220,19 @@ export function UserAccountMenu({
 
           <div role="separator" className="my-1.5 border-t border-border-subtle" />
 
-          {/* Preferences */}
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => selectRoute("/settings")}
-              className={MENU_ITEM_CLASS}
-            >
-              <MenuIcon>
-                <circle cx="8" cy="8" r="2.25" />
-                <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M12.4 3.6l-1.05 1.05M4.65 11.35 3.6 12.4" />
-              </MenuIcon>
-              <span>Settings</span>
-            </button>
-
-            <div className="px-2.5 py-1.5">
-              <div className="mb-1.5 flex items-center gap-2.5 text-xs text-text-muted">
-                <MenuIcon>
-                  <circle cx="8" cy="8" r="3" />
-                  <path d="M8 1.75v1.25M8 13v1.25M1.75 8H3M13 8h1.25M3.6 3.6l.9.9M11.5 11.5l.9.9M12.4 3.6l-.9.9M4.5 11.5l-.9.9" />
-                </MenuIcon>
-                <span>Appearance</span>
-              </div>
-              <div
-                role="group"
-                aria-label="Appearance"
-                className="grid grid-cols-3 gap-1 rounded-md border border-border-subtle bg-canvas p-0.5"
-              >
-                {THEME_OPTIONS.map((option) => {
-                  const active = preference === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setPreference(option.value)}
-                      className={`cursor-pointer rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                        active
-                          ? "bg-surface-elevated text-link"
-                          : "text-text-muted hover:text-text-primary"
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          {/* Settings */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => selectRoute("/settings")}
+            className={MENU_ITEM_CLASS}
+          >
+            <MenuIcon>
+              <circle cx="8" cy="8" r="2.25" />
+              <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M12.4 3.6l-1.05 1.05M4.65 11.35 3.6 12.4" />
+            </MenuIcon>
+            <span>Settings</span>
+          </button>
 
           <div role="separator" className="my-1.5 border-t border-border-subtle" />
 
