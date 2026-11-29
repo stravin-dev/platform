@@ -106,7 +106,10 @@ func (s *LocalBlobStorage) SetBaseURL(baseURL string) {
 func (s *LocalBlobStorage) Mode() string { return "loopback_put" }
 
 // MintUploadParts returns HMAC-signed loopback PUT URLs for [startPart, startPart+count).
-func (s *LocalBlobStorage) MintUploadParts(_ context.Context, _, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error) {
+func (s *LocalBlobStorage) MintUploadParts(_ context.Context, objectKey, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error) {
+	if _, err := s.safeObjectPath(objectKey); err != nil {
+		return nil, err
+	}
 	if startPart < 1 || count < 1 || startPart+count-1 > MaxMultipartParts {
 		return nil, fmt.Errorf("%w: invalid part range start=%d count=%d", ErrInvalidArgument, startPart, count)
 	}
@@ -361,15 +364,33 @@ func (s *LocalBlobStorage) safePartPath(uploadID string, partNumber int) (string
 	return filepath.Join(s.rootDir, "parts", tok, fmt.Sprintf("part-%05d", partNumber)), nil
 }
 
+func validateObjectKey(objectKey string) error {
+	if objectKey == "" || strings.ContainsAny(objectKey, "\\\x00") {
+		return fmt.Errorf("%w: invalid object key", ErrInvalidArgument)
+	}
+	if strings.HasPrefix(objectKey, "/") || strings.HasSuffix(objectKey, "/") {
+		return fmt.Errorf("%w: invalid object key", ErrInvalidArgument)
+	}
+	for _, seg := range strings.Split(objectKey, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("%w: invalid object key segment", ErrInvalidArgument)
+		}
+	}
+	return nil
+}
+
 func (s *LocalBlobStorage) safeObjectPath(objectKey string) (string, error) {
-	clean := filepath.Clean(strings.TrimLeft(objectKey, "/"))
-	if clean == "." || clean == "" || strings.HasPrefix(clean, "..") || strings.Contains(clean, "\x00") {
+	if err := validateObjectKey(objectKey); err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(objectKey)
+	if clean == "." || clean == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
 		return "", fmt.Errorf("%w: invalid object key", ErrInvalidArgument)
 	}
 	objectsRoot := filepath.Join(s.rootDir, "objects")
 	joined := filepath.Join(objectsRoot, clean)
 	rel, err := filepath.Rel(objectsRoot, joined)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("%w: object key escapes storage root", ErrInvalidArgument)
 	}
 	return joined, nil
@@ -414,6 +435,9 @@ func (s *S3PresignedBlobStorage) Mode() string { return "presigned_multipart" }
 
 // MintUploadParts mints presigned S3 multipart PUT URLs bounded to <= 900s.
 func (s *S3PresignedBlobStorage) MintUploadParts(_ context.Context, objectKey, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error) {
+	if err := validateObjectKey(objectKey); err != nil {
+		return nil, err
+	}
 	if startPart < 1 || count < 1 || startPart+count-1 > MaxMultipartParts {
 		return nil, fmt.Errorf("%w: invalid part range", ErrInvalidArgument)
 	}
@@ -441,8 +465,11 @@ func (s *S3PresignedBlobStorage) MintUploadParts(_ context.Context, objectKey, u
 // CompleteUpload validates multipart ETags for cloud completion.
 // shortcut: delegates actual S3 CompleteMultipartUpload HTTP call to cloud S3 client when wired in prod.
 func (s *S3PresignedBlobStorage) CompleteUpload(_ context.Context, objectKey, uploadID string, etags []PartETag) error {
-	if strings.TrimSpace(objectKey) == "" || strings.TrimSpace(uploadID) == "" {
-		return fmt.Errorf("%w: objectKey and uploadID are required", ErrInvalidArgument)
+	if err := validateObjectKey(objectKey); err != nil {
+		return err
+	}
+	if strings.TrimSpace(uploadID) == "" {
+		return fmt.Errorf("%w: uploadID is required", ErrInvalidArgument)
 	}
 	if len(etags) == 0 {
 		return fmt.Errorf("%w: at least one part etag is required", ErrInvalidArgument)
@@ -452,8 +479,8 @@ func (s *S3PresignedBlobStorage) CompleteUpload(_ context.Context, objectKey, up
 
 // MintDownloadURL mints a presigned S3 GET URL bounded to <= 120s.
 func (s *S3PresignedBlobStorage) MintDownloadURL(_ context.Context, objectKey string, ttl time.Duration) (string, time.Time, error) {
-	if strings.TrimSpace(objectKey) == "" {
-		return "", time.Time{}, fmt.Errorf("%w: objectKey is required", ErrInvalidArgument)
+	if err := validateObjectKey(objectKey); err != nil {
+		return "", time.Time{}, err
 	}
 	if ttl <= 0 || ttl > MaxDownloadURLTTL {
 		ttl = MaxDownloadURLTTL
@@ -463,8 +490,8 @@ func (s *S3PresignedBlobStorage) MintDownloadURL(_ context.Context, objectKey st
 }
 
 // DeleteObject is a no-op placeholder for S3 object deletion until AWS S3 client is attached.
-func (s *S3PresignedBlobStorage) DeleteObject(_ context.Context, _ string) error {
-	return nil
+func (s *S3PresignedBlobStorage) DeleteObject(_ context.Context, objectKey string) error {
+	return validateObjectKey(objectKey)
 }
 
 func (s *S3PresignedBlobStorage) presign(method, objectKey string, extra map[string]string, now time.Time, ttl time.Duration) string {

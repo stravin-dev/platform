@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -349,5 +351,337 @@ func TestHTTP_GitReadTokenRejectedByRuntimeAndCacheEndpoints(t *testing.T) {
 				t.Fatalf("%s: status = %d, want 401 (body=%s)", tc.name, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestArchiveFormatTraversalRejected_HTTPAndService(t *testing.T) {
+	blobs, err := NewLocalBlobStorage(
+		t.TempDir(),
+		"http://127.0.0.1",
+		WithBlobSigningSecret([]byte("test-blob-signing-secret-32bytes")),
+	)
+	if err != nil {
+		t.Fatalf("NewLocalBlobStorage: %v", err)
+	}
+	svc := NewService(NewMemoryStore(), WithBlobStorage(blobs))
+	srv := httptest.NewServer(NewHandler(svc))
+	defer srv.Close()
+	blobs.SetBaseURL(srv.URL)
+
+	ctx := context.Background()
+
+	// Seed a victim cache blob in tenant-b / refs/heads/main on LocalBlobStorage.
+	victimClaims := RuntimeTokenClaims{
+		Subject:         "job_victim",
+		TenantID:        "tenant-b",
+		RepoID:          "victim-repo",
+		RunID:           "run_victim",
+		JobID:           "job_victim",
+		AttemptID:       "att_1",
+		RefScope:        "refs/heads/main",
+		DefaultRefScope: "refs/heads/main",
+		RunnerPool:      PoolProtected,
+		Scopes:          []string{"cache:read", "cache:write", "artifact:read", "artifact:write"},
+	}
+	victimRes, err := svc.ReserveCache(ctx, victimClaims, ReserveCacheInput{
+		PrimaryKey:    "main-deps-v1",
+		Version:       "v1",
+		ArchiveFormat: "tar.zst",
+	})
+	if err != nil {
+		t.Fatalf("ReserveCache victim: %v", err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, victimRes.Parts[0].UploadURL, strings.NewReader("victim-secret-payload"))
+	putResp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("PUT victim part: %v", err)
+	}
+	victimETag := putResp.Header.Get("ETag")
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT victim status = %d, want 200", putResp.StatusCode)
+	}
+	if _, err := svc.CommitCache(ctx, victimClaims, victimRes.CacheID, CommitCacheInput{
+		UploadID:      victimRes.UploadID,
+		ArchiveSHA256: "sha-victim",
+		TotalBytes:    int64(len("victim-secret-payload")),
+		ETags:         []PartETag{{PartNumber: 1, ETag: victimETag}},
+	}); err != nil {
+		t.Fatalf("CommitCache victim: %v", err)
+	}
+
+	// Mint untrusted-pr token for attacker in tenant-a.
+	attackerTok, _, err := svc.Tokens().MintRuntimeToken(RuntimeTokenClaims{
+		Subject:         "job_attacker",
+		TenantID:        "tenant-a",
+		RepoID:          "attacker-repo",
+		RunID:           "run_attacker",
+		JobID:           "job_attacker",
+		AttemptID:       "att_1",
+		RefScope:        "refs/pull/99/merge",
+		DefaultRefScope: "refs/heads/main",
+		RunnerPool:      PoolUntrustedPR,
+		Scopes:          []string{"artifact:read", "artifact:write", "cache:read", "cache:write"},
+	}, MaxRuntimeTokenTTL)
+	if err != nil {
+		t.Fatalf("MintRuntimeToken attacker: %v", err)
+	}
+
+	maliciousFormats := []struct {
+		name   string
+		format string
+	}{
+		{
+			name:   "cross_tenant_cache_traversal",
+			format: "tar.zst/../../../../../../tenants/tenant-b/repos/victim-repo/cache/" + victimRes.CacheID + ".tar.zst",
+		},
+		{
+			name:   "cross_branch_cache_traversal",
+			format: "tar.zst/../../cache/cch_main.tar.zst",
+		},
+		{
+			name:   "dot_dot_prefix",
+			format: "../evil",
+		},
+		{
+			name:   "backslash_traversal",
+			format: `tar.zst\..\..\evil`,
+		},
+		{
+			name:   "unsupported_format",
+			format: "tar.bz2",
+		},
+		{
+			name:   "uppercase_format",
+			format: "TAR.ZST",
+		},
+		{
+			name:   "whitespace_padded",
+			format: " tar.zst ",
+		},
+	}
+
+	postJSON := func(path string, payload any) *http.Response {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+attackerTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		return resp
+	}
+
+	for _, tc := range maliciousFormats {
+		t.Run("artifact_"+tc.name, func(t *testing.T) {
+			resp := postJSON("/v1/artifacts", CreateArtifactInput{
+				Name:          "art-" + tc.name,
+				ArchiveFormat: tc.format,
+			})
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("POST /v1/artifacts format=%q: status = %d, want 400 (body=%s)", tc.format, resp.StatusCode, string(body))
+			}
+		})
+
+		t.Run("cache_"+tc.name, func(t *testing.T) {
+			resp := postJSON("/v1/cache/reserve", ReserveCacheInput{
+				PrimaryKey:    "key-" + tc.name,
+				Version:       "v1",
+				ArchiveFormat: tc.format,
+			})
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("POST /v1/cache/reserve format=%q: status = %d, want 400 (body=%s)", tc.format, resp.StatusCode, string(body))
+			}
+		})
+	}
+
+	// Verify allowlisted formats (and empty default) succeed for both endpoints.
+	for i, fmtVal := range []string{"", "tar.zst", "tar.gz", "zip"} {
+		resp := postJSON("/v1/artifacts", CreateArtifactInput{
+			Name:          "valid-art-" + strconv.Itoa(i),
+			ArchiveFormat: fmtVal,
+		})
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /v1/artifacts valid format=%q: status = %d, want 201 (body=%s)", fmtVal, resp.StatusCode, string(body))
+		}
+
+		resp = postJSON("/v1/cache/reserve", ReserveCacheInput{
+			PrimaryKey:    "valid-cache-" + strconv.Itoa(i),
+			Version:       "v1",
+			ArchiveFormat: fmtVal,
+		})
+		body, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /v1/cache/reserve valid format=%q: status = %d, want 201 (body=%s)", fmtVal, resp.StatusCode, string(body))
+		}
+	}
+
+	// Verify victim's cached payload is completely intact.
+	hit, err := svc.LookupCache(ctx, victimClaims, LookupCacheInput{
+		PrimaryKey: "main-deps-v1",
+		Version:    "v1",
+	})
+	if err != nil || hit.CacheHit != CacheHitExact {
+		t.Fatalf("LookupCache victim: hit=%+v err=%v", hit, err)
+	}
+	dlReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, hit.DownloadURL, nil)
+	dlResp, err := srv.Client().Do(dlReq)
+	if err != nil {
+		t.Fatalf("GET victim download: %v", err)
+	}
+	gotVictim, _ := io.ReadAll(dlResp.Body)
+	_ = dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || string(gotVictim) != "victim-secret-payload" {
+		t.Fatalf("victim payload corrupted: status=%d body=%q", dlResp.StatusCode, string(gotVictim))
+	}
+}
+
+func TestBlobKeySiblingComponentsValidation(t *testing.T) {
+	blobs, err := NewLocalBlobStorage(t.TempDir(), "http://127.0.0.1")
+	if err != nil {
+		t.Fatalf("NewLocalBlobStorage: %v", err)
+	}
+	svc := NewService(NewMemoryStore(), WithBlobStorage(blobs))
+	ctx := context.Background()
+
+	baseClaims := RuntimeTokenClaims{
+		TenantID:        "acme",
+		RepoID:          "acme/platform",
+		RunID:           "run_1",
+		JobID:           "job_1",
+		RefScope:        "refs/heads/main",
+		DefaultRefScope: "refs/heads/main",
+		RunnerPool:      PoolDefault,
+		Scopes:          []string{"artifact:write", "cache:write"},
+	}
+
+	// Valid canonical org/repo ID succeeds.
+	if _, err := svc.CreateArtifact(ctx, baseClaims, CreateArtifactInput{Name: "ok-art"}); err != nil {
+		t.Fatalf("CreateArtifact with canonical RepoID: %v", err)
+	}
+	if _, err := svc.ReserveCache(ctx, baseClaims, ReserveCacheInput{PrimaryKey: "ok-key", Version: "v1"}); err != nil {
+		t.Fatalf("ReserveCache with canonical RepoID: %v", err)
+	}
+
+	badClaimCases := []struct {
+		name   string
+		mutate func(*RuntimeTokenClaims)
+		cache  bool
+	}{
+		{name: "tenant_traversal", mutate: func(c *RuntimeTokenClaims) { c.TenantID = "../other" }, cache: true},
+		{name: "tenant_slash", mutate: func(c *RuntimeTokenClaims) { c.TenantID = "a/b" }, cache: true},
+		{name: "tenant_empty", mutate: func(c *RuntimeTokenClaims) { c.TenantID = "" }, cache: true},
+		{name: "repo_traversal", mutate: func(c *RuntimeTokenClaims) { c.RepoID = "acme/../../evil" }, cache: true},
+		{name: "repo_backslash", mutate: func(c *RuntimeTokenClaims) { c.RepoID = `acme\evil` }, cache: true},
+		{name: "repo_empty_segment", mutate: func(c *RuntimeTokenClaims) { c.RepoID = "acme//app" }, cache: true},
+		{name: "repo_empty", mutate: func(c *RuntimeTokenClaims) { c.RepoID = "" }, cache: true},
+		{name: "run_traversal", mutate: func(c *RuntimeTokenClaims) { c.RunID = "../run_other" }, cache: false},
+		{name: "run_slash", mutate: func(c *RuntimeTokenClaims) { c.RunID = "a/b" }, cache: false},
+		{name: "run_empty", mutate: func(c *RuntimeTokenClaims) { c.RunID = "" }, cache: false},
+	}
+
+	for _, tc := range badClaimCases {
+		t.Run("artifact_"+tc.name, func(t *testing.T) {
+			c := baseClaims
+			tc.mutate(&c)
+			if _, err := svc.CreateArtifact(ctx, c, CreateArtifactInput{Name: "art-" + tc.name}); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("CreateArtifact %s: expected ErrInvalidArgument, got %v", tc.name, err)
+			}
+		})
+		if tc.cache {
+			t.Run("cache_"+tc.name, func(t *testing.T) {
+				c := baseClaims
+				tc.mutate(&c)
+				if _, err := svc.ReserveCache(ctx, c, ReserveCacheInput{PrimaryKey: "k-" + tc.name, Version: "v1"}); !errors.Is(err, ErrInvalidArgument) {
+					t.Fatalf("ReserveCache %s: expected ErrInvalidArgument, got %v", tc.name, err)
+				}
+			})
+		}
+	}
+}
+
+func TestBlobStorage_RejectsTraversalAndMalformedObjectKeys(t *testing.T) {
+	blobs, err := NewLocalBlobStorage(
+		t.TempDir(),
+		"http://127.0.0.1",
+		WithBlobSigningSecret([]byte("test-blob-signing-secret-32bytes")),
+	)
+	if err != nil {
+		t.Fatalf("NewLocalBlobStorage: %v", err)
+	}
+	s3Blobs := NewS3PresignedBlobStorage("http://127.0.0.1:4566", "bucket", "us-west-2", "ak", []byte("sk"))
+	ctx := context.Background()
+
+	badKeys := []struct {
+		name string
+		key  string
+	}{
+		{name: "in_root_dot_dot_traversal", key: "tenants/a/repos/r/cache/cch_1.tar.zst/../../../../../../tenants/b/repos/r/cache/cch_victim.tar.zst"},
+		{name: "escape_root_dot_dot", key: "../../etc/passwd"},
+		{name: "dot_segment", key: "tenants/a/./repos/r/cache/cch_1.tar.zst"},
+		{name: "empty_segment", key: "tenants/a//repos/r/cache/cch_1.tar.zst"},
+		{name: "leading_slash", key: "/tenants/a/repos/r/cache/cch_1.tar.zst"},
+		{name: "trailing_slash", key: "tenants/a/repos/r/cache/cch_1.tar.zst/"},
+		{name: "backslash", key: `tenants/a\..\b/cache/cch_1.tar.zst`},
+		{name: "nul_byte", key: "tenants/a/repos/r/cache/cch_1.tar.zst\x00.txt"},
+		{name: "empty", key: ""},
+	}
+
+	for _, tc := range badKeys {
+		t.Run("local_"+tc.name, func(t *testing.T) {
+			if _, err := blobs.MintUploadParts(ctx, tc.key, "up-1", 1, 1, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Local.MintUploadParts(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if err := blobs.CompleteUpload(ctx, tc.key, "up-1", []PartETag{{PartNumber: 1, ETag: `"e"`}}); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Local.CompleteUpload(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if _, _, err := blobs.MintDownloadURL(ctx, tc.key, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Local.MintDownloadURL(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if err := blobs.DeleteObject(ctx, tc.key); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Local.DeleteObject(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+		})
+
+		t.Run("s3_"+tc.name, func(t *testing.T) {
+			if _, err := s3Blobs.MintUploadParts(ctx, tc.key, "up-1", 1, 1, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("S3.MintUploadParts(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if err := s3Blobs.CompleteUpload(ctx, tc.key, "up-1", []PartETag{{PartNumber: 1, ETag: `"e"`}}); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("S3.CompleteUpload(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if _, _, err := s3Blobs.MintDownloadURL(ctx, tc.key, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("S3.MintDownloadURL(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+			if err := s3Blobs.DeleteObject(ctx, tc.key); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("S3.DeleteObject(%q): got %v, want ErrInvalidArgument", tc.key, err)
+			}
+		})
+	}
+
+	// Even if a traversal key were somehow signed, HandleDownload must still reject it with 400.
+	traversalKey := "tenants/a/repos/r/cache/cch_1.tar.zst/../../../../../../tenants/b/repos/r/cache/cch_victim.tar.zst"
+	exp := time.Now().UTC().Add(60 * time.Second).Unix()
+	q := url.Values{}
+	q.Set("key", traversalKey)
+	q.Set("exp", strconv.FormatInt(exp, 10))
+	q.Set("sig", blobs.signURL(http.MethodGet, downloadResource(traversalKey), exp))
+	req := httptest.NewRequest(http.MethodGet, "/v1/blobs/download?"+q.Encode(), nil)
+	rec := httptest.NewRecorder()
+	blobs.HandleDownload(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("HandleDownload signed traversal key: status = %d, want 400", rec.Code)
 	}
 }
