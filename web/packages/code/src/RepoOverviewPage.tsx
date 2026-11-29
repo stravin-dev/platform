@@ -677,12 +677,23 @@ export function RepoOverviewPage({
               </div>
 
               <div className="flex items-center gap-3 text-xs text-text-muted">
-                <span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const branchesUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/branches`;
+                    if (onNavigate) {
+                      onNavigate(branchesUrl);
+                    } else if (typeof window !== "undefined") {
+                      window.history.pushState(null, "", branchesUrl);
+                    }
+                  }}
+                  className="cursor-pointer transition-colors hover:text-link hover:underline"
+                >
                   <strong className="font-semibold text-text-primary">
                     {overview.branch_count}
                   </strong>{" "}
                   branch{overview.branch_count === 1 ? "" : "es"}
-                </span>
+                </button>
                 <span>
                   <strong className="font-semibold text-text-primary">
                     {overview.tag_count}

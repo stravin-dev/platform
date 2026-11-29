@@ -1474,11 +1474,30 @@ export class StravinApiClient {
   mergePullRequest(
     repoId: string,
     prId: string,
-    input: { merge_mode: StackMergeMode; actor_id: string },
+    input: {
+      merge_mode: StackMergeMode;
+      actor_id: string;
+      delete_source_branch?: boolean;
+    },
   ): Promise<MergePRResult> {
     return this.request<MergePRResult>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/merge`,
       { method: "POST", body: input },
+    );
+  }
+
+  deleteRepoBranch(
+    repoId: string,
+    branch: string,
+  ): Promise<{ deleted: boolean; ref_name: string; previous_oid?: string }> {
+    const encodedBranch = branch
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    return this.request<{ deleted: boolean; ref_name: string; previous_oid?: string }>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/branches/${encodedBranch}`,
+      { method: "DELETE" },
     );
   }
 

@@ -69,6 +69,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.withRepoRBAC(rbac.RoleWrite, h.handleResolveThread(false)))
 	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.withRepoRBAC(rbac.RoleRead, h.handleGetBlob))
 	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.withRepoRBAC(rbac.RoleRead, h.handleListTree))
+	api.HandleFunc("DELETE /v1/repos/{repo_id}/branches/{branch...}", h.withRepoRBAC(rbac.RoleWrite, h.handleDeleteBranch))
 	api.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/verify-signature", h.withRepoRBAC(rbac.RoleWrite, h.handleVerifySignature))
 	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.withRepoRBAC(rbac.RoleRead, h.handleGetSignature))
 
@@ -405,6 +406,19 @@ func (h *Handler) handleListTree(w http.ResponseWriter, r *http.Request) {
 		Path:      q.Get("path"),
 		Recursive: q.Get("recursive") == "true",
 	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleDeleteBranch(w http.ResponseWriter, r *http.Request) {
+	actorID := rbac.ActorFromRequest(r)
+	if actorID == "" {
+		actorID, _ = extractCallerIdentity(r)
+	}
+	resp, err := h.svc.DeleteBranch(r.Context(), r.PathValue("repo_id"), r.PathValue("branch"), actorID)
 	if err != nil {
 		writeError(w, err)
 		return

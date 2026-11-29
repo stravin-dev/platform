@@ -45,6 +45,9 @@ const RepoOverviewPage = lazy(() =>
 const CommitLogPage = lazy(() =>
   import("@stravin/code").then((m) => ({ default: m.CommitLogPage })),
 );
+const BranchesPage = lazy(() =>
+  import("@stravin/code").then((m) => ({ default: m.BranchesPage })),
+);
 const UserProfilePage = lazy(() =>
   import("@stravin/profiles").then((m) => ({ default: m.UserProfilePage })),
 );
@@ -102,18 +105,22 @@ function ShellLayout() {
   const isRepoSurface =
     effectiveRoute.kind === "code" ||
     effectiveRoute.kind === "commits" ||
+    effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "repo-tab";
   const activeOrg =
     effectiveRoute.kind === "org" ||
     effectiveRoute.kind === "code" ||
     effectiveRoute.kind === "commits" ||
+    effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "repo-tab"
       ? effectiveRoute.org
       : null;
   const activeRepo = isRepoSurface ? effectiveRoute.repo : null;
 
   const activeRepoTab: "code" | RepoTabKind | null =
-    effectiveRoute.kind === "code" || effectiveRoute.kind === "commits"
+    effectiveRoute.kind === "code" ||
+    effectiveRoute.kind === "commits" ||
+    effectiveRoute.kind === "branches"
       ? "code"
       : effectiveRoute.kind === "repo-tab"
         ? effectiveRoute.tab
@@ -830,6 +837,12 @@ function ShellLayout() {
               repo={effectiveRoute.repo}
               initialRef={effectiveRoute.ref}
               initialPath={effectiveRoute.path}
+              onNavigate={navigate}
+            />
+          ) : effectiveRoute.kind === "branches" ? (
+            <BranchesPage
+              org={effectiveRoute.org}
+              repo={effectiveRoute.repo}
               onNavigate={navigate}
             />
           ) : effectiveRoute.tab === "pulls" ? (

@@ -339,3 +339,46 @@ func (m *InMemoryGitDataClient) MergeRefs(_ context.Context, req *MergeRefsReque
 		Strategy:        strategy,
 	}, nil
 }
+
+// DeleteRef removes a ref from the in-memory repository for unit tests.
+func (m *InMemoryGitDataClient) DeleteRef(_ context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: DeleteRef request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	rawRef := strings.TrimSpace(req.RefName)
+	if rawRef == "" {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: ref_name is required")
+	}
+	fullRef := rawRef
+	shortRef := NormalizeBranch(rawRef)
+	if !strings.HasPrefix(rawRef, "refs/") {
+		fullRef = "refs/heads/" + shortRef
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "repository not found")
+	}
+	for i, ref := range repo.refs {
+		if ref.Name == fullRef || ref.ShortName == shortRef {
+			if req.ExpectedOID != "" && ref.TargetOID != req.ExpectedOID {
+				return nil, status.Error(codes.FailedPrecondition, "ref OID mismatch")
+			}
+			prevOID := ref.TargetOID
+			refName := ref.Name
+			repo.refs = append(repo.refs[:i], repo.refs[i+1:]...)
+			return &DeleteRefResponse{
+				Deleted:     true,
+				RefName:     refName,
+				PreviousOID: prevOID,
+			}, nil
+		}
+	}
+	return nil, status.Error(codes.NotFound, "ref not found")
+}

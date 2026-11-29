@@ -40,6 +40,8 @@ const (
 	GitDataGetCommitLogMethod = "/" + GitDataServiceName + "/GetCommitLog"
 	// GitDataMergeRefsMethod is the full gRPC method path for MergeRefs.
 	GitDataMergeRefsMethod = "/" + GitDataServiceName + "/MergeRefs"
+	// GitDataDeleteRefMethod is the full gRPC method path for DeleteRef.
+	GitDataDeleteRefMethod = "/" + GitDataServiceName + "/DeleteRef"
 	// GitDataCodecName matches stravin-dev/core's registered JSON codec name.
 	GitDataCodecName = "stravin-gitdata"
 
@@ -298,6 +300,21 @@ type MergeRefsResponse struct {
 	Strategy        string `json:"strategy"`
 }
 
+// DeleteRefRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type DeleteRefRequest struct {
+	TenantID    string `json:"tenant_id"`
+	RepoID      string `json:"repo_id"`
+	RefName     string `json:"ref_name"`
+	ExpectedOID string `json:"expected_oid,omitempty"`
+}
+
+// DeleteRefResponse matches stravin-dev/core internal/rpc/gitdata.go.
+type DeleteRefResponse struct {
+	Deleted     bool   `json:"deleted"`
+	RefName     string `json:"ref_name"`
+	PreviousOID string `json:"previous_oid"`
+}
+
 // GitDataClient abstracts Core's GitData gRPC service for dependency inversion and testing.
 type GitDataClient interface {
 	InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error)
@@ -307,6 +324,7 @@ type GitDataClient interface {
 	ListRefs(ctx context.Context, req *ListRefsRequest) (*ListRefsResponse, error)
 	GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error)
 	MergeRefs(ctx context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error)
+	DeleteRef(ctx context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error)
 }
 
 // CoreGitDataOption configures a CoreGitDataClient.
@@ -546,6 +564,24 @@ func (c *CoreGitDataClient) MergeRefs(ctx context.Context, req *MergeRefsRequest
 	out := new(MergeRefsResponse)
 	if err := c.cc.Invoke(outCtx, GitDataMergeRefsMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
 		return nil, fmt.Errorf("gitdata MergeRefs: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteRef invokes /stravin.core.v1.GitData/DeleteRef to delete a repository ref.
+func (c *CoreGitDataClient) DeleteRef(ctx context.Context, req *DeleteRefRequest) (resp *DeleteRefResponse, err error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: DeleteRef request is nil", ErrInvalidArgument)
+	}
+	ctx, span := startGitDataSpan(ctx, GitDataDeleteRefMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	out := new(DeleteRefResponse)
+	if err := c.cc.Invoke(outCtx, GitDataDeleteRefMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
+		return nil, fmt.Errorf("gitdata DeleteRef: %w", err)
 	}
 	return out, nil
 }

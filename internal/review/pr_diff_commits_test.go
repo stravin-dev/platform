@@ -112,6 +112,10 @@ func (s *spyGitDataClient) MergeRefs(_ context.Context, req *MergeRefsRequest) (
 	return &MergeRefsResponse{MergeCommitOID: "merge_spy", BaseRef: req.BaseRef, Strategy: req.Strategy}, nil
 }
 
+func (s *spyGitDataClient) DeleteRef(_ context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error) {
+	return &DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev_spy"}, nil
+}
+
 func TestPRDiffAndCommits_OrgRepoCatalogCoreKeysAndRefResolution(t *testing.T) {
 	store := NewMemoryStore()
 	git := newSpyGitDataClient()
