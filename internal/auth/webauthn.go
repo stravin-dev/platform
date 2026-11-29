@@ -101,7 +101,7 @@ func (v *WebAuthnVerifier) VerifyRegistration(expectedChallenge string, payload 
 	if err != nil {
 		return VerifiedRegistration{}, fmt.Errorf("%w: decode attestation_object: %w", ErrInvalidInput, err)
 	}
-	attObj, _, err := decodeCBORValue(attBytes, 0)
+	attObj, _, err := decodeCBORValue(attBytes, 0, 0)
 	if err != nil {
 		return VerifiedRegistration{}, fmt.Errorf("%w: decode attestation cbor: %w", ErrInvalidInput, err)
 	}
@@ -244,7 +244,7 @@ func (v *WebAuthnVerifier) parseAuthenticatorData(raw []byte, requireAttested bo
 		return parsedAuthData{}, fmt.Errorf("%w: invalid attested credential id length", ErrInvalidInput)
 	}
 	out.credentialID = append([]byte(nil), raw[credStart:credEnd]...)
-	_, nextIdx, err := decodeCBORValue(raw, credEnd)
+	_, nextIdx, err := decodeCBORValue(raw, credEnd, 0)
 	if err != nil {
 		return parsedAuthData{}, fmt.Errorf("%w: decode attested cose key: %w", ErrInvalidInput, err)
 	}
@@ -260,7 +260,7 @@ const (
 )
 
 func parseCOSEPublicKey(coseBytes []byte) (crypto.PublicKey, int64, error) {
-	val, _, err := decodeCBORValue(coseBytes, 0)
+	val, _, err := decodeCBORValue(coseBytes, 0, 0)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -368,9 +368,23 @@ func cborInt64(v any) (int64, bool) {
 	}
 }
 
+const maxCBORDepth = 16
+
+func isComparableCBORKey(k any) bool {
+	switch k.(type) {
+	case int64, uint64, string, bool:
+		return true
+	default:
+		return false
+	}
+}
+
 // decodeCBORValue implements a minimal, strict RFC 8949 CBOR decoder covering
 // the types used in WebAuthn attestationObject and COSE public keys.
-func decodeCBORValue(data []byte, offset int) (any, int, error) {
+func decodeCBORValue(data []byte, offset, depth int) (any, int, error) {
+	if depth > maxCBORDepth {
+		return nil, offset, fmt.Errorf("cbor nesting depth exceeds maximum %d", maxCBORDepth)
+	}
 	if offset >= len(data) {
 		return nil, offset, fmt.Errorf("cbor unexpected EOF")
 	}
@@ -410,7 +424,7 @@ func decodeCBORValue(data []byte, offset int) (any, int, error) {
 		}
 		arr := make([]any, 0, n)
 		for range n {
-			elem, nx, err := decodeCBORValue(data, offset)
+			elem, nx, err := decodeCBORValue(data, offset, depth+1)
 			if err != nil {
 				return nil, offset, err
 			}
@@ -425,11 +439,14 @@ func decodeCBORValue(data []byte, offset int) (any, int, error) {
 		}
 		m := make(map[any]any, n)
 		for range n {
-			k, nx, err := decodeCBORValue(data, offset)
+			k, nx, err := decodeCBORValue(data, offset, depth+1)
 			if err != nil {
 				return nil, offset, err
 			}
-			v, nx, err := decodeCBORValue(data, nx)
+			if !isComparableCBORKey(k) {
+				return nil, offset, fmt.Errorf("cbor map key type %T is not a comparable scalar", k)
+			}
+			v, nx, err := decodeCBORValue(data, nx, depth+1)
 			if err != nil {
 				return nil, offset, err
 			}

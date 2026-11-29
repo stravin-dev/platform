@@ -257,3 +257,93 @@ func TestWebAuthnVerifier_Ed25519AndES256(t *testing.T) {
 		}
 	})
 }
+
+func encodeNestedCBORArray(depth int) []byte {
+	out := make([]byte, 0, depth+1)
+	for range depth {
+		out = cborAppendHead(out, 4, 1)
+	}
+	return append(out, cborUint(0)...)
+}
+
+func encodeNestedCBORMap(depth int) []byte {
+	out := make([]byte, 0, depth*2+1)
+	for range depth {
+		out = cborAppendHead(out, 5, 1)
+		out = append(out, cborUint(1)...)
+	}
+	return append(out, cborUint(0)...)
+}
+
+func TestWebAuthnCBOR_MaxDepth(t *testing.T) {
+	v := NewWebAuthnVerifier(WebAuthnConfig{
+		RPID:     "stravin.local",
+		RPOrigin: "https://stravin.local",
+	})
+	challenge, err := NewChallenge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cdB64 := buildClientDataJSON(t, "webauthn.create", challenge, "https://stravin.local")
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "nested arrays depth 20", payload: encodeNestedCBORArray(20)},
+		{name: "nested arrays depth 10000", payload: encodeNestedCBORArray(10000)},
+		{name: "nested maps depth 20", payload: encodeNestedCBORMap(20)},
+		{name: "nested maps depth 10000", payload: encodeNestedCBORMap(10000)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := v.VerifyRegistration(challenge, RegistrationPayload{
+				ClientDataJSON:    cdB64,
+				AttestationObject: base64.RawURLEncoding.EncodeToString(tc.payload),
+			})
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("expected ErrInvalidInput, got %v", err)
+			}
+		})
+	}
+}
+
+func TestWebAuthnCBOR_UnhashableMapKeys(t *testing.T) {
+	v := NewWebAuthnVerifier(WebAuthnConfig{
+		RPID:     "stravin.local",
+		RPOrigin: "https://stravin.local",
+	})
+	challenge, err := NewChallenge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cdB64 := buildClientDataJSON(t, "webauthn.create", challenge, "https://stravin.local")
+
+	mapWithKey := func(encodedKey []byte) []byte {
+		out := cborAppendHead(nil, 5, 1)
+		out = append(out, encodedKey...)
+		return append(out, cborUint(1)...)
+	}
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "byte string key", payload: mapWithKey(cborBytes([]byte("k")))},
+		{name: "array key", payload: mapWithKey(cborAppendHead(nil, 4, 0))},
+		{name: "map key", payload: mapWithKey(cborAppendHead(nil, 5, 0))},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := v.VerifyRegistration(challenge, RegistrationPayload{
+				ClientDataJSON:    cdB64,
+				AttestationObject: base64.RawURLEncoding.EncodeToString(tc.payload),
+			})
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("expected ErrInvalidInput, got %v", err)
+			}
+		})
+	}
+}
