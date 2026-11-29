@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+} from "react";
 import { useAuth } from "./auth";
 import { Badge, Button } from "./components";
 import type { NotificationInboxItem } from "./api";
@@ -10,6 +16,8 @@ export interface NotificationBellProps {
 
 export function NotificationBell({ eventSourceFactory }: NotificationBellProps) {
   const { session, client } = useAuth();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationInboxItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -106,13 +114,52 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+
+    const onOutsidePointer = (event: MouseEvent | PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    const onWindowBlur = () => {
+      setOpen(false);
+    };
+
+    document.addEventListener("mousedown", onOutsidePointer);
+    document.addEventListener("pointerdown", onOutsidePointer);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("mousedown", onOutsidePointer);
+      document.removeEventListener("pointerdown", onOutsidePointer);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [open]);
+
+  const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const next = event.relatedTarget as Node | null;
+    if (next && !containerRef.current?.contains(next)) {
+      setOpen(false);
+    }
+  };
+
   if (!session.authenticated) {
     return null;
   }
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative" onBlur={handleBlur}>
       <button
+        ref={buttonRef}
         type="button"
         aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
         aria-expanded={open}

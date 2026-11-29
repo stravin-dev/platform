@@ -154,6 +154,115 @@ describe("NotificationBell", () => {
       expect(screen.queryByTestId("notification-unread-badge")).not.toBeInTheDocument();
     });
   });
+
+  it("closes dropdown on outside click, focus blur, and Escape while keeping internal clicks open", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.startsWith("/api/v1/notify/inbox") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            unread_count: 1,
+            items: [
+              {
+                notification_id: "ntf-1",
+                tenant_id: "default",
+                principal_id: "usr-1",
+                repo_id: "platform",
+                event_id: "ev-1",
+                thread_key: "pr-25",
+                trigger_type: "review.requested",
+                title: "Review requested on PR #25",
+                body_snippet: "Please review Wave 4 UI changes.",
+                state: "unread",
+                created_at: "2026-11-27T12:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/mark-all-read") && method === "POST") {
+        return new Response(JSON.stringify({ updated_count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response("{}", { status: 404 });
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    client.setFallbackCsrfToken("csrf-tok");
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <div>
+          <NotificationBell
+            eventSourceFactory={(url) =>
+              new MockEventSource(url) as unknown as EventSource
+            }
+          />
+          <button type="button">Outside button</button>
+        </div>
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notification-unread-badge")).toHaveTextContent("1");
+    });
+
+    const trigger = screen.getByRole("button", { name: /Notifications/i });
+    const outside = screen.getByRole("button", { name: "Outside button" });
+
+    // 1. Pressing Escape closes the dropdown and returns focus to the bell trigger
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+    const markAllBeforeEscape = screen.getByRole("button", { name: "Mark all read" });
+    markAllBeforeEscape.focus();
+    expect(document.activeElement).toBe(markAllBeforeEscape);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("notification-inbox-dropdown")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+
+    // 2. Clicking inside the dropdown does NOT prematurely close it
+    fireEvent.click(trigger);
+    const dropdown = screen.getByTestId("notification-inbox-dropdown");
+    fireEvent.mouseDown(dropdown);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+
+    const markAllButton = screen.getByRole("button", { name: "Mark all read" });
+    fireEvent.mouseDown(markAllButton);
+    fireEvent.click(markAllButton);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId("notification-unread-badge")).not.toBeInTheDocument();
+    });
+
+    // 3. Clicking outside (mousedown) closes the dropdown
+    fireEvent.mouseDown(outside);
+    expect(screen.queryByTestId("notification-inbox-dropdown")).not.toBeInTheDocument();
+
+    // 4. Pointerdown outside closes the dropdown
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+    fireEvent.pointerDown(outside);
+    expect(screen.queryByTestId("notification-inbox-dropdown")).not.toBeInTheDocument();
+
+    // 5. Moving focus outside the container (blur / Tab out) closes the dropdown
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+    fireEvent.blur(trigger, { relatedTarget: outside });
+    expect(screen.queryByTestId("notification-inbox-dropdown")).not.toBeInTheDocument();
+
+    // 6. Window blur closes the dropdown
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("notification-inbox-dropdown")).toBeInTheDocument();
+    fireEvent.blur(window);
+    expect(screen.queryByTestId("notification-inbox-dropdown")).not.toBeInTheDocument();
+  });
 });
 
 describe("AuthModal SSO discovery", () => {
