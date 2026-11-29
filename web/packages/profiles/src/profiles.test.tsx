@@ -406,6 +406,120 @@ describe("UserProfilePage", () => {
 
     expect(await screen.findByText("User @ghost not found")).toBeInTheDocument();
   });
+
+  it("renders responsive full-column-diameter avatar on desktop and compact layout on mobile for image and initials fallback", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse({ ...SAMPLE_USER, avatar_url: "" });
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: [] });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} />
+      </AuthProvider>,
+    );
+
+    const avatarImg = await screen.findByRole("img", { name: "Ben Wart avatar" });
+    expect(avatarImg).toHaveAttribute("src", "/api/v1/avatars/users/benwart");
+    expect(avatarImg).toHaveClass(
+      "h-20",
+      "w-20",
+      "sm:h-24",
+      "sm:w-24",
+      "shrink-0",
+      "rounded-full",
+      "object-cover",
+      "lg:h-auto",
+      "lg:w-full",
+      "lg:aspect-square",
+    );
+
+    const headerRow = avatarImg.parentElement;
+    expect(headerRow).toHaveClass(
+      "flex",
+      "items-center",
+      "gap-4",
+      "lg:flex-col",
+      "lg:items-stretch",
+    );
+
+    // Image load error falls back to initials with scaled typography and identical responsive sizing
+    fireEvent.error(avatarImg);
+    const fallback = screen.getByRole("img", { name: "Ben Wart avatar" });
+    expect(fallback.tagName).toBe("SPAN");
+    expect(fallback).toHaveTextContent("BW");
+    expect(fallback).toHaveClass(
+      "h-20",
+      "w-20",
+      "sm:h-24",
+      "sm:w-24",
+      "shrink-0",
+      "rounded-full",
+      "lg:h-auto",
+      "lg:w-full",
+      "lg:aspect-square",
+      "text-2xl",
+      "sm:text-3xl",
+      "lg:text-6xl",
+    );
+  });
+
+  it("renders custom uploaded image avatar filling the responsive circular container without distortion", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse({
+          ...SAMPLE_USER,
+          avatar_url: "https://avatars.stravin.dev/benwart.png",
+        });
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: [] });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} />
+      </AuthProvider>,
+    );
+
+    const avatarImg = await screen.findByRole("img", { name: "Ben Wart avatar" });
+    expect(avatarImg).toHaveAttribute("src", "https://avatars.stravin.dev/benwart.png");
+    expect(avatarImg).toHaveClass(
+      "h-20",
+      "w-20",
+      "sm:h-24",
+      "sm:w-24",
+      "shrink-0",
+      "rounded-full",
+      "object-cover",
+      "lg:h-auto",
+      "lg:w-full",
+      "lg:aspect-square",
+    );
+  });
 });
 
 describe("OrgProfilePage", () => {
