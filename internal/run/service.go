@@ -894,8 +894,19 @@ func (s *Service) CreateArtifact(ctx context.Context, claims RuntimeTokenClaims,
 	if strings.TrimSpace(in.Name) == "" {
 		return CreateArtifactResult{}, fmt.Errorf("%w: artifact name is required", ErrInvalidArgument)
 	}
-	if in.ArchiveFormat == "" {
-		in.ArchiveFormat = DefaultArchiveFormat
+	archiveFormat, err := normalizeArchiveFormat(in.ArchiveFormat)
+	if err != nil {
+		return CreateArtifactResult{}, err
+	}
+	in.ArchiveFormat = archiveFormat
+	if err := validateKeySegment("tenant_id", claims.TenantID); err != nil {
+		return CreateArtifactResult{}, err
+	}
+	if err := validateObjectKey(claims.RepoID); err != nil {
+		return CreateArtifactResult{}, fmt.Errorf("%w: invalid repo_id", ErrInvalidArgument)
+	}
+	if err := validateKeySegment("run_id", claims.RunID); err != nil {
+		return CreateArtifactResult{}, err
 	}
 	retention := in.RetentionDays
 	if retention <= 0 {
@@ -922,6 +933,9 @@ func (s *Service) CreateArtifact(ctx context.Context, claims RuntimeTokenClaims,
 	artID := "art_" + artUUID
 	uploadID := "mpu_" + uploadUUID
 	s3Key := fmt.Sprintf("tenants/%s/repos/%s/artifacts/%s/%s.%s", claims.TenantID, claims.RepoID, claims.RunID, artID, in.ArchiveFormat)
+	if err := validateObjectKey(s3Key); err != nil {
+		return CreateArtifactResult{}, err
+	}
 
 	art := Artifact{
 		ID:            artID,
@@ -1207,8 +1221,16 @@ func (s *Service) ReserveCache(ctx context.Context, claims RuntimeTokenClaims, i
 		}
 	}
 
-	if in.ArchiveFormat == "" {
-		in.ArchiveFormat = DefaultArchiveFormat
+	archiveFormat, err := normalizeArchiveFormat(in.ArchiveFormat)
+	if err != nil {
+		return ReserveCacheResult{}, err
+	}
+	in.ArchiveFormat = archiveFormat
+	if err := validateKeySegment("tenant_id", claims.TenantID); err != nil {
+		return ReserveCacheResult{}, err
+	}
+	if err := validateObjectKey(claims.RepoID); err != nil {
+		return ReserveCacheResult{}, fmt.Errorf("%w: invalid repo_id", ErrInvalidArgument)
 	}
 	partCount := in.InitialPartCount
 	if partCount <= 0 {
@@ -1228,6 +1250,9 @@ func (s *Service) ReserveCache(ctx context.Context, claims RuntimeTokenClaims, i
 	cacheID := "cch_" + cacheUUID
 	uploadID := "mpu_" + uploadUUID
 	s3Key := fmt.Sprintf("tenants/%s/repos/%s/cache/%s.%s", claims.TenantID, claims.RepoID, cacheID, in.ArchiveFormat)
+	if err := validateObjectKey(s3Key); err != nil {
+		return ReserveCacheResult{}, err
+	}
 
 	entry := CacheEntry{
 		ID:             cacheID,
@@ -1311,6 +1336,25 @@ func (s *Service) CommitCache(ctx context.Context, claims RuntimeTokenClaims, ca
 		}
 	}
 	return committed, nil
+}
+
+func normalizeArchiveFormat(raw string) (string, error) {
+	if raw == "" {
+		return DefaultArchiveFormat, nil
+	}
+	switch raw {
+	case "tar.zst", "tar.gz", "zip":
+		return raw, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported archive_format %q", ErrInvalidArgument, raw)
+	}
+}
+
+func validateKeySegment(field, raw string) error {
+	if raw == "" || raw == "." || raw == ".." || strings.ContainsAny(raw, "/\\\x00") {
+		return fmt.Errorf("%w: invalid %s", ErrInvalidArgument, field)
+	}
+	return nil
 }
 
 func verifyTokenTenancy(ctx context.Context, claims RuntimeTokenClaims, requiredScope string) error {
