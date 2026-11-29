@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -172,11 +173,30 @@ func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleWrite); !ok {
+	in.Priority = QueuePriority(strings.ToLower(strings.TrimSpace(string(in.Priority))))
+	minRole := rbac.RoleMaintainer
+	if in.Priority == PriorityEmergency {
+		minRole = rbac.RoleAdmin
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, minRole); !ok {
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
-	entry, err := h.svc.EnqueuePR(r.Context(), in)
+	// Never trust client-supplied eligibility snapshots on the HTTP API.
+	in.Eligibility = EligibilitySnapshot{}
+	for i := range in.StackItems {
+		in.StackItems[i].Eligibility = EligibilitySnapshot{}
+	}
+	if !h.svc.HasEligibilityProvider() {
+		writeError(w, ErrEligibilityUnavailable)
+		return
+	}
+	ctx := r.Context()
+	if actorID := rbac.ActorFromRequest(r); actorID != "" {
+		ctx = withActorID(ctx, actorID)
+		in.EnqueuedBy = actorID
+	}
+	entry, err := h.svc.EnqueuePR(ctx, in)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -323,6 +343,8 @@ func errorHTTPStatus(err error) int {
 		errors.Is(err, ErrMergeConflict), errors.Is(err, ErrRefConflict),
 		errors.Is(err, ErrEpochConflict), errors.Is(err, ErrQueuePaused):
 		return http.StatusConflict
+	case errors.Is(err, ErrEligibilityUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}

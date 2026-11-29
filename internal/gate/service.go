@@ -81,8 +81,19 @@ func WithRunClient(c RunClient) ServiceOption {
 }
 
 // WithReviewClient injects a ReviewClient seam for BOTTOM_UP_CASCADE retargeting.
+// If c also implements EligibilityProvider and no EligibilityProvider has been set, it is wired as one.
 func WithReviewClient(c ReviewClient) ServiceOption {
-	return func(s *Service) { s.review = c }
+	return func(s *Service) {
+		s.review = c
+		if ep, ok := c.(EligibilityProvider); ok && s.eligibility == nil {
+			s.eligibility = ep
+		}
+	}
+}
+
+// WithEligibilityProvider injects an authoritative server-side EligibilityProvider (e.g. HTTPReviewClient).
+func WithEligibilityProvider(p EligibilityProvider) ServiceOption {
+	return func(s *Service) { s.eligibility = p }
 }
 
 // WithOrchestrator injects a custom QueueOrchestrator.
@@ -108,17 +119,23 @@ type queuePauseState struct {
 // Service implements stravin-gate's branch protection policy engine, Temporal speculative merge queue,
 // stacked PR merge execution, and ADR-0002 security invariants.
 type Service struct {
-	store     Store
-	core      CoreClient
-	run       RunClient
-	review    ReviewClient
-	orch      QueueOrchestrator
-	events    *GateEventPublisher
-	evaluator PolicyEvaluator
-	now       func() time.Time
+	store       Store
+	core        CoreClient
+	run         RunClient
+	review      ReviewClient
+	eligibility EligibilityProvider
+	orch        QueueOrchestrator
+	events      *GateEventPublisher
+	evaluator   PolicyEvaluator
+	now         func() time.Time
 
 	mu     sync.Mutex
 	paused map[string]queuePauseState // key: tenant|repo|branch
+}
+
+// HasEligibilityProvider reports whether an authoritative server-side eligibility provider is configured.
+func (s *Service) HasEligibilityProvider() bool {
+	return s != nil && s.eligibility != nil
 }
 
 // NewService constructs a Gate Service with clean dependency defaults.
@@ -257,14 +274,30 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	repoID := strings.TrimSpace(in.RepoID)
 	targetBranch := NormalizeBranchName(in.TargetBranch)
 	if repoID == "" || targetBranch == "" {
 		return nil, fmt.Errorf("%w: repo_id and target_branch are required", ErrInvalidArgument)
 	}
+
+	priority := QueuePriority(strings.ToLower(strings.TrimSpace(string(in.Priority))))
+	if priority == "" {
+		priority = PriorityNormal
+	}
+	if priority.Rank() == 0 {
+		return nil, fmt.Errorf("%w: invalid priority %q", ErrInvalidArgument, in.Priority)
+	}
+
+	if s.eligibility != nil {
+		if err := s.populateAuthoritativeEligibility(ctx, tenantID, repoID, targetBranch, &in); err != nil {
+			return nil, err
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if paused, reason := s.isQueuePaused(tenantID, repoID, targetBranch); paused {
 		return nil, fmt.Errorf("%w: %s", ErrQueuePaused, reason)
 	}
@@ -283,14 +316,6 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 	}
 	if mode != StackMergeModeFullStackAtomic && mode != StackMergeModeBottomUpCascade {
 		return nil, fmt.Errorf("%w: invalid stack_merge_mode %q", ErrInvalidArgument, mode)
-	}
-
-	priority := in.Priority
-	if priority == "" {
-		priority = PriorityNormal
-	}
-	if priority.Rank() == 0 {
-		return nil, fmt.Errorf("%w: invalid priority %q", ErrInvalidArgument, priority)
 	}
 
 	// Validate single PR or stacked items and policy eligibility.
@@ -374,6 +399,61 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 		return nil, err
 	}
 	return s.store.GetQueueEntry(ctx, tenantID, entry.ID)
+}
+
+func (s *Service) populateAuthoritativeEligibility(
+	ctx context.Context,
+	tenantID, repoID, targetBranch string,
+	in *EnqueuePRInput,
+) error {
+	actorID := actorIDFromContext(ctx)
+	if len(in.StackItems) > 0 {
+		items := append([]StackItem(nil), in.StackItems...)
+		for i := range items {
+			prID := strings.TrimSpace(items[i].PullRequestID)
+			headOID := strings.TrimSpace(items[i].HeadCommitOID)
+			if prID == "" || headOID == "" {
+				return fmt.Errorf("%w: stack item %d missing pull_request_id or head_commit_oid", ErrInvalidArgument, i)
+			}
+			itemTarget := NormalizeBranchName(items[i].BaseRef)
+			if itemTarget == "" {
+				itemTarget = targetBranch
+			}
+			snap, err := s.eligibility.GetPREligibility(ctx, EligibilityRequest{
+				TenantID:      tenantID,
+				RepoID:        repoID,
+				PullRequestID: prID,
+				HeadCommitOID: headOID,
+				TargetBranch:  itemTarget,
+				ActorID:       actorID,
+			})
+			if err != nil {
+				return err
+			}
+			items[i].Eligibility = *snap
+		}
+		in.StackItems = items
+		return nil
+	}
+
+	prID := strings.TrimSpace(in.PullRequestID)
+	headOID := strings.TrimSpace(in.HeadCommitOID)
+	if prID == "" || headOID == "" {
+		return fmt.Errorf("%w: pull_request_id and head_commit_oid are required", ErrInvalidArgument)
+	}
+	snap, err := s.eligibility.GetPREligibility(ctx, EligibilityRequest{
+		TenantID:      tenantID,
+		RepoID:        repoID,
+		PullRequestID: prID,
+		HeadCommitOID: headOID,
+		TargetBranch:  targetBranch,
+		ActorID:       actorID,
+	})
+	if err != nil {
+		return err
+	}
+	in.Eligibility = *snap
+	return nil
 }
 
 func (s *Service) validateEnqueueItems(

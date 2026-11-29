@@ -469,3 +469,72 @@ func TestOrgRepoCreatorAccessAndOutsiderDenied_Issue109(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurity117_BFFGateEnqueueRequiresMaintainerAndAdminForEmergency(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	defer authSrv.Close()
+
+	gateUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"qe_1"}`))
+	}))
+	defer gateUpstream.Close()
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL: authSrv.URL,
+		GateUpstreamURL: gateUpstream.URL,
+		AllowedOrigins:  []string{"http://localhost:8080"},
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	writerCookies, writerCSRF, writerID := env.createUserAndLogin(t, "acme", "writer", "writer-passphrase-123")
+	maintCookies, maintCSRF, maintID := env.createUserAndLogin(t, "acme", "maint", "maint-passphrase-123")
+	adminCookies, adminCSRF, adminID := env.createUserAndLogin(t, "acme", "admin", "admin-passphrase-123")
+
+	if _, err := authSvc.SetRoleBinding(ctx, writerID, "core", auth.RoleWrite); err != nil {
+		t.Fatalf("SetRoleBinding writer: %v", err)
+	}
+	if _, err := authSvc.SetRoleBinding(ctx, maintID, "core", auth.RoleMaintainer); err != nil {
+		t.Fatalf("SetRoleBinding maint: %v", err)
+	}
+	if _, err := authSvc.SetRoleBinding(ctx, adminID, "core", auth.RoleAdmin); err != nil {
+		t.Fatalf("SetRoleBinding admin: %v", err)
+	}
+
+	post := func(cookies []*http.Cookie, csrf, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/gate/queues/entries", strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		req.Header.Set(web.CSRFHeaderName, csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	normalBody := `{"repo_id":"core","target_branch":"main","pull_request_id":"pr_1","head_commit_oid":"oid_1","priority":"normal"}`
+	emergencyBody := `{"repo_id":"core","target_branch":"main","pull_request_id":"pr_1","head_commit_oid":"oid_1","priority":"emergency"}`
+
+	if rec := post(writerCookies, writerCSRF, normalBody); rec.Code != http.StatusForbidden {
+		t.Fatalf("RoleWrite enqueue normal: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := post(maintCookies, maintCSRF, normalBody); rec.Code != http.StatusCreated {
+		t.Fatalf("RoleMaintainer enqueue normal: got %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	if rec := post(maintCookies, maintCSRF, emergencyBody); rec.Code != http.StatusForbidden {
+		t.Fatalf("RoleMaintainer enqueue emergency: got %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if rec := post(adminCookies, adminCSRF, emergencyBody); rec.Code != http.StatusCreated {
+		t.Fatalf("RoleAdmin enqueue emergency: got %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+}
