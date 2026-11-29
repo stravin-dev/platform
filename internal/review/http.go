@@ -55,6 +55,8 @@ func NewHandler(svc *Service) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.handleGetSignature)
 
 	// Repository catalog & GitData code browser endpoints (Wave 5)
+	api.HandleFunc("GET /v1/catalog/repos/public", h.handleListPublicRepositories)
+	api.HandleFunc("GET /v1/catalog/pulls/recent", h.handleListRecentPullRequests)
 	api.HandleFunc("PUT /v1/catalog/repos/{org}/{repo}", h.handleUpsertRepository)
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}", h.handleGetRepository)
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/overview", h.handleGetRepoOverview)
@@ -346,6 +348,58 @@ func (h *Handler) handleGetSignature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sig)
+}
+
+func (h *Handler) handleListPublicRepositories(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	repos, err := h.svc.ListPublicRepositories(r.Context(), q.Get("q"), limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": repos})
+}
+
+func (h *Handler) handleListRecentPullRequests(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 20
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	publicOnly := strings.EqualFold(strings.TrimSpace(q.Get("public_only")), "true")
+	callerID, _ := extractCallerIdentity(r)
+	if callerID == "" {
+		// Fail-closed: anonymous callers may only view pull requests on public repositories.
+		publicOnly = true
+	}
+
+	var repoIDs []string
+	if rawIDs := strings.TrimSpace(q.Get("repo_ids")); rawIDs != "" {
+		for _, part := range strings.Split(rawIDs, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				repoIDs = append(repoIDs, trimmed)
+			}
+		}
+	}
+
+	prs, err := h.svc.ListRecentPullRequests(r.Context(), ListRecentPRsFilter{
+		RepoIDs:    repoIDs,
+		PublicOnly: publicOnly,
+		Limit:      limit,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pull_requests": prs})
 }
 
 func (h *Handler) handleUpsertRepository(w http.ResponseWriter, r *http.Request) {

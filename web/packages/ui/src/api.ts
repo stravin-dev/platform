@@ -151,6 +151,38 @@ export interface PullRequestDetailResponse {
   stack_members: PullRequest[];
 }
 
+export interface RecentPullRequest extends PullRequest {
+  repo_full_name: string;
+  owner_slug: string;
+  repo_name: string;
+}
+
+export interface PublicOrganizationSummary {
+  id: string;
+  slug: string;
+  full_path: string;
+  display_name: string;
+  description: string;
+  avatar_url?: string;
+}
+
+export interface PublicUserSummary {
+  username: string;
+  display_name: string;
+  bio: string;
+  avatar_url?: string;
+}
+
+export interface DashboardResponse {
+  authenticated: boolean;
+  repositories: RepositoryItem[];
+  pull_requests: RecentPullRequest[];
+  organizations: UserOrgSummary[];
+  public_repositories?: RepositoryItem[];
+  public_organizations: PublicOrganizationSummary[];
+  public_users: PublicUserSummary[];
+}
+
 export interface ReviewItem {
   id: string;
   tenant_id: string;
@@ -646,6 +678,7 @@ export type OrgRole = "read" | "write" | "maintainer" | "admin" | "owner";
 export interface UserOrgSummary {
   org_id: string;
   slug: string;
+  full_path?: string;
   display_name: string;
   avatar_url?: string;
   verified_domain?: string;
@@ -2182,6 +2215,10 @@ export class StravinApiClient {
     return this.request<RepoCommitsResponse>(
       `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/commits${qs ? `?${qs}` : ""}`,
     );
+  }
+
+  getDashboard(): Promise<DashboardResponse> {
+    return this.request<DashboardResponse>("/api/v1/dashboard");
   }
 }
 

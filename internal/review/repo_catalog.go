@@ -541,6 +541,41 @@ func (s *Service) ListRepositories(ctx context.Context, filter ListReposFilter) 
 	return s.store.ListRepositories(ctx, tenantID, filter)
 }
 
+// ListPublicRepositories returns strictly public repositories ordered by updated_at DESC.
+func (s *Service) ListPublicRepositories(ctx context.Context, query string, limit int) ([]*Repository, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	return s.store.ListRepositories(ctx, tenantID, ListReposFilter{
+		Query:      strings.TrimSpace(query),
+		Visibility: RepoVisibilityPublic,
+		Sort:       "updated",
+		Limit:      limit,
+	})
+}
+
+// ListRecentPullRequests returns recent open pull requests enriched with repository coordinates.
+func (s *Service) ListRecentPullRequests(ctx context.Context, filter ListRecentPRsFilter) ([]*RecentPullRequest, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = 20
+	}
+	if filter.Limit > 100 {
+		filter.Limit = 100
+	}
+	return s.store.ListRecentPullRequests(ctx, tenantID, filter)
+}
+
 // ListRefs queries Core GitData.ListRefs for a repository.
 func (s *Service) ListRefs(ctx context.Context, ownerSlug, name, prefix string, limit uint32, cursor string) (*ListRefsResponse, error) {
 	if _, err := tenant.FromContext(ctx); err != nil {

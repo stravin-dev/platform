@@ -94,6 +94,8 @@ type Store interface {
 	GetOrganizationByID(ctx context.Context, tenantID, orgID string) (Organization, error)
 	ListChildOrganizations(ctx context.Context, tenantID, parentID string) ([]Organization, error)
 	ListDescendantOrganizations(ctx context.Context, tenantID, orgID string) ([]Organization, error)
+	ListPublicOrganizations(ctx context.Context, tenantID string, limit int) ([]Organization, error)
+	ListPublicUsers(ctx context.Context, tenantID string, limit int) ([]PublicUserSummary, error)
 	UpdateOrganization(ctx context.Context, org Organization) error
 	MoveOrganizationAtomic(ctx context.Context, tenantID, orgID, newParentID, newSlug string, maxDepth int, now time.Time) (Organization, []Organization, []OrgRedirectAlias, error)
 	DeleteOrganization(ctx context.Context, tenantID, orgID string) error

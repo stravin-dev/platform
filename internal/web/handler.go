@@ -202,6 +202,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 
 	// Session bootstrap & BFF-terminated auth flows
 	mux.HandleFunc("GET /api/v1/me", h.handleMe)
+	mux.HandleFunc("GET /api/v1/dashboard", h.handleDashboard)
 	mux.HandleFunc("POST /api/v1/auth/login/password", h.handlePasswordLogin)
 	mux.HandleFunc("POST /api/v1/auth/passkeys/login/finish", h.handlePasskeyLoginFinish)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.handleLogout)
@@ -260,6 +261,10 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
 	mux.HandleFunc("GET /api/v1/notify/stream", h.handleNotifyStream)
+
+	// Public-or-authenticated repo pulls read (anonymous allowed strictly for public repos)
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls", h.handlePublicOrAuthRepoPulls)
+	mux.HandleFunc("GET /api/v1/review/v1/repos/{repo_id}/pulls", h.handlePublicOrAuthRepoPulls)
 
 	// Proxied platform APIs
 	mux.HandleFunc("/api/v1/auth/", h.handleAuthProxy)

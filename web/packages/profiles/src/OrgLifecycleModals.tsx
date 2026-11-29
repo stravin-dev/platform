@@ -475,13 +475,17 @@ export function CreateRepoPage({
   }
 
   if (!session.authenticated) {
+    const returnTo =
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : "/new";
     return (
       <div className="mx-auto max-w-xl py-8">
         <EmptyState
           title="Sign in to create a repository"
           description="You must be signed in to create repositories under your personal namespace or an organization."
           action={
-            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin")}>
+            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin", { returnTo })}>
               Sign in
             </Button>
           }
@@ -744,13 +748,17 @@ export function CreateOrgPage({
   }
 
   if (!session.authenticated) {
+    const returnTo =
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : "/orgs/new";
     return (
       <div className="mx-auto max-w-xl py-8">
         <EmptyState
           title="Sign in to create an organization"
           description="You must be signed in to create a multi-member organization."
           action={
-            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin")}>
+            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin", { returnTo })}>
               Sign in
             </Button>
           }
@@ -950,10 +958,32 @@ export function AcceptInvitationPage({
               organization.
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" size="sm" onClick={() => openAuthModal("signin")}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  openAuthModal("signin", {
+                    returnTo:
+                      typeof window !== "undefined"
+                        ? window.location.pathname + window.location.search
+                        : `/invitations/${encodeURIComponent(token)}`,
+                  })
+                }
+              >
                 Sign in
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => openAuthModal("signup")}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  openAuthModal("signup", {
+                    returnTo:
+                      typeof window !== "undefined"
+                        ? window.location.pathname + window.location.search
+                        : `/invitations/${encodeURIComponent(token)}`,
+                  })
+                }
+              >
                 Create account
               </Button>
             </div>

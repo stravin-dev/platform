@@ -142,6 +142,123 @@ func (m *MemoryStore) ListPullRequests(_ context.Context, tenantID string, filte
 	return out, nil
 }
 
+func (m *MemoryStore) ListRecentPullRequests(_ context.Context, tenantID string, filter ListRecentPRsFilter) ([]*RecentPullRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	byID := make(map[string]*Repository)
+	byFullName := make(map[string]*Repository)
+	byName := make(map[string]*Repository)
+	nameCounts := make(map[string]int)
+	for _, r := range m.repos {
+		if r.TenantID != tenantID {
+			continue
+		}
+		if r.ID != "" {
+			byID[r.ID] = r
+		}
+		fullName := strings.ToLower(r.OwnerSlug + "/" + r.Name)
+		byFullName[fullName] = r
+		lowerName := strings.ToLower(r.Name)
+		nameCounts[lowerName]++
+		if nameCounts[lowerName] == 1 {
+			byName[lowerName] = r
+		} else {
+			delete(byName, lowerName)
+		}
+	}
+
+	var repoIDSet map[string]struct{}
+	if len(filter.RepoIDs) > 0 {
+		repoIDSet = make(map[string]struct{}, len(filter.RepoIDs))
+		for _, rid := range filter.RepoIDs {
+			trimmed := strings.TrimSpace(rid)
+			if trimmed != "" {
+				repoIDSet[trimmed] = struct{}{}
+				repoIDSet[strings.ToLower(trimmed)] = struct{}{}
+			}
+		}
+	}
+
+	out := make([]*RecentPullRequest, 0)
+	for _, pr := range m.prs {
+		if pr.TenantID != tenantID || !pr.State.IsOpenLike() {
+			continue
+		}
+		repo := byID[pr.RepoID]
+		if repo == nil {
+			repo = byFullName[strings.ToLower(pr.RepoID)]
+		}
+		if repo == nil {
+			repo = byName[strings.ToLower(pr.RepoID)]
+		}
+
+		if filter.PublicOnly {
+			if repo == nil || repo.Visibility != RepoVisibilityPublic {
+				continue
+			}
+		}
+
+		if repoIDSet != nil {
+			matched := false
+			if _, ok := repoIDSet[pr.RepoID]; ok {
+				matched = true
+			} else if _, ok := repoIDSet[strings.ToLower(pr.RepoID)]; ok {
+				matched = true
+			} else if repo != nil {
+				if _, ok := repoIDSet[repo.ID]; ok {
+					matched = true
+				} else if _, ok := repoIDSet[strings.ToLower(repo.OwnerSlug+"/"+repo.Name)]; ok {
+					matched = true
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+
+		item := &RecentPullRequest{
+			PullRequest: *clonePR(pr),
+		}
+		if repo != nil {
+			item.OwnerSlug = repo.OwnerSlug
+			item.RepoName = repo.Name
+			item.RepoFullName = repo.OwnerSlug + "/" + repo.Name
+		} else if idx := strings.LastIndex(pr.RepoID, "/"); idx > 0 {
+			item.OwnerSlug = pr.RepoID[:idx]
+			item.RepoName = pr.RepoID[idx+1:]
+			item.RepoFullName = pr.RepoID
+		} else {
+			item.RepoName = pr.RepoID
+			item.RepoFullName = pr.RepoID
+		}
+		out = append(out, item)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		if out[i].Number != out[j].Number {
+			return out[i].Number > out[j].Number
+		}
+		return out[i].ID > out[j].ID
+	})
+
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) ListOpenByRepo(_ context.Context, tenantID, repoID string) ([]*PullRequest, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

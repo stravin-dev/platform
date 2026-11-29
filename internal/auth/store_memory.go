@@ -1145,6 +1145,80 @@ func (s *MemoryStore) ListDescendantOrganizations(_ context.Context, tenantID, o
 	return out, nil
 }
 
+func (s *MemoryStore) ListPublicOrganizations(_ context.Context, tenantID string, limit int) ([]Organization, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Organization, 0)
+	for tk, org := range s.organizations {
+		if tk.tenantID != tenantID || org.IsPersonal {
+			continue
+		}
+		out = append(out, cloneOrg(org))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].FullPath < out[j].FullPath
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) ListPublicUsers(_ context.Context, tenantID string, limit int) ([]PublicUserSummary, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	type userRow struct {
+		summary   PublicUserSummary
+		updatedAt time.Time
+	}
+	rows := make([]userRow, 0)
+	for tk, p := range s.principals {
+		if tk.tenantID != tenantID || !p.Active {
+			continue
+		}
+		displayName := p.Username
+		bio := ""
+		avatarURL := ""
+		updatedAt := p.UpdatedAt
+		if prof, ok := s.userProfiles[tenantKey{tenantID, p.ID}]; ok {
+			if strings.TrimSpace(prof.DisplayName) != "" {
+				displayName = prof.DisplayName
+			}
+			bio = prof.Bio
+			avatarURL = prof.AvatarURL
+			if prof.UpdatedAt.After(updatedAt) {
+				updatedAt = prof.UpdatedAt
+			}
+		}
+		rows = append(rows, userRow{
+			summary: PublicUserSummary{
+				Username:    p.Username,
+				DisplayName: displayName,
+				Bio:         bio,
+				AvatarURL:   avatarURL,
+			},
+			updatedAt: updatedAt,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].updatedAt.Equal(rows[j].updatedAt) {
+			return rows[i].updatedAt.After(rows[j].updatedAt)
+		}
+		return rows[i].summary.Username < rows[j].summary.Username
+	})
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	out := make([]PublicUserSummary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.summary)
+	}
+	return out, nil
+}
+
 func (s *MemoryStore) UpdateOrganization(_ context.Context, org Organization) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -42,6 +42,10 @@ export {
   type Principal,
   type PullRequest,
   type PullRequestDetailResponse,
+  type RecentPullRequest,
+  type PublicOrganizationSummary,
+  type PublicUserSummary,
+  type DashboardResponse,
   type RequestOptions,
   type ReviewDecision,
   type ReviewItem,
@@ -144,9 +148,11 @@ export {
   AuthModal,
   AuthProvider,
   useAuth,
+  useOptionalAuth,
   type AuthContextValue,
   type AuthModalProps,
   type AuthProviderProps,
+  type OpenAuthModalOptions,
 } from "./auth";
 
 export {

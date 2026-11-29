@@ -1378,6 +1378,66 @@ func (s *PostgresStore) ListDescendantOrganizations(ctx context.Context, tenantI
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) ListPublicOrganizations(ctx context.Context, tenantID string, limit int) ([]Organization, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND is_personal = FALSE
+		ORDER BY updated_at DESC, full_path ASC
+		LIMIT $2`,
+		tenantID, limit,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	out := make([]Organization, 0)
+	for rows.Next() {
+		org, scanErr := scanOrganization(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, org)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListPublicUsers(ctx context.Context, tenantID string, limit int) ([]PublicUserSummary, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			p.username,
+			COALESCE(NULLIF(up.display_name, ''), p.username),
+			COALESCE(up.bio, ''),
+			COALESCE(up.avatar_url, '')
+		FROM auth.principals p
+		LEFT JOIN auth.user_profiles up
+		  ON up.tenant_id = p.tenant_id AND up.principal_id = p.id
+		WHERE p.tenant_id = $1 AND p.active = TRUE
+		ORDER BY GREATEST(p.updated_at, COALESCE(up.updated_at, p.updated_at)) DESC, p.username ASC
+		LIMIT $2`,
+		tenantID, limit,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	out := make([]PublicUserSummary, 0)
+	for rows.Next() {
+		var u PublicUserSummary
+		if scanErr := rows.Scan(&u.Username, &u.DisplayName, &u.Bio, &u.AvatarURL); scanErr != nil {
+			return nil, mapPGError(scanErr)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) DeleteOrganization(ctx context.Context, tenantID, orgID string) error {
 	_, err := s.DeleteOrganizationCascade(ctx, tenantID, orgID)
 	return err

@@ -6,6 +6,7 @@ import {
   EmptyState,
   VerifiedBadge,
   apiClient,
+  useOptionalAuth,
   type LanguageBreakdown,
   type RefEntry,
   type RepoBlobResponse,
@@ -145,8 +146,11 @@ export function RepoOverviewPage({
   initialMode = "tree",
   initialPath = "",
   onNavigate,
-  client = apiClient,
+  client: clientProp,
 }: RepoOverviewPageProps) {
+  const auth = useOptionalAuth();
+  const client = clientProp ?? auth?.client ?? apiClient;
+  const isAuthenticated = auth?.session.authenticated ?? false;
   const [overview, setOverview] = useState<RepoOverviewResponse | null>(null);
   const [activeRef, setActiveRef] = useState<string>(initialRef ?? "");
   const [mode, setMode] = useState<"tree" | "blob">(initialMode);
@@ -308,7 +312,7 @@ export function RepoOverviewPage({
           }
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 401)) {
           setNotFound(true);
           setOverview(null);
         } else {
@@ -323,7 +327,7 @@ export function RepoOverviewPage({
 
   useEffect(() => {
     void loadOverview(initialRef);
-  }, [loadOverview, initialRef]);
+  }, [loadOverview, initialRef, isAuthenticated]);
 
   const openTree = async (targetPath: string, targetRef = activeRef) => {
     setContentLoading(true);
@@ -484,13 +488,35 @@ export function RepoOverviewPage({
   }
 
   if (notFound || !overview) {
+    const returnTo =
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`;
     return (
       <EmptyState
-        title={`Repository ${org}/${repo} is not seeded yet`}
-        description={`Push commits to ${httpsUrl} or create this repository in stravin-review to browse its Git tree and README.`}
+        title={
+          auth && !auth.session.authenticated
+            ? `Repository ${org}/${repo} is private or not found`
+            : `Repository ${org}/${repo} is not seeded yet`
+        }
+        description={
+          auth && !auth.session.authenticated
+            ? "If this is a private repository you have access to, sign in to view it. Otherwise, check the URL or push commits to seed it."
+            : `Push commits to ${httpsUrl} or create this repository in stravin-review to browse its Git tree and README.`
+        }
         action={
-          <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-link">
-            git clone {httpsUrl}
+          <div className="flex flex-col items-center gap-3">
+            {auth && !auth.session.authenticated && (
+              <Button
+                variant="primary"
+                onClick={() => auth.openAuthModal("signin", { returnTo })}
+              >
+                Sign in to view private repository
+              </Button>
+            )}
+            <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-link">
+              git clone {httpsUrl}
+            </div>
           </div>
         }
       />

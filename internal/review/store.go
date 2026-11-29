@@ -10,6 +10,13 @@ type ListPRFilter struct {
 	Offset int
 }
 
+// ListRecentPRsFilter filters recent open pull requests across repositories within a tenant.
+type ListRecentPRsFilter struct {
+	RepoIDs    []string
+	PublicOnly bool
+	Limit      int
+}
+
 // Store defines the Geo-Ready persistence contract for stravin-review.
 // Every operation requires a non-empty tenantID and enforces strict tenant isolation.
 type Store interface {
@@ -17,6 +24,7 @@ type Store interface {
 	GetPullRequest(ctx context.Context, tenantID, prID string) (*PullRequest, error)
 	GetPullRequestByNumber(ctx context.Context, tenantID, repoID string, number int64) (*PullRequest, error)
 	ListPullRequests(ctx context.Context, tenantID string, filter ListPRFilter) ([]*PullRequest, error)
+	ListRecentPullRequests(ctx context.Context, tenantID string, filter ListRecentPRsFilter) ([]*RecentPullRequest, error)
 	ListOpenByRepo(ctx context.Context, tenantID, repoID string) ([]*PullRequest, error)
 	ListByStack(ctx context.Context, tenantID, stackID string) ([]*PullRequest, error)
 	UpdatePullRequest(ctx context.Context, pr *PullRequest) error

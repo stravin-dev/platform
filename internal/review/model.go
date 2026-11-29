@@ -104,6 +104,14 @@ type PullRequest struct {
 	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
+// RecentPullRequest enriches a PullRequest with repository catalog coordinates for dashboard feeds.
+type RecentPullRequest struct {
+	PullRequest
+	RepoFullName string `json:"repo_full_name"`
+	OwnerSlug    string `json:"owner_slug"`
+	RepoName     string `json:"repo_name"`
+}
+
 // Review records a reviewer decision on a pull request.
 type Review struct {
 	ID            string         `json:"id"`
