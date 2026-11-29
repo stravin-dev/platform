@@ -140,13 +140,9 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 		}
 	}()
 
-	jobEnv := map[string]string{
-		"STRAVIN_RUNTIME_URL":   runtimeURL,
-		"STRAVIN_CACHE_URL":     cacheURL,
-		"STRAVIN_RUNTIME_TOKEN": getToken(),
-	}
+	jobEnv := make(map[string]string)
 	if claim.Job.Spec != nil {
-		maps.Copy(jobEnv, claim.Job.Spec.Env)
+		copyAllowedEnv(jobEnv, claim.Job.Spec.Env)
 	}
 
 	var (
@@ -163,14 +159,19 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 				conclusion = run.ConclusionCancelled
 				break
 			}
-			jobEnv["STRAVIN_RUNTIME_TOKEN"] = getToken()
+			runtimeEnv := map[string]string{
+				"STRAVIN_RUNTIME_URL":   runtimeURL,
+				"STRAVIN_CACHE_URL":     cacheURL,
+				"STRAVIN_RUNTIME_TOKEN": getToken(),
+			}
 			res, stepErr := a.registry.Execute(execCtx, StepExecRequest{
-				Step:     step,
-				WorkDir:  a.cfg.WorkDir,
-				Env:      cloneMap(jobEnv),
-				PathDirs: append([]string(nil), pathDirs...),
-				State:    cloneMap(state),
-				Secrets:  []string{getToken(), claim.Lease.GitReadToken},
+				Step:       step,
+				WorkDir:    a.cfg.WorkDir,
+				Env:        cloneMap(jobEnv),
+				RuntimeEnv: runtimeEnv,
+				PathDirs:   append([]string(nil), pathDirs...),
+				State:      cloneMap(state),
+				Secrets:    []string{getToken(), claim.Lease.GitReadToken},
 				OnLog: func(stepID, line string) {
 					logSeq++
 					_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
