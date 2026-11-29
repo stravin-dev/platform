@@ -346,6 +346,17 @@ func validateShortText(field, raw string) (string, error) {
 	return trimmed, nil
 }
 
+func validateOrgDisplayName(raw string) (string, error) {
+	v, err := validateShortText("display_name", raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(v, "/") {
+		return "", fmt.Errorf("%w: display_name cannot contain '/'", ErrInvalidInput)
+	}
+	return v, nil
+}
+
 func validateSlug(field, raw string) (string, error) {
 	slug := strings.ToLower(strings.TrimSpace(raw))
 	if !reSlug.MatchString(slug) {
@@ -881,7 +892,7 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 		}
 	}
 
-	displayName, err := validateShortText("display_name", req.DisplayName)
+	displayName, err := validateOrgDisplayName(req.DisplayName)
 	if err != nil {
 		return OrganizationView{}, err
 	}
@@ -1217,7 +1228,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalI
 	}
 
 	if req.DisplayName != nil {
-		v, err := validateShortText("display_name", *req.DisplayName)
+		v, err := validateOrgDisplayName(*req.DisplayName)
 		if err != nil {
 			return OrganizationView{}, err
 		}

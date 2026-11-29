@@ -24,8 +24,12 @@ import {
   DeleteOrgModal,
   InviteMemberModal,
   ORG_ROLES,
+  ORG_SLASH_HINT,
+  blockSlashKeyDown,
   canCreateRepoWithRole,
   countOrgOwners,
+  stripOrgSlashes,
+  validateOrgDisplayName,
   validateOrgSlug,
 } from "./OrgLifecycleModals";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
@@ -88,6 +92,8 @@ export function OrgProfilePage({
   const [subOrgSlug, setSubOrgSlug] = useState("");
   const [subOrgName, setSubOrgName] = useState("");
   const [subOrgDesc, setSubOrgDesc] = useState("");
+  const [subOrgSlugSlashBlocked, setSubOrgSlugSlashBlocked] = useState(false);
+  const [subOrgNameSlashBlocked, setSubOrgNameSlashBlocked] = useState(false);
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
 
@@ -118,6 +124,7 @@ export function OrgProfilePage({
 
   // Settings form state
   const [editName, setEditName] = useState("");
+  const [editNameSlashBlocked, setEditNameSlashBlocked] = useState(false);
   const [editDesc, setEditDesc] = useState("");
   const [editLocation, setEditLocation] = useState("");
   const [editDomain, setEditDomain] = useState("");
@@ -282,10 +289,16 @@ export function OrgProfilePage({
   const handleSaveOrgSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    const nameErr = validateOrgDisplayName(editName, true);
+    if (nameErr) {
+      setError(nameErr);
+      return;
+    }
     setSavingSettings(true);
     setSettingsMsg(null);
     setError(null);
     const orgPath = profile.full_path || profile.slug;
+    setEditNameSlashBlocked(false);
     try {
       const updated = await client.updateOrgProfile(orgPath, {
         display_name: editName,
@@ -353,9 +366,9 @@ export function OrgProfilePage({
 
   const handleCreateSubOrg = async (e: React.FormEvent) => {
     e.preventDefault();
-    const slugErr = validateOrgSlug(subOrgSlug);
-    if (slugErr) {
-      setSubOrgError(slugErr);
+    const validationErr = validateOrgSlug(subOrgSlug) ?? validateOrgDisplayName(subOrgName);
+    if (validationErr) {
+      setSubOrgError(validationErr);
       return;
     }
     const cleanSlug = subOrgSlug.trim().toLowerCase();
@@ -374,6 +387,8 @@ export function OrgProfilePage({
       setSubOrgSlug("");
       setSubOrgName("");
       setSubOrgDesc("");
+      setSubOrgSlugSlashBlocked(false);
+      setSubOrgNameSlashBlocked(false);
       setSubOrgFormOpen(false);
     } catch (err) {
       setSubOrgError(
@@ -823,20 +838,44 @@ export function OrgProfilePage({
                           type="text"
                           required
                           value={subOrgSlug}
-                          onChange={(e) => setSubOrgSlug(e.target.value)}
+                          onKeyDown={(e) =>
+                            blockSlashKeyDown(e, () => setSubOrgSlugSlashBlocked(true))
+                          }
+                          onChange={(e) => {
+                            const { value, stripped } = stripOrgSlashes(e.target.value);
+                            setSubOrgSlug(value);
+                            setSubOrgSlugSlashBlocked(stripped);
+                          }}
                           placeholder="payments"
                           className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
                         />
+                        {subOrgSlugSlashBlocked && (
+                          <span className="mt-1 block text-xs text-accent-fg" role="status">
+                            {ORG_SLASH_HINT}
+                          </span>
+                        )}
                       </label>
                       <label className="block">
                         <span className="text-xs font-medium text-text-muted">Display name</span>
                         <input
                           type="text"
                           value={subOrgName}
-                          onChange={(e) => setSubOrgName(e.target.value)}
+                          onKeyDown={(e) =>
+                            blockSlashKeyDown(e, () => setSubOrgNameSlashBlocked(true))
+                          }
+                          onChange={(e) => {
+                            const { value, stripped } = stripOrgSlashes(e.target.value);
+                            setSubOrgName(value);
+                            setSubOrgNameSlashBlocked(stripped);
+                          }}
                           placeholder="Payments Engineering"
                           className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                         />
+                        {subOrgNameSlashBlocked && (
+                          <span className="mt-1 block text-xs text-accent-fg" role="status">
+                            {ORG_SLASH_HINT}
+                          </span>
+                        )}
                       </label>
                     </div>
                     <label className="block">
@@ -1443,9 +1482,19 @@ export function OrgProfilePage({
                 <input
                   type="text"
                   value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
+                  onKeyDown={(e) => blockSlashKeyDown(e, () => setEditNameSlashBlocked(true))}
+                  onChange={(e) => {
+                    const { value, stripped } = stripOrgSlashes(e.target.value);
+                    setEditName(value);
+                    setEditNameSlashBlocked(stripped);
+                  }}
                   className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                 />
+                {editNameSlashBlocked && (
+                  <span className="mt-1 block text-xs text-accent-fg" role="status">
+                    {ORG_SLASH_HINT}
+                  </span>
+                )}
               </label>
               <label className="block">
                 <span className="text-xs font-medium text-text-muted">Description</span>

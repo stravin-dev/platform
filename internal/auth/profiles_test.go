@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -482,4 +483,40 @@ func TestSeedDevProfiles_IdempotentAndConcurrentSafe(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestOrganizationSlashDisallowed(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	svc, _ := newProfileTestHarness(t, now)
+	ctx := tenant.WithTenant(context.Background(), "default")
+	alice, _ := createUserAndSession(t, svc, "default", "alice")
+
+	if _, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme/payments",
+		DisplayName: "Acme Payments",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateOrganization with slash in slug: expected ErrInvalidInput, got %v", err)
+	}
+
+	if _, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme / Payments",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateOrganization with slash in display_name: expected ErrInvalidInput, got %v", err)
+	}
+
+	org, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme Corp",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization valid: %v", err)
+	}
+
+	badName := "Acme / Engineering"
+	if _, err := svc.UpdateOrganization(ctx, org.Slug, alice.ID, UpdateOrganizationRequest{
+		DisplayName: &badName,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("UpdateOrganization with slash in display_name: expected ErrInvalidInput, got %v", err)
+	}
 }
