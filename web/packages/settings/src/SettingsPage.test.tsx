@@ -177,6 +177,101 @@ describe("SettingsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("allows editing branch pattern when a policy exists and encodes nested org repoId", async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      requestedUrls.push(`${method} ${url}`);
+
+      if (url === "/api/v1/gate/repos/hello%2Fworld%2Fbar/policies" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            policies: [
+              {
+                repo_id: "hello/world/bar",
+                branch_pattern: "main",
+                required_approvals: 2,
+                require_signed_commits: true,
+                require_linear_history: true,
+                required_checks: [],
+                allow_tree_oid_reuse: true,
+                merge_queue_enabled: false,
+                default_stack_merge_mode: "FULL_STACK_ATOMIC",
+                max_batch_size: 4,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url === "/api/v1/gate/repos/hello%2Fworld%2Fbar/policies" && method === "PUT") {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ keys: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SettingsPage repoId="hello/world/bar" />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getAllByText("Branches & Gate")[0]!);
+    expect(await screen.findByDisplayValue("2")).toBeInTheDocument();
+
+    const patternInput = screen.getByLabelText("Branch pattern");
+    fireEvent.change(patternInput, { target: { value: "release/*" } });
+    expect(patternInput).toHaveValue("release/*");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(
+      await screen.findByText('Saved branch protection policy for "release/*".'),
+    ).toBeInTheDocument();
+    expect(requestedUrls).toContain("GET /api/v1/gate/repos/hello%2Fworld%2Fbar/policies");
+    expect(requestedUrls).toContain("PUT /api/v1/gate/repos/hello%2Fworld%2Fbar/policies");
+    expect(
+      requestedUrls.filter((u) => u === "GET /api/v1/gate/repos/hello%2Fworld%2Fbar/policies"),
+    ).toHaveLength(1);
+  });
+
+  it("surfaces errors when loading branch policies fails", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
+        return new Response(JSON.stringify({ error: "gate database schema error" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ keys: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SettingsPage repoId="hello/bar" />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getAllByText("Branches & Gate")[0]!);
+    expect(await screen.findByText("gate database schema error")).toBeInTheDocument();
+  });
+
   it("uploads, replaces, and deletes user avatar in Profile & Avatar section", async () => {
     let avatarUrl = "/api/v1/avatars/users/alice";
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {

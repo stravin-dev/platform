@@ -7,8 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -213,5 +216,105 @@ func TestRunVerdictConsumer_TenantBindingAndProcessing(t *testing.T) {
 	entryAfter, _ := svc.GetQueueEntry(ctx, entry.ID)
 	if entryAfter.State != EntryStateMerged {
 		t.Fatalf("expected entry merged via JetStream verdict consumer, got %s", entryAfter.State)
+	}
+}
+
+type stubGateRBACChecker struct {
+	roles map[string]string // principal|repo -> highest role
+}
+
+func (s *stubGateRBACChecker) CheckPermission(_ context.Context, _, principalID, repoID, minimumRole string) (bool, error) {
+	rank := map[string]int{
+		rbac.RoleRead:       1,
+		rbac.RoleWrite:      2,
+		rbac.RoleMaintainer: 3,
+		rbac.RoleAdmin:      4,
+		rbac.RoleOwner:      5,
+	}
+	got := rank[s.roles[principalID+"|"+repoID]]
+	want := rank[minimumRole]
+	return want > 0 && got >= want, nil
+}
+
+func TestHTTPHandler_BranchPoliciesOrgAndNestedOrgRBAC(t *testing.T) {
+	checker := &stubGateRBACChecker{
+		roles: map[string]string{
+			"usr_admin|hello/bar":       rbac.RoleAdmin,
+			"usr_read|hello/bar":        rbac.RoleRead,
+			"usr_admin|hello/world/bar": rbac.RoleAdmin,
+			"usr_read|hello/world/bar":  rbac.RoleRead,
+		},
+	}
+	svc := NewService(NewMemoryStore())
+	handler := NewHandler(svc, WithRBACChecker(checker))
+
+	for _, repoID := range []string{"hello/bar", "hello/world/bar"} {
+		t.Run(repoID, func(t *testing.T) {
+			escaped := url.PathEscape(repoID)
+
+			doReq := func(method, path, actor string, body any) *httptest.ResponseRecorder {
+				var buf bytes.Buffer
+				if body != nil {
+					_ = json.NewEncoder(&buf).Encode(body)
+				}
+				r := httptest.NewRequest(method, path, &buf)
+				r.Header.Set(tenant.HeaderName, "default")
+				if actor != "" {
+					r.Header.Set(rbac.ActorHeaderName, actor)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				return w
+			}
+
+			// Missing actor -> 401
+			if w := doReq(http.MethodGet, "/v1/repos/"+escaped+"/policies", "", nil); w.Code != http.StatusUnauthorized {
+				t.Fatalf("GET policies without actor = %d, want 401", w.Code)
+			}
+
+			// Empty list returns JSON array [], never null
+			w := doReq(http.MethodGet, "/v1/repos/"+escaped+"/policies", "usr_read", nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET policies (empty) = %d body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), `"policies":[]`) {
+				t.Fatalf("expected non-null empty policies array, got %s", w.Body.String())
+			}
+
+			// Missing branch policy returns 404
+			if w := doReq(http.MethodGet, "/v1/repos/"+escaped+"/policies/main", "usr_read", nil); w.Code != http.StatusNotFound {
+				t.Fatalf("GET missing policy = %d (%s), want 404", w.Code, w.Body.String())
+			}
+
+			// RoleRead cannot PUT branch policy -> 403
+			mqFalse := false
+			in := SetBranchPolicyInput{
+				BranchPattern:     "main",
+				RequiredApprovals: 1,
+				MergeQueueEnabled: &mqFalse,
+			}
+			if w := doReq(http.MethodPut, "/v1/repos/"+escaped+"/policies", "usr_read", in); w.Code != http.StatusForbidden {
+				t.Fatalf("PUT policy as reader = %d, want 403", w.Code)
+			}
+
+			// RoleAdmin can PUT branch policy -> 200
+			w = doReq(http.MethodPut, "/v1/repos/"+escaped+"/policies", "usr_admin", in)
+			if w.Code != http.StatusOK {
+				t.Fatalf("PUT policy as admin = %d (%s), want 200", w.Code, w.Body.String())
+			}
+
+			// RoleRead can GET the saved policy -> 200
+			w = doReq(http.MethodGet, "/v1/repos/"+escaped+"/policies/main", "usr_read", nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("GET saved policy = %d (%s), want 200", w.Code, w.Body.String())
+			}
+			var got BranchPolicy
+			if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+				t.Fatalf("decode policy: %v", err)
+			}
+			if got.RepoID != repoID || got.BranchPattern != "main" || got.RequiredApprovals != 1 || got.MergeQueueEnabled {
+				t.Fatalf("unexpected policy: %+v", got)
+			}
+		})
 	}
 }

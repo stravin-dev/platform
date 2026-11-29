@@ -128,6 +128,9 @@ func (h *Handler) handleListBranchPolicies(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
+	if policies == nil {
+		policies = []*BranchPolicy{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"policies": policies})
 }
 

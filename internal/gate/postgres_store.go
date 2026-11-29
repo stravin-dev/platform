@@ -30,11 +30,19 @@ func nullableText(s string) sql.NullString {
 }
 
 func (s *PostgresStore) UpsertBranchPolicy(ctx context.Context, p *BranchPolicy) error {
-	checksJSON, err := json.Marshal(p.RequiredChecks)
+	requiredChecks := p.RequiredChecks
+	if requiredChecks == nil {
+		requiredChecks = []RequiredCheck{}
+	}
+	checksJSON, err := json.Marshal(requiredChecks)
 	if err != nil {
 		return fmt.Errorf("marshal required_checks: %w", err)
 	}
-	appsJSON, err := json.Marshal(p.AllowedAppIDs)
+	allowedApps := p.AllowedAppIDs
+	if allowedApps == nil {
+		allowedApps = []string{}
+	}
+	appsJSON, err := json.Marshal(allowedApps)
 	if err != nil {
 		return fmt.Errorf("marshal allowed_app_ids: %w", err)
 	}
@@ -135,7 +143,7 @@ func (s *PostgresStore) ListBranchPolicies(ctx context.Context, tenantID, repoID
 	}
 	defer rows.Close()
 
-	var out []*BranchPolicy
+	out := make([]*BranchPolicy, 0)
 	for rows.Next() {
 		p, scanErr := scanBranchPolicy(rows)
 		if scanErr != nil {
@@ -147,7 +155,11 @@ func (s *PostgresStore) ListBranchPolicies(ctx context.Context, tenantID, repoID
 }
 
 func (s *PostgresStore) CreateQueueEntry(ctx context.Context, e *MergeQueueEntry) error {
-	stackJSON, err := json.Marshal(e.StackItems)
+	stackItems := e.StackItems
+	if stackItems == nil {
+		stackItems = []StackItem{}
+	}
+	stackJSON, err := json.Marshal(stackItems)
 	if err != nil {
 		return fmt.Errorf("marshal stack_items: %w", err)
 	}
@@ -175,7 +187,11 @@ func (s *PostgresStore) CreateQueueEntry(ctx context.Context, e *MergeQueueEntry
 }
 
 func (s *PostgresStore) UpdateQueueEntry(ctx context.Context, e *MergeQueueEntry) error {
-	stackJSON, err := json.Marshal(e.StackItems)
+	stackItems := e.StackItems
+	if stackItems == nil {
+		stackItems = []StackItem{}
+	}
+	stackJSON, err := json.Marshal(stackItems)
 	if err != nil {
 		return fmt.Errorf("marshal stack_items: %w", err)
 	}

@@ -719,3 +719,135 @@ func TestSecurity_WebhooksDLQCrossRepoIsolation_Issue118(t *testing.T) {
 		t.Fatalf("expected 2 legitimate replay hits for alice via BFF, got %d", victimHits.Load())
 	}
 }
+
+func TestSecurity141_BFFGateBranchPoliciesAndPRMergeEndToEnd(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	checker := rbac.NewHTTPChecker(authSrv.URL, authSrv.Client())
+
+	gateSvc := gate.NewService(gate.NewMemoryStore())
+	gateSrv := httptest.NewServer(gate.NewHandler(gateSvc, gate.WithRBACChecker(checker)))
+	t.Cleanup(gateSrv.Close)
+
+	reviewSvc := review.NewService(
+		review.NewMemoryStore(),
+		review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateSrv.URL, gateSrv.Client())),
+	)
+	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc, review.WithRBACChecker(checker)))
+	t.Cleanup(reviewSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		ReviewUpstreamURL: reviewSrv.URL,
+		GateUpstreamURL:   gateSrv.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "alice-strong-pass")
+	bobCookies, bobCSRF, _ := env.createUserAndLogin(t, "acme", "bob", "bob-strong-pass")
+
+	helloOrg, err := authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "hello",
+		DisplayName: "Hello Org",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(hello): %v", err)
+	}
+	if _, err := authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "world",
+		DisplayName: "World Sub-Org",
+		ParentID:    helloOrg.ID,
+	}); err != nil {
+		t.Fatalf("CreateOrganization(hello/world): %v", err)
+	}
+
+	sendAs := func(cookies []*http.Cookie, csrf, method, rawURL, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, rawURL, strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, repoID := range []string{"hello/bar", "hello/world/bar"} {
+		t.Run(repoID, func(t *testing.T) {
+			escaped := url.PathEscape(repoID)
+
+			// 1. Empty branch policies list -> 200 with [] (not null), specific branch -> 404.
+			listRec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/gate/repos/"+escaped+"/policies", "")
+			if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"policies":[]`) {
+				t.Fatalf("alice list empty policies: got %d (%s), want 200 with []", listRec.Code, listRec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/gate/repos/"+escaped+"/policies/main", ""); rec.Code != http.StatusNotFound {
+				t.Fatalf("alice get missing policy: got %d (%s), want 404", rec.Code, rec.Body.String())
+			}
+
+			// 2. Open PR #1 and merge via numeric PR number with no policy configured -> 200 OK.
+			open1 := `{"title":"First PR","author_id":"` + aliceID + `","source_branch":"feat/1","target_branch":"main","head_commit_oid":"1111111111111111111111111111111111111111","base_commit_oid":"0000000000000000000000000000000000000000","object_format":"sha1"}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls", open1); rec.Code != http.StatusCreated {
+				t.Fatalf("open PR #1: got %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/1/merge", `{}`); rec.Code != http.StatusOK {
+				t.Fatalf("merge PR #1 (no policy): got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+
+			// 3. Save branch protection policy via BFF -> stravin-gate -> 200 OK.
+			policyBody := `{"branch_pattern":"main","required_approvals":1,"merge_queue_enabled":false,"require_linear_history":true}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPut, "/api/v1/gate/repos/"+escaped+"/policies", policyBody); rec.Code != http.StatusOK {
+				t.Fatalf("alice save policy: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			getRec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/gate/repos/"+escaped+"/policies/main", "")
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("alice get saved policy: got %d (%s), want 200", getRec.Code, getRec.Body.String())
+			}
+
+			// 4. Open PR #2 -> blocked (422) until approved, then merges cleanly (200).
+			open2 := `{"title":"Second PR","author_id":"` + aliceID + `","source_branch":"feat/2","target_branch":"main","head_commit_oid":"2222222222222222222222222222222222222222","base_commit_oid":"1111111111111111111111111111111111111111","object_format":"sha1"}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls", open2); rec.Code != http.StatusCreated {
+				t.Fatalf("open PR #2: got %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/merge", `{}`); rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("merge PR #2 before approval: got %d (%s), want 422", rec.Code, rec.Body.String())
+			}
+			approveBody := `{"reviewer_id":"` + aliceID + `","decision":"APPROVED","summary":"LGTM"}`
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/reviews", approveBody); rec.Code != http.StatusCreated {
+				t.Fatalf("approve PR #2: got %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/merge", `{}`); rec.Code != http.StatusOK {
+				t.Fatalf("merge PR #2 after approval: got %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+
+			// 5. Outsider Bob is denied (403) on policy read/write and PR merge.
+			if rec := sendAs(bobCookies, bobCSRF, http.MethodGet, "/api/v1/gate/repos/"+escaped+"/policies", ""); rec.Code != http.StatusForbidden {
+				t.Fatalf("bob list policies: got %d, want 403", rec.Code)
+			}
+			if rec := sendAs(bobCookies, bobCSRF, http.MethodPut, "/api/v1/gate/repos/"+escaped+"/policies", policyBody); rec.Code != http.StatusForbidden {
+				t.Fatalf("bob put policy: got %d, want 403", rec.Code)
+			}
+			if rec := sendAs(bobCookies, bobCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/merge", `{}`); rec.Code != http.StatusForbidden {
+				t.Fatalf("bob merge PR: got %d, want 403", rec.Code)
+			}
+		})
+	}
+}
