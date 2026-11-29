@@ -12,9 +12,23 @@ import (
 	"stravin.dev/platform/pkg/tenant"
 )
 
+type stubEligibilityProvider struct {
+	fn func(ctx context.Context, req EligibilityRequest) (*EligibilitySnapshot, error)
+}
+
+func (s *stubEligibilityProvider) GetPREligibility(ctx context.Context, req EligibilityRequest) (*EligibilitySnapshot, error) {
+	return s.fn(ctx, req)
+}
+
 func TestHTTPHandler_EndToEndAndTenantMiddleware(t *testing.T) {
 	pubSpy := &spyPublisher{}
-	svc := NewService(NewMemoryStore(), WithEventPublisher(pubSpy))
+	elig := &stubEligibilityProvider{
+		fn: func(_ context.Context, req EligibilityRequest) (*EligibilitySnapshot, error) {
+			snap := approvedEligibility(req.HeadCommitOID)
+			return &snap, nil
+		},
+	}
+	svc := NewService(NewMemoryStore(), WithEventPublisher(pubSpy), WithEligibilityProvider(elig))
 	handler := NewHandler(svc)
 
 	// Health checks do not require tenant header.

@@ -242,7 +242,50 @@ func (h *Handler) handleGateRepoProxy(minRole auth.Role) http.HandlerFunc {
 }
 
 func (h *Handler) handleGateEnqueueProxy(w http.ResponseWriter, r *http.Request) {
-	h.serveBodyRepoProxy(w, r, h.gateProxy, auth.RoleWrite, false)
+	if h.gateProxy == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var peek struct {
+		RepoID   string `json:"repo_id"`
+		Priority string `json:"priority"`
+	}
+	if err := json.Unmarshal(rawBody, &peek); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	target := strings.TrimSpace(peek.RepoID)
+	if target == "" {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return
+	}
+	minRole := auth.RoleMaintainer
+	if strings.EqualFold(strings.TrimSpace(peek.Priority), "emergency") {
+		minRole = auth.RoleAdmin
+	}
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, target, minRole) {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(rawBody))
+	r.ContentLength = int64(len(rawBody))
+	h.gateProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
 }
 
 func (h *Handler) handleGateEvictProxy(w http.ResponseWriter, r *http.Request) {

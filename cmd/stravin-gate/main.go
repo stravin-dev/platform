@@ -61,6 +61,11 @@ func run() error {
 		opts = append(opts, gate.WithRunClient(runClient))
 		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
 	}
+	if reviewURL := os.Getenv("STRAVIN_REVIEW_URL"); reviewURL != "" {
+		reviewClient := gate.NewHTTPReviewClient(reviewURL)
+		opts = append(opts, gate.WithReviewClient(reviewClient), gate.WithEligibilityProvider(reviewClient))
+		tp.Logger.Info("configured Stravin Review HTTP client", "url", reviewURL)
+	}
 
 	var temporalWorker worker.Worker
 	if temporalAddr := resolveTemporalAddr(os.Getenv); temporalAddr != "" {
