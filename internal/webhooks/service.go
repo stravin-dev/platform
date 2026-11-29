@@ -386,13 +386,44 @@ func (s *Service) ListDeliveries(ctx context.Context, endpointID string, status 
 	return s.store.ListDeliveries(ctx, tenantID, endpointID, status, limit)
 }
 
-// ListDLQEntries lists dead-lettered webhook deliveries for the caller's tenant.
-func (s *Service) ListDLQEntries(ctx context.Context, endpointID string, limit int) ([]DLQEntry, error) {
+// GetDLQEntry retrieves a dead-lettered webhook entry by DLQ ID or Delivery ID scoped to the caller's tenant.
+func (s *Service) GetDLQEntry(ctx context.Context, dlqOrDeliveryID string) (DLQEntry, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return DLQEntry{}, err
+	}
+	entry, err := s.store.GetDLQEntry(ctx, tenantID, dlqOrDeliveryID)
+	if errors.Is(err, ErrNotFound) {
+		entry, err = s.store.GetDLQEntryByDeliveryID(ctx, tenantID, dlqOrDeliveryID)
+	}
+	if err != nil {
+		return DLQEntry{}, err
+	}
+	return entry, nil
+}
+
+// ListDLQEntries lists dead-lettered webhook deliveries scoped to repoID within the caller's tenant.
+// Pass repoID="*" only for tenant-wide org-admin queries. When endpointID is provided, it must belong to repoID.
+func (s *Service) ListDLQEntries(ctx context.Context, repoID, endpointID string, limit int) ([]DLQEntry, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListDLQEntries(ctx, tenantID, endpointID, limit)
+	repoID = strings.TrimSpace(repoID)
+	endpointID = strings.TrimSpace(endpointID)
+	if repoID == "" {
+		return nil, fmt.Errorf("%w: repo_id is required", ErrInvalidArgument)
+	}
+	if endpointID != "" {
+		ep, epErr := s.store.GetEndpoint(ctx, tenantID, endpointID)
+		if epErr != nil {
+			return nil, epErr
+		}
+		if repoID != "*" && ep.RepoID != repoID {
+			return nil, ErrNotFound
+		}
+	}
+	return s.store.ListDLQEntries(ctx, tenantID, repoID, endpointID, limit)
 }
 
 // ReplayDLQ re-enqueues and delivers a dead-lettered webhook entry by DLQ ID or Delivery ID,
@@ -402,10 +433,7 @@ func (s *Service) ReplayDLQ(ctx context.Context, dlqOrDeliveryID string) (Delive
 	if err != nil {
 		return Delivery{}, err
 	}
-	entry, err := s.store.GetDLQEntry(ctx, tenantID, dlqOrDeliveryID)
-	if errors.Is(err, ErrNotFound) {
-		entry, err = s.store.GetDLQEntryByDeliveryID(ctx, tenantID, dlqOrDeliveryID)
-	}
+	entry, err := s.GetDLQEntry(ctx, dlqOrDeliveryID)
 	if err != nil {
 		return Delivery{}, err
 	}

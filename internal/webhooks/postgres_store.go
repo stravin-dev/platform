@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -359,7 +360,12 @@ func (p *PostgresStore) GetDLQEntryByDeliveryID(ctx context.Context, tenantID, d
 	return scanDLQ(row)
 }
 
-func (p *PostgresStore) ListDLQEntries(ctx context.Context, tenantID, endpointID string, limit int) ([]DLQEntry, error) {
+func (p *PostgresStore) ListDLQEntries(ctx context.Context, tenantID, repoID, endpointID string, limit int) ([]DLQEntry, error) {
+	repoID = strings.TrimSpace(repoID)
+	endpointID = strings.TrimSpace(endpointID)
+	if repoID == "" {
+		return nil, ErrInvalidArgument
+	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -367,20 +373,39 @@ func (p *PostgresStore) ListDLQEntries(ctx context.Context, tenantID, endpointID
 		rows pgx.Rows
 		err  error
 	)
-	if endpointID != "" {
+	switch {
+	case repoID == "*" && endpointID != "":
 		rows, err = p.pool.Query(ctx, `
 			SELECT tenant_id, id, endpoint_id, delivery_id, event_id, event_type,
 			       payload_json, failure_reason, attempt_count, dead_lettered_at, replayed_at
 			FROM webhooks.dlq_entries
 			WHERE tenant_id = $1 AND endpoint_id = $2
 			ORDER BY dead_lettered_at DESC LIMIT $3`, tenantID, endpointID, limit)
-	} else {
+	case repoID == "*":
 		rows, err = p.pool.Query(ctx, `
 			SELECT tenant_id, id, endpoint_id, delivery_id, event_id, event_type,
 			       payload_json, failure_reason, attempt_count, dead_lettered_at, replayed_at
 			FROM webhooks.dlq_entries
 			WHERE tenant_id = $1
 			ORDER BY dead_lettered_at DESC LIMIT $2`, tenantID, limit)
+	case endpointID != "":
+		rows, err = p.pool.Query(ctx, `
+			SELECT d.tenant_id, d.id, d.endpoint_id, d.delivery_id, d.event_id, d.event_type,
+			       d.payload_json, d.failure_reason, d.attempt_count, d.dead_lettered_at, d.replayed_at
+			FROM webhooks.dlq_entries d
+			INNER JOIN webhooks.endpoints e
+			        ON e.tenant_id = d.tenant_id AND e.id = d.endpoint_id
+			WHERE d.tenant_id = $1 AND e.repo_id = $2 AND d.endpoint_id = $3
+			ORDER BY d.dead_lettered_at DESC LIMIT $4`, tenantID, repoID, endpointID, limit)
+	default:
+		rows, err = p.pool.Query(ctx, `
+			SELECT d.tenant_id, d.id, d.endpoint_id, d.delivery_id, d.event_id, d.event_type,
+			       d.payload_json, d.failure_reason, d.attempt_count, d.dead_lettered_at, d.replayed_at
+			FROM webhooks.dlq_entries d
+			INNER JOIN webhooks.endpoints e
+			        ON e.tenant_id = d.tenant_id AND e.id = d.endpoint_id
+			WHERE d.tenant_id = $1 AND e.repo_id = $2
+			ORDER BY d.dead_lettered_at DESC LIMIT $3`, tenantID, repoID, limit)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list webhook dlq entries: %w", err)

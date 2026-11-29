@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -207,7 +208,12 @@ func (m *MemoryStore) GetDLQEntryByDeliveryID(_ context.Context, tenantID, deliv
 	return DLQEntry{}, ErrNotFound
 }
 
-func (m *MemoryStore) ListDLQEntries(_ context.Context, tenantID, endpointID string, limit int) ([]DLQEntry, error) {
+func (m *MemoryStore) ListDLQEntries(_ context.Context, tenantID, repoID, endpointID string, limit int) ([]DLQEntry, error) {
+	repoID = strings.TrimSpace(repoID)
+	endpointID = strings.TrimSpace(endpointID)
+	if repoID == "" {
+		return nil, ErrInvalidArgument
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []DLQEntry
@@ -217,6 +223,12 @@ func (m *MemoryStore) ListDLQEntries(_ context.Context, tenantID, endpointID str
 		}
 		if endpointID != "" && e.EndpointID != endpointID {
 			continue
+		}
+		if repoID != "*" {
+			ep, ok := m.endpoints[compositeKey(tenantID, e.EndpointID)]
+			if !ok || !tenant.Match(tenantID, ep.TenantID) || ep.RepoID != repoID {
+				continue
+			}
 		}
 		out = append(out, cloneDLQ(e))
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"stravin.dev/platform/internal/auth"
@@ -16,6 +17,7 @@ import (
 	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/internal/web"
 	"stravin.dev/platform/internal/webhooks"
+	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 	"stravin.dev/platform/pkg/workflow"
@@ -536,5 +538,184 @@ func TestSecurity117_BFFGateEnqueueRequiresMaintainerAndAdminForEmergency(t *tes
 	}
 	if rec := post(adminCookies, adminCSRF, emergencyBody); rec.Code != http.StatusCreated {
 		t.Fatalf("RoleAdmin enqueue emergency: got %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurity_WebhooksDLQCrossRepoIsolation_Issue118(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	var (
+		victimOK   atomic.Bool
+		victimHits atomic.Int32
+		sandboxOK  atomic.Bool
+	)
+	victimTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !victimOK.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		victimHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(victimTarget.Close)
+
+	sandboxTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !sandboxOK.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(sandboxTarget.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	checker := rbac.NewHTTPChecker(authSrv.URL, authSrv.Client())
+	webhooksSvc, err := webhooks.NewService(
+		webhooks.NewMemoryStore(),
+		webhooks.WithSSRFConfig(webhooks.SSRFConfig{AllowPrivateNetworks: true, RequireHTTPS: false}),
+		webhooks.WithBackoff(webhooks.BackoffPolicy{MaxAttempts: 1}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	webhooksSrv := httptest.NewServer(webhooks.NewHandler(webhooksSvc, webhooks.WithRBACChecker(checker)))
+	t.Cleanup(webhooksSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:     authSrv.URL,
+		WebhooksUpstreamURL: webhooksSrv.URL,
+		AllowedOrigins:      []string{"http://localhost:8080"},
+		DefaultTenantID:     "acme",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "alice-strong-pass")
+	bobCookies, bobCSRF, bobID := env.createUserAndLogin(t, "acme", "bob", "bob-strong-pass")
+
+	if _, err := authSvc.SetRoleBinding(ctx, aliceID, "secret-repo", auth.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authSvc.SetRoleBinding(ctx, bobID, "sandbox-repo", auth.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+
+	victimEP, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "secret-repo",
+		URL:    victimTarget.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandboxEP, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "sandbox-repo",
+		URL:    sandboxTarget.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = webhooksSvc.FanOutEvent(ctx, events.Envelope{
+		EventID:   "evt_secret",
+		EventType: "core.ref.updated",
+		TenantID:  "acme",
+		RepoID:    "secret-repo",
+		Payload:   json.RawMessage(`{"classified":"top-secret-dlq-payload"}`),
+	})
+	_, _ = webhooksSvc.FanOutEvent(ctx, events.Envelope{
+		EventID:   "evt_sandbox",
+		EventType: "core.ref.updated",
+		TenantID:  "acme",
+		RepoID:    "sandbox-repo",
+		Payload:   json.RawMessage(`{"sandbox":"ok"}`),
+	})
+
+	victimEntries, err := webhooksSvc.ListDLQEntries(ctx, "secret-repo", victimEP.Endpoint.ID, 10)
+	if err != nil || len(victimEntries) != 1 {
+		t.Fatalf("expected 1 victim DLQ entry, got %d (err=%v)", len(victimEntries), err)
+	}
+	victimDLQ := victimEntries[0]
+
+	victimOK.Store(true)
+	sandboxOK.Store(true)
+
+	sendAs := func(cookies []*http.Cookie, csrf, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Bob (admin of sandbox-repo) lists DLQ with ?repo_id=sandbox-repo: only sandbox entry returned.
+	bobList := sendAs(bobCookies, bobCSRF, http.MethodGet, "/api/v1/webhooks/dlq?repo_id=sandbox-repo", "")
+	if bobList.Code != http.StatusOK {
+		t.Fatalf("bob list own repo DLQ: got %d (%s)", bobList.Code, bobList.Body.String())
+	}
+	if strings.Contains(bobList.Body.String(), "top-secret-dlq-payload") {
+		t.Fatalf("cross-repo DLQ payload disclosed to bob via BFF: %s", bobList.Body.String())
+	}
+	var bobResp struct {
+		Entries []webhooks.DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(bobList.Body.Bytes(), &bobResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(bobResp.Entries) != 1 || bobResp.Entries[0].EndpointID != sandboxEP.Endpoint.ID {
+		t.Fatalf("expected only sandbox DLQ entry, got %+v", bobResp.Entries)
+	}
+
+	// Bob denied on tenant-wide DLQ, victim endpoint DLQ, and victim replay (with or without ?repo_id=sandbox-repo).
+	bobDenied := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/webhooks/dlq", ""},
+		{http.MethodGet, "/api/v1/webhooks/dlq?endpoint_id=" + victimEP.Endpoint.ID + "&repo_id=sandbox-repo", ""},
+		{http.MethodPost, "/api/v1/webhooks/dlq/" + victimDLQ.ID + "/replay?repo_id=sandbox-repo", `{}`},
+		{http.MethodPost, "/api/v1/webhooks/deliveries/" + victimDLQ.DeliveryID + "/replay?repo_id=sandbox-repo", `{}`},
+	}
+	for _, tc := range bobDenied {
+		rec := sendAs(bobCookies, bobCSRF, tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+			t.Fatalf("bob %s %s: got %d (%s), want 403 or 404", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if victimHits.Load() != 0 {
+		t.Fatalf("unauthorized replay via BFF hit victim target %d times", victimHits.Load())
+	}
+
+	// Alice (admin of secret-repo) can list by endpoint_id and replay her own DLQ/delivery without needing org admin.
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodGet, "/api/v1/webhooks/dlq?endpoint_id="+victimEP.Endpoint.ID, ""); rec.Code != http.StatusOK {
+		t.Fatalf("alice list own endpoint DLQ via BFF: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/webhooks/dlq/"+victimDLQ.ID+"/replay", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("alice replay own DLQ via BFF: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/webhooks/deliveries/"+victimDLQ.DeliveryID+"/replay", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("alice replay own delivery via BFF: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if victimHits.Load() != 2 {
+		t.Fatalf("expected 2 legitimate replay hits for alice via BFF, got %d", victimHits.Load())
 	}
 }

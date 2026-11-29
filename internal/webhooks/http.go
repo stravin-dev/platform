@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -62,6 +63,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/webhooks/endpoints/{id}/deliveries", h.handleListDeliveries)
 
 	api.HandleFunc("GET /v1/webhooks/dlq", h.handleListDLQ)
+	api.HandleFunc("GET /v1/webhooks/dlq/{id}", h.handleGetDLQ)
 	api.HandleFunc("POST /v1/webhooks/dlq/{id}/replay", h.handleReplayDLQ)
 	api.HandleFunc("POST /v1/webhooks/deliveries/{id}/replay", h.handleReplayDLQ)
 
@@ -233,17 +235,73 @@ func (h *Handler) handleListDeliveries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deliveries": deliveries})
 }
 
-func (h *Handler) handleListDLQ(w http.ResponseWriter, r *http.Request) {
-	endpointID := r.URL.Query().Get("endpoint_id")
-	if endpointID != "" {
-		if !h.enforceEndpointAdmin(w, r, endpointID) {
-			return
-		}
-	} else if !h.enforceRepoAdmin(w, r, r.URL.Query().Get("repo_id")) {
+type dlqEntryResponse struct {
+	DLQEntry
+	RepoID string `json:"repo_id"`
+}
+
+func (h *Handler) authorizeDLQEntry(w http.ResponseWriter, r *http.Request, dlqOrDeliveryID string) (DLQEntry, Endpoint, bool) {
+	entry, err := h.svc.GetDLQEntry(r.Context(), dlqOrDeliveryID)
+	if err != nil {
+		writeError(w, err)
+		return DLQEntry{}, Endpoint{}, false
+	}
+	ep, err := h.svc.GetEndpoint(r.Context(), entry.EndpointID)
+	if err != nil {
+		writeError(w, err)
+		return DLQEntry{}, Endpoint{}, false
+	}
+	if !h.enforceRepoAdmin(w, r, ep.RepoID) {
+		return DLQEntry{}, Endpoint{}, false
+	}
+	if reqRepoID := strings.TrimSpace(r.URL.Query().Get("repo_id")); reqRepoID != "" && reqRepoID != rbac.OrgWildcardRepo && ep.RepoID != reqRepoID {
+		writeError(w, ErrNotFound)
+		return DLQEntry{}, Endpoint{}, false
+	}
+	return entry, ep, true
+}
+
+func (h *Handler) handleGetDLQ(w http.ResponseWriter, r *http.Request) {
+	entry, ep, ok := h.authorizeDLQEntry(w, r, r.PathValue("id"))
+	if !ok {
 		return
 	}
+	writeJSON(w, http.StatusOK, dlqEntryResponse{
+		DLQEntry: entry,
+		RepoID:   ep.RepoID,
+	})
+}
+
+func (h *Handler) handleListDLQ(w http.ResponseWriter, r *http.Request) {
+	endpointID := strings.TrimSpace(r.URL.Query().Get("endpoint_id"))
+	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+	if endpointID != "" {
+		ep, err := h.svc.GetEndpoint(r.Context(), endpointID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !h.enforceRepoAdmin(w, r, ep.RepoID) {
+			return
+		}
+		if repoID != "" && repoID != rbac.OrgWildcardRepo && ep.RepoID != repoID {
+			writeError(w, ErrNotFound)
+			return
+		}
+		repoID = strings.TrimSpace(ep.RepoID)
+		if repoID == "" {
+			repoID = rbac.OrgWildcardRepo
+		}
+	} else {
+		if repoID == "" {
+			repoID = rbac.OrgWildcardRepo
+		}
+		if !h.enforceRepoAdmin(w, r, repoID) {
+			return
+		}
+	}
 	limit := parseLimit(r.URL.Query().Get("limit"), 50)
-	entries, err := h.svc.ListDLQEntries(r.Context(), endpointID, limit)
+	entries, err := h.svc.ListDLQEntries(r.Context(), repoID, endpointID, limit)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -252,10 +310,11 @@ func (h *Handler) handleListDLQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleReplayDLQ(w http.ResponseWriter, r *http.Request) {
-	if !h.enforceRepoAdmin(w, r, r.URL.Query().Get("repo_id")) {
+	dlqID := r.PathValue("id")
+	if _, _, ok := h.authorizeDLQEntry(w, r, dlqID); !ok {
 		return
 	}
-	delivery, err := h.svc.ReplayDLQ(r.Context(), r.PathValue("id"))
+	delivery, err := h.svc.ReplayDLQ(r.Context(), dlqID)
 	if err != nil {
 		if delivery.ID != "" {
 			writeJSON(w, http.StatusBadGateway, map[string]any{

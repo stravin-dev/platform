@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"stravin.dev/platform/pkg/events"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -232,7 +233,7 @@ func TestWebhookDeliveryHMACBackoffAndDLQReplay(t *testing.T) {
 	}
 
 	// Verify DLQ entry was created.
-	dlqEntries, err := svc.ListDLQEntries(ctx, created.Endpoint.ID, 10)
+	dlqEntries, err := svc.ListDLQEntries(ctx, "monorepo", created.Endpoint.ID, 10)
 	if err != nil {
 		t.Fatalf("ListDLQEntries: %v", err)
 	}
@@ -358,5 +359,231 @@ func TestEventConsumerRejectsTenantMismatch(t *testing.T) {
 	err = consumer.HandleMessage(context.Background(), "stravin.core.acme.repo.ref.updated", raw)
 	if !errors.Is(err, ErrTenantMismatch) {
 		t.Fatalf("expected ErrTenantMismatch, got %v", err)
+	}
+}
+
+type mapRBACChecker struct {
+	// allowed[principalID][repoID] = true for RoleAdmin.
+	allowed map[string]map[string]bool
+}
+
+func (c mapRBACChecker) CheckPermission(_ context.Context, _, principalID, repoID, minimumRole string) (bool, error) {
+	if minimumRole != rbac.RoleAdmin {
+		return false, nil
+	}
+	repos := c.allowed[principalID]
+	if repos == nil {
+		return false, nil
+	}
+	return repos[rbac.OrgWildcardRepo] || repos[repoID], nil
+}
+
+func TestSecurity_CrossRepoDLQDisclosureAndReplayRejected_Issue118(t *testing.T) {
+	var (
+		victimShouldSucceed  atomic.Bool
+		orgShouldSucceed     atomic.Bool
+		sandboxShouldSucceed atomic.Bool
+		victimReplayHits     atomic.Int32
+		orgReplayHits        atomic.Int32
+	)
+
+	victimSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !victimShouldSucceed.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		victimReplayHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer victimSrv.Close()
+
+	orgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !orgShouldSucceed.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		orgReplayHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer orgSrv.Close()
+
+	sandboxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !sandboxShouldSucceed.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sandboxSrv.Close()
+
+	svc, err := NewService(
+		NewMemoryStore(),
+		WithSSRFConfig(testSSRFConfig()),
+		WithBackoff(BackoffPolicy{MaxAttempts: 1}),
+	)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	victimEP, err := svc.CreateEndpoint(ctx, CreateEndpointInput{
+		RepoID: "secret-repo",
+		URL:    victimSrv.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint victim: %v", err)
+	}
+	orgEP, err := svc.CreateEndpoint(ctx, CreateEndpointInput{
+		RepoID: "*",
+		URL:    orgSrv.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint org: %v", err)
+	}
+	sandboxEP, err := svc.CreateEndpoint(ctx, CreateEndpointInput{
+		RepoID: "sandbox-repo",
+		URL:    sandboxSrv.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint sandbox: %v", err)
+	}
+
+	// Produce dead-lettered deliveries for victim, org-wide, and sandbox endpoints.
+	_, _ = svc.FanOutEvent(ctx, events.Envelope{
+		EventID:   "evt_victim",
+		EventType: "core.ref.updated",
+		TenantID:  "acme",
+		RepoID:    "secret-repo",
+		Payload:   json.RawMessage(`{"secret_deploy_key":"s3cr3t-victim-payload"}`),
+	})
+	_, _ = svc.FanOutEvent(ctx, events.Envelope{
+		EventID:   "evt_sandbox",
+		EventType: "core.ref.updated",
+		TenantID:  "acme",
+		RepoID:    "sandbox-repo",
+		Payload:   json.RawMessage(`{"sandbox":"ok"}`),
+	})
+
+	// Locate DLQ entries created for each endpoint.
+	checker := mapRBACChecker{
+		allowed: map[string]map[string]bool{
+			"alice":     {"secret-repo": true},
+			"bob":       {"sandbox-repo": true},
+			"org-admin": {rbac.OrgWildcardRepo: true},
+		},
+	}
+	handler := NewHandler(svc, WithRBACChecker(checker))
+
+	doReq := func(actor, method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set(rbac.ActorHeaderName, actor)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Org admin lists all DLQ entries to grab target IDs for the attack tests.
+	allRec := doReq("org-admin", http.MethodGet, "/v1/webhooks/dlq")
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("org-admin list DLQ: got %d (%s)", allRec.Code, allRec.Body.String())
+	}
+	var allResp struct {
+		Entries []DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(allRec.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("unmarshal org-admin DLQ: %v", err)
+	}
+	var victimDLQ, orgDLQ, sandboxDLQ DLQEntry
+	for _, e := range allResp.Entries {
+		switch e.EndpointID {
+		case victimEP.Endpoint.ID:
+			victimDLQ = e
+		case orgEP.Endpoint.ID:
+			if e.EventID == "evt_victim" {
+				orgDLQ = e
+			}
+		case sandboxEP.Endpoint.ID:
+			sandboxDLQ = e
+		}
+	}
+	if victimDLQ.ID == "" || orgDLQ.ID == "" || sandboxDLQ.ID == "" {
+		t.Fatalf("missing expected DLQ entries: victim=%q org=%q sandbox=%q", victimDLQ.ID, orgDLQ.ID, sandboxDLQ.ID)
+	}
+
+	// Enable 200 OK on targets so any unauthorized replay is immediately observable.
+	victimShouldSucceed.Store(true)
+	orgShouldSucceed.Store(true)
+	sandboxShouldSucceed.Store(true)
+
+	// 1. Bob (admin of sandbox-repo) lists DLQ with ?repo_id=sandbox-repo:
+	// MUST return only sandbox-repo entries and NEVER disclose secret-repo or org-wide (*) payloads.
+	bobList := doReq("bob", http.MethodGet, "/v1/webhooks/dlq?repo_id=sandbox-repo")
+	if bobList.Code != http.StatusOK {
+		t.Fatalf("bob list own repo DLQ: got %d (%s)", bobList.Code, bobList.Body.String())
+	}
+	if strings.Contains(bobList.Body.String(), "s3cr3t-victim-payload") {
+		t.Fatalf("cross-repo DLQ payload disclosed to bob: %s", bobList.Body.String())
+	}
+	var bobListResp struct {
+		Entries []DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(bobList.Body.Bytes(), &bobListResp); err != nil {
+		t.Fatalf("unmarshal bob list: %v", err)
+	}
+	if len(bobListResp.Entries) != 1 || bobListResp.Entries[0].EndpointID != sandboxEP.Endpoint.ID {
+		t.Fatalf("expected only sandbox-repo DLQ entry, got %+v", bobListResp.Entries)
+	}
+
+	// 2. Bob cannot list tenant-wide DLQ or query victim/org endpoints with spoofed ?repo_id=sandbox-repo.
+	deniedListPaths := []string{
+		"/v1/webhooks/dlq",
+		"/v1/webhooks/dlq?repo_id=*",
+		"/v1/webhooks/dlq?repo_id=secret-repo",
+		"/v1/webhooks/dlq?endpoint_id=" + victimEP.Endpoint.ID,
+		"/v1/webhooks/dlq?endpoint_id=" + victimEP.Endpoint.ID + "&repo_id=sandbox-repo",
+		"/v1/webhooks/dlq?endpoint_id=" + orgEP.Endpoint.ID + "&repo_id=sandbox-repo",
+	}
+	for _, p := range deniedListPaths {
+		rec := doReq("bob", http.MethodGet, p)
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s as bob: got %d (%s), want 403 or 404", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Bob cannot replay victim or org-wide DLQ/delivery IDs even when supplying ?repo_id=sandbox-repo.
+	deniedReplayPaths := []string{
+		"/v1/webhooks/dlq/" + victimDLQ.ID + "/replay?repo_id=sandbox-repo",
+		"/v1/webhooks/deliveries/" + victimDLQ.DeliveryID + "/replay?repo_id=sandbox-repo",
+		"/v1/webhooks/dlq/" + orgDLQ.ID + "/replay?repo_id=sandbox-repo",
+		"/v1/webhooks/deliveries/" + orgDLQ.DeliveryID + "/replay?repo_id=sandbox-repo",
+		"/v1/webhooks/dlq/" + victimDLQ.ID + "/replay",
+		"/v1/webhooks/deliveries/" + victimDLQ.DeliveryID + "/replay",
+	}
+	for _, p := range deniedReplayPaths {
+		rec := doReq("bob", http.MethodPost, p)
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+			t.Fatalf("POST %s as bob: got %d (%s), want 403 or 404", p, rec.Code, rec.Body.String())
+		}
+	}
+	if victimReplayHits.Load() != 0 || orgReplayHits.Load() != 0 {
+		t.Fatalf("unauthorized replay reached target: victimHits=%d orgHits=%d", victimReplayHits.Load(), orgReplayHits.Load())
+	}
+
+	// 4. Legitimate repo admin (alice) can list and replay her own secret-repo DLQ entry by DLQ ID and Delivery ID.
+	if rec := doReq("alice", http.MethodGet, "/v1/webhooks/dlq?endpoint_id="+victimEP.Endpoint.ID); rec.Code != http.StatusOK {
+		t.Fatalf("alice list own endpoint DLQ: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq("alice", http.MethodPost, "/v1/webhooks/dlq/"+victimDLQ.ID+"/replay"); rec.Code != http.StatusOK {
+		t.Fatalf("alice replay own DLQ ID: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq("alice", http.MethodPost, "/v1/webhooks/deliveries/"+victimDLQ.DeliveryID+"/replay"); rec.Code != http.StatusOK {
+		t.Fatalf("alice replay own delivery ID: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if victimReplayHits.Load() != 2 {
+		t.Fatalf("expected 2 legitimate replay hits for alice, got %d", victimReplayHits.Load())
 	}
 }
