@@ -48,13 +48,40 @@ export function validateRepoName(raw: string): string | null {
   return null;
 }
 
+export const ORG_SLASH_HINT =
+  '"/" is reserved for nested organization paths and cannot be used here.';
+
+export function stripOrgSlashes(raw: string): { value: string; stripped: boolean } {
+  const value = raw.replace(/\//g, "");
+  return { value, stripped: value !== raw };
+}
+
+export function blockSlashKeyDown(
+  e: React.KeyboardEvent<HTMLInputElement>,
+  onBlocked: () => void,
+): void {
+  if (e.key === "/") {
+    e.preventDefault();
+    onBlocked();
+  }
+}
+
 export function validateOrgSlug(raw: string): string | null {
   const slug = raw.trim().toLowerCase();
   if (!slug) return "Organization slug is required.";
+  if (slug.includes("/")) return ORG_SLASH_HINT;
   if (slug.length > 64) return "Organization slug must be at most 64 characters.";
   if (!ORG_SLUG_RE.test(slug)) {
     return "Use lowercase letters, numbers, and hyphens (cannot start or end with a hyphen).";
   }
+  return null;
+}
+
+export function validateOrgDisplayName(raw: string, required = false): string | null {
+  const name = raw.trim();
+  if (required && !name) return "Display name is required.";
+  if (name.includes("/")) return ORG_SLASH_HINT;
+  if (name.length > 120) return "Display name must be at most 120 characters.";
   return null;
 }
 
@@ -734,10 +761,13 @@ export function CreateOrgPage({
   const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
+  const [slugSlashBlocked, setSlugSlashBlocked] = useState(false);
+  const [displayNameSlashBlocked, setDisplayNameSlashBlocked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const slugError = slug.trim() ? validateOrgSlug(slug) : null;
+  const displayNameError = displayName.trim() ? validateOrgDisplayName(displayName) : null;
 
   if (authLoading) {
     return (
@@ -769,7 +799,7 @@ export function CreateOrgPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validationErr = validateOrgSlug(slug);
+    const validationErr = validateOrgSlug(slug) ?? validateOrgDisplayName(displayName);
     if (validationErr) {
       setError(validationErr);
       return;
@@ -828,7 +858,12 @@ export function CreateOrgPage({
             required
             aria-label="Organization slug"
             value={slug}
-            onChange={(e) => setSlug(e.target.value)}
+            onKeyDown={(e) => blockSlashKeyDown(e, () => setSlugSlashBlocked(true))}
+            onChange={(e) => {
+              const { value, stripped } = stripOrgSlashes(e.target.value);
+              setSlug(value);
+              setSlugSlashBlocked(stripped);
+            }}
             placeholder="acme-engineering"
             maxLength={64}
             className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-link"
@@ -838,9 +873,9 @@ export function CreateOrgPage({
           </span>
         </label>
 
-        {slugError && (
+        {(slugSlashBlocked || slugError) && (
           <p className="text-xs text-accent-fg" role="status">
-            {slugError}
+            {slugSlashBlocked ? ORG_SLASH_HINT : slugError}
           </p>
         )}
 
@@ -851,12 +886,23 @@ export function CreateOrgPage({
             required
             aria-label="Display name"
             value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
+            onKeyDown={(e) => blockSlashKeyDown(e, () => setDisplayNameSlashBlocked(true))}
+            onChange={(e) => {
+              const { value, stripped } = stripOrgSlashes(e.target.value);
+              setDisplayName(value);
+              setDisplayNameSlashBlocked(stripped);
+            }}
             placeholder="Acme Engineering"
             maxLength={120}
             className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
           />
         </label>
+
+        {(displayNameSlashBlocked || displayNameError) && (
+          <p className="text-xs text-accent-fg" role="status">
+            {displayNameSlashBlocked ? ORG_SLASH_HINT : displayNameError}
+          </p>
+        )}
 
         <label className="block">
           <span className="text-xs font-medium text-text-muted">Description (optional)</span>

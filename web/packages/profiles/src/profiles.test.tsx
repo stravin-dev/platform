@@ -13,6 +13,7 @@ import {
 } from "@stravin/ui";
 import {
   ContributionHeatmap,
+  CreateOrgPage,
   OrgProfilePage,
   UserProfilePage,
   intensityLevel,
@@ -505,5 +506,106 @@ describe("OrgProfilePage", () => {
     await waitFor(() => {
       expect(deleteOrgSpy).toHaveBeenCalledWith("hello/world", "hello/world");
     });
+  });
+
+  it("blocks and strips '/' in sub-organization and settings display name inputs", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Stravin")).toBeInTheDocument();
+
+    // Open sub-org creation form
+    fireEvent.click(screen.getByRole("button", { name: "+ New Sub-Organization" }));
+    const subSlugInput = screen.getByPlaceholderText("payments") as HTMLInputElement;
+    const subNameInput = screen.getByPlaceholderText("Payments Engineering") as HTMLInputElement;
+
+    expect(fireEvent.keyDown(subSlugInput, { key: "/" })).toBe(false);
+
+    fireEvent.change(subSlugInput, { target: { value: "pay/ments" } });
+    expect(subSlugInput.value).toBe("payments");
+    expect(
+      screen.getByText('"/" is reserved for nested organization paths and cannot be used here.'),
+    ).toBeInTheDocument();
+
+    fireEvent.change(subNameInput, { target: { value: "Pay / Ments" } });
+    expect(subNameInput.value).toBe("Pay  Ments");
+
+    // Switch to Settings tab and test Display name input
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const editNameInput = (await screen.findByLabelText("Display name")) as HTMLInputElement;
+    expect(fireEvent.keyDown(editNameInput, { key: "/" })).toBe(false);
+
+    fireEvent.change(editNameInput, { target: { value: "Stravin / Core" } });
+    expect(editNameInput.value).toBe("Stravin  Core");
+    expect(
+      screen.getByText('"/" is reserved for nested organization paths and cannot be used here.'),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("CreateOrgPage slash blocking", () => {
+  it("blocks '/' keydown, strips pasted '/' in slug and display name, and shows hint", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <CreateOrgPage client={client} />
+      </AuthProvider>,
+    );
+
+    const slugInput = (await screen.findByLabelText("Organization slug")) as HTMLInputElement;
+    const displayNameInput = screen.getByLabelText("Display name") as HTMLInputElement;
+
+    expect(fireEvent.keyDown(slugInput, { key: "/" })).toBe(false);
+
+    fireEvent.change(slugInput, { target: { value: "acme/payments" } });
+    expect(slugInput.value).toBe("acmepayments");
+
+    expect(fireEvent.keyDown(displayNameInput, { key: "/" })).toBe(false);
+
+    fireEvent.change(displayNameInput, { target: { value: "Acme / Payments" } });
+    expect(displayNameInput.value).toBe("Acme  Payments");
+
+    const hints = screen.getAllByText(
+      '"/" is reserved for nested organization paths and cannot be used here.',
+    );
+    expect(hints.length).toBeGreaterThanOrEqual(2);
   });
 });
