@@ -468,7 +468,8 @@ describe("RepoOverviewPage", () => {
     const { client } = createMockClient();
     const { unmount } = render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
 
-    const avatarImg = await screen.findByRole("img", { name: "benwart avatar" });
+    const treeSection = await screen.findByLabelText("Repository file tree");
+    const avatarImg = within(treeSection).getByRole("img", { name: "benwart avatar" });
     expect(avatarImg.tagName.toLowerCase()).toBe("img");
     expect(avatarImg).toHaveAttribute("src", "/api/v1/avatars/users/benwart");
     expect(avatarImg).toHaveAttribute("data-avatar-kind", "user");
@@ -497,11 +498,200 @@ describe("RepoOverviewPage", () => {
     const fallbackClient = new StravinApiClient({ fetchImpl: fallbackFetch });
     render(<RepoOverviewPage org="stravin-dev" repo="core" client={fallbackClient} />);
 
-    const fallbackAvatar = await screen.findByRole("img", { name: "Jane Doe avatar" });
+    const fallbackTreeSection = await screen.findByLabelText("Repository file tree");
+    const fallbackAvatar = within(fallbackTreeSection).getByRole("img", { name: "Jane Doe avatar" });
     expect(fallbackAvatar.tagName.toLowerCase()).toBe("span");
     expect(fallbackAvatar).toHaveTextContent("JD");
     expect(fallbackAvatar).toHaveAttribute("data-avatar-kind", "user");
     expect(fallbackAvatar.className).toContain("rounded-full");
+  });
+
+  it("renders user Avatars in Contributors card with commitAuthorAvatarUrl, deduplication, and 6-item cap (#108)", async () => {
+    const contributorsOverview: RepoOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      latest_commit: {
+        ...SAMPLE_OVERVIEW.latest_commit!,
+        author_name: "benwart",
+        author_email: "ben@stravin.dev",
+        author_avatar_url: "/api/v1/avatars/users/benwart?v=custom1",
+      },
+      entries: [
+        {
+          name: "README.md",
+          path: "README.md",
+          mode: "100644",
+          type: "blob",
+          oid: "b1",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c1",
+            short_oid: "c100000",
+            subject: "dup by name without email",
+            author_name: "benwart",
+            author_time: "2026-11-26T10:00:00Z",
+          },
+        },
+        {
+          name: "a.go",
+          path: "a.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b2",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c2",
+            short_oid: "c200000",
+            subject: "dup by case-insensitive email",
+            author_name: "Ben Wart",
+            author_email: "BEN@STRAVIN.DEV",
+            author_time: "2026-11-26T09:00:00Z",
+          },
+        },
+        {
+          name: "b.go",
+          path: "b.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b3",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c3",
+            short_oid: "c300000",
+            subject: "slug author",
+            author_name: "elena",
+            author_email: "elena@stravin.dev",
+            author_time: "2026-11-26T08:00:00Z",
+          },
+        },
+        {
+          name: "c.go",
+          path: "c.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b4",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c4",
+            short_oid: "c400000",
+            subject: "noreply author",
+            author_name: "Sam Rivera",
+            author_email: "sam_r@users.noreply.stravin.local",
+            author_time: "2026-11-26T07:00:00Z",
+          },
+        },
+        {
+          name: "d.go",
+          path: "d.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b5",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c5",
+            short_oid: "c500000",
+            subject: "external initials fallback",
+            author_name: "Jane Doe",
+            author_email: "jane@example.com",
+            author_time: "2026-11-26T06:00:00Z",
+          },
+        },
+        {
+          name: "e.go",
+          path: "e.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b6",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c6",
+            short_oid: "c600000",
+            subject: "fifth contributor",
+            author_name: "mira",
+            author_time: "2026-11-26T05:00:00Z",
+          },
+        },
+        {
+          name: "f.go",
+          path: "f.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b7",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c7",
+            short_oid: "c700000",
+            subject: "sixth contributor",
+            author_name: "noah",
+            author_time: "2026-11-26T04:00:00Z",
+          },
+        },
+        {
+          name: "g.go",
+          path: "g.go",
+          mode: "100644",
+          type: "blob",
+          oid: "b8",
+          size_bytes: 10,
+          last_commit: {
+            oid: "c8",
+            short_oid: "c800000",
+            subject: "seventh contributor should be capped",
+            author_name: "olivia",
+            author_time: "2026-11-26T03:00:00Z",
+          },
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/overview") {
+        return jsonResponse(contributorsOverview);
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/readme") {
+        return jsonResponse(SAMPLE_README);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+
+    const heading = await screen.findByRole("heading", { name: "Contributors" });
+    const card = heading.closest("section")!;
+
+    // Count badge reflects deduplicated & capped list (6)
+    expect(within(card).getByText("6")).toBeInTheDocument();
+
+    const avatars = within(card).getAllByRole("img");
+    expect(avatars).toHaveLength(6);
+
+    const benAvatar = within(card).getByRole("img", { name: "benwart avatar" });
+    expect(benAvatar.tagName.toLowerCase()).toBe("img");
+    expect(benAvatar).toHaveAttribute("src", "/api/v1/avatars/users/benwart?v=custom1");
+    expect(benAvatar).toHaveAttribute("title", "benwart");
+    expect(benAvatar).toHaveAttribute("data-avatar-kind", "user");
+    expect(benAvatar.className).toContain("h-8");
+    expect(benAvatar.className).toContain("w-8");
+    expect(benAvatar.className).toContain("rounded-full");
+
+    const elenaAvatar = within(card).getByRole("img", { name: "elena avatar" });
+    expect(elenaAvatar.tagName.toLowerCase()).toBe("img");
+    expect(elenaAvatar).toHaveAttribute("src", "/api/v1/avatars/users/elena");
+    expect(elenaAvatar).toHaveAttribute("title", "elena");
+
+    const samAvatar = within(card).getByRole("img", { name: "Sam Rivera avatar" });
+    expect(samAvatar.tagName.toLowerCase()).toBe("img");
+    expect(samAvatar).toHaveAttribute("src", "/api/v1/avatars/users/sam_r");
+    expect(samAvatar).toHaveAttribute("title", "Sam Rivera");
+
+    const janeAvatar = within(card).getByRole("img", { name: "Jane Doe avatar" });
+    expect(janeAvatar.tagName.toLowerCase()).toBe("span");
+    expect(janeAvatar).toHaveTextContent("JD");
+    expect(janeAvatar).toHaveAttribute("title", "Jane Doe");
+    expect(janeAvatar.className).toContain("rounded-full");
+
+    expect(within(card).queryByRole("img", { name: "olivia avatar" })).not.toBeInTheDocument();
   });
 });
 

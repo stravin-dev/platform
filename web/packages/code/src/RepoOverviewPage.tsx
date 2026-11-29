@@ -47,28 +47,8 @@ const LANGUAGE_COLORS: Record<string, string> = {
   Other: "#7A8B99",
 };
 
-const AVATAR_COLORS = ["#2A9D8F", "#5B8DEF", "#D4A34B", "#E06D53", "#64C5B9", "#7A8B99"];
-
 function languageColor(name: string): string {
   return LANGUAGE_COLORS[name] ?? "#7A8B99";
-}
-
-function avatarBg(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? "#2A9D8F";
-}
-
-function initialsFor(name: string): string {
-  const cleaned = name.trim();
-  if (!cleaned) return "ST";
-  const parts = cleaned.split(/[\s_-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase();
 }
 
 function formatRelativeTime(iso?: string): string {
@@ -456,16 +436,66 @@ export function RepoOverviewPage({
   }, [treeEntries, fileFilter]);
 
   const contributors = useMemo(() => {
-    const seen = new Map<string, string>();
-    if (treeCommit?.author_name) {
-      seen.set(treeCommit.author_name, treeCommit.author_name);
+    interface ContributorEntry {
+      key: string;
+      author_name: string;
+      author_email?: string;
+      author_avatar_url?: string;
     }
-    for (const entry of treeEntries) {
-      if (entry.last_commit?.author_name) {
-        seen.set(entry.last_commit.author_name, entry.last_commit.author_name);
+
+    const list: ContributorEntry[] = [];
+    const byEmail = new Map<string, ContributorEntry>();
+    const byName = new Map<string, ContributorEntry>();
+
+    const addCommitAuthor = (
+      commit?: {
+        author_name?: string;
+        author_email?: string;
+        author_avatar_url?: string;
+      } | null,
+    ) => {
+      const name = commit?.author_name?.trim() ?? "";
+      if (!name) return;
+      const email = commit?.author_email?.trim() || undefined;
+      const avatarUrl = commit?.author_avatar_url?.trim() || undefined;
+      const emailKey = email?.toLowerCase();
+      const nameKey = name.toLowerCase();
+
+      let existing = emailKey ? byEmail.get(emailKey) : undefined;
+      if (!existing) {
+        const nameMatch = byName.get(nameKey);
+        if (nameMatch && (!emailKey || !nameMatch.author_email)) {
+          existing = nameMatch;
+        }
       }
+
+      if (existing) {
+        if (!existing.author_email && email) {
+          existing.author_email = email;
+          if (emailKey) byEmail.set(emailKey, existing);
+        }
+        if (!existing.author_avatar_url && avatarUrl) {
+          existing.author_avatar_url = avatarUrl;
+        }
+        return;
+      }
+
+      const entry: ContributorEntry = {
+        key: emailKey ? `email:${emailKey}` : `name:${nameKey}`,
+        author_name: name,
+        author_email: email,
+        author_avatar_url: avatarUrl,
+      };
+      list.push(entry);
+      if (emailKey) byEmail.set(emailKey, entry);
+      if (!byName.has(nameKey)) byName.set(nameKey, entry);
+    };
+
+    addCommitAuthor(treeCommit);
+    for (const entry of treeEntries) {
+      addCommitAuthor(entry.last_commit);
     }
-    return Array.from(seen.values()).slice(0, 6);
+    return list.slice(0, 6);
   }, [treeCommit, treeEntries]);
 
   const { httpsUrl, sshUrl } = useMemo(() => buildCloneUrls(org, repo), [org, repo]);
@@ -1157,15 +1187,19 @@ export function RepoOverviewPage({
               <p className="mt-2 text-xs text-text-muted">No contributors indexed yet.</p>
             ) : (
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                {contributors.map((name) => (
-                  <span
-                    key={name}
-                    title={name}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full font-mono text-[11px] font-semibold text-basalt-950"
-                    style={{ backgroundColor: avatarBg(name) }}
-                  >
-                    {initialsFor(name)}
-                  </span>
+                {contributors.map((contributor) => (
+                  <Avatar
+                    key={contributor.key}
+                    kind="user"
+                    src={commitAuthorAvatarUrl(
+                      contributor.author_name,
+                      contributor.author_email,
+                      contributor.author_avatar_url,
+                    )}
+                    name={contributor.author_name}
+                    title={contributor.author_name}
+                    size="md"
+                  />
                 ))}
               </div>
             )}
