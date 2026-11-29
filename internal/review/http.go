@@ -76,6 +76,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 
 	// Repository catalog & GitData code browser endpoints (Wave 5)
 	api.HandleFunc("GET /v1/catalog/repos/public", h.handleListPublicRepositories)
+	api.HandleFunc("GET /v1/catalog/repos/by-core", h.handleGetRepositoryByCoreKeys)
 	api.HandleFunc("GET /v1/catalog/pulls/recent", h.handleListRecentPullRequests)
 	api.HandleFunc("PUT /v1/catalog/repos/{org}/{repo}", h.withCatalogRepoRBAC(rbac.RoleAdmin, h.handleUpsertRepository))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}", h.handleGetRepository)
@@ -619,6 +620,16 @@ func (h *Handler) handleUpsertRepository(w http.ResponseWriter, r *http.Request)
 
 func (h *Handler) handleGetRepository(w http.ResponseWriter, r *http.Request) {
 	repo, err := h.svc.GetRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repo)
+}
+
+func (h *Handler) handleGetRepositoryByCoreKeys(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repo, err := h.svc.GetRepositoryByCoreKeys(r.Context(), q.Get("core_tenant_id"), q.Get("core_repo_id"))
 	if err != nil {
 		writeError(w, err)
 		return

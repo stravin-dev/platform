@@ -145,6 +145,8 @@ type WorkflowRun struct {
 	ID                 string               `json:"id"`
 	TenantID           string               `json:"tenant_id"`
 	RepoID             string               `json:"repo_id"`
+	CoreTenantID       string               `json:"core_tenant_id,omitempty"`
+	CoreRepoID         string               `json:"core_repo_id,omitempty"`
 	WorkflowPath       string               `json:"workflow_path"`
 	WorkflowName       string               `json:"workflow_name"`
 	TriggerEvent       string               `json:"trigger_event"`

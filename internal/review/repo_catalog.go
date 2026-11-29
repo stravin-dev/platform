@@ -528,6 +528,20 @@ func (s *Service) GetRepository(ctx context.Context, ownerSlug, name string) (*R
 	return s.store.GetRepositoryByOwnerName(ctx, tenantID, owner, repoName)
 }
 
+// GetRepositoryByCoreKeys resolves a catalog repository from its immutable Stravin Core (core_tenant_id, core_repo_id).
+func (s *Service) GetRepositoryByCoreKeys(ctx context.Context, coreTenantID, coreRepoID string) (*Repository, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ct := strings.TrimSpace(coreTenantID)
+	cr := strings.TrimSpace(coreRepoID)
+	if ct == "" || cr == "" {
+		return nil, fmt.Errorf("%w: core_tenant_id and core_repo_id are required", ErrInvalidArgument)
+	}
+	return s.store.GetRepositoryByCoreKeys(ctx, tenantID, ct, cr)
+}
+
 // ListRepositories returns repositories matching filter within the caller's tenant.
 func (s *Service) ListRepositories(ctx context.Context, filter ListReposFilter) ([]*Repository, error) {
 	tenantID, err := tenant.FromContext(ctx)

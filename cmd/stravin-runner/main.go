@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/internal/runner"
@@ -64,6 +67,9 @@ func execute(args []string) error {
 	instanceID := fs.String("instance-id", envOr("STRAVIN_RUNNER_INSTANCE_ID", "runner-local-1"), "runner instance identifier")
 	labels := fs.String("labels", envOr("STRAVIN_RUNNER_LABELS", ""), "comma-separated runner labels")
 	workDir := fs.String("workdir", ".", "job working directory")
+	coreEdgeURL := fs.String("core-edge-url", envOr("STRAVIN_CORE_EDGE_URL", ""), "stravin-edge base URL for Git checkout")
+	coreEdgeToken := fs.String("core-edge-token", envOr("STRAVIN_CORE_EDGE_TOKEN", ""), "stravin-edge bearer token for internal Git checkout")
+	pollInterval := fs.Duration("poll-interval", time.Second, "poll interval in daemon mode (--ephemeral=false)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -73,23 +79,29 @@ func execute(args []string) error {
 		return nil
 	}
 
-	if *jitToken != "" {
-		var labelList []string
-		for _, l := range strings.Split(*labels, ",") {
-			if trimmed := strings.TrimSpace(l); trimmed != "" {
-				labelList = append(labelList, trimmed)
-			}
+	var labelList []string
+	for _, l := range strings.Split(*labels, ",") {
+		if trimmed := strings.TrimSpace(l); trimmed != "" {
+			labelList = append(labelList, trimmed)
 		}
-		agent := runner.NewAgent(runner.AgentConfig{
-			RunURL:           *runURL,
-			TenantID:         *tenantID,
-			RunnerPool:       *pool,
-			RunnerInstanceID: *instanceID,
-			Labels:           labelList,
-			JITToken:         *jitToken,
-			Ephemeral:        *ephemeral,
-			WorkDir:          *workDir,
-		})
+	}
+
+	agentCfg := runner.AgentConfig{
+		RunURL:           *runURL,
+		TenantID:         *tenantID,
+		RunnerPool:       *pool,
+		RunnerInstanceID: *instanceID,
+		Labels:           labelList,
+		JITToken:         *jitToken,
+		Ephemeral:        *ephemeral,
+		WorkDir:          *workDir,
+		CoreEdgeURL:      *coreEdgeURL,
+		CoreEdgeToken:    *coreEdgeToken,
+		PollInterval:     *pollInterval,
+	}
+
+	if *jitToken != "" {
+		agent := runner.NewAgent(agentCfg)
 		conc, err := agent.RunOnce(ctx)
 		if err != nil {
 			return err
@@ -100,7 +112,23 @@ func execute(args []string) error {
 		return nil
 	}
 
-	fmt.Printf("stravin-runner %s (use --version, local, or --jit-token)\n", version)
+	if !*ephemeral {
+		slog.Info("starting stravin-runner daemon",
+			"run_url", *runURL,
+			"tenant_id", *tenantID,
+			"pool", *pool,
+			"instance_id", *instanceID,
+			"labels", labelList,
+			"core_edge_url", *coreEdgeURL,
+		)
+		agent := runner.NewAgent(agentCfg)
+		if err := agent.RunLoop(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return nil
+	}
+
+	fmt.Printf("stravin-runner %s (use --version, local, --jit-token, or --ephemeral=false)\n", version)
 	return nil
 }
 
