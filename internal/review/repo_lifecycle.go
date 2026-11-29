@@ -61,6 +61,11 @@ type OrgAuthorizer interface {
 	ResolveOrgAccess(ctx context.Context, tenantID, orgSlug, callerPrincipalID, bearerToken string) (OrgAccessInfo, error)
 }
 
+// OrgPathChecker checks whether an organization or redirect alias already exists at fullPath.
+type OrgPathChecker interface {
+	OrgPathExists(ctx context.Context, tenantID, fullPath, bearerToken string) (bool, error)
+}
+
 // InMemoryOrgAuthorizer is a thread-safe in-memory OrgAuthorizer for unit tests.
 type InMemoryOrgAuthorizer struct {
 	mu   sync.RWMutex
@@ -113,6 +118,15 @@ func (a *InMemoryOrgAuthorizer) ResolveOrgAccess(_ context.Context, tenantID, or
 		IsPersonal: o.isPersonal,
 		CallerRole: o.roles[callerPrincipalID],
 	}, nil
+}
+
+// OrgPathExists reports whether an organization is registered at fullPath for tenantID.
+func (a *InMemoryOrgAuthorizer) OrgPathExists(_ context.Context, tenantID, fullPath, _ string) (bool, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	normalized := strings.ToLower(strings.Trim(strings.TrimSpace(fullPath), "/"))
+	_, ok := a.orgs[tenantID+":"+normalized]
+	return ok, nil
 }
 
 // HTTPOrgAuthorizer resolves organization metadata and caller membership role from stravin-auth over HTTP.
@@ -231,6 +245,31 @@ func (a *HTTPOrgAuthorizer) ResolvePrincipal(ctx context.Context, tenantID, prin
 		Username: strings.TrimSpace(p.Username),
 		Email:    strings.TrimSpace(p.Email),
 	}, nil
+}
+
+// OrgPathExists queries GET /v1/orgs/resolve?path=... on stravin-auth to check whether an
+// organization or redirect alias already occupies fullPath. Fails closed on non-404 errors.
+func (a *HTTPOrgAuthorizer) OrgPathExists(ctx context.Context, tenantID, fullPath, bearerToken string) (bool, error) {
+	client := a.Client
+	if client == nil {
+		client = telemetry.NewHTTPClient(5 * time.Second)
+	}
+	base := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
+	if base == "" {
+		return false, fmt.Errorf("stravin-auth base URL is not configured")
+	}
+	resolveURL := base + "/v1/orgs/resolve?path=" + url.QueryEscape(strings.Trim(strings.TrimSpace(fullPath), "/"))
+	_, statusCode, err := doAuthGet(ctx, client, resolveURL, tenantID, bearerToken)
+	if err != nil {
+		return false, err
+	}
+	if statusCode == http.StatusOK {
+		return true, nil
+	}
+	if statusCode == http.StatusNotFound {
+		return false, nil
+	}
+	return false, fmt.Errorf("stravin-auth resolve org returned status %d", statusCode)
 }
 
 func doAuthGet(ctx context.Context, client *http.Client, endpoint, tenantID, bearerToken string) ([]byte, int, error) {
@@ -368,6 +407,17 @@ func (s *Service) CreateRepository(
 	}
 	if !canCreateRepoInOrg(access) {
 		return nil, ErrForbidden
+	}
+
+	targetFullPath := cleanOrg + "/" + cleanName
+	if checker, ok := s.orgAuthorizer.(OrgPathChecker); ok {
+		exists, checkErr := checker.OrgPathExists(ctx, tenantID, targetFullPath, bearerToken)
+		if checkErr != nil {
+			return nil, fmt.Errorf("check sub-organization collision for %q: %w", targetFullPath, checkErr)
+		}
+		if exists {
+			return nil, fmt.Errorf("%w: repository name collides with existing sub-organization", ErrConflict)
+		}
 	}
 
 	ownerType := RepoOwnerTypeOrg

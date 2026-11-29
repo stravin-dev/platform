@@ -35,13 +35,11 @@ function ownerHref(repo: RepositoryItem, fallbackOwner = ""): string {
   if (repo.owner_type === "user") {
     return `/u/${encodeURIComponent(owner)}`;
   }
-  return owner.includes("/") ? `/o/${encodePathSegments(owner)}` : `/${encodePathSegments(owner)}`;
+  return `/${encodePathSegments(owner)}`;
 }
 
 function orgHref(fullPath: string): string {
-  return fullPath.includes("/")
-    ? `/o/${encodePathSegments(fullPath)}`
-    : `/${encodeURIComponent(fullPath)}`;
+  return `/${encodePathSegments(fullPath)}`;
 }
 
 function prHref(pr: RecentPullRequest): string {

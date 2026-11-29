@@ -887,6 +887,9 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 		depth = parent.Depth + 1
 		fullPath = orgFullPath(parent) + "/" + slug
 		ancestorIDs = append(append([]string(nil), parent.AncestorIDs...), parent.ID)
+		if err := s.checkRepoCollisionForPath(ctx, tenantID, fullPath); err != nil {
+			return OrganizationView{}, err
+		}
 	} else {
 		if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, slug); err == nil {
 			return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, slug)
@@ -1083,11 +1086,18 @@ func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRe
 	}
 
 	newParentID := org.ParentID
+	var newParentFullPath string
+	if org.ParentID != "" {
+		if idx := strings.LastIndexByte(orgFullPath(org), '/'); idx > 0 {
+			newParentFullPath = orgFullPath(org)[:idx]
+		}
+	}
 	switch {
 	case req.ParentID != nil:
 		trimmed := strings.TrimSpace(*req.ParentID)
 		if trimmed == "" {
 			newParentID = ""
+			newParentFullPath = ""
 		} else {
 			parent, err := s.resolveOrganization(ctx, tenantID, trimmed)
 			if err != nil {
@@ -1100,11 +1110,13 @@ func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRe
 				return OrganizationView{}, err
 			}
 			newParentID = parent.ID
+			newParentFullPath = orgFullPath(parent)
 		}
 	case req.ParentPath != nil:
 		trimmed := strings.TrimSpace(*req.ParentPath)
 		if trimmed == "" {
 			newParentID = ""
+			newParentFullPath = ""
 		} else {
 			parent, err := s.resolveOrganization(ctx, tenantID, trimmed)
 			if err != nil {
@@ -1117,6 +1129,7 @@ func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRe
 				return OrganizationView{}, err
 			}
 			newParentID = parent.ID
+			newParentFullPath = orgFullPath(parent)
 		}
 	}
 
@@ -1128,19 +1141,39 @@ func (s *Service) MoveOrganization(ctx context.Context, callerPrincipalID, orgRe
 		}
 		newSlug = parsed
 	}
+	targetSlug := org.Slug
+	if newSlug != "" {
+		targetSlug = newSlug
+	}
 	if newParentID == "" {
-		checkSlug := org.Slug
-		if newSlug != "" {
-			checkSlug = newSlug
-		}
-		if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, checkSlug); err == nil {
-			return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, checkSlug)
+		if _, err := s.store.GetPrincipalByUsername(ctx, tenantID, targetSlug); err == nil {
+			return OrganizationView{}, fmt.Errorf("%w: org slug %q collides with an existing username", ErrConflict, targetSlug)
 		} else if !errors.Is(err, ErrNotFound) {
 			return OrganizationView{}, err
 		}
 	}
 
 	oldFullPath := orgFullPath(org)
+	targetFullPath := targetSlug
+	if newParentID != "" {
+		targetFullPath = newParentFullPath + "/" + targetSlug
+	}
+	if targetFullPath != oldFullPath && s.repoCollisionChecker != nil {
+		if err := s.checkRepoCollisionForPath(ctx, tenantID, targetFullPath); err != nil {
+			return OrganizationView{}, err
+		}
+		existingDescendants, err := s.store.ListDescendantOrganizations(ctx, tenantID, org.ID)
+		if err != nil {
+			return OrganizationView{}, err
+		}
+		for _, desc := range existingDescendants {
+			descOldPath := orgFullPath(desc)
+			suffix := strings.TrimPrefix(descOldPath, oldFullPath)
+			if err := s.checkRepoCollisionForPath(ctx, tenantID, targetFullPath+suffix); err != nil {
+				return OrganizationView{}, err
+			}
+		}
+	}
 	updated, descendants, aliases, err := s.store.MoveOrganizationAtomic(ctx, tenantID, org.ID, newParentID, newSlug, s.maxOrgDepth, s.now().UTC())
 	if err != nil {
 		return OrganizationView{}, err

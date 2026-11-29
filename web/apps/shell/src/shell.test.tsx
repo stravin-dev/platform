@@ -29,9 +29,27 @@ function mockRepos(owner: string, names: string[]): RepositoryItem[] {
   }));
 }
 
-function createStubClient(orgRepos: Record<string, RepositoryItem[]> = {}) {
+function createStubClient(
+  orgRepos: Record<string, RepositoryItem[]> = {},
+  resolveMap: Record<string, { kind: "org"; org: string; redirect?: boolean; canonical_path?: string } | { kind: "repo"; org: string; repo: string }> = {},
+) {
   const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
+    if (url.startsWith("/api/v1/resolve?")) {
+      const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+      const path = params.get("path") ?? "";
+      const hit = resolveMap[path];
+      if (hit) {
+        return new Response(JSON.stringify(hit), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const matchOrgRepos = url.match(/\/api\/v1\/orgs\/([^/?]+)\/repos/);
     if (matchOrgRepos) {
       const org = decodeURIComponent(matchOrgRepos[1] ?? "");
@@ -101,7 +119,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/widgets");
     render(<App client={client} initialSession={{ authenticated: false }} />);
     const repoHeader = screen.getByRole("banner");
-    const repoOrgLink = within(repoHeader).getByRole("link", { name: "acme" });
+    const repoOrgLink = await within(repoHeader).findByRole("link", { name: "acme" });
     expect(repoOrgLink).toHaveAttribute("href", "/acme");
     expect(repoOrgLink.className).toBe(userClassName);
 
@@ -109,12 +127,19 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(window.location.pathname).toBe("/acme");
   });
 
-  it("splits nested org paths into individually linked header breadcrumb segments with '/' separators", () => {
-    const client = createStubClient({
-      "acme/eng/payments": mockRepos("acme/eng/payments", ["core"]),
-    });
+  it("splits nested org paths into individually linked canonical breadcrumb segments with zero /o/ hrefs", async () => {
+    const client = createStubClient(
+      {
+        "acme/eng/payments": mockRepos("acme/eng/payments", ["core"]),
+      },
+      {
+        "acme/eng": { kind: "org", org: "acme/eng", canonical_path: "acme/eng", redirect: false },
+        "acme/old-eng": { kind: "org", org: "acme/eng", canonical_path: "acme/eng", redirect: true },
+        "acme/eng/api": { kind: "repo", org: "acme/eng", repo: "api" },
+      },
+    );
 
-    // Sub-org route /o/hello/world -> Stravin / hello / world
+    // Incoming legacy /o/hello/world canonicalizes URL to /hello/world and emits zero /o/ links
     window.history.pushState(null, "", "/o/hello/world");
     const { unmount } = render(
       <App client={client} initialSession={{ authenticated: false }} />,
@@ -124,7 +149,8 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const helloLink = within(subOrgHeader).getByRole("link", { name: "hello" });
     const worldLink = within(subOrgHeader).getByRole("link", { name: "world" });
     expect(helloLink).toHaveAttribute("href", "/hello");
-    expect(worldLink).toHaveAttribute("href", "/o/hello/world");
+    expect(worldLink).toHaveAttribute("href", "/hello/world");
+    expect(window.location.pathname).toBe("/hello/world");
     expect(within(subOrgHeader).queryByRole("link", { name: "hello/world" })).not.toBeInTheDocument();
     expect(within(subOrgHeader).getAllByText("/")).toHaveLength(2);
 
@@ -135,7 +161,9 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
 
     // 3-level sub-org repo route -> Stravin / acme / eng / payments / [repo-switcher]
     window.history.pushState(null, "", "/acme/eng/payments/core/-/tree/main");
-    render(<App client={client} initialSession={{ authenticated: false }} />);
+    const { unmount: unmountDeep } = render(
+      <App client={client} initialSession={{ authenticated: false }} />,
+    );
 
     const deepHeader = screen.getByRole("banner");
     const acmeLink = within(deepHeader).getByRole("link", { name: "acme" });
@@ -143,21 +171,32 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const paymentsLink = within(deepHeader).getByRole("link", { name: "payments" });
 
     expect(acmeLink).toHaveAttribute("href", "/acme");
-    expect(engLink).toHaveAttribute("href", "/o/acme/eng");
-    expect(paymentsLink).toHaveAttribute("href", "/o/acme/eng/payments");
+    expect(engLink).toHaveAttribute("href", "/acme/eng");
+    expect(paymentsLink).toHaveAttribute("href", "/acme/eng/payments");
     expect(
       within(deepHeader).getByRole("button", { name: "Switch repository" }),
     ).toBeInTheDocument();
     expect(within(deepHeader).getAllByText("/")).toHaveLength(4);
 
-    // Clicking intermediate parent segment navigates to /o/acme/eng
+    // Clicking intermediate parent segment navigates to /acme/eng (resolved as org via /api/v1/resolve)
     fireEvent.click(engLink);
-    expect(window.location.pathname).toBe("/o/acme/eng");
-    expect(within(deepHeader).queryByRole("link", { name: "payments" })).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/acme/eng");
+    await waitFor(() => {
+      expect(within(deepHeader).queryByRole("link", { name: "payments" })).not.toBeInTheDocument();
+      expect(within(deepHeader).getByRole("link", { name: "eng" })).toHaveAttribute("href", "/acme/eng");
+    });
 
     // Clicking root parent segment navigates to /acme
     fireEvent.click(within(deepHeader).getByRole("link", { name: "acme" }));
     expect(window.location.pathname).toBe("/acme");
+    unmountDeep();
+
+    // Redirect alias bare path /acme/old-eng replaces URL to /acme/eng
+    window.history.pushState(null, "", "/acme/old-eng");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/eng");
+    });
   });
 
   it("hides org/repo navigation and selectors outside user/org/repo routes (#56)", () => {
@@ -199,7 +238,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/widgets");
     render(<App client={client} initialSession={{ authenticated: false }} />);
 
-    const trigger = screen.getByRole("button", { name: "Switch repository" });
+    const trigger = await screen.findByRole("button", { name: "Switch repository" });
     fireEvent.click(trigger);
 
     const menu = screen.getByRole("menu", { name: "Switch repository" });

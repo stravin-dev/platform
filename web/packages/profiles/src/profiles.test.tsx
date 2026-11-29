@@ -385,7 +385,7 @@ describe("UserProfilePage", () => {
     expect(nestedOrgButton?.querySelector("span.font-semibold")).toHaveTextContent("world");
 
     fireEvent.click(nestedOrgButton!);
-    expect(onNavigate).toHaveBeenCalledWith("/o/hello/world");
+    expect(onNavigate).toHaveBeenCalledWith("/hello/world");
   });
 
   it("renders graceful empty state when user is not seeded (404)", async () => {

@@ -29,15 +29,12 @@ import {
 export type UserTab = "overview" | "repositories" | "activity";
 
 function orgRoutePath(fullPath: string): string {
-  if (fullPath.includes("/")) {
-    const encoded = fullPath
-      .split("/")
-      .filter(Boolean)
-      .map((seg) => encodeURIComponent(seg))
-      .join("/");
-    return `/o/${encoded}`;
-  }
-  return `/${encodeURIComponent(fullPath)}`;
+  const encoded = fullPath
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `/${encoded}`;
 }
 
 const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [

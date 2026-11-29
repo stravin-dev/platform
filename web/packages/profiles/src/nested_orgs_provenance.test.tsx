@@ -223,7 +223,7 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     expect(nav.textContent).toContain("eng");
     expect(nav.textContent).toContain("payments");
     fireEvent.click(screen.getByRole("button", { name: "eng" }));
-    expect(onNavigate).toHaveBeenCalledWith("/o/acme/eng");
+    expect(onNavigate).toHaveBeenCalledWith("/acme/eng");
 
     // Existing child sub-organization displayed
     expect(screen.getByText("Clearing Core")).toBeTruthy();

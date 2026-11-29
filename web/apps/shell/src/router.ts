@@ -11,6 +11,7 @@ export type ParsedRoute =
   | { kind: "settings" }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
+  | { kind: "resolve"; path: string }
   | { kind: "new-repo"; defaultOwner?: string }
   | { kind: "new-org"; parentPath?: string }
   | { kind: "accept-invitation"; token: string }
@@ -224,7 +225,7 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const third = segments[2];
 
   if (!third) {
-    return { kind: "code", org, repo, mode: "tree", path: "" };
+    return { kind: "resolve", path: segments.join("/") };
   }
 
   if (isRepoTab(third)) {
@@ -255,9 +256,10 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     };
   }
 
-  // Bounded nested org paths (depth 1..3 => 3..4 segments without repo sub-route):
-  if (segments.length <= MAX_ORG_SEGMENTS) {
-    return { kind: "org", org: segments.join("/") };
+  // Ambiguous bare multi-segment paths (2..5 segments without /-/):
+  // resolved via BFF GET /api/v1/resolve?path=... into either org or repo.
+  if (segments.length <= MAX_ORG_SEGMENTS + 1) {
+    return { kind: "resolve", path: segments.join("/") };
   }
 
   return { kind: "code", org, repo, mode: "tree", path: "" };

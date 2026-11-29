@@ -44,13 +44,10 @@ describe("Shell URL router", () => {
     expect(parseRoute("/queue")).toEqual({ kind: "home" });
   });
 
-  it("routes /:org/:repo, tree, blob, and repo-scoped tabs accurately", () => {
+  it("routes bare multi-segment paths to resolve while keeping tree, blob, and repo-scoped tabs direct", () => {
     expect(parseRoute("/acme/widgets")).toEqual({
-      kind: "code",
-      org: "acme",
-      repo: "widgets",
-      mode: "tree",
-      path: "",
+      kind: "resolve",
+      path: "acme/widgets",
     });
     expect(parseRoute("/acme/widgets/tree/main/internal/pack")).toEqual({
       kind: "code",
@@ -121,8 +118,12 @@ describe("Shell URL router", () => {
       org: "acme/eng/payments/core",
     });
     expect(parseRoute("/acme/eng/payments")).toEqual({
-      kind: "org",
-      org: "acme/eng/payments",
+      kind: "resolve",
+      path: "acme/eng/payments",
+    });
+    expect(parseRoute("/acme/eng/payments/core/app")).toEqual({
+      kind: "resolve",
+      path: "acme/eng/payments/core/app",
     });
     expect(parseRoute("/acme/-/settings")).toEqual({
       kind: "org",

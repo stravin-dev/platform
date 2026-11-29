@@ -40,6 +40,21 @@ function mockRepos(
 function createStubClient(orgRepos: Record<string, RepositoryItem[]> = {}) {
   const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
+    if (url.startsWith("/api/v1/resolve?")) {
+      const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+      const path = params.get("path") ?? "";
+      const parts = path.split("/").filter(Boolean);
+      if (parts.length >= 2) {
+        return new Response(
+          JSON.stringify({
+            kind: "repo",
+            org: parts.slice(0, -1).join("/"),
+            repo: parts[parts.length - 1],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+    }
     const matchOrgRepos = url.match(/\/api\/v1\/orgs\/([^/?]+)\/repos/);
     if (matchOrgRepos) {
       const org = decodeURIComponent(matchOrgRepos[1] ?? "");
@@ -55,8 +70,8 @@ function createStubClient(orgRepos: Record<string, RepositoryItem[]> = {}) {
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    return new Response(JSON.stringify({}), {
-      status: 200,
+    return new Response(JSON.stringify({ error: "not found" }), {
+      status: 404,
       headers: { "Content-Type": "application/json" },
     });
   });
@@ -94,7 +109,7 @@ describe("Custom Switch repository dropdown", () => {
     render(<App client={client} initialSession={ALICE_SESSION} />);
 
     const header = screen.getByRole("banner");
-    const trigger = within(header).getByRole("button", {
+    const trigger = await within(header).findByRole("button", {
       name: "Switch repository",
     });
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
@@ -146,7 +161,7 @@ describe("Custom Switch repository dropdown", () => {
 
     render(<App client={client} initialSession={ALICE_SESSION} />);
     const header = screen.getByRole("banner");
-    const trigger = within(header).getByRole("button", {
+    const trigger = await within(header).findByRole("button", {
       name: "Switch repository",
     });
 
@@ -199,7 +214,7 @@ describe("Custom Switch repository dropdown", () => {
 
     render(<App client={client} initialSession={ALICE_SESSION} />);
     const header = screen.getByRole("banner");
-    const trigger = within(header).getByRole("button", {
+    const trigger = await within(header).findByRole("button", {
       name: "Switch repository",
     });
 
@@ -217,7 +232,10 @@ describe("Custom Switch repository dropdown", () => {
     ).not.toBeInTheDocument();
 
     // Keyboard ArrowDown + Enter navigation (from active "secrets" index 2 -> wraps to index 0 "widgets")
-    fireEvent.click(trigger);
+    const trigger2 = await within(header).findByRole("button", {
+      name: "Switch repository",
+    });
+    fireEvent.click(trigger2);
     const menu2 = within(header).getByRole("menu", { name: "Switch repository" });
     const searchInput = within(menu2).getByRole("searchbox", {
       name: "Search repositories",
@@ -231,7 +249,10 @@ describe("Custom Switch repository dropdown", () => {
     ).not.toBeInTheDocument();
 
     // Keyboard ArrowDown from index 0 ("widgets") -> index 1 ("gadgets") + Enter
-    fireEvent.click(trigger);
+    const trigger3 = await within(header).findByRole("button", {
+      name: "Switch repository",
+    });
+    fireEvent.click(trigger3);
     const menu3 = within(header).getByRole("menu", { name: "Switch repository" });
     const searchInput3 = within(menu3).getByRole("searchbox", {
       name: "Search repositories",
@@ -248,7 +269,7 @@ describe("Custom Switch repository dropdown", () => {
 
     render(<App client={client} initialSession={ALICE_SESSION} />);
     const header = screen.getByRole("banner");
-    const repoTrigger = within(header).getByRole("button", {
+    const repoTrigger = await within(header).findByRole("button", {
       name: "Switch repository",
     });
     const createTrigger = within(header).getByRole("button", {
@@ -326,13 +347,13 @@ describe("Custom Switch repository dropdown", () => {
     ).toBeInTheDocument();
   });
 
-  it("includes activeRepo even if ownerRepos is empty", () => {
+  it("includes activeRepo even if ownerRepos is empty", async () => {
     const client = createStubClient({ acme: [] });
     render(<App client={client} initialSession={ALICE_SESSION} />);
 
     const header = screen.getByRole("banner");
     fireEvent.click(
-      within(header).getByRole("button", { name: "Switch repository" }),
+      await within(header).findByRole("button", { name: "Switch repository" }),
     );
     const menu = within(header).getByRole("menu", { name: "Switch repository" });
     const item = within(menu).getByRole("menuitemradio", { name: "widgets" });
@@ -350,7 +371,7 @@ describe("Custom Switch repository dropdown", () => {
     render(<App client={client} initialSession={ALICE_SESSION} />);
     const header = screen.getByRole("banner");
     fireEvent.click(
-      within(header).getByRole("button", { name: "Switch repository" }),
+      await within(header).findByRole("button", { name: "Switch repository" }),
     );
     const menu = within(header).getByRole("menu", { name: "Switch repository" });
 

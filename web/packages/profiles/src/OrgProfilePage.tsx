@@ -657,7 +657,7 @@ export function OrgProfilePage({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => go(`/o/${ancestorPath}`)}
+                          onClick={() => go(`/${ancestorPath}`)}
                           className="cursor-pointer text-glacier-mint hover:underline"
                         >
                           {seg}
@@ -911,7 +911,7 @@ export function OrgProfilePage({
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => go(`/o/${childPath}`)}
+                              onClick={() => go(`/${childPath}`)}
                               className="flex min-w-0 cursor-pointer items-center gap-2 font-mono text-xs font-semibold text-glacier-mint hover:underline"
                             >
                               <Avatar

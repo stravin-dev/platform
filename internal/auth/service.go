@@ -32,32 +32,34 @@ type trackedJTI struct {
 
 // ServiceConfig wires dependencies for standalone stravin-auth.
 type ServiceConfig struct {
-	Store           Store
-	Hasher          *PasswordHasher
-	WebAuthn        *WebAuthnVerifier
-	JWKS            *JWKSManager
-	Revocations     RevocationStore
-	Events          events.Publisher
-	EgressClient    *http.Client
-	AvatarStore     AvatarObjectStore
-	AvatarGenerator AvatarGenerator
-	Now             func() time.Time
-	MaxOrgDepth     int
+	Store                Store
+	Hasher               *PasswordHasher
+	WebAuthn             *WebAuthnVerifier
+	JWKS                 *JWKSManager
+	Revocations          RevocationStore
+	Events               events.Publisher
+	EgressClient         *http.Client
+	AvatarStore          AvatarObjectStore
+	AvatarGenerator      AvatarGenerator
+	RepoCollisionChecker RepoCollisionChecker
+	Now                  func() time.Time
+	MaxOrgDepth          int
 }
 
 // Service is the GoF Facade implementing standalone stravin-auth operations.
 type Service struct {
-	store          Store
-	hasher         *PasswordHasher
-	webauthn       *WebAuthnVerifier
-	jwks           *JWKSManager
-	revocations    RevocationStore
-	events         events.Publisher
-	egressClient   *http.Client
-	avatarStore    AvatarObjectStore
-	avatarResolver *AvatarResolver
-	now            func() time.Time
-	maxOrgDepth    int
+	store                Store
+	hasher               *PasswordHasher
+	webauthn             *WebAuthnVerifier
+	jwks                 *JWKSManager
+	revocations          RevocationStore
+	events               events.Publisher
+	egressClient         *http.Client
+	avatarStore          AvatarObjectStore
+	avatarResolver       *AvatarResolver
+	repoCollisionChecker RepoCollisionChecker
+	now                  func() time.Time
+	maxOrgDepth          int
 
 	idpCacheMu   sync.RWMutex
 	idpCache     map[tenantKey]IdentityProvider
@@ -119,24 +121,25 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	rbacChecks, _ := meter.Int64Counter("stravin_auth_rbac_checks_total")
 
 	return &Service{
-		store:           cfg.Store,
-		hasher:          cfg.Hasher,
-		webauthn:        cfg.WebAuthn,
-		jwks:            cfg.JWKS,
-		revocations:     cfg.Revocations,
-		events:          cfg.Events,
-		egressClient:    cfg.EgressClient,
-		avatarStore:     cfg.AvatarStore,
-		avatarResolver:  NewAvatarResolver(cfg.AvatarStore, cfg.AvatarGenerator),
-		now:             cfg.Now,
-		maxOrgDepth:     maxOrgDepth,
-		idpCache:        make(map[tenantKey]IdentityProvider),
-		activeJTIs:      make(map[tenantKey][]trackedJTI),
-		tracer:          otel.Tracer(tracerName),
-		tokensMinted:    tokensMinted,
-		tokensRevoked:   tokensRevoked,
-		loginAttempts:   loginAttempts,
-		rbacChecksTotal: rbacChecks,
+		store:                cfg.Store,
+		hasher:               cfg.Hasher,
+		webauthn:             cfg.WebAuthn,
+		jwks:                 cfg.JWKS,
+		revocations:          cfg.Revocations,
+		events:               cfg.Events,
+		egressClient:         cfg.EgressClient,
+		avatarStore:          cfg.AvatarStore,
+		avatarResolver:       NewAvatarResolver(cfg.AvatarStore, cfg.AvatarGenerator),
+		repoCollisionChecker: cfg.RepoCollisionChecker,
+		now:                  cfg.Now,
+		maxOrgDepth:          maxOrgDepth,
+		idpCache:             make(map[tenantKey]IdentityProvider),
+		activeJTIs:           make(map[tenantKey][]trackedJTI),
+		tracer:               otel.Tracer(tracerName),
+		tokensMinted:         tokensMinted,
+		tokensRevoked:        tokensRevoked,
+		loginAttempts:        loginAttempts,
+		rbacChecksTotal:      rbacChecks,
 	}, nil
 }
 
