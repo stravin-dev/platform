@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 type tenantKey struct {
@@ -593,6 +594,43 @@ func (m *MemoryStore) ListRepositories(_ context.Context, tenantID string, filte
 		out = out[:filter.Limit]
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) ListRepositoriesNeedingLanguageBackfill(_ context.Context, limit int) ([]*Repository, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]*Repository, 0)
+	for _, r := range m.repos {
+		if len(r.Languages) == 0 {
+			out = append(out, cloneRepository(r))
+		}
+	}
+	sortRepositories(out, "updated")
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) UpdateRepositoryLanguages(_ context.Context, tenantID, repoID string, languages map[string]int64, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, r := range m.repos {
+		if r.TenantID == tenantID && r.ID == repoID {
+			cp := make(map[string]int64, len(languages))
+			for k, v := range languages {
+				if v > 0 {
+					cp[k] = v
+				}
+			}
+			r.Languages = cp
+			r.UpdatedAt = updatedAt
+			return nil
+		}
+	}
+	return ErrNotFound
 }
 
 func repoMatchesQuery(r *Repository, q string) bool {

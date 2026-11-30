@@ -136,15 +136,30 @@ func NewCoreRefConsumer(svc *Service, logger *slog.Logger) *CoreRefConsumer {
 
 // HandleMessage parses, validates tenant binding, and processes a single STRAVIN_CORE ref.updated event.
 func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw []byte) error {
+	env, err := parseCoreRefUpdatedEnvelope(subject, raw)
+	if err != nil {
+		return err
+	}
+
+	if env.Traceparent != "" {
+		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
+		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
+	}
+	ctx = tenant.WithTenant(ctx, env.TenantID)
+
+	return c.svc.HandleCoreRefUpdated(ctx, env)
+}
+
+func parseCoreRefUpdatedEnvelope(subject string, raw []byte) (CoreRefUpdatedEnvelope, error) {
 	var env CoreRefUpdatedEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("%w: unmarshal core ref.updated: %w", ErrInvalidArgument, err)
+		return CoreRefUpdatedEnvelope{}, fmt.Errorf("%w: unmarshal core ref.updated: %w", ErrInvalidArgument, err)
 	}
 	env.Data.normalize()
 	if (env.Data.Ref == "" || env.Data.OID == "") && len(env.Payload) > 0 {
 		var payloadData CoreRefUpdateData
 		if err := json.Unmarshal(env.Payload, &payloadData); err != nil {
-			return fmt.Errorf("%w: unmarshal core ref.updated payload: %w", ErrInvalidArgument, err)
+			return CoreRefUpdatedEnvelope{}, fmt.Errorf("%w: unmarshal core ref.updated payload: %w", ErrInvalidArgument, err)
 		}
 		payloadData.normalize()
 		if env.Data.Ref == "" {
@@ -184,7 +199,7 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 		if env.TenantID == "" {
 			env.TenantID = subjTenant
 		} else if !tenant.Match(subjTenant, env.TenantID) {
-			return fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
+			return CoreRefUpdatedEnvelope{}, fmt.Errorf("%w: subject tenant %q != envelope tenant %q", ErrTenantMismatch, subjTenant, env.TenantID)
 		}
 		if env.RepoID == "" {
 			env.RepoID = subjRepo
@@ -192,16 +207,9 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 	}
 
 	if env.TenantID == "" || env.RepoID == "" || env.Data.Ref == "" || env.Data.OID == "" {
-		return fmt.Errorf("%w: missing required ref.updated fields", ErrInvalidArgument)
+		return CoreRefUpdatedEnvelope{}, fmt.Errorf("%w: missing required ref.updated fields", ErrInvalidArgument)
 	}
-
-	if env.Traceparent != "" {
-		carrier := propagation.MapCarrier{"traceparent": env.Traceparent}
-		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
-	}
-	ctx = tenant.WithTenant(ctx, env.TenantID)
-
-	return c.svc.HandleCoreRefUpdated(ctx, env)
+	return env, nil
 }
 
 func parseCoreSubject(subject string) (tenantID, repoID string, ok bool) {

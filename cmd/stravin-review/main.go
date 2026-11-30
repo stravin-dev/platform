@@ -130,6 +130,12 @@ func run() error {
 				tp.Logger.Error("STRAVIN_CORE ref consumer stopped", "err", cErr)
 			}
 		}()
+		langConsumer := review.NewLanguageStatsConsumer(svc, tp.Logger)
+		go func() {
+			if cErr := langConsumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+				tp.Logger.Error("STRAVIN_CORE language stats consumer stopped", "err", cErr)
+			}
+		}()
 		authOrgConsumer := review.NewAuthOrgConsumer(svc, tp.Logger)
 		go func() {
 			if cErr := authOrgConsumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
@@ -137,6 +143,8 @@ func run() error {
 			}
 		}()
 	}
+
+	go svc.BackfillLanguagesWithRetry(ctx, tp.Logger, 6, 2*time.Second)
 
 	var handlerOpts []review.HandlerOption
 	if authURL := strings.TrimSpace(os.Getenv("STRAVIN_AUTH_URL")); authURL != "" {

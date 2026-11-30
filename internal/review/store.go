@@ -1,6 +1,9 @@
 package review
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ListPRFilter filters pull requests within a tenant and repository.
 type ListPRFilter struct {
@@ -46,6 +49,8 @@ type Store interface {
 	GetRepositoryByOwnerName(ctx context.Context, tenantID, ownerSlug, name string) (*Repository, error)
 	GetRepositoryByCoreKeys(ctx context.Context, tenantID, coreTenantID, coreRepoID string) (*Repository, error)
 	ListRepositories(ctx context.Context, tenantID string, filter ListReposFilter) ([]*Repository, error)
+	ListRepositoriesNeedingLanguageBackfill(ctx context.Context, limit int) ([]*Repository, error)
+	UpdateRepositoryLanguages(ctx context.Context, tenantID, repoID string, languages map[string]int64, updatedAt time.Time) error
 	DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error
 	DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error)
 	MoveRepositoriesByOrg(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) ([]*Repository, error)
