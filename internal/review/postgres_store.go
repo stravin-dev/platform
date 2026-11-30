@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -731,4 +732,60 @@ func (s *PostgresStore) ListRepositories(ctx context.Context, tenantID string, f
 		out = out[:filter.Limit]
 	}
 	return out, nil
+}
+
+func (s *PostgresStore) ListRepositoriesNeedingLanguageBackfill(ctx context.Context, limit int) ([]*Repository, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+repoSelectColumns+`
+		FROM review.repositories
+		WHERE languages_json IS NULL OR languages_json = '{}'::jsonb
+		ORDER BY updated_at DESC, name ASC
+		LIMIT $1`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories needing language backfill: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]*Repository, 0)
+	for rows.Next() {
+		r, scanErr := scanRepository(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) UpdateRepositoryLanguages(ctx context.Context, tenantID, repoID string, languages map[string]int64, updatedAt time.Time) error {
+	clean := make(map[string]int64, len(languages))
+	for k, v := range languages {
+		if v > 0 {
+			clean[k] = v
+		}
+	}
+	langsRaw, err := json.Marshal(clean)
+	if err != nil {
+		return fmt.Errorf("marshal languages_json: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE review.repositories
+		SET languages_json = $3::jsonb, updated_at = $4
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, repoID, string(langsRaw), updatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("update repository languages: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
