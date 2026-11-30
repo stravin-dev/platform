@@ -7,6 +7,9 @@ import {
   EmptyState,
   VerifiedBadge,
   apiClient,
+  buildCodePath,
+  encodePathSegments,
+  shortenRefName,
   type RepoCommitsResponse,
   type StravinApiClient,
   type VerifiedCommit,
@@ -168,7 +171,7 @@ export function CommitLogPage({
     );
   }
 
-  const displayRef = data?.ref || initialRef || "main";
+  const displayRef = shortenRefName(data?.ref || initialRef || "main");
   const commits: VerifiedCommit[] = data?.commits ?? [];
   const totalCommits = data?.total_commits ?? commits.length;
 
@@ -182,8 +185,8 @@ export function CommitLogPage({
             onClick={() =>
               navigateTo(
                 initialRef
-                  ? `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(displayRef)}`
-                  : `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}`,
+                  ? buildCodePath(org, repo, "tree", displayRef)
+                  : `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`,
               )
             }
           >
@@ -316,9 +319,7 @@ export function CommitLogPage({
                       size="sm"
                       variant="ghost"
                       onClick={() =>
-                        navigateTo(
-                          `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(commit.oid)}`,
-                        )
+                        navigateTo(buildCodePath(org, repo, "tree", commit.oid))
                       }
                     >
                       Browse

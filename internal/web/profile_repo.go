@@ -223,35 +223,64 @@ func (h *Handler) handleRepoRefs(w http.ResponseWriter, r *http.Request) {
 	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, r.URL.RawQuery)
 }
 
+func (h *Handler) handleRepoResolveRef(w http.ResponseWriter, r *http.Request) {
+	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
+	if !ok {
+		return
+	}
+	rawPath := r.URL.Query().Get("path")
+	cleanTail, err := review.ValidateRefPathTail(rawPath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := url.Values{}
+	q.Set("path", cleanTail)
+	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/resolve-ref"
+	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
+}
+
 func (h *Handler) handleRepoTree(w http.ResponseWriter, r *http.Request) {
 	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
 	if !ok {
 		return
 	}
-	ref := strings.TrimSpace(r.PathValue("ref"))
-	if ref == "" {
-		ref = strings.TrimSpace(r.URL.Query().Get("ref"))
-	}
-	if _, err := review.ValidateRefName(ref); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	repoPath := r.PathValue("path")
-	if repoPath == "" {
-		repoPath = r.URL.Query().Get("path")
-	}
-	cleanPath, err := review.ValidateRepoPath(repoPath)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
+	pathRef := strings.TrimSpace(r.PathValue("ref"))
+	pathRest := r.PathValue("path")
 	q := url.Values{}
-	if ref != "" {
-		q.Set("ref", ref)
-	}
-	if cleanPath != "" {
-		q.Set("path", cleanPath)
+	// Unencoded slash-branch path routes (e.g. /tree/feat/login/docs) have a single-segment pathRef
+	// and non-empty pathRest; delegate longest-prefix resolution to stravin-review.
+	if pathRef != "" && !strings.Contains(pathRef, "/") && pathRest != "" {
+		cleanTail, err := review.ValidateRefPathTail(pathRef + "/" + pathRest)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		q.Set("ref_path", cleanTail)
+	} else {
+		ref := pathRef
+		if ref == "" {
+			ref = strings.TrimSpace(r.URL.Query().Get("ref"))
+		}
+		if _, err := review.ValidateRefName(ref); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		repoPath := pathRest
+		if repoPath == "" {
+			repoPath = r.URL.Query().Get("path")
+		}
+		cleanPath, err := review.ValidateRepoPath(repoPath)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if ref != "" {
+			q.Set("ref", ref)
+		}
+		if cleanPath != "" {
+			q.Set("path", cleanPath)
+		}
 	}
 	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/tree"
 	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
@@ -262,30 +291,44 @@ func (h *Handler) handleRepoBlob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ref := strings.TrimSpace(r.PathValue("ref"))
-	if ref == "" {
-		ref = strings.TrimSpace(r.URL.Query().Get("ref"))
-	}
-	if _, err := review.ValidateRefName(ref); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	repoPath := r.PathValue("path")
-	if repoPath == "" {
-		repoPath = r.URL.Query().Get("path")
-	}
-	cleanPath, err := review.ValidateRepoPath(repoPath)
-	if err != nil || cleanPath == "" {
-		writeJSONError(w, http.StatusBadRequest, "invalid blob path")
-		return
+	pathRef := strings.TrimSpace(r.PathValue("ref"))
+	pathRest := r.PathValue("path")
+	q := url.Values{}
+	var filenameSource string
+	if pathRef != "" && !strings.Contains(pathRef, "/") && pathRest != "" {
+		cleanTail, err := review.ValidateRefPathTail(pathRef + "/" + pathRest)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid blob path")
+			return
+		}
+		q.Set("ref_path", cleanTail)
+		filenameSource = cleanTail
+	} else {
+		ref := pathRef
+		if ref == "" {
+			ref = strings.TrimSpace(r.URL.Query().Get("ref"))
+		}
+		if _, err := review.ValidateRefName(ref); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		repoPath := pathRest
+		if repoPath == "" {
+			repoPath = r.URL.Query().Get("path")
+		}
+		cleanPath, err := review.ValidateRepoPath(repoPath)
+		if err != nil || cleanPath == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid blob path")
+			return
+		}
+		if ref != "" {
+			q.Set("ref", ref)
+		}
+		q.Set("path", cleanPath)
+		filenameSource = cleanPath
 	}
 
 	rawMode := strings.EqualFold(r.URL.Query().Get("raw"), "true") || strings.EqualFold(r.URL.Query().Get("download"), "true")
-	q := url.Values{}
-	if ref != "" {
-		q.Set("ref", ref)
-	}
-	q.Set("path", cleanPath)
 	if rawMode {
 		q.Set("raw", "true")
 	}
@@ -305,7 +348,7 @@ func (h *Handler) handleRepoBlob(w http.ResponseWriter, r *http.Request) {
 
 	if rawMode {
 		// Enforce ADR-0004 sandboxed attachment delivery for raw & SVG downloads.
-		filename := cleanPath
+		filename := filenameSource
 		if idx := strings.LastIndexByte(filename, '/'); idx >= 0 {
 			filename = filename[idx+1:]
 		}

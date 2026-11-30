@@ -1,3 +1,12 @@
+import {
+  buildCodePath,
+  encodePathSegments,
+  resolveRefAndPath,
+  shortenRefName,
+} from "@stravin/ui";
+
+export { buildCodePath, encodePathSegments, resolveRefAndPath, shortenRefName };
+
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
 export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
@@ -109,14 +118,6 @@ function safeDecode(seg: string): string {
   } catch {
     return seg;
   }
-}
-
-export function encodePathSegments(path: string): string {
-  return path
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
 }
 
 export function buildPullsPath(

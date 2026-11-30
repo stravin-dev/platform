@@ -92,6 +92,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}", h.handleGetRepository)
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/overview", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoOverview))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/refs", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleListRepoRefs))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/resolve-ref", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleResolveRepoRefPath))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoTree))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoBlob))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoReadme))
@@ -747,9 +748,31 @@ func (h *Handler) handleListRepoRefs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (h *Handler) handleResolveRepoRefPath(w http.ResponseWriter, r *http.Request) {
+	resp, err := h.svc.ResolveRepoRefPath(r.Context(), r.PathValue("org"), r.PathValue("repo"), r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *Handler) handleGetRepoTree(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	resp, err := h.svc.GetRepoTree(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("ref"), q.Get("path"))
+	org := r.PathValue("org")
+	repo := r.PathValue("repo")
+	ref := q.Get("ref")
+	repoPath := q.Get("path")
+	if refPath := q.Get("ref_path"); refPath != "" {
+		resolved, err := h.svc.ResolveRepoRefPath(r.Context(), org, repo, refPath)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		ref = resolved.Ref
+		repoPath = resolved.Path
+	}
+	resp, err := h.svc.GetRepoTree(r.Context(), org, repo, ref, repoPath)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -759,13 +782,26 @@ func (h *Handler) handleGetRepoTree(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleGetRepoBlob(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	org := r.PathValue("org")
+	repo := r.PathValue("repo")
+	ref := q.Get("ref")
+	repoPath := q.Get("path")
+	if refPath := q.Get("ref_path"); refPath != "" {
+		resolved, err := h.svc.ResolveRepoRefPath(r.Context(), org, repo, refPath)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		ref = resolved.Ref
+		repoPath = resolved.Path
+	}
 	maxBytes := DefaultBlobPreviewMaxBytes
 	if raw := q.Get("max_bytes"); raw != "" {
 		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil && parsed > 0 {
 			maxBytes = parsed
 		}
 	}
-	meta, rawBytes, err := h.svc.GetRepoBlob(r.Context(), r.PathValue("org"), r.PathValue("repo"), q.Get("ref"), q.Get("path"), maxBytes)
+	meta, rawBytes, err := h.svc.GetRepoBlob(r.Context(), org, repo, ref, repoPath, maxBytes)
 	if err != nil {
 		writeError(w, err)
 		return

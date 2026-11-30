@@ -4,6 +4,8 @@ import {
   Button,
   EmptyState,
   apiClient,
+  buildCodePath,
+  encodePathSegments,
   useOptionalAuth,
   type RefEntry,
   type StravinApiClient,
@@ -14,14 +16,6 @@ export interface TagsPageProps {
   repo: string;
   onNavigate?: (path: string) => void;
   client?: StravinApiClient;
-}
-
-function encodePathSegments(path: string): string {
-  return path
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
 }
 
 export function TagsPage({
@@ -155,7 +149,7 @@ export function TagsPage({
             {sortedTags.map((tag) => {
               const isConfirming = confirmingTag === tag.short_name;
               const isDeleting = deletingTag === tag.short_name;
-              const tagTreeUrl = `${repoBaseUrl}/tree/${encodeURIComponent(tag.short_name)}`;
+              const tagTreeUrl = buildCodePath(org, repo, "tree", tag.short_name || tag.name);
 
               return (
                 <li

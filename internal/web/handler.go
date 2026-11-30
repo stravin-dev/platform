@@ -276,6 +276,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Repository Overview & GitData Code Browser BFF endpoints (RBAC-enforced)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/overview", h.handleRepoOverview)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/refs", h.handleRepoRefs)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/resolve-ref", h.handleRepoResolveRef)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree", h.handleRepoTree)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree/{ref}/{path...}", h.handleRepoTree)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob", h.handleRepoBlob)

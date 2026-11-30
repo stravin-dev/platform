@@ -143,7 +143,15 @@ export {
   type RepoReadmeResponse,
   type RepoCommitsResponse,
   type GetRepoCommitsOptions,
+  type ResolvedRefPath,
 } from "./api";
+
+export {
+  buildCodePath,
+  encodePathSegments,
+  resolveRefAndPath,
+  shortenRefName,
+} from "./refUrl";
 
 export {
   ALLOWED_AVATAR_MIME_TYPES,

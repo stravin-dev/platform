@@ -4,6 +4,8 @@ import {
   Button,
   EmptyState,
   apiClient,
+  buildCodePath,
+  encodePathSegments,
   useOptionalAuth,
   type RefEntry,
   type StravinApiClient,
@@ -14,14 +16,6 @@ export interface BranchesPageProps {
   repo: string;
   onNavigate?: (path: string) => void;
   client?: StravinApiClient;
-}
-
-function encodePathSegments(path: string): string {
-  return path
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
 }
 
 export function BranchesPage({
@@ -166,7 +160,7 @@ export function BranchesPage({
               const isDeleting = deletingBranch === branch.short_name;
               const branchTreeUrl = isDefault
                 ? repoBaseUrl
-                : `${repoBaseUrl}/tree/${encodeURIComponent(branch.short_name)}`;
+                : buildCodePath(org, repo, "tree", branch.short_name || branch.name);
 
               return (
                 <li

@@ -15,6 +15,10 @@ import {
   EmptyState,
   VerifiedBadge,
   apiClient,
+  buildCodePath,
+  encodePathSegments,
+  resolveRefAndPath,
+  shortenRefName,
   useOptionalAuth,
   type LanguageBreakdown,
   type RefEntry,
@@ -108,14 +112,6 @@ export function sortTreeEntries(entries: TreeEntryWithCommit[]): TreeEntryWithCo
   });
 }
 
-function encodePathSegments(path: string): string {
-  return path
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-}
-
 function buildCloneUrls(org: string, repo: string): { httpsUrl: string; sshUrl: string } {
   const host =
     typeof window !== "undefined" && window.location.host
@@ -177,6 +173,7 @@ export function RepoOverviewPage({
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
   const refMenuContainerRef = useRef<HTMLDivElement>(null);
   const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
+  const loadedRefsRef = useRef<{ key: string; refs: RefEntry[] }>({ key: "", refs: [] });
   const resolvedTheme = useResolvedTheme();
 
   // Desktop file tree width resize & narrow-screen drawer state (#178)
@@ -312,9 +309,22 @@ export function RepoOverviewPage({
 
   // Sync props when route changes from shell
   useEffect(() => {
-    setActiveRef(initialRef ?? "");
+    let nextRef = initialRef ?? "";
+    let nextPath = initialPath;
+    if (
+      nextRef &&
+      !nextRef.includes("/") &&
+      nextPath &&
+      loadedRefsRef.current.key === `${org}/${repo}` &&
+      loadedRefsRef.current.refs.length > 0
+    ) {
+      const resolved = resolveRefAndPath(`${nextRef}/${nextPath}`, loadedRefsRef.current.refs);
+      nextRef = resolved.ref;
+      nextPath = resolved.path;
+    }
+    setActiveRef(nextRef);
     setMode(initialMode);
-    setCurrentPath(initialPath);
+    setCurrentPath(nextPath);
   }, [org, repo, initialRef, initialMode, initialPath]);
 
   // Keyboard shortcut 't' for Go to file
@@ -341,14 +351,14 @@ export function RepoOverviewPage({
 
   const syncUrl = useCallback(
     (nextMode: "tree" | "blob", nextRef: string, nextPath: string) => {
-      let url = `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}`;
-      if (nextMode === "blob" && nextPath) {
-        url += `/blob/${encodeURIComponent(nextRef || "main")}/${encodePathSegments(nextPath)}`;
-      } else if (nextPath) {
-        url += `/tree/${encodeURIComponent(nextRef || "main")}/${encodePathSegments(nextPath)}`;
-      } else if (nextRef && overview?.default_branch && nextRef !== overview.default_branch) {
-        url += `/tree/${encodeURIComponent(nextRef)}`;
-      }
+      const url = buildCodePath(
+        org,
+        repo,
+        nextMode,
+        nextRef,
+        nextPath,
+        overview?.default_branch,
+      );
       if (onNavigate) {
         onNavigate(url);
       } else if (typeof window !== "undefined") {
@@ -366,20 +376,56 @@ export function RepoOverviewPage({
       setNotFound(false);
 
       try {
-        const data = await client.getRepoOverview(org, repo, requestedRef || undefined);
+        let targetRef = requestedRef ?? "";
+        let targetPath = initialPath;
+        if (targetRef && !targetRef.includes("/") && targetPath) {
+          const tail = `${targetRef}/${targetPath}`;
+          const repoKey = `${org}/${repo}`;
+          if (loadedRefsRef.current.key === repoKey && loadedRefsRef.current.refs.length > 0) {
+            const resolved = resolveRefAndPath(tail, loadedRefsRef.current.refs);
+            targetRef = resolved.ref;
+            targetPath = resolved.path;
+          } else if (typeof client.resolveRepoRefPath === "function") {
+            try {
+              const resolved = await client.resolveRepoRefPath(org, repo, tail);
+              if (resolved.ref) {
+                targetRef = resolved.ref;
+                targetPath = resolved.path ?? "";
+              }
+            } catch {
+              // Fall back to initial split if resolve-ref fails
+            }
+          } else if (typeof client.listRepoRefs === "function") {
+            try {
+              const listed = await client.listRepoRefs(org, repo);
+              const nextRefs = listed.refs ?? [];
+              loadedRefsRef.current = { key: repoKey, refs: nextRefs };
+              const resolved = resolveRefAndPath(tail, nextRefs);
+              targetRef = resolved.ref;
+              targetPath = resolved.path;
+            } catch {
+              // Fall back to initial split if listRepoRefs fails
+            }
+          }
+        }
+
+        const data = await client.getRepoOverview(org, repo, targetRef || undefined);
         setOverview(data);
-        const resolvedRef = data.ref || data.default_branch || "main";
+        const resolvedRef = data.ref || targetRef || data.default_branch || "main";
         setActiveRef(resolvedRef);
-        setRefs(data.refs ?? []);
+        setCurrentPath(targetPath);
+        const nextRefs = data.refs ?? [];
+        loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
+        setRefs(nextRefs);
         setTreeCommit(data.latest_commit ?? null);
 
-        if (initialMode === "blob" && initialPath) {
-          const blobData = await client.getRepoBlob(org, repo, resolvedRef, initialPath);
+        if (initialMode === "blob" && targetPath) {
+          const blobData = await client.getRepoBlob(org, repo, resolvedRef, targetPath);
           setBlob(blobData);
           setTreeEntries(sortTreeEntries(data.entries ?? []));
           setReadme(null);
-        } else if (initialPath) {
-          const treeData = await client.getRepoTree(org, repo, resolvedRef, initialPath);
+        } else if (targetPath) {
+          const treeData = await client.getRepoTree(org, repo, resolvedRef, targetPath);
           setTreeEntries(sortTreeEntries(treeData.entries ?? []));
           if (treeData.latest_commit) setTreeCommit(treeData.latest_commit);
           setBlob(null);
@@ -478,7 +524,9 @@ export function RepoOverviewPage({
     try {
       const data = await client.getRepoOverview(org, repo, nextRef);
       setOverview(data);
-      setRefs(data.refs ?? []);
+      const nextRefs = data.refs ?? [];
+      loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
+      setRefs(nextRefs);
       setTreeCommit(data.latest_commit ?? null);
       if (mode === "blob" && currentPath) {
         const blobData = await client.getRepoBlob(org, repo, nextRef, currentPath);
@@ -514,7 +562,9 @@ export function RepoOverviewPage({
     if (nextOpen && refs.length === 0) {
       try {
         const listed = await client.listRepoRefs(org, repo);
-        setRefs(listed.refs ?? []);
+        const nextRefs = listed.refs ?? [];
+        loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
+        setRefs(nextRefs);
       } catch {
         // Keep existing refs list gracefully
       }
@@ -661,7 +711,7 @@ export function RepoOverviewPage({
   }
 
   const repository = overview.repository;
-  const displayRef = activeRef || overview.default_branch || "main";
+  const displayRef = shortenRefName(activeRef || overview.default_branch || "main");
   const safeHomepage = safeHttpsUrl(repository.homepage_url);
   const pathSegments = currentPath ? currentPath.split("/").filter(Boolean) : [];
   const parentPath = pathSegments.slice(0, -1).join("/");
