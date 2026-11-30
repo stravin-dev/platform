@@ -109,7 +109,7 @@ export function RunDetailView({
                   : run.conclusion === "FAILURE"
                     ? "danger"
                     : isActive
-                      ? "run"
+                      ? "warning"
                       : "neutral"
               }
             >

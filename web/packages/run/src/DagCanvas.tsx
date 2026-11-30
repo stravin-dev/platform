@@ -77,7 +77,7 @@ function statusDotClass(job: WorkflowJob): string {
     return "bg-rivet-terracotta";
   }
   if (job.status === "IN_PROGRESS" || job.status === "LEASED") {
-    return "bg-rivet-terracotta animate-pulse";
+    return "bg-accent-index animate-pulse";
   }
   return "bg-text-muted/60";
 }
@@ -184,10 +184,10 @@ export function DagCanvas({
               const y2 = edge.toRow * (rowHeight + rowGap) + rowHeight / 2;
               const midX = (x1 + x2) / 2;
               const stroke = edge.active
-                ? "#E06D53"
+                ? "var(--color-accent-review)"
                 : edge.passed
-                  ? "#2A9D8F"
-                  : "#252D38";
+                  ? "var(--color-strata-teal)"
+                  : "var(--color-border-subtle)";
               return (
                 <path
                   key={edge.id}
@@ -221,7 +221,7 @@ export function DagCanvas({
                       aria-pressed={selected}
                       className={`flex h-24 w-full cursor-pointer flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
                         selected
-                          ? "border-accent-fg bg-accent-fg-subtle"
+                          ? "border-accent-review/70 bg-surface-elevated ring-1 ring-accent-review/30"
                           : "border-border-subtle bg-canvas/75 hover:border-border-subtle hover:bg-surface-elevated"
                       }`}
                     >

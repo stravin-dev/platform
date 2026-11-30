@@ -10,7 +10,7 @@ import {
   type WorkflowJob,
   type WorkflowRun,
 } from "@stravin/ui";
-import { ActionsPage, ArtifactsPanel, DagCanvas, LogViewer, parseAnsiSegments } from "./index";
+import { ActionsPage, ArtifactsPanel, DagCanvas, LogViewer, RunDetailView, parseAnsiSegments } from "./index";
 
 const signedInSession: SessionUser = {
   authenticated: true,
@@ -98,6 +98,125 @@ describe("@stravin/run", () => {
 
     fireEvent.click(screen.getByTestId("dag-job-unit-tests"));
     expect(onSelect).toHaveBeenCalledWith("job-2");
+  });
+
+  it("uses neutral/cool selection styling on passing/queued DAG nodes and reserves terracotta for failures", () => {
+    const jobsWithFailureAndQueued: WorkflowJob[] = [
+      ...sampleJobs,
+      {
+        id: "job-4",
+        tenant_id: "default",
+        run_id: "run-1",
+        repo_id: "core",
+        job_key: "e2e-suite",
+        name: "e2e-suite",
+        runner_pool: "hosted-default",
+        needs: ["unit-tests"],
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        attempt: 1,
+        created_at: "2026-11-27T00:00:00Z",
+        updated_at: "2026-11-27T00:01:30Z",
+      },
+      {
+        id: "job-5",
+        tenant_id: "default",
+        run_id: "run-1",
+        repo_id: "core",
+        job_key: "deploy-staging",
+        name: "deploy-staging",
+        runner_pool: "hosted-default",
+        needs: ["integration-floci"],
+        status: "QUEUED",
+        conclusion: "",
+        attempt: 1,
+        created_at: "2026-11-27T00:00:00Z",
+        updated_at: "2026-11-27T00:01:30Z",
+      },
+    ];
+
+    const { container } = render(
+      <DagCanvas
+        jobs={jobsWithFailureAndQueued}
+        selectedJobId="job-2"
+        onSelectJob={vi.fn()}
+      />,
+    );
+
+    // Selected passing node uses cool/neutral highlight, never red/orange terracotta
+    const selectedPassingNode = screen.getByTestId("dag-job-unit-tests");
+    expect(selectedPassingNode).toHaveAttribute("aria-pressed", "true");
+    expect(selectedPassingNode.className).not.toContain("border-accent-fg");
+    expect(selectedPassingNode.className).not.toContain("bg-accent-fg-subtle");
+    expect(selectedPassingNode.className).not.toContain("rivet-terracotta");
+    expect(selectedPassingNode.className).toContain("border-accent-review");
+    expect(selectedPassingNode.className).toContain("bg-surface-elevated");
+
+    // In-progress job dot uses non-red amber token instead of rivet-terracotta
+    const inProgressDot = screen
+      .getByTestId("dag-job-integration-floci")
+      .querySelector("span.rounded-full");
+    expect(inProgressDot).not.toBeNull();
+    expect(inProgressDot?.className).toContain("bg-accent-index");
+    expect(inProgressDot?.className).not.toContain("bg-rivet-terracotta");
+
+    // Failed job dot retains rivet-terracotta failure indicator
+    const failedDot = screen
+      .getByTestId("dag-job-e2e-suite")
+      .querySelector("span.rounded-full");
+    expect(failedDot).not.toBeNull();
+    expect(failedDot?.className).toContain("bg-rivet-terracotta");
+
+    // SVG edges use theme CSS variables and no hardcoded terracotta/hex strokes
+    const edgeStrokes = Array.from(container.querySelectorAll("svg path")).map((p) =>
+      p.getAttribute("stroke"),
+    );
+    expect(edgeStrokes).toContain("var(--color-accent-review)");
+    expect(edgeStrokes).toContain("var(--color-strata-teal)");
+    expect(edgeStrokes).toContain("var(--color-border-subtle)");
+    expect(edgeStrokes).not.toContain("#E06D53");
+    expect(edgeStrokes).not.toContain("#2A9D8F");
+    expect(edgeStrokes).not.toContain("#252D38");
+  });
+
+  it("renders active RunDetailView status badge without terracotta failure styling", () => {
+    const activeRun: WorkflowRun = {
+      id: "run-active-1",
+      tenant_id: "default",
+      repo_id: "acme/demo",
+      workflow_path: ".stravin/workflows/ci.yml",
+      workflow_name: "CI",
+      trigger_event: "push",
+      ref_name: "refs/heads/main",
+      commit_oid: "abcdef1234567890abcdef1234567890abcdef12",
+      tree_oid: "1111111111111111111111111111111111111111",
+      status: "IN_PROGRESS",
+      conclusion: "",
+      temporal_workflow_id: "wf-active-1",
+      temporal_run_id: "tr-active-1",
+      actor_id: "usr-alice",
+      created_at: "2026-11-28T10:00:00Z",
+      updated_at: "2026-11-28T10:00:05Z",
+    };
+
+    const client = new StravinApiClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RunDetailView
+          runId={activeRun.id}
+          onBack={vi.fn()}
+          initialRun={activeRun}
+          initialJobs={sampleJobs}
+          initialLogChunks={[]}
+          initialArtifacts={[]}
+        />
+      </AuthProvider>,
+    );
+
+    const statusBadge = screen.getByText(/Running · 2\/3 jobs/);
+    expect(statusBadge.className).not.toContain("text-accent-fg");
+    expect(statusBadge.className).not.toContain("bg-accent-fg-subtle");
+    expect(statusBadge.className).toContain("text-accent-index");
   });
 
   it("parses ANSI SGR codes safely into React spans without HTML injection", () => {
