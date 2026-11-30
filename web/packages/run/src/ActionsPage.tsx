@@ -10,7 +10,9 @@ import {
   Button,
   EmptyState,
   Panel,
+  SelectMenu,
   useAuth,
+  type SelectMenuOption,
   type WorkflowRun,
 } from "@stravin/ui";
 import { RunDetailView } from "./RunDetailView";
@@ -339,6 +341,24 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
     };
   }, [runs]);
 
+  const filterOptions = useMemo(() => {
+    const toOptions = (values: string[]): readonly SelectMenuOption<string>[] => [
+      { value: "ALL", label: "All" },
+      ...values.map((v) => ({ value: v, label: v })),
+    ];
+
+    return {
+      workflows: toOptions(distinctOptions.workflows),
+      events: toOptions(distinctOptions.events),
+      statuses: [
+        { value: "ALL", label: "All" },
+        ...distinctOptions.statuses.map((st) => ({ value: st, label: STATUS_LABELS[st] })),
+      ] as readonly SelectMenuOption<string>[],
+      branches: toOptions(distinctOptions.branches),
+      actors: toOptions(distinctOptions.actors),
+    };
+  }, [distinctOptions]);
+
   const filteredRuns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return runs.filter((r) => {
@@ -460,9 +480,6 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
       />
     );
   }
-
-  const selectClassName =
-    "rounded-md border border-border-subtle bg-canvas px-2 py-1 text-xs text-text-primary outline-none transition-colors hover:border-text-muted/60 focus:border-link";
 
   return (
     <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -648,75 +665,52 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Filter by workflow"
+              <SelectMenu
+                ariaLabel="Filter by workflow"
+                prefix="Workflow"
+                menuTitle="Filter by workflow"
                 value={selectedWorkflow}
-                onChange={(e) => setSelectedWorkflow(e.target.value)}
-                className={selectClassName}
-              >
-                <option value="ALL">Workflow: All</option>
-                {distinctOptions.workflows.map((wf) => (
-                  <option key={wf} value={wf}>
-                    {wf}
-                  </option>
-                ))}
-              </select>
+                options={filterOptions.workflows}
+                onChange={setSelectedWorkflow}
+              />
 
-              <select
-                aria-label="Filter by event"
+              <SelectMenu
+                ariaLabel="Filter by event"
+                prefix="Event"
+                menuTitle="Filter by event"
                 value={eventFilter}
-                onChange={(e) => setEventFilter(e.target.value)}
-                className={selectClassName}
-              >
-                <option value="ALL">Event: All</option>
-                {distinctOptions.events.map((ev) => (
-                  <option key={ev} value={ev}>
-                    {ev}
-                  </option>
-                ))}
-              </select>
+                options={filterOptions.events}
+                onChange={setEventFilter}
+              />
 
-              <select
-                aria-label="Filter by status"
+              <SelectMenu
+                ariaLabel="Filter by status"
+                prefix="Status"
+                menuTitle="Filter by status"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className={selectClassName}
-              >
-                <option value="ALL">Status: All</option>
-                {distinctOptions.statuses.map((st) => (
-                  <option key={st} value={st}>
-                    {STATUS_LABELS[st]}
-                  </option>
-                ))}
-              </select>
+                options={filterOptions.statuses}
+                onChange={setStatusFilter}
+              />
 
-              <select
-                aria-label="Filter by branch"
+              <SelectMenu
+                ariaLabel="Filter by branch"
+                prefix="Branch"
+                menuTitle="Filter by branch"
+                align="right"
                 value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                className={selectClassName}
-              >
-                <option value="ALL">Branch: All</option>
-                {distinctOptions.branches.map((br) => (
-                  <option key={br} value={br}>
-                    {br}
-                  </option>
-                ))}
-              </select>
+                options={filterOptions.branches}
+                onChange={setBranchFilter}
+              />
 
-              <select
-                aria-label="Filter by actor"
+              <SelectMenu
+                ariaLabel="Filter by actor"
+                prefix="Actor"
+                menuTitle="Filter by actor"
+                align="right"
                 value={actorFilter}
-                onChange={(e) => setActorFilter(e.target.value)}
-                className={selectClassName}
-              >
-                <option value="ALL">Actor: All</option>
-                {distinctOptions.actors.map((act) => (
-                  <option key={act} value={act}>
-                    {act}
-                  </option>
-                ))}
-              </select>
+                options={filterOptions.actors}
+                onChange={setActorFilter}
+              />
             </div>
           </div>
 
