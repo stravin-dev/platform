@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRoute } from "./router";
+import { buildActionsPath, parseRoute } from "./router";
 
 describe("Shell URL router", () => {
   it("routes / to home without any hardcoded org or repo fallback", () => {
@@ -306,5 +306,64 @@ describe("Shell URL router", () => {
       ref: "main",
       path: "tags",
     });
+  });
+
+  it("parses and builds Actions run detail deep links for top-level and nested orgs (#167)", () => {
+    expect(parseRoute("/acme/widgets/actions/runs/run_123")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+    });
+    expect(parseRoute("/acme/widgets/-/actions/runs/run_123")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+    });
+    expect(parseRoute("/acme/eng/widgets/actions/runs/run_123")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/actions/runs/run_456")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "actions",
+      runId: "run_456",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/actions/runs/run_456")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "actions",
+      runId: "run_456",
+    });
+    // Code tree paths containing actions/runs must not be misparsed as Actions run detail routes.
+    expect(parseRoute("/acme/widgets/tree/main/actions/runs/foo")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "widgets",
+      mode: "tree",
+      ref: "main",
+      path: "actions/runs/foo",
+    });
+
+    expect(buildActionsPath("acme", "widgets")).toBe("/acme/widgets/actions");
+    expect(buildActionsPath("acme", "widgets", "run_123")).toBe(
+      "/acme/widgets/actions/runs/run_123",
+    );
+    expect(buildActionsPath("acme/eng", "widgets")).toBe("/acme/eng/widgets/-/actions");
+    expect(buildActionsPath("acme/eng", "widgets", "run_123")).toBe(
+      "/acme/eng/widgets/-/actions/runs/run_123",
+    );
+    expect(buildActionsPath("acme", "widgets", "run/with space")).toBe(
+      "/acme/widgets/actions/runs/run%2Fwith%20space",
+    );
   });
 });

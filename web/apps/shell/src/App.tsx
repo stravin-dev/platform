@@ -30,6 +30,7 @@ import {
 } from "./RepoSwitcherMenu";
 import { UserAccountMenu } from "./UserAccountMenu";
 import {
+  buildActionsPath,
   buildPullsPath,
   encodePathSegments,
   parseOrgTab,
@@ -868,7 +869,18 @@ function ShellLayout() {
               }
             />
           ) : effectiveRoute.tab === "actions" ? (
-            <ActionsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
+            <ActionsPage
+              repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              selectedRunId={effectiveRoute.runId ?? null}
+              onSelectRun={(runId) =>
+                navigate(
+                  buildActionsPath(effectiveRoute.org, effectiveRoute.repo, runId ?? undefined),
+                )
+              }
+              buildRunUrl={(runId) =>
+                buildActionsPath(effectiveRoute.org, effectiveRoute.repo, runId)
+              }
+            />
           ) : effectiveRoute.tab === "queue" ? (
             <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : effectiveRoute.tab === "search" ? (

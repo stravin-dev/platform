@@ -684,4 +684,116 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(window.location.pathname).toBe("/acme/eng/widgets/-/pulls");
     unmountNested();
   });
+
+  it("syncs Actions run detail selection with browser history and supports direct deep links (#167)", async () => {
+    const sampleRun = {
+      id: "run_123",
+      tenant_id: "acme",
+      repo_id: "acme/widgets",
+      workflow_path: ".stravin/workflows/ci.cue",
+      workflow_name: "CI",
+      trigger_event: "push",
+      ref_name: "refs/heads/main",
+      commit_oid: "1111111111111111111111111111111111111111",
+      tree_oid: "2222222222222222222222222222222222222222",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      temporal_workflow_id: "wf-123",
+      temporal_run_id: "tr-123",
+      actor_id: "usr_alice",
+      actor_name: "Alice",
+      run_number: 7,
+      commit_title: "feat: actions deep link",
+      created_at: "2026-11-28T10:00:00Z",
+      started_at: "2026-11-28T10:00:05Z",
+      completed_at: "2026-11-28T10:01:05Z",
+      updated_at: "2026-11-28T10:01:05Z",
+    };
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/run/runs?")) {
+        return new Response(JSON.stringify({ runs: [sampleRun] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/v1/run/runs/run_123") {
+        return new Response(JSON.stringify({ run: sampleRun, jobs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/v1/run/runs/run_123/artifacts") {
+        return new Response(JSON.stringify({ artifacts: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/orgs/") || url.includes("/users/")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const authedSession = {
+      authenticated: true,
+      user_id: "usr_alice",
+      username: "alice",
+      tenant_id: "acme",
+    };
+
+    // 1. Start on Actions list, click run -> URL updates to /acme/widgets/actions/runs/run_123
+    window.history.pushState(null, "", "/acme/widgets/actions");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+    const runLink = await screen.findByRole("link", { name: "feat: actions deep link" });
+    expect(runLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run_123");
+    fireEvent.click(runLink);
+    expect(window.location.pathname).toBe("/acme/widgets/actions/runs/run_123");
+    expect(await screen.findByRole("button", { name: /← Actions/i })).toBeInTheDocument();
+
+    // 2. Click Back -> URL returns to /acme/widgets/actions
+    fireEvent.click(screen.getByRole("button", { name: /← Actions/i }));
+    expect(window.location.pathname).toBe("/acme/widgets/actions");
+    expect(await screen.findByRole("link", { name: "feat: actions deep link" })).toBeInTheDocument();
+
+    // 3. Browser Forward/Back popstate syncs run detail view cleanly
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/actions/runs/run_123");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("button", { name: /← Actions/i })).toBeInTheDocument();
+
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/actions");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /← Actions/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "feat: actions deep link" })).toBeInTheDocument();
+    });
+    unmount();
+
+    // 4. Direct mount on single-org deep link renders RunDetailView
+    window.history.pushState(null, "", "/acme/widgets/actions/runs/run_123");
+    const { unmount: unmountDirect } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: /← Actions/i })).toBeInTheDocument();
+    expect(await screen.findByText(/run_123/)).toBeInTheDocument();
+    unmountDirect();
+
+    // 5. Direct mount on nested-org deep link renders RunDetailView and Back returns to /-/actions
+    window.history.pushState(null, "", "/acme/eng/widgets/actions/runs/run_123");
+    const { unmount: unmountNested } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: /← Actions/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /← Actions/i }));
+    expect(window.location.pathname).toBe("/acme/eng/widgets/-/actions");
+    unmountNested();
+  });
 });

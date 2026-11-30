@@ -46,6 +46,7 @@ export type ParsedRoute =
       repo: string;
       tab: RepoTabKind;
       prId?: string;
+      runId?: string;
     };
 
 const RESERVED_TOP_LEVEL = new Set<string>([
@@ -116,6 +117,15 @@ export function buildPullsPath(org: string, repo: string, prId?: string): string
     ? `/${orgUrl}/${repoUrl}/-/pulls`
     : `/${orgUrl}/${repoUrl}/pulls`;
   return prId ? `${base}/${encodeURIComponent(prId)}` : base;
+}
+
+export function buildActionsPath(org: string, repo: string, runId?: string): string {
+  const orgUrl = encodePathSegments(org);
+  const repoUrl = encodeURIComponent(repo);
+  const base = org.includes("/")
+    ? `/${orgUrl}/${repoUrl}/-/actions`
+    : `/${orgUrl}/${repoUrl}/actions`;
+  return runId ? `${base}/runs/${encodeURIComponent(runId)}` : base;
 }
 
 export function parseRoute(pathname: string, search = ""): ParsedRoute {
@@ -230,6 +240,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
         if (action === "pulls" && rest[1]) {
           return { kind: "repo-tab", org, repo, tab: "pulls", prId: rest[1] };
         }
+        if (action === "actions" && rest[1] === "runs" && rest[2]) {
+          return { kind: "repo-tab", org, repo, tab: "actions", runId: rest[2] };
+        }
         return { kind: "repo-tab", org, repo, tab: action };
       }
       if (action === "branches") {
@@ -280,6 +293,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   if (isRepoTab(third)) {
     if (third === "pulls" && segments[3]) {
       return { kind: "repo-tab", org, repo, tab: "pulls", prId: segments[3] };
+    }
+    if (third === "actions" && segments[3] === "runs" && segments[4]) {
+      return { kind: "repo-tab", org, repo, tab: "actions", runId: segments[4] };
     }
     return { kind: "repo-tab", org, repo, tab: third };
   }
@@ -347,6 +363,25 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       repo: prefix[prefix.length - 1] ?? "",
       tab: "pulls",
       prId: segments[segments.length - 1]!,
+    };
+  }
+
+  // Nested org Actions run detail deep-link without /-/:
+  // /{org}/{suborg...}/{repo}/actions/runs/{runId} (org depth 1..3 -> 6..8 total segments)
+  if (
+    segments.length >= 6 &&
+    segments.length <= MAX_ORG_SEGMENTS + 4 &&
+    segments[segments.length - 3] === "actions" &&
+    segments[segments.length - 2] === "runs" &&
+    segments[segments.length - 1]
+  ) {
+    const prefix = segments.slice(0, -3);
+    return {
+      kind: "repo-tab",
+      org: prefix.slice(0, -1).join("/"),
+      repo: prefix[prefix.length - 1] ?? "",
+      tab: "actions",
+      runId: segments[segments.length - 1]!,
     };
   }
 
