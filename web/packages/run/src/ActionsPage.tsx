@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   Button,
@@ -19,6 +20,9 @@ import { RunDetailView } from "./RunDetailView";
 
 export interface ActionsPageProps {
   repoId: string;
+  selectedRunId?: string | null;
+  onSelectRun?: (runId: string | null) => void;
+  buildRunUrl?: (runId: string) => string;
 }
 
 type NormalizedStatus = "success" | "failure" | "in_progress" | "queued" | "cancelled";
@@ -237,10 +241,44 @@ function MoreIcon() {
   );
 }
 
-export function ActionsPage({ repoId }: ActionsPageProps) {
+export function ActionsPage({
+  repoId,
+  selectedRunId: controlledRunId,
+  onSelectRun,
+  buildRunUrl,
+}: ActionsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [internalSelectedRunId, setInternalSelectedRunId] = useState<string | null>(
+    () => controlledRunId ?? null,
+  );
+  const isControlled = controlledRunId !== undefined && onSelectRun !== undefined;
+  const activeRunId = isControlled ? controlledRunId : internalSelectedRunId;
+
+  useEffect(() => {
+    setInternalSelectedRunId(controlledRunId ?? null);
+  }, [repoId, controlledRunId]);
+
+  const selectRun = useCallback(
+    (nextRunId: string | null) => {
+      if (!isControlled) {
+        setInternalSelectedRunId(nextRunId);
+      }
+      onSelectRun?.(nextRunId);
+    },
+    [isControlled, onSelectRun],
+  );
+
+  const handleRunLinkClick = useCallback(
+    (e: ReactMouseEvent<HTMLAnchorElement>, runId: string) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+        return;
+      }
+      e.preventDefault();
+      selectRun(runId);
+    },
+    [selectRun],
+  );
 
   const [selectedWorkflow, setSelectedWorkflow] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
@@ -282,12 +320,12 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
   }, [loadRuns]);
 
   useEffect(() => {
-    if (!autoRefresh || !session.authenticated || selectedRunId) return;
+    if (!autoRefresh || !session.authenticated || activeRunId) return;
     const id = window.setInterval(() => {
       void loadRuns();
     }, 30_000);
     return () => window.clearInterval(id);
-  }, [autoRefresh, loadRuns, selectedRunId, session.authenticated]);
+  }, [activeRunId, autoRefresh, loadRuns, session.authenticated]);
 
   useEffect(() => {
     if (!openMenuRunId) return;
@@ -433,7 +471,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
       });
       setRuns((prev) => [res.run, ...prev]);
       setShowDispatch(false);
-      setSelectedRunId(res.run.id);
+      selectRun(res.run.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to trigger workflow");
     } finally {
@@ -469,12 +507,13 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
     );
   }
 
-  if (selectedRunId) {
+  if (activeRunId) {
     return (
       <RunDetailView
-        runId={selectedRunId}
+        key={activeRunId}
+        runId={activeRunId}
         onBack={() => {
-          setSelectedRunId(null);
+          selectRun(null);
           void loadRuns();
         }}
       />
@@ -758,13 +797,23 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
                         <RunStatusIcon run={run} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedRunId(run.id)}
-                          className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
-                        >
-                          {title}
-                        </button>
+                        {buildRunUrl ? (
+                          <a
+                            href={buildRunUrl(run.id)}
+                            onClick={(e) => handleRunLinkClick(e, run.id)}
+                            className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
+                          >
+                            {title}
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => selectRun(run.id)}
+                            className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
+                          >
+                            {title}
+                          </button>
+                        )}
                         <p className="mt-0.5 truncate text-xs text-text-muted">
                           {wfLabel}
                           {run.run_number ? ` #${run.run_number}` : ""}: Commit{" "}
@@ -818,7 +867,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
                             role="menuitem"
                             onClick={() => {
                               setOpenMenuRunId(null);
-                              setSelectedRunId(run.id);
+                              selectRun(run.id);
                             }}
                             className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
                           >

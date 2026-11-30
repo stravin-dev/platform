@@ -621,6 +621,21 @@ func TestSPAServingFallbackAndEscapedOpenGraphMeta(t *testing.T) {
 		}
 	})
 
+	t.Run("actions run deep links serve SPA shell with 200", func(t *testing.T) {
+		paths := []string{
+			"/acme/core/actions/runs/run_123",
+			"/acme/eng/core/actions/runs/run_123",
+			"/acme/eng/core/-/actions/runs/run_123",
+		}
+		for _, p := range paths {
+			rec := httptest.NewRecorder()
+			env.bff.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<div id="root"></div>`) {
+				t.Fatalf("GET %s: expected 200 SPA shell, got %d: %s", p, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
 	t.Run("authenticated PR route injects strictly HTML-escaped OG meta", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/acme/core/pulls/42", nil)
 		for _, c := range cookies {

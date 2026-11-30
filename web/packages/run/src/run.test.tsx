@@ -454,4 +454,87 @@ describe("@stravin/run", () => {
       expect(client.getWorkflowRun).toHaveBeenCalledWith("run-1");
     });
   });
+
+  it("supports controlled selectedRunId, onSelectRun callbacks, and accessible run links (#167)", async () => {
+    const sampleRun: WorkflowRun = {
+      id: "run-42",
+      tenant_id: "default",
+      repo_id: "acme/demo",
+      workflow_path: ".stravin/workflows/ci.yml",
+      workflow_name: "CI",
+      trigger_event: "push",
+      ref_name: "refs/heads/main",
+      commit_oid: "abcdef1234567890abcdef1234567890abcdef12",
+      tree_oid: "1111111111111111111111111111111111111111",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      temporal_workflow_id: "wf-42",
+      temporal_run_id: "tr-42",
+      actor_id: "usr-alice",
+      run_number: 42,
+      commit_title: "feat(run): deep link support",
+      actor_name: "Alice Dev",
+      created_at: "2026-11-28T10:00:00Z",
+      started_at: "2026-11-28T10:00:05Z",
+      completed_at: "2026-11-28T10:01:05Z",
+      updated_at: "2026-11-28T10:01:05Z",
+    };
+
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue([sampleRun]);
+    vi.spyOn(client, "getWorkflowRun").mockResolvedValue({
+      run: sampleRun,
+      jobs: sampleJobs,
+    });
+    vi.spyOn(client, "listRunArtifacts").mockResolvedValue([]);
+
+    const onSelectRun = vi.fn();
+    const { rerender } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage
+          repoId="acme/demo"
+          selectedRunId={null}
+          onSelectRun={onSelectRun}
+          buildRunUrl={(id) => `/acme/demo/actions/runs/${encodeURIComponent(id)}`}
+        />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    });
+
+    // Run title renders as a link when buildRunUrl is provided and triggers onSelectRun on click
+    const runLink = screen.getByRole("link", { name: "feat(run): deep link support" });
+    expect(runLink).toHaveAttribute("href", "/acme/demo/actions/runs/run-42");
+    fireEvent.click(runLink);
+    expect(onSelectRun).toHaveBeenCalledWith("run-42");
+
+    // Overflow menu "View run details" also triggers onSelectRun
+    onSelectRun.mockClear();
+    const row = screen.getByTestId("workflow-run-row-run-42");
+    fireEvent.click(within(row).getByRole("button", { name: /More actions/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "View run details" }));
+    expect(onSelectRun).toHaveBeenCalledWith("run-42");
+
+    // Passing selectedRunId immediately renders RunDetailView and Back calls onSelectRun(null)
+    onSelectRun.mockClear();
+    rerender(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage
+          repoId="acme/demo"
+          selectedRunId="run-42"
+          onSelectRun={onSelectRun}
+          buildRunUrl={(id) => `/acme/demo/actions/runs/${encodeURIComponent(id)}`}
+        />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(client.getWorkflowRun).toHaveBeenCalledWith("run-42");
+    });
+    const backBtn = await screen.findByRole("button", { name: /← Actions/i });
+    fireEvent.click(backBtn);
+    expect(onSelectRun).toHaveBeenCalledWith(null);
+  });
 });
