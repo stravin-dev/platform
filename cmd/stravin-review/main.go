@@ -142,6 +142,9 @@ func run() error {
 	if authURL := strings.TrimSpace(os.Getenv("STRAVIN_AUTH_URL")); authURL != "" {
 		handlerOpts = append(handlerOpts, review.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
 	}
+	if internalTok := strings.TrimSpace(os.Getenv(review.EnvInternalGRPCToken)); internalTok != "" {
+		handlerOpts = append(handlerOpts, review.WithInternalToken(internalTok))
+	}
 
 	addr := envOr("STRAVIN_REVIEW_ADDR", ":8082")
 	srv := &http.Server{

@@ -65,6 +65,80 @@ describe("@stravin/index-client", () => {
     });
     expect(screen.getByText("40")).toBeInTheDocument();
     expect(screen.getByText("NewHandler").tagName).toBe("MARK");
+    expect(screen.getByText("main")).toBeInTheDocument();
+  });
+
+  it("displays stripped branch badges for multi-branch hits and encodes org/repo repo_id", async () => {
+    let requestedUrl = "";
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/index/search")) {
+        requestedUrl = url;
+        return new Response(
+          JSON.stringify({
+            total_match_count: 2,
+            hits: [
+              {
+                repo_id: "hello/bar",
+                ref_name: "refs/heads/layer-1",
+                commit_oid: "1111111111111111111111111111111111111111",
+                path: "layer1.md",
+                language: "markdown",
+                score: 1.0,
+                lines: [
+                  {
+                    line_number: 1,
+                    line_text: "first layer markdown",
+                    snippet: "first layer markdown",
+                    match_start_col: 6,
+                    match_end_col: 11,
+                  },
+                ],
+              },
+              {
+                repo_id: "hello/bar",
+                ref_name: "refs/heads/layer2",
+                commit_oid: "2222222222222222222222222222222222222222",
+                path: "layer2.md",
+                language: "markdown",
+                score: 1.0,
+                lines: [
+                  {
+                    line_number: 1,
+                    line_text: "second layer markdown",
+                    snippet: "second layer markdown",
+                    match_start_col: 7,
+                    match_end_col: 12,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SearchPage repoId="hello/bar" />
+      </AuthProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("Search query"), {
+      target: { value: "layer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("layer1.md")).toBeInTheDocument();
+      expect(screen.getByText("layer2.md")).toBeInTheDocument();
+    });
+    expect(requestedUrl).toContain("repo_id=hello%2Fbar");
+    expect(screen.getByText("layer-1")).toBeInTheDocument();
+    expect(screen.getByText("layer2")).toBeInTheDocument();
   });
 
   it("loads symbol hover signature and go-to-definition locations", async () => {

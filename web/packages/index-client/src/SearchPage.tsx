@@ -214,9 +214,11 @@ export function SearchPage({ repoId }: SearchPageProps) {
               description="Try a broader trigram query or remove path/language filters."
             />
           ) : (
-            hits.map((hit) => (
+            hits.map((hit) => {
+              const branchLabel = hit.ref_name.replace(/^refs\/heads\//, "");
+              return (
               <article
-                key={`${hit.repo_id}:${hit.path}:${hit.commit_oid}`}
+                key={`${hit.repo_id}:${hit.ref_name}:${hit.path}:${hit.commit_oid}`}
                 className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
               >
                 <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface/70 px-3 py-2 text-xs">
@@ -229,7 +231,7 @@ export function SearchPage({ repoId }: SearchPageProps) {
                   </div>
                   <div className="flex items-center gap-2">
                     {hit.language && <Badge variant="index">{hit.language}</Badge>}
-                    {hit.ref_name && <Badge variant="neutral">{hit.ref_name}</Badge>}
+                    {branchLabel && <Badge variant="neutral">{branchLabel}</Badge>}
                   </div>
                 </header>
 
@@ -249,7 +251,8 @@ export function SearchPage({ repoId }: SearchPageProps) {
                   ))}
                 </ul>
               </article>
-            ))
+              );
+            })
           )}
         </div>
       )}
