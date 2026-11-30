@@ -1041,9 +1041,14 @@ export function PRDetailView({
                     </Button>
                   )}
                 </div>
-                <div className="hidden items-center gap-1 rounded-md border border-border-subtle bg-surface p-0.5 text-xs md:flex">
+                <div
+                  role="group"
+                  aria-label="Diff layout"
+                  className="hidden items-center gap-1 rounded-md border border-border-subtle bg-surface p-0.5 text-xs md:flex"
+                >
                   <button
                     type="button"
+                    aria-pressed={viewMode === "split"}
                     onClick={() => setViewMode("split")}
                     className={`cursor-pointer rounded px-2.5 py-1 ${
                       viewMode === "split"
@@ -1055,6 +1060,7 @@ export function PRDetailView({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={viewMode === "unified"}
                     onClick={() => setViewMode("unified")}
                     className={`cursor-pointer rounded px-2.5 py-1 ${
                       viewMode === "unified"
