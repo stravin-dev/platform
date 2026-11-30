@@ -8,6 +8,7 @@ import {
   type WorkflowRun,
 } from "@stravin/ui";
 import {
+  buildRepoActionRunPath,
   buildRepoActionsPath,
   formatCheckDuration,
   workflowCheckBadge,
@@ -150,6 +151,7 @@ export function PRWorkflowChecksPanel({
             const title = run.workflow_name || run.workflow_path || "Workflow";
             const showPathSubtitle =
               Boolean(run.workflow_path) && run.workflow_path !== title;
+            const runPath = buildRepoActionRunPath(repoId, run.id);
 
             return (
               <li
@@ -160,9 +162,12 @@ export function PRWorkflowChecksPanel({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-display text-sm font-semibold text-text-primary">
+                      <a
+                        href={runPath}
+                        className="font-display text-sm font-semibold text-text-primary transition-colors hover:text-link hover:underline"
+                      >
                         {title}
-                      </span>
+                      </a>
                       <Badge variant={badge.variant}>{badge.label}</Badge>
                       {showPathSubtitle && (
                         <span className="truncate font-mono text-[11px] text-text-muted">
@@ -187,7 +192,7 @@ export function PRWorkflowChecksPanel({
                   </div>
 
                   <a
-                    href={actionsPath}
+                    href={runPath}
                     className="shrink-0 rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-link transition-colors hover:bg-surface-elevated"
                   >
                     Details

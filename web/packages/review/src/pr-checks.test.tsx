@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -9,6 +9,8 @@ import {
   type WorkflowRun,
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
+import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
+import { buildRepoActionRunPath } from "./prChecks";
 
 const authedSession = {
   authenticated: true,
@@ -280,6 +282,24 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     // Verify link to repo Actions tab
     const actionsLink = screen.getByRole("link", { name: /Actions/i });
     expect(actionsLink).toHaveAttribute("href", "/acme/widgets/actions");
+
+    // Verify per-run links point to each specific Action run detail page
+    expect(within(runItems[0]!).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/acme/widgets/actions/runs/run-by-refs-heads",
+    );
+    expect(within(runItems[0]!).getByRole("link", { name: "Security Scan" })).toHaveAttribute(
+      "href",
+      "/acme/widgets/actions/runs/run-by-refs-heads",
+    );
+    expect(within(runItems[1]!).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/acme/widgets/actions/runs/run-by-commit",
+    );
+    expect(within(runItems[2]!).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/acme/widgets/actions/runs/run-by-bare-branch",
+    );
   });
 
   it("renders QUEUED runs, nested org Actions links, and expandable job log previews", async () => {
@@ -331,6 +351,15 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     expect(screen.getByRole("link", { name: /Actions/i })).toHaveAttribute(
       "href",
       "/acme/platform/widgets/-/actions",
+    );
+    const queuedRunItem = screen.getByTestId("pr-workflow-run");
+    expect(within(queuedRunItem).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/acme/platform/widgets/-/actions/runs/run-queued",
+    );
+    expect(within(queuedRunItem).getByRole("link", { name: "Release Check" })).toHaveAttribute(
+      "href",
+      "/acme/platform/widgets/-/actions/runs/run-queued",
     );
 
     const logsButton = await screen.findByRole("button", { name: "Logs" });
@@ -412,5 +441,76 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     expect(await screen.findByText(basePr.title)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+  });
+});
+
+describe("buildRepoActionRunPath (#172)", () => {
+  it("builds top-level and nested-org Action run detail paths", () => {
+    expect(buildRepoActionRunPath("hello/bar", "run_123")).toBe(
+      "/hello/bar/actions/runs/run_123",
+    );
+    expect(buildRepoActionRunPath("hello/world/bar", "run_123")).toBe(
+      "/hello/world/bar/-/actions/runs/run_123",
+    );
+  });
+
+  it("trims and URI-encodes runId and falls back to actions path when empty", () => {
+    expect(buildRepoActionRunPath("hello/bar", "  run/123 456  ")).toBe(
+      "/hello/bar/actions/runs/run%2F123%20456",
+    );
+    expect(buildRepoActionRunPath("hello/bar", "")).toBe("/hello/bar/actions");
+    expect(buildRepoActionRunPath("hello/world/bar", "   ")).toBe(
+      "/hello/world/bar/-/actions",
+    );
+  });
+});
+
+describe("PRWorkflowChecksPanel per-run deep links (#172)", () => {
+  it("links per-run details and title to /hello/bar/actions/runs/run_123 while keeping header link on /hello/bar/actions", () => {
+    render(
+      <PRWorkflowChecksPanel
+        repoId="hello/bar"
+        runs={[makeRun({ id: "run_123", repo_id: "hello/bar", workflow_name: "CI" })]}
+        jobsByRunId={{}}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: /View Actions/i })).toHaveAttribute(
+      "href",
+      "/hello/bar/actions",
+    );
+    const runItem = screen.getByTestId("pr-workflow-run");
+    expect(within(runItem).getByRole("link", { name: "CI" })).toHaveAttribute(
+      "href",
+      "/hello/bar/actions/runs/run_123",
+    );
+    expect(within(runItem).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/hello/bar/actions/runs/run_123",
+    );
+  });
+
+  it("links per-run details and title to /hello/world/bar/-/actions/runs/run_123 for nested orgs", () => {
+    render(
+      <PRWorkflowChecksPanel
+        repoId="hello/world/bar"
+        runs={[makeRun({ id: "run_123", repo_id: "hello/world/bar", workflow_name: "CI" })]}
+        jobsByRunId={{}}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: /View Actions/i })).toHaveAttribute(
+      "href",
+      "/hello/world/bar/-/actions",
+    );
+    const runItem = screen.getByTestId("pr-workflow-run");
+    expect(within(runItem).getByRole("link", { name: "CI" })).toHaveAttribute(
+      "href",
+      "/hello/world/bar/-/actions/runs/run_123",
+    );
+    expect(within(runItem).getByRole("link", { name: "Details" })).toHaveAttribute(
+      "href",
+      "/hello/world/bar/-/actions/runs/run_123",
+    );
   });
 });
