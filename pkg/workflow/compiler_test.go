@@ -488,3 +488,80 @@ func TestExportJSONSchema(t *testing.T) {
 		t.Fatalf("exported JSON schema is empty")
 	}
 }
+
+func TestCompileYAML_JobContainerStringAndObject(t *testing.T) {
+	c := NewCompiler(Options{})
+	yml := `
+name: ContainerCI
+on: push
+jobs:
+  py:
+    container: python:3.12-slim
+    steps:
+      - run: python3 --version
+  go:
+    container:
+      image: golang:1.26-alpine
+    steps:
+      - run: go version
+  default-job:
+    steps:
+      - run: echo ok
+`
+	ir, err := c.CompileBytes(context.Background(), ".stravin/workflows/container.yml", []byte(yml), nil)
+	if err != nil {
+		t.Fatalf("CompileBytes failed: %v", err)
+	}
+	got := make(map[string]string, len(ir.Jobs))
+	for _, j := range ir.Jobs {
+		got[j.ID] = j.Container
+	}
+	if got["py"] != "python:3.12-slim" {
+		t.Fatalf("expected py container=python:3.12-slim, got %q", got["py"])
+	}
+	if got["go"] != "golang:1.26-alpine" {
+		t.Fatalf("expected go container=golang:1.26-alpine, got %q", got["go"])
+	}
+	if got["default-job"] != "" {
+		t.Fatalf("expected default-job container empty, got %q", got["default-job"])
+	}
+
+	// Verify JSON round-trip preserves Container.
+	raw, err := json.Marshal(ir)
+	if err != nil {
+		t.Fatalf("marshal IR: %v", err)
+	}
+	var decoded WorkflowIR
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal IR: %v", err)
+	}
+	for _, j := range decoded.Jobs {
+		if j.Container != got[j.ID] {
+			t.Fatalf("round-trip job %q container mismatch: got %q want %q", j.ID, j.Container, got[j.ID])
+		}
+	}
+}
+
+func TestCompileYAML_JobContainerValidationRejectsInvalidRefs(t *testing.T) {
+	c := NewCompiler(Options{})
+	cases := []struct {
+		name      string
+		container string
+	}{
+		{name: "leading dash", container: `"--privileged"`},
+		{name: "whitespace", container: `"python:3.12 alpine"`},
+		{name: "control char newline", container: `"python:3.12\n--privileged"`},
+		{name: "shell injection", container: `"python:3.12;rm"`},
+		{name: "empty string", container: `""`},
+		{name: "empty object image", container: `{ image: "" }`},
+		{name: "whitespace only", container: `"   "`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			yml := "name: Bad\non: push\njobs:\n  a:\n    container: " + tc.container + "\n    steps:\n      - run: echo hi\n"
+			if _, err := c.CompileBytes(context.Background(), ".stravin/workflows/bad.yml", []byte(yml), nil); err == nil {
+				t.Fatalf("expected container %s to be rejected", tc.container)
+			}
+		})
+	}
+}

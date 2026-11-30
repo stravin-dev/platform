@@ -46,6 +46,7 @@ type StepExecRequest struct {
 	OnLog      func(stepID, line string)
 	Depth      int
 	Dispatcher *RuntimeRegistry
+	Sandbox    JobSandbox
 }
 
 // StepExecResult returns outputs, env mutations, PATH additions, state updates, and denied env keys.
@@ -190,6 +191,7 @@ func (c *CompositeRuntime) executeCompositeAction(ctx context.Context, req StepE
 			OnLog:      req.OnLog,
 			Depth:      req.Depth + 1,
 			Dispatcher: req.Dispatcher,
+			Sandbox:    req.Sandbox,
 		}
 		var subRes StepExecResult
 		var subErr error
@@ -218,6 +220,9 @@ func (c *CompositeRuntime) executeCompositeAction(ctx context.Context, req StepE
 }
 
 func (c *CompositeRuntime) executeShellStep(ctx context.Context, req StepExecRequest) (StepExecResult, error) {
+	if req.Sandbox != nil {
+		return req.Sandbox.ExecStep(ctx, req)
+	}
 	cf, err := NewCommandFiles()
 	if err != nil {
 		return StepExecResult{ExitCode: 1}, err

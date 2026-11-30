@@ -17,11 +17,12 @@ const (
 )
 
 var (
-	reExprBlock   = regexp.MustCompile(`\$\{\{(.*?)\}\}`)
-	reHexSHA1     = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	reHexSHA256   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reOCIImageRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(?::[0-9]+)?(?:/[a-zA-Z0-9][a-zA-Z0-9._-]*)*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
-	reFirstParty  = regexp.MustCompile(`^stravin-actions/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._/-]+)?@([A-Za-z0-9._-]+)$`)
+	reExprBlock         = regexp.MustCompile(`\$\{\{(.*?)\}\}`)
+	reHexSHA1           = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	reHexSHA256         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reOCIImageRef       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(?::[0-9]+)?(?:/[a-zA-Z0-9][a-zA-Z0-9._-]*)*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?@sha256:[0-9a-f]{64}$`)
+	reContainerImageRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/@:+-]*$`)
+	reFirstParty        = regexp.MustCompile(`^stravin-actions/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._/-]+)?@([A-Za-z0-9._-]+)$`)
 )
 
 // deniedEnvKeys blocks sensitive loader, runtime, and runner-control variables from
@@ -64,6 +65,26 @@ func ValidateOCIImageRef(imageRef string) error {
 	}
 	if !reOCIImageRef.MatchString(imageRef) {
 		return fmt.Errorf("OCI image reference %q is invalid or not pinned to an immutable @sha256:<64 hex> digest", imageRef)
+	}
+	return nil
+}
+
+// ValidateContainerImageRef validates a job-level container image reference, rejecting
+// empty values, leading dashes, whitespace, control characters, and shell metacharacters.
+func ValidateContainerImageRef(imageRef string) error {
+	if imageRef == "" {
+		return fmt.Errorf("container image reference must not be empty")
+	}
+	if strings.HasPrefix(imageRef, "-") {
+		return fmt.Errorf("container image reference %q must not start with '-'", imageRef)
+	}
+	for _, r := range imageRef {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("container image reference %q must not contain whitespace or control characters", imageRef)
+		}
+	}
+	if !reContainerImageRef.MatchString(imageRef) {
+		return fmt.Errorf("container image reference %q contains invalid characters", imageRef)
 	}
 	return nil
 }
@@ -133,6 +154,11 @@ func validateWorkflowSecurity(ir *WorkflowIR, maxIRBytes, maxMatrixJobs int) err
 	totalExpanded := 0
 	for i := range ir.Jobs {
 		job := &ir.Jobs[i]
+		if job.Container != "" {
+			if err := ValidateContainerImageRef(job.Container); err != nil {
+				return fmt.Errorf("job %q container: %w", job.ID, err)
+			}
+		}
 		if err := validateEnvMap(fmt.Sprintf("job %q", job.ID), job.Env); err != nil {
 			return err
 		}

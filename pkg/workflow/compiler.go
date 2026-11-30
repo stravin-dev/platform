@@ -458,6 +458,20 @@ func decodeJobIR(id string, m map[string]any) (JobIR, error) {
 		TimeoutMinutes: asInt(m["timeout-minutes"]),
 	}
 
+	if rawContainer, exists := m["container"]; exists && rawContainer != nil {
+		switch c := rawContainer.(type) {
+		case string:
+			job.Container = c
+		case map[string]any:
+			job.Container = asString(c["image"])
+		default:
+			return JobIR{}, fmt.Errorf("job %q container must be an image string or object with image", id)
+		}
+		if strings.TrimSpace(job.Container) == "" {
+			return JobIR{}, fmt.Errorf("job %q container image must not be empty", id)
+		}
+	}
+
 	if strategy, ok := m["strategy"].(map[string]any); ok {
 		job.Strategy = decodeStrategy(strategy)
 	}

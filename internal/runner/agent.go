@@ -42,6 +42,11 @@ type AgentConfig struct {
 	HTTPClient         *http.Client
 	Registry           *RuntimeRegistry
 	Logger             *slog.Logger
+	JobIsolation       string
+	JobImage           string
+	JobMemory          string
+	JobPidsLimit       int
+	SandboxFactory     JobSandboxFactory
 }
 
 // Agent executes jobs leased from stravin-run over the Phase 1 pull-lease HTTP protocol.
@@ -61,6 +66,25 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if strings.TrimSpace(cfg.JobIsolation) == "" {
+		cfg.JobIsolation = JobIsolationHost
+	}
+	if strings.TrimSpace(cfg.JobImage) == "" {
+		cfg.JobImage = DefaultJobImage
+	}
+	if strings.TrimSpace(cfg.JobMemory) == "" {
+		cfg.JobMemory = DefaultJobMemory
+	}
+	if cfg.JobPidsLimit <= 0 {
+		cfg.JobPidsLimit = DefaultJobPidsLimit
+	}
+	if cfg.SandboxFactory == nil && strings.EqualFold(strings.TrimSpace(cfg.JobIsolation), JobIsolationDocker) {
+		cfg.SandboxFactory = &DockerJobSandboxFactory{
+			DefaultImage: cfg.JobImage,
+			Memory:       cfg.JobMemory,
+			PidsLimit:    cfg.JobPidsLimit,
+		}
 	}
 	if cfg.CacheURLOverride == "" {
 		cfg.CacheURLOverride = strings.TrimSpace(os.Getenv("STRAVIN_CACHE_URL"))
@@ -208,7 +232,35 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 		}
 	}
 
-	if !checkoutFailed && claim.Job.Spec != nil {
+	var sandbox JobSandbox
+	sandboxFailed := false
+	if !checkoutFailed && claim.Job.Spec != nil && a.cfg.SandboxFactory != nil {
+		jobImage := strings.TrimSpace(claim.Job.Spec.Container)
+		if jobImage == "" {
+			jobImage = a.cfg.JobImage
+		}
+		sb, sbErr := a.cfg.SandboxFactory.Start(execCtx, JobSandboxSpec{
+			JobID:     claim.Job.ID,
+			Image:     jobImage,
+			WorkDir:   workDir,
+			Memory:    a.cfg.JobMemory,
+			PidsLimit: a.cfg.JobPidsLimit,
+		})
+		if sbErr != nil {
+			appendMaskedLog("sandbox", "failed to start job sandbox: "+sbErr.Error())
+			if errors.Is(sbErr, context.Canceled) || execCtx.Err() != nil {
+				conclusion = run.ConclusionCancelled
+			} else {
+				conclusion = run.ConclusionFailure
+			}
+			sandboxFailed = true
+		} else {
+			sandbox = sb
+			defer func() { _ = sandbox.Close(context.Background()) }()
+		}
+	}
+
+	if !checkoutFailed && !sandboxFailed && claim.Job.Spec != nil {
 		for _, step := range claim.Job.Spec.Steps {
 			if execCtx.Err() != nil {
 				conclusion = run.ConclusionCancelled
@@ -227,6 +279,7 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 				PathDirs:   append([]string(nil), pathDirs...),
 				State:      cloneMap(state),
 				Secrets:    []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken},
+				Sandbox:    sandbox,
 				OnLog: func(stepID, line string) {
 					logSeq++
 					_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
