@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -8,8 +8,9 @@ import {
   type RunArtifact,
   type SessionUser,
   type WorkflowJob,
+  type WorkflowRun,
 } from "@stravin/ui";
-import { ArtifactsPanel, DagCanvas, LogViewer, parseAnsiSegments } from "./index";
+import { ActionsPage, ArtifactsPanel, DagCanvas, LogViewer, parseAnsiSegments } from "./index";
 
 const signedInSession: SessionUser = {
   authenticated: true,
@@ -154,5 +155,172 @@ describe("@stravin/run", () => {
     expect(screen.getByText(/sha256:e3b0c44298fc1c149afbf4c8996fb924/)).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Download" });
     expect(link).toHaveAttribute("href", "/api/v1/run/artifacts/art-1/download");
+  });
+
+  it("renders rich ActionsPage table with sidebar, filters, metadata, duration, and RunDetailView navigation", async () => {
+    const sampleRuns: WorkflowRun[] = [
+      {
+        id: "run-1",
+        tenant_id: "default",
+        repo_id: "acme/demo",
+        workflow_path: ".stravin/workflows/ci.yml",
+        workflow_name: "CI",
+        trigger_event: "push",
+        ref_name: "refs/heads/main",
+        commit_oid: "abcdef1234567890abcdef1234567890abcdef12",
+        tree_oid: "1111111111111111111111111111111111111111",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        temporal_workflow_id: "wf-1",
+        temporal_run_id: "tr-1",
+        actor_id: "usr-alice",
+        run_number: 12,
+        commit_title: "feat(run): upgrade actions table",
+        actor_name: "Alice Dev",
+        created_at: "2026-11-28T10:00:00Z",
+        started_at: "2026-11-28T10:00:05Z",
+        completed_at: "2026-11-28T10:03:50Z",
+        updated_at: "2026-11-28T10:03:50Z",
+      },
+      {
+        id: "run-2",
+        tenant_id: "default",
+        repo_id: "acme/demo",
+        workflow_path: ".stravin/workflows/release.yml",
+        workflow_name: "Release",
+        trigger_event: "pull_request",
+        ref_name: "refs/heads/feat/table-ui",
+        commit_oid: "9876543210fedcba9876543210fedcba98765432",
+        tree_oid: "2222222222222222222222222222222222222222",
+        status: "IN_PROGRESS",
+        conclusion: "",
+        temporal_workflow_id: "wf-2",
+        temporal_run_id: "tr-2",
+        actor_id: "usr-bob",
+        run_number: 0,
+        commit_title: "",
+        actor_name: "Bob Ops",
+        created_at: "2026-11-28T11:00:00Z",
+        started_at: "2026-11-28T11:00:02Z",
+        updated_at: "2026-11-28T11:01:00Z",
+      },
+      {
+        id: "run-3",
+        tenant_id: "default",
+        repo_id: "acme/demo",
+        workflow_path: ".stravin/workflows/ci.yml",
+        workflow_name: "CI",
+        trigger_event: "workflow_dispatch",
+        ref_name: "refs/heads/release/v1",
+        commit_oid: "1234567890abcdef1234567890abcdef12345678",
+        tree_oid: "3333333333333333333333333333333333333333",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        temporal_workflow_id: "wf-3",
+        temporal_run_id: "tr-3",
+        actor_id: "usr-carol",
+        run_number: 13,
+        commit_title: "fix(db): handle timeout",
+        actor_name: "",
+        created_at: "2026-11-28T12:00:00Z",
+        started_at: "2026-11-28T12:00:00Z",
+        completed_at: "2026-11-28T12:00:03Z",
+        updated_at: "2026-11-28T12:00:03Z",
+      },
+    ];
+
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue(sampleRuns);
+    vi.spyOn(client, "getWorkflowRun").mockResolvedValue({
+      run: sampleRuns[0]!,
+      jobs: sampleJobs,
+    });
+    vi.spyOn(client, "listRunArtifacts").mockResolvedValue([]);
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("3 workflow runs")).toBeInTheDocument();
+    });
+
+    // Rich row rendering: commit title, #run_number, 7-char SHA, event verb, stripped branch pill, duration
+    const row1 = screen.getByTestId("workflow-run-row-run-1");
+    expect(within(row1).getByText("feat(run): upgrade actions table")).toBeInTheDocument();
+    expect(within(row1).getByText(/CI #12: Commit/)).toBeInTheDocument();
+    expect(within(row1).getByText("abcdef1")).toBeInTheDocument();
+    expect(within(row1).getByText(/pushed by Alice Dev/)).toBeInTheDocument();
+    expect(within(row1).getByText("main")).toBeInTheDocument();
+    expect(within(row1).getByText("3m 45s")).toBeInTheDocument();
+
+    // Row with run_number=0 and empty commit_title falls back to workflow_name and omits #0
+    const row2 = screen.getByTestId("workflow-run-row-run-2");
+    expect(within(row2).getByText("Release")).toBeInTheDocument();
+    expect(within(row2).queryByText(/#0/)).toBeNull();
+    expect(within(row2).getByText("feat/table-ui")).toBeInTheDocument();
+    expect(within(row2).getByText(/opened by Bob Ops/)).toBeInTheDocument();
+    expect(within(row2).getByText("Running")).toBeInTheDocument();
+
+    // Row 3 shows 3s duration and actor_id fallback
+    const row3 = screen.getByTestId("workflow-run-row-run-3");
+    expect(within(row3).getByText("3s")).toBeInTheDocument();
+    expect(within(row3).getByText(/triggered by usr-carol/)).toBeInTheDocument();
+
+    // Sidebar workflow filtering
+    const sidebar = screen.getByLabelText("Workflow navigation");
+    fireEvent.click(within(sidebar).getByRole("button", { name: /^Release/ }));
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByText("Showing runs for Release")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-run-row-run-1")).toBeNull();
+    expect(screen.getByTestId("workflow-run-row-run-2")).toBeInTheDocument();
+
+    // Reset via sidebar All workflows
+    fireEvent.click(within(sidebar).getByRole("button", { name: /^All workflows/ }));
+    expect(screen.getByText("3 workflow runs")).toBeInTheDocument();
+
+    // Dropdown filters: Event, Status, Branch, Actor
+    fireEvent.change(screen.getByLabelText("Filter by event"), { target: { value: "push" } });
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-1")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter by event"), { target: { value: "ALL" } });
+
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "failure" } });
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-3")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "ALL" } });
+
+    fireEvent.change(screen.getByLabelText("Filter by branch"), {
+      target: { value: "feat/table-ui" },
+    });
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-2")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter by branch"), { target: { value: "ALL" } });
+
+    fireEvent.change(screen.getByLabelText("Filter by actor"), { target: { value: "Alice Dev" } });
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-1")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter by actor"), { target: { value: "ALL" } });
+
+    // Search filter
+    fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "timeout" } });
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-3")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "" } });
+
+    // Overflow menu on active run shows Cancel run
+    const activeRow = screen.getByTestId("workflow-run-row-run-2");
+    fireEvent.click(within(activeRow).getByRole("button", { name: /More actions/ }));
+    expect(screen.getByRole("menuitem", { name: "View run details" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Cancel run" })).toBeInTheDocument();
+
+    // Clicking title opens RunDetailView
+    const firstRow = screen.getByTestId("workflow-run-row-run-1");
+    fireEvent.click(within(firstRow).getByRole("button", { name: "feat(run): upgrade actions table" }));
+    await waitFor(() => {
+      expect(client.getWorkflowRun).toHaveBeenCalledWith("run-1");
+    });
   });
 });

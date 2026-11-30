@@ -30,7 +30,10 @@ func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
 	const ddl = `
 ALTER TABLE run.workflow_jobs ADD COLUMN IF NOT EXISTS spec_json JSONB;
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_tenant_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_repo_id TEXT NOT NULL DEFAULT '';`
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_repo_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS run_number INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS commit_title TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS actor_name TEXT NOT NULL DEFAULT '';`
 	_, err := s.pool.Exec(ctx, ddl)
 	if err != nil {
 		return fmt.Errorf("ensure run schema: %w", err)
@@ -38,24 +41,30 @@ ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_repo_id TEXT NOT NUL
 	return nil
 }
 
-func (s *PostgresStore) CreateRun(ctx context.Context, r WorkflowRun) error {
+func (s *PostgresStore) CreateRun(ctx context.Context, r WorkflowRun) (WorkflowRun, error) {
 	const q = `
 INSERT INTO run.workflow_runs (
 	tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
 	ref_name, commit_oid, tree_oid, status, conclusion,
 	temporal_workflow_id, temporal_run_id, actor_id,
+	run_number, commit_title, actor_name,
 	created_at, started_at, completed_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`
-	_, err := s.pool.Exec(ctx, q,
+) VALUES (
+	$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+	CASE WHEN $17 > 0 THEN $17 ELSE (SELECT COALESCE(MAX(run_number), 0) + 1 FROM run.workflow_runs WHERE tenant_id = $1 AND repo_id = $3) END,
+	$18,$19,$20,$21,$22,$23
+) RETURNING run_number`
+	err := s.pool.QueryRow(ctx, q,
 		r.TenantID, r.ID, r.RepoID, r.CoreTenantID, r.CoreRepoID, r.WorkflowPath, r.WorkflowName, r.TriggerEvent,
 		r.RefName, r.CommitOID, r.TreeOID, string(r.Status), string(r.Conclusion),
 		r.TemporalWorkflowID, r.TemporalRunID, r.ActorID,
+		r.RunNumber, r.CommitTitle, r.ActorName,
 		r.CreatedAt, r.StartedAt, r.CompletedAt, r.UpdatedAt,
-	)
+	).Scan(&r.RunNumber)
 	if err != nil {
-		return fmt.Errorf("insert workflow_run: %w", err)
+		return WorkflowRun{}, fmt.Errorf("insert workflow_run: %w", err)
 	}
-	return nil
+	return r, nil
 }
 
 func (s *PostgresStore) GetRun(ctx context.Context, tenantID, runID string) (WorkflowRun, error) {
@@ -63,6 +72,7 @@ func (s *PostgresStore) GetRun(ctx context.Context, tenantID, runID string) (Wor
 SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
        ref_name, commit_oid, tree_oid, status, conclusion,
        temporal_workflow_id, temporal_run_id, actor_id,
+       run_number, commit_title, actor_name,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_runs
 WHERE tenant_id = $1 AND id = $2`
@@ -72,6 +82,7 @@ WHERE tenant_id = $1 AND id = $2`
 		&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName, &r.TriggerEvent,
 		&r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
 		&r.TemporalWorkflowID, &r.TemporalRunID, &r.ActorID,
+		&r.RunNumber, &r.CommitTitle, &r.ActorName,
 		&r.CreatedAt, &r.StartedAt, &r.CompletedAt, &r.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -94,6 +105,7 @@ func (s *PostgresStore) ListRuns(ctx context.Context, tenantID string, filter Li
 SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
        ref_name, commit_oid, tree_oid, status, conclusion,
        temporal_workflow_id, temporal_run_id, actor_id,
+       run_number, commit_title, actor_name,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_runs
 WHERE tenant_id = $1
@@ -115,6 +127,7 @@ LIMIT $4 OFFSET $5`
 			&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName, &r.TriggerEvent,
 			&r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
 			&r.TemporalWorkflowID, &r.TemporalRunID, &r.ActorID,
+			&r.RunNumber, &r.CommitTitle, &r.ActorName,
 			&r.CreatedAt, &r.StartedAt, &r.CompletedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan workflow_run: %w", err)

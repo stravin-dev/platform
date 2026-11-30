@@ -303,6 +303,9 @@ export interface WorkflowRun {
   temporal_workflow_id: string;
   temporal_run_id: string;
   actor_id: string;
+  run_number?: number;
+  commit_title?: string;
+  actor_name?: string;
   created_at: string;
   started_at?: string;
   completed_at?: string;
@@ -1558,6 +1561,8 @@ export class StravinApiClient {
     commit_oid: string;
     tree_oid: string;
     actor_id?: string;
+    commit_title?: string;
+    actor_name?: string;
   }): Promise<{ run: WorkflowRun; jobs: WorkflowJob[] }> {
     return this.request<{ run: WorkflowRun; jobs: WorkflowJob[] }>("/api/v1/run/runs", {
       method: "POST",

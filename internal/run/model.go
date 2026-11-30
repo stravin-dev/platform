@@ -162,6 +162,9 @@ type WorkflowRun struct {
 	TemporalWorkflowID string               `json:"temporal_workflow_id"`
 	TemporalRunID      string               `json:"temporal_run_id"`
 	ActorID            string               `json:"actor_id"`
+	RunNumber          int                  `json:"run_number,omitempty"`
+	CommitTitle        string               `json:"commit_title,omitempty"`
+	ActorName          string               `json:"actor_name,omitempty"`
 	Spec               *workflow.WorkflowIR `json:"spec,omitempty"`
 	CreatedAt          time.Time            `json:"created_at"`
 	StartedAt          *time.Time           `json:"started_at,omitempty"`

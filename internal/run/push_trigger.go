@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
@@ -204,6 +205,20 @@ type GitWorkflowFetcher interface {
 	GetBlob(ctx context.Context, coreTenantID, coreRepoID, blobOID string, maxBytes uint64) ([]byte, error)
 }
 
+// CommitMetadata holds commit display fields returned by Core GitData.
+type CommitMetadata struct {
+	Message     string
+	AuthorName  string
+	AuthorEmail string
+}
+
+// GitCommitFetcher optionally retrieves commit metadata for workflow run display enrichment.
+type GitCommitFetcher interface {
+	GetCommit(ctx context.Context, coreTenantID, coreRepoID, commitOID string) (CommitMetadata, error)
+}
+
+const maxCommitTitleRunes = 200
+
 // CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract emitted by stravin-relay.
 type CoreRefUpdatedEnvelope struct {
 	EventID        string            `json:"event_id"`
@@ -318,6 +333,18 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 		return entries[i].Name < entries[j].Name
 	})
 
+	var commitTitle, actorName string
+	if cf, ok := c.git.(GitCommitFetcher); ok {
+		cm, cmErr := cf.GetCommit(ctx, meta.CoreTenantID, meta.CoreRepoID, env.Data.OID)
+		if cmErr != nil {
+			c.logger.WarnContext(ctx, "failed to fetch commit metadata for push trigger",
+				"repo_id", meta.FullName, "commit_oid", env.Data.OID, "err", cmErr)
+		} else {
+			commitTitle = extractCommitTitle(cm.Message, maxCommitTitleRunes)
+			actorName = extractActorName(cm.AuthorName, cm.AuthorEmail)
+		}
+	}
+
 	runCtx := tenant.WithTenant(ctx, meta.TenantID)
 	for _, entry := range entries {
 		if entry.Type != "" && entry.Type != "blob" {
@@ -364,6 +391,8 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 			CommitOID:      env.Data.OID,
 			TreeOID:        treeOID,
 			ActorID:        env.Data.ActorID,
+			CommitTitle:    commitTitle,
+			ActorName:      actorName,
 			Spec:           *ir,
 		})
 		if createErr != nil {
@@ -442,6 +471,41 @@ func (c *CoreRefConsumer) markTriggered(tenantID, repoID, workflowPath, commitOI
 
 func dedupRunKey(tenantID, repoID, workflowPath, commitOID string) string {
 	return tenantID + "\x00" + repoID + "\x00" + workflowPath + "\x00" + commitOID
+}
+
+func extractCommitTitle(msg string, maxRunes int) string {
+	for _, rawLine := range strings.Split(msg, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if line == "" {
+			continue
+		}
+		if maxRunes > 0 && utf8.RuneCountInString(line) > maxRunes {
+			runes := []rune(line)
+			if maxRunes == 1 {
+				return string(runes[:1])
+			}
+			return strings.TrimRight(string(runes[:maxRunes-1]), " \t") + "…"
+		}
+		return line
+	}
+	return ""
+}
+
+func extractActorName(authorName, authorEmail string) string {
+	if name := strings.TrimSpace(authorName); name != "" {
+		return name
+	}
+	email := strings.TrimSpace(authorEmail)
+	if email == "" {
+		return ""
+	}
+	if at := strings.Index(email, "@"); at > 0 {
+		return strings.TrimSpace(email[:at])
+	}
+	if strings.Contains(email, "@") {
+		return ""
+	}
+	return email
 }
 
 func parseCoreRefEnvelope(subject string, raw []byte) (CoreRefUpdatedEnvelope, error) {

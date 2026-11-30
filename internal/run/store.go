@@ -17,7 +17,7 @@ type ListRunsFilter struct {
 // Every method enforces leading tenant_id isolation.
 type Store interface {
 	// Workflow runs
-	CreateRun(ctx context.Context, run WorkflowRun) error
+	CreateRun(ctx context.Context, run WorkflowRun) (WorkflowRun, error)
 	GetRun(ctx context.Context, tenantID, runID string) (WorkflowRun, error)
 	ListRuns(ctx context.Context, tenantID string, filter ListRunsFilter) ([]WorkflowRun, error)
 	UpdateRunStatus(ctx context.Context, tenantID, runID string, status RunStatus, conclusion Conclusion, temporalWorkflowID, temporalRunID string) (WorkflowRun, error)

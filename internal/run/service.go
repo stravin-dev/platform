@@ -201,6 +201,9 @@ type CreateRunInput struct {
 	AppID          string              `json:"app_id,omitempty"`
 	PolicyVersion  string              `json:"policy_version,omitempty"`
 	ActorID        string              `json:"actor_id,omitempty"`
+	RunNumber      int                 `json:"run_number,omitempty"`
+	CommitTitle    string              `json:"commit_title,omitempty"`
+	ActorName      string              `json:"actor_name,omitempty"`
 	Spec           workflow.WorkflowIR `json:"spec"`
 }
 
@@ -274,6 +277,9 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 		PolicyVersion:  in.PolicyVersion,
 		Status:         RunStatusQueued,
 		ActorID:        in.ActorID,
+		RunNumber:      in.RunNumber,
+		CommitTitle:    in.CommitTitle,
+		ActorName:      in.ActorName,
 		Spec:           &in.Spec,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -331,9 +337,11 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 		jobs = append(jobs, job)
 	}
 
-	if err := s.store.CreateRun(ctx, wfRun); err != nil {
+	createdRun, err := s.store.CreateRun(ctx, wfRun)
+	if err != nil {
 		return WorkflowRun{}, nil, err
 	}
+	wfRun = createdRun
 	if err := s.store.CreateJobs(ctx, jobs); err != nil {
 		return WorkflowRun{}, nil, err
 	}

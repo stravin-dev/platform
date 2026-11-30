@@ -277,3 +277,28 @@ func (a *coreGitWorkflowAdapter) GetBlob(ctx context.Context, coreTenantID, core
 		MaxBytes: maxBytes,
 	})
 }
+
+func (a *coreGitWorkflowAdapter) GetCommit(ctx context.Context, coreTenantID, coreRepoID, commitOID string) (run.CommitMetadata, error) {
+	resp, err := a.client.GetCommitLog(tenant.WithTenant(ctx, coreTenantID), &review.GetCommitLogRequest{
+		TenantID: coreTenantID,
+		RepoID:   coreRepoID,
+		Ref:      commitOID,
+		Limit:    1,
+	})
+	if err != nil {
+		return run.CommitMetadata{}, err
+	}
+	if len(resp.Commits) == 0 {
+		return run.CommitMetadata{}, run.ErrNotFound
+	}
+	c := resp.Commits[0]
+	msg := c.Subject
+	if c.Body != "" {
+		msg = msg + "\n\n" + c.Body
+	}
+	return run.CommitMetadata{
+		Message:     msg,
+		AuthorName:  c.AuthorName,
+		AuthorEmail: c.AuthorEmail,
+	}, nil
+}
