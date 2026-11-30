@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -70,6 +71,10 @@ func execute(args []string) error {
 	coreEdgeURL := fs.String("core-edge-url", envOr("STRAVIN_CORE_EDGE_URL", ""), "stravin-edge base URL for Git checkout")
 	coreEdgeToken := fs.String("core-edge-token", envOr("STRAVIN_CORE_EDGE_TOKEN", ""), "stravin-edge bearer token for internal Git checkout")
 	pollInterval := fs.Duration("poll-interval", time.Second, "poll interval in daemon mode (--ephemeral=false)")
+	jobIsolation := fs.String("job-isolation", envOr("STRAVIN_RUNNER_JOB_ISOLATION", runner.JobIsolationHost), "per-job isolation mode: host or docker")
+	jobImage := fs.String("job-image", envOr("STRAVIN_RUNNER_JOB_IMAGE", runner.DefaultJobImage), "default Docker image for jobs without container:")
+	jobMemory := fs.String("job-memory", envOr("STRAVIN_RUNNER_JOB_MEMORY", runner.DefaultJobMemory), "per-job container memory limit (e.g. 1g)")
+	jobPidsLimit := fs.Int("job-pids-limit", envIntOr("STRAVIN_RUNNER_JOB_PIDS_LIMIT", runner.DefaultJobPidsLimit), "per-job container PIDs limit")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -77,6 +82,11 @@ func execute(args []string) error {
 	if *showVersion {
 		fmt.Printf("stravin-runner %s\n", version)
 		return nil
+	}
+
+	isolationMode := strings.ToLower(strings.TrimSpace(*jobIsolation))
+	if isolationMode != runner.JobIsolationHost && isolationMode != runner.JobIsolationDocker {
+		return fmt.Errorf("invalid --job-isolation %q (expected %q or %q)", *jobIsolation, runner.JobIsolationHost, runner.JobIsolationDocker)
 	}
 
 	var labelList []string
@@ -98,6 +108,10 @@ func execute(args []string) error {
 		CoreEdgeURL:      *coreEdgeURL,
 		CoreEdgeToken:    *coreEdgeToken,
 		PollInterval:     *pollInterval,
+		JobIsolation:     isolationMode,
+		JobImage:         *jobImage,
+		JobMemory:        *jobMemory,
+		JobPidsLimit:     *jobPidsLimit,
 	}
 
 	if *jitToken != "" {
@@ -120,6 +134,8 @@ func execute(args []string) error {
 			"instance_id", *instanceID,
 			"labels", labelList,
 			"core_edge_url", *coreEdgeURL,
+			"job_isolation", isolationMode,
+			"job_image", *jobImage,
 		)
 		agent := runner.NewAgent(agentCfg)
 		if err := agent.RunLoop(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -135,6 +151,15 @@ func execute(args []string) error {
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
 	}
 	return fallback
 }

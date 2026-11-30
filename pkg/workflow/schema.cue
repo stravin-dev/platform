@@ -69,6 +69,7 @@
 	if?: string
 	"runs-on"?: string | [...string]
 	runner_pool?: string
+	container?: (string & != "") | #JobContainer
 	env?: [string]: string
 	"timeout-minutes"?: int & >0 & <=360
 	strategy?: #Strategy
@@ -91,6 +92,10 @@
 	}
 	"fail-fast"?:    bool
 	"max-parallel"?: int & >0
+}
+
+#JobContainer: {
+	image: string & != ""
 }
 
 #ServiceContainer: {

@@ -43,11 +43,16 @@ EXPOSE 8084
 ENTRYPOINT ["/usr/local/bin/stravin-gate"]
 
 FROM base AS runner
-RUN apk add --no-cache git python3 py3-pip bash \
- && pip3 install --no-cache-dir --break-system-packages pre-commit \
- && pre-commit --version
+RUN apk add --no-cache git docker-cli
 COPY --from=builder /out/stravin-runner /usr/local/bin/stravin-runner
 ENTRYPOINT ["/usr/local/bin/stravin-runner"]
+
+FROM base AS runner-job
+RUN apk add --no-cache git bash python3 py3-pip \
+ && pip3 install --no-cache-dir --break-system-packages pre-commit \
+ && pre-commit --version \
+ && mkdir -p /workspace
+WORKDIR /workspace
 
 FROM base AS webhooks
 COPY --from=builder /out/stravin-webhooks /usr/local/bin/stravin-webhooks

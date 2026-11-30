@@ -171,6 +171,8 @@ services:
     depends_on:
       stravin-run:
         condition: service_healthy
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       STRAVIN_RUN_URL: "http://stravin-run:8083"
       STRAVIN_CORE_EDGE_URL: "${STRAVIN_CORE_EDGE_URL:-http://stravin-edge:8080}"
@@ -179,6 +181,8 @@ services:
       STRAVIN_RUNNER_POOL: "${STRAVIN_RUNNER_POOL:-hosted-default}"
       STRAVIN_RUNNER_INSTANCE_ID: "${STRAVIN_RUNNER_INSTANCE_ID:-runner-local-1}"
       STRAVIN_RUNNER_LABELS: "${STRAVIN_RUNNER_LABELS:-ubuntu-latest,linux,local,self-hosted,stravin-local}"
+      STRAVIN_RUNNER_JOB_ISOLATION: "${STRAVIN_RUNNER_JOB_ISOLATION:-docker}"
+      STRAVIN_RUNNER_JOB_IMAGE: "${STRAVIN_RUNNER_JOB_IMAGE:-platform-stravin-runner-job:latest}"
     networks:
       - platform-net
       - stravin-core

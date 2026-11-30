@@ -86,6 +86,7 @@ type JobIR struct {
 	If               string               `json:"if,omitempty"`
 	RunsOn           []string             `json:"runs_on,omitempty"`
 	RunnerPool       string               `json:"runner_pool,omitempty"`
+	Container        string               `json:"container,omitempty"`
 	Env              map[string]string    `json:"env,omitempty"`
 	TimeoutMinutes   int                  `json:"timeout_minutes,omitempty"`
 	Strategy         *MatrixStrategyIR    `json:"strategy,omitempty"`
