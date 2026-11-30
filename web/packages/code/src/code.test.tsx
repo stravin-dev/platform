@@ -390,6 +390,184 @@ describe("RepoOverviewPage", () => {
     expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "false");
   });
 
+  it("supports sticky viewport-height scrollable sidebar, horizontal resize with clamping, and narrow-screen drawer (#178)", async () => {
+    window.localStorage.removeItem("stravin.fileTreeWidth");
+    const { client, fetchMock } = createMockClient();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    // 1. Desktop sticky viewport-height scrollable sidebar + flex-1 file view
+    const panel = await screen.findByTestId("file-tree-panel");
+    expect(panel.className).toContain("hidden");
+    expect(panel.className).toContain("lg:sticky");
+    expect(panel.className).toContain("lg:top-16");
+    expect(panel.className).toContain("lg:flex");
+    expect(panel.className).toContain("lg:h-[calc(100vh-5rem)]");
+    expect(panel.style.width).toBe("260px");
+
+    const scrollContainer = screen.getByTestId("file-tree-scroll");
+    expect(scrollContainer.className).toContain("overflow-y-auto");
+    expect(scrollContainer.className).toContain("min-h-0");
+    expect(scrollContainer.className).toContain("flex-1");
+
+    const fileViewer = screen.getByLabelText("File viewer for cmd/main.go");
+    expect(fileViewer.className).toContain("min-w-0");
+    expect(fileViewer.className).toContain("flex-1");
+
+    // 2. Horizontal resize via pointer drag with min/max clamping + localStorage persistence
+    const separator = screen.getByRole("separator", { name: "Resize file tree" });
+    expect(separator).toHaveAttribute("aria-orientation", "vertical");
+    expect(separator).toHaveAttribute("aria-valuemin", "180");
+    expect(separator).toHaveAttribute("aria-valuemax", "520");
+    expect(separator).toHaveAttribute("aria-valuenow", "260");
+    expect(separator).toHaveAttribute("tabindex", "0");
+
+    fireEvent.pointerDown(separator, { clientX: 260 });
+    fireEvent.pointerMove(window, { clientX: 340 });
+    expect(panel.style.width).toBe("340px");
+    expect(separator).toHaveAttribute("aria-valuenow", "340");
+    expect(fileViewer.className).toContain("flex-1");
+
+    // Clamp at max (520px)
+    fireEvent.pointerMove(window, { clientX: 900 });
+    expect(panel.style.width).toBe("520px");
+    expect(separator).toHaveAttribute("aria-valuenow", "520");
+
+    // Clamp at min (180px)
+    fireEvent.pointerMove(window, { clientX: 10 });
+    expect(panel.style.width).toBe("180px");
+    expect(separator).toHaveAttribute("aria-valuenow", "180");
+
+    // End drag at 310px and verify persistence
+    fireEvent.pointerMove(window, { clientX: 310 });
+    fireEvent.pointerUp(window);
+    expect(panel.style.width).toBe("310px");
+    expect(window.localStorage.getItem("stravin.fileTreeWidth")).toBe("310");
+
+    // 3. Keyboard resize: ArrowRight / ArrowLeft / End / Home
+    fireEvent.keyDown(separator, { key: "ArrowRight" });
+    expect(panel.style.width).toBe("326px");
+    expect(separator).toHaveAttribute("aria-valuenow", "326");
+
+    fireEvent.keyDown(separator, { key: "ArrowLeft" });
+    expect(panel.style.width).toBe("310px");
+    expect(separator).toHaveAttribute("aria-valuenow", "310");
+
+    fireEvent.keyDown(separator, { key: "End" });
+    expect(panel.style.width).toBe("520px");
+    expect(separator).toHaveAttribute("aria-valuenow", "520");
+
+    fireEvent.keyDown(separator, { key: "Home" });
+    expect(panel.style.width).toBe("180px");
+    expect(separator).toHaveAttribute("aria-valuenow", "180");
+    expect(window.localStorage.getItem("stravin.fileTreeWidth")).toBe("180");
+
+    // Collapsing sidebar hides separator; expanding restores it
+    fireEvent.click(screen.getByLabelText("Collapse file tree"));
+    expect(screen.queryByRole("separator", { name: "Resize file tree" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Expand file tree"));
+    expect(screen.getByRole("separator", { name: "Resize file tree" })).toBeInTheDocument();
+
+    // 4. Narrow-screen file tree toggle & drawer overlay
+    const toggleBtn = screen.getByTestId("mobile-file-tree-toggle");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn).toHaveAttribute("aria-controls", "mobile-file-tree-drawer");
+    expect(screen.queryByRole("dialog", { name: "Repository files" })).not.toBeInTheDocument();
+
+    // Open drawer and close via Escape
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("dialog", { name: "Repository files" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Repository files" })).not.toBeInTheDocument();
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Open drawer and close via close button
+    fireEvent.click(toggleBtn);
+    expect(screen.getByRole("dialog", { name: "Repository files" })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Close file tree"));
+    expect(screen.queryByRole("dialog", { name: "Repository files" })).not.toBeInTheDocument();
+
+    // Open drawer and close via backdrop click
+    fireEvent.click(toggleBtn);
+    fireEvent.click(screen.getByTestId("mobile-file-tree-backdrop"));
+    expect(screen.queryByRole("dialog", { name: "Repository files" })).not.toBeInTheDocument();
+
+    // Open drawer and select a file inside the drawer tree (navigates and closes drawer)
+    fireEvent.click(toggleBtn);
+    const drawer = screen.getByRole("dialog", { name: "Repository files" });
+    const treeHost = drawer.querySelector("file-tree-container");
+    expect(treeHost).not.toBeNull();
+    const iconItem = await waitFor(() => {
+      const btn = treeHost?.shadowRoot?.querySelector(
+        '[data-item-path="icon.svg"]',
+      ) as HTMLElement | null;
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    fireEvent.click(iconItem);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Repository files" })).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/core/blob?ref=main&path=icon.svg"),
+        expect.anything(),
+      );
+    });
+    window.localStorage.removeItem("stravin.fileTreeWidth");
+  });
+
+  it("restores and clamps persisted file tree width from localStorage (#178)", async () => {
+    window.localStorage.setItem("stravin.fileTreeWidth", "999");
+    const { client } = createMockClient();
+
+    const { unmount } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    const panel = await screen.findByTestId("file-tree-panel");
+    expect(panel.style.width).toBe("520px");
+    expect(screen.getByRole("separator", { name: "Resize file tree" })).toHaveAttribute(
+      "aria-valuenow",
+      "520",
+    );
+    unmount();
+
+    window.localStorage.setItem("stravin.fileTreeWidth", "360");
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    const restoredPanel = await screen.findByTestId("file-tree-panel");
+    expect(restoredPanel.style.width).toBe("360px");
+    window.localStorage.removeItem("stravin.fileTreeWidth");
+  });
+
   it("dismisses branch/tag and Clone popovers on outside click, focus-out, and Escape (#58)", async () => {
     const { client } = createMockClient();
 

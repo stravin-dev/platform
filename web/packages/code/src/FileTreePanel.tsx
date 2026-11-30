@@ -7,6 +7,39 @@ function isDirectoryHandle(item: FileTreeItemHandle): item is FileTreeDirectoryH
   return item.isDirectory();
 }
 
+export const MIN_FILE_TREE_WIDTH = 180;
+export const MAX_FILE_TREE_WIDTH = 520;
+export const DEFAULT_FILE_TREE_WIDTH = 260;
+export const FILE_TREE_WIDTH_STORAGE_KEY = "stravin.fileTreeWidth";
+
+export function clampFileTreeWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_FILE_TREE_WIDTH;
+  return Math.min(MAX_FILE_TREE_WIDTH, Math.max(MIN_FILE_TREE_WIDTH, Math.round(width)));
+}
+
+export function readStoredFileTreeWidth(): number {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return DEFAULT_FILE_TREE_WIDTH;
+    }
+    const raw = window.localStorage.getItem(FILE_TREE_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_FILE_TREE_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampFileTreeWidth(parsed) : DEFAULT_FILE_TREE_WIDTH;
+  } catch {
+    return DEFAULT_FILE_TREE_WIDTH;
+  }
+}
+
+export function writeStoredFileTreeWidth(width: number): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(FILE_TREE_WIDTH_STORAGE_KEY, String(clampFileTreeWidth(width)));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
 export interface FileTreePanelProps {
   org: string;
   repo: string;
@@ -16,6 +49,11 @@ export interface FileTreePanelProps {
   resolvedTheme: ResolvedTheme;
   onSelectFile: (filePath: string) => void;
   client: StravinApiClient;
+  variant?: "sidebar" | "drawer";
+  width?: number;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  onCloseDrawer?: () => void;
 }
 
 function ancestorDirsOf(filePath: string): string[] {
@@ -41,8 +79,24 @@ export function FileTreePanel({
   resolvedTheme,
   onSelectFile,
   client,
+  variant = "sidebar",
+  width,
+  collapsed: collapsedProp,
+  onCollapsedChange,
+  onCloseDrawer,
 }: FileTreePanelProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = collapsedProp ?? internalCollapsed;
+  const setCollapsed = useCallback(
+    (next: boolean) => {
+      if (collapsedProp === undefined) {
+        setInternalCollapsed(next);
+      }
+      onCollapsedChange?.(next);
+    },
+    [collapsedProp, onCollapsedChange],
+  );
+
   const [loadingDir, setLoadingDir] = useState<string | null>(null);
   const loadedDirsRef = useRef<Set<string>>(new Set([""]));
   const inFlightDirsRef = useRef<Set<string>>(new Set());
@@ -50,6 +104,8 @@ export function FileTreePanel({
   currentPathRef.current = currentPath;
   const onSelectFileRef = useRef(onSelectFile);
   onSelectFileRef.current = onSelectFile;
+  const variantRef = useRef(variant);
+  variantRef.current = variant;
 
   const initialPaths = useMemo(() => {
     const set = new Set<string>();
@@ -77,13 +133,16 @@ export function FileTreePanel({
       void loadDirectoryRef.current(cleanDir);
       return;
     }
-    if (target !== currentPathRef.current) {
+    if (variantRef.current === "drawer" || target !== currentPathRef.current) {
       onSelectFileRef.current(target);
     }
   }, []);
 
   const { model } = useFileTree({
-    id: `stravin-tree-${org}-${repo}`,
+    id:
+      variant === "drawer"
+        ? `stravin-tree-drawer-${org}-${repo}`
+        : `stravin-tree-${org}-${repo}`,
     paths: initialPaths,
     initialExpandedPaths,
     initialSelectedPaths: currentPath ? [currentPath] : [],
@@ -170,7 +229,7 @@ export function FileTreePanel({
   const treeStyle = useMemo<CSSProperties>(
     () =>
       ({
-        height: "min(70vh, 640px)",
+        height: "100%",
         width: "100%",
         colorScheme: resolvedTheme,
         "--trees-bg-override": "var(--color-surface)",
@@ -191,13 +250,49 @@ export function FileTreePanel({
     [resolvedTheme],
   );
 
+  if (variant === "drawer") {
+    return (
+      <div
+        data-testid="mobile-file-tree-panel"
+        data-theme={resolvedTheme}
+        className="flex h-full flex-col overflow-hidden bg-surface"
+      >
+        <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2.5">
+          <span className="truncate font-mono text-xs font-semibold text-text-primary">
+            Files
+          </span>
+          <div className="flex items-center gap-2">
+            {loadingDir && (
+              <span className="font-mono text-[10px] text-text-muted">Loading…</span>
+            )}
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              aria-label="Close file tree"
+              title="Close file tree"
+              className="cursor-pointer rounded px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+            >
+              ✕
+            </button>
+          </div>
+        </header>
+        <div
+          data-testid="mobile-file-tree-scroll"
+          className="min-h-0 flex-1 overflow-y-auto p-1"
+        >
+          <FileTree model={model} style={treeStyle} />
+        </div>
+      </div>
+    );
+  }
+
   if (collapsed) {
     return (
       <div
         data-testid="file-tree-panel"
         data-collapsed="true"
         data-theme={resolvedTheme}
-        className="flex items-start"
+        className="hidden items-start lg:sticky lg:top-16 lg:mr-4 lg:flex"
       >
         <button
           type="button"
@@ -213,13 +308,16 @@ export function FileTreePanel({
     );
   }
 
+  const resolvedWidth = clampFileTreeWidth(width ?? DEFAULT_FILE_TREE_WIDTH);
+
   return (
     <aside
       aria-label="Repository file tree sidebar"
       data-testid="file-tree-panel"
       data-collapsed="false"
       data-theme={resolvedTheme}
-      className="flex w-full shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:w-64"
+      style={{ width: `${resolvedWidth}px` }}
+      className="hidden shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-5rem)]"
     >
       <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
         <span className="truncate font-mono text-xs font-semibold text-text-primary">
@@ -240,7 +338,10 @@ export function FileTreePanel({
           </button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-hidden p-1">
+      <div
+        data-testid="file-tree-scroll"
+        className="min-h-0 flex-1 overflow-y-auto p-1"
+      >
         <FileTree model={model} style={treeStyle} />
       </div>
     </aside>
