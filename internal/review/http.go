@@ -1,6 +1,7 @@
 package review
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -26,11 +27,19 @@ func WithRBACChecker(checker rbac.Checker) HandlerOption {
 	}
 }
 
+// WithInternalToken configures a shared token required for internal-only catalog endpoints.
+func WithInternalToken(token string) HandlerOption {
+	return func(h *Handler) {
+		h.internalToken = strings.TrimSpace(token)
+	}
+}
+
 // Handler exposes stravin-review HTTP API endpoints with mandatory tenant middleware and OTel instrumentation.
 type Handler struct {
-	svc        *Service
-	rbac       rbac.Checker
-	reqCounter metric.Int64Counter
+	svc           *Service
+	rbac          rbac.Checker
+	internalToken string
+	reqCounter    metric.Int64Counter
 }
 
 // NewHandler creates an HTTP handler wired to svc.
@@ -75,6 +84,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/signature", h.withRepoRBAC(rbac.RoleRead, h.handleGetSignature))
 
 	// Repository catalog & GitData code browser endpoints (Wave 5)
+	api.HandleFunc("GET /v1/catalog/repos", h.handleListCatalogRepositories)
 	api.HandleFunc("GET /v1/catalog/repos/public", h.handleListPublicRepositories)
 	api.HandleFunc("GET /v1/catalog/repos/by-core", h.handleGetRepositoryByCoreKeys)
 	api.HandleFunc("GET /v1/catalog/pulls/recent", h.handleListRecentPullRequests)
@@ -548,6 +558,46 @@ func (h *Handler) handleGetSignature(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sig)
+}
+
+func (h *Handler) handleListCatalogRepositories(w http.ResponseWriter, r *http.Request) {
+	if h.internalToken != "" {
+		provided := strings.TrimSpace(r.Header.Get("X-Stravin-Internal-Token"))
+		if provided == "" {
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(authz, "Bearer ") {
+				provided = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(h.internalToken)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+	}
+	q := r.URL.Query()
+	limit := 500
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	repos, err := h.svc.ListRepositories(r.Context(), ListReposFilter{
+		Limit:  limit,
+		Offset: offset,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": repos})
 }
 
 func (h *Handler) handleListPublicRepositories(w http.ResponseWriter, r *http.Request) {

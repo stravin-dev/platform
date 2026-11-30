@@ -145,6 +145,29 @@ func (e *Engine) PurgeRepo(ctx context.Context, repoID string) error {
 	return nil
 }
 
+// PurgeRef removes the index shard and symbol table for a single (tenantID, repoID, refName) partition
+// when a branch is deleted.
+func (e *Engine) PurgeRef(ctx context.Context, repoID, refName string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return fmt.Errorf("%w: repo_id is required", ErrInvalidArgument)
+	}
+	refName = strings.TrimSpace(refName)
+	if refName == "" {
+		return fmt.Errorf("%w: ref_name is required", ErrInvalidArgument)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	delete(e.partitions, PartitionKey{TenantID: tenantID, RepoID: repoID, RefName: refName})
+	return nil
+}
+
 // Search performs trigram candidate filtering followed by exact substring or regex line matching,
 // strictly isolated to the caller's tenant_id.
 func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
@@ -208,7 +231,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 				continue
 			}
 		}
-		if refFilter != "" && k.RefName != refFilter {
+		if refFilter != "" && !matchesRefFilter(k.RefName, refFilter) {
 			continue
 		}
 		keys = append(keys, k)
@@ -267,7 +290,10 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchResponse,
 		if hits[i].RepoID != hits[j].RepoID {
 			return hits[i].RepoID < hits[j].RepoID
 		}
-		return hits[i].Path < hits[j].Path
+		if hits[i].Path != hits[j].Path {
+			return hits[i].Path < hits[j].Path
+		}
+		return hits[i].RefName < hits[j].RefName
 	})
 
 	return SearchResponse{
@@ -522,6 +548,19 @@ func matchPathGlob(glob, filePath string) bool {
 		return true
 	}
 	if ok, err := path.Match(glob, path.Base(filePath)); err == nil && ok {
+		return true
+	}
+	return false
+}
+
+func matchesRefFilter(partitionRef, filter string) bool {
+	if partitionRef == filter {
+		return true
+	}
+	if !strings.HasPrefix(filter, "refs/") && partitionRef == "refs/heads/"+filter {
+		return true
+	}
+	if strings.TrimPrefix(partitionRef, "refs/heads/") == filter {
 		return true
 	}
 	return false

@@ -281,10 +281,13 @@ services:
     depends_on:
       stravin-auth:
         condition: service_healthy
+      stravin-review:
+        condition: service_healthy
     environment:
       STRAVIN_INDEX_ADDR: ":8087"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
+      STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"

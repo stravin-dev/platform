@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"stravin.dev/platform/internal/index"
+	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 )
@@ -39,7 +43,44 @@ func run() error {
 	defer func() { _ = tp.Shutdown(context.Background()) }()
 
 	engine := index.NewEngine()
-	ingestor := index.NewIngestor(engine, nil)
+	internalToken := strings.TrimSpace(os.Getenv(review.EnvInternalGRPCToken))
+
+	var coreSource index.CoreSource
+	coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_GRPC_ADDR"))
+	if coreAddr == "" {
+		coreAddr = strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR"))
+	}
+	if coreAddr != "" {
+		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
+		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if dialErr != nil {
+			return dialErr
+		}
+		defer func() { _ = conn.Close() }()
+		gitClient := review.NewCoreGitDataClient(conn, review.WithInternalGRPCToken(internalToken))
+		coreSource = index.NewCoreGitSource(gitClient)
+		tp.Logger.Info("configured Core GitData gRPC source", "addr", coreAddr)
+	}
+
+	var ingestorOpts []index.IngestorOption
+	if reviewURL := strings.TrimSpace(os.Getenv("STRAVIN_REVIEW_URL")); reviewURL != "" {
+		catalog := index.NewHTTPReviewCatalogResolver(reviewURL, internalToken, nil)
+		ingestorOpts = append(ingestorOpts, index.WithCatalogResolver(catalog))
+		tp.Logger.Info("configured review catalog resolver", "url", reviewURL)
+	}
+	if rawTenants := strings.TrimSpace(os.Getenv("STRAVIN_INDEX_BACKFILL_TENANTS")); rawTenants != "" {
+		ingestorOpts = append(ingestorOpts, index.WithBackfillTenants(strings.Split(rawTenants, ",")...))
+	}
+
+	ingestor := index.NewIngestor(engine, coreSource, ingestorOpts...)
+
+	if coreSource != nil {
+		go func() {
+			if bErr := ingestor.Backfill(ctx, tp.Logger); bErr != nil && !errors.Is(bErr, context.Canceled) {
+				tp.Logger.Warn("startup code search backfill failed", "err", bErr)
+			}
+		}()
+	}
 
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		nc, nErr := nats.Connect(natsURL)
@@ -53,8 +94,17 @@ func run() error {
 			return jsErr
 		}
 		go func() {
-			if subErr := ingestor.SubscribeJetStream(ctx, js, tp.Logger); subErr != nil && !errors.Is(subErr, context.Canceled) {
-				tp.Logger.Warn("STRAVIN_CORE jetstream consumer stopped", "err", subErr)
+			for {
+				subErr := ingestor.SubscribeJetStream(ctx, js, tp.Logger)
+				if subErr == nil || errors.Is(subErr, context.Canceled) || ctx.Err() != nil {
+					return
+				}
+				tp.Logger.Warn("STRAVIN_CORE jetstream consumer retry", "err", subErr)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(3 * time.Second):
+				}
 			}
 		}()
 		tp.Logger.Info("connected to NATS JetStream for STRAVIN_CORE ingestion", "url", natsURL)
