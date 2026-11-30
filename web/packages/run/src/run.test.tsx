@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -243,6 +243,85 @@ describe("@stravin/run", () => {
     expect(screen.getByText("PASS:")).toHaveClass("text-glacier-mint");
     expect(screen.getByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("streams step logs over EventSource, deduplicates sequences, and closes cleanly on eof", async () => {
+    type Listener = (evt: MessageEvent) => void;
+    const listeners: Record<string, Listener[]> = {};
+    const closeSpy = vi.fn();
+    let capturedUrl = "";
+    let capturedInit: EventSourceInit | undefined;
+
+    class MockEventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        capturedUrl = String(url);
+        capturedInit = init;
+      }
+      addEventListener(type: string, cb: Listener) {
+        listeners[type] = [...(listeners[type] ?? []), cb];
+      }
+      close() {
+        closeSpy();
+      }
+    }
+
+    vi.stubGlobal("EventSource", MockEventSource);
+    try {
+      const client = new StravinApiClient();
+      render(
+        <AuthProvider client={client} initialSession={signedInSession}>
+          <LogViewer job={sampleJobs[1]!} />
+        </AuthProvider>,
+      );
+
+      expect(capturedUrl).toBe("/api/v1/run/jobs/job-2/logs/stream");
+      expect(capturedInit).toEqual({ withCredentials: true });
+      expect(screen.getByText("Connecting to live log stream…")).toBeInTheDocument();
+
+      // Emit open + two log chunks (plus a duplicate sequence 1) + eof.
+      const chunk1: LogChunk = {
+        sequence: 1,
+        step_id: "checkout",
+        data: "Checked out main\n",
+        timestamp: "2026-11-29T10:00:01.000Z",
+      };
+      const chunk2: LogChunk = {
+        sequence: 2,
+        step_id: "test",
+        data: "PASS internal/run\n",
+        timestamp: "2026-11-29T10:00:02.000Z",
+      };
+      act(() => {
+        for (const cb of listeners.open ?? []) {
+          cb(new MessageEvent("open"));
+        }
+        for (const payload of [chunk1, chunk1, chunk2]) {
+          for (const cb of listeners.log ?? []) {
+            cb(new MessageEvent("log", { data: JSON.stringify(payload) }));
+          }
+        }
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("● Live")).toBeInTheDocument();
+        expect(screen.getByText("PASS internal/run")).toBeInTheDocument();
+      });
+      // Step "checkout" deduplicated to 1 line instead of 2.
+      expect(screen.getByText("checkout")).toBeInTheDocument();
+      expect(screen.getAllByText("1 line")).toHaveLength(2);
+
+      act(() => {
+        for (const cb of listeners.eof ?? []) {
+          cb(new MessageEvent("eof", { data: "{}" }));
+        }
+      });
+      await waitFor(() => {
+        expect(screen.getByText("Stream complete")).toBeInTheDocument();
+      });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("lists run artifacts with SHA-256 digests and download links", () => {

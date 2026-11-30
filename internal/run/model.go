@@ -174,26 +174,27 @@ type WorkflowRun struct {
 
 // WorkflowJob represents an executable job node (including expanded matrix shards) in a WorkflowRun.
 type WorkflowJob struct {
-	ID          string            `json:"id"`
-	TenantID    string            `json:"tenant_id"`
-	RunID       string            `json:"run_id"`
-	RepoID      string            `json:"repo_id"`
-	JobKey      string            `json:"job_key"`
-	Name        string            `json:"name"`
-	RunnerPool  string            `json:"runner_pool"`
-	Region      string            `json:"region,omitempty"`
-	Labels      []string          `json:"labels"`
-	Needs       []string          `json:"needs"`
-	Matrix      map[string]string `json:"matrix,omitempty"`
-	Status      JobStatus         `json:"status"`
-	Conclusion  Conclusion        `json:"conclusion"`
-	Attempt     int               `json:"attempt"`
-	Spec        *workflow.JobIR   `json:"spec,omitempty"`
-	Outputs     map[string]string `json:"outputs,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	StartedAt   *time.Time        `json:"started_at,omitempty"`
-	CompletedAt *time.Time        `json:"completed_at,omitempty"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	ID           string            `json:"id"`
+	TenantID     string            `json:"tenant_id"`
+	RunID        string            `json:"run_id"`
+	RepoID       string            `json:"repo_id"`
+	JobKey       string            `json:"job_key"`
+	Name         string            `json:"name"`
+	RunnerPool   string            `json:"runner_pool"`
+	Region       string            `json:"region,omitempty"`
+	Labels       []string          `json:"labels"`
+	Needs        []string          `json:"needs"`
+	Matrix       map[string]string `json:"matrix,omitempty"`
+	Status       JobStatus         `json:"status"`
+	Conclusion   Conclusion        `json:"conclusion"`
+	Attempt      int               `json:"attempt"`
+	LogObjectKey string            `json:"log_object_key,omitempty"`
+	Spec         *workflow.JobIR   `json:"spec,omitempty"`
+	Outputs      map[string]string `json:"outputs,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	StartedAt    *time.Time        `json:"started_at,omitempty"`
+	CompletedAt  *time.Time        `json:"completed_at,omitempty"`
+	UpdatedAt    time.Time         `json:"updated_at"`
 }
 
 // LeaseTuple is the mandatory 6-tuple binding every Phase 1 job lease (ADR-0002).

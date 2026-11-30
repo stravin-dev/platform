@@ -181,6 +181,20 @@ func (s *MemoryStore) UpdateJob(_ context.Context, job WorkflowJob) error {
 	return nil
 }
 
+func (s *MemoryStore) SetJobLogObjectKey(_ context.Context, tenantID, jobID, objectKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := memKey(tenantID, jobID)
+	j, ok := s.jobs[k]
+	if !ok {
+		return fmt.Errorf("%w: job %s", ErrNotFound, jobID)
+	}
+	j.LogObjectKey = objectKey
+	j.UpdatedAt = time.Now().UTC()
+	s.jobs[k] = j
+	return nil
+}
+
 func (s *MemoryStore) FindQueuedJobForPool(_ context.Context, tenantID, runnerPool string, labels []string) (WorkflowJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

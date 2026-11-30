@@ -27,6 +27,7 @@ type Store interface {
 	GetJob(ctx context.Context, tenantID, jobID string) (WorkflowJob, error)
 	ListJobsByRun(ctx context.Context, tenantID, runID string) ([]WorkflowJob, error)
 	UpdateJob(ctx context.Context, job WorkflowJob) error
+	SetJobLogObjectKey(ctx context.Context, tenantID, jobID, objectKey string) error
 	FindQueuedJobForPool(ctx context.Context, tenantID, runnerPool string, labels []string) (WorkflowJob, error)
 
 	// Runner leases (6-tuple bound)
