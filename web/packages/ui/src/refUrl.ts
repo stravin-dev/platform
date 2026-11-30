@@ -54,6 +54,16 @@ export function buildCodePath(
 }
 
 /**
+ * Builds a single-commit detail URL, preserving nested-org "/-/" rules.
+ */
+export function buildCommitPath(org: string, repo: string, oid: string): string {
+  const orgUrl = encodePathSegments(org);
+  const repoUrl = encodeURIComponent(repo);
+  const sep = org.includes("/") ? "/-/" : "/";
+  return `/${orgUrl}/${repoUrl}${sep}commit/${encodeURIComponent(oid)}`;
+}
+
+/**
  * Splits an unencoded "<ref>/<path...>" tail against known repository refs
  * using longest-prefix matching on "/" segment boundaries.
  */

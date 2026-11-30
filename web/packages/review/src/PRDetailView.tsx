@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type FormEvent,
@@ -16,6 +17,8 @@ import {
   Panel,
   ResponsiveDrawer,
   VerifiedBadge,
+  buildCodePath,
+  buildCommitPath,
   useAuth,
   type CommitSignature,
   type InlineComment,
@@ -75,6 +78,131 @@ function groupThreads(comments: InlineComment[]): Map<string, InlineComment[]> {
     map.set(c.thread_id, list);
   }
   return map;
+}
+
+function splitRepoId(repoId: string): { org: string; repo: string } | null {
+  const segments = repoId.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  return {
+    org: segments.slice(0, -1).join("/"),
+    repo: segments[segments.length - 1]!,
+  };
+}
+
+interface CommitShaActionsProps {
+  repoId: string;
+  oid: string;
+}
+
+function CommitShaActions({ repoId, oid }: CommitShaActionsProps) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const shortOid = oid.slice(0, 7);
+  const parsedRepo = splitRepoId(repoId);
+  const commitDetailHref = parsedRepo
+    ? buildCommitPath(parsedRepo.org, parsedRepo.repo, oid)
+    : `#commit-${encodeURIComponent(oid)}`;
+  const browseTreeHref = parsedRepo
+    ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", oid)
+    : `#tree-${encodeURIComponent(oid)}`;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(oid);
+      setCopied(true);
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+      timerRef.current = setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className="inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border-subtle bg-canvas">
+      <a
+        href={commitDetailHref}
+        title={oid}
+        className="inline-flex h-7 items-center px-2 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+      >
+        {shortOid}
+      </a>
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        aria-label="Copy full SHA"
+        title={copied ? "Copied" : "Copy full SHA"}
+        data-copied={copied ? "true" : undefined}
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center border-l border-border-subtle text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+      >
+        {copied ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="text-strata-teal"
+          >
+            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+          </svg>
+        ) : (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+          </svg>
+        )}
+      </button>
+      <a
+        href={browseTreeHref}
+        aria-label="Browse repository at this point in the history"
+        title="Browse repository at this point in the history"
+        className="inline-flex h-7 w-7 items-center justify-center border-l border-border-subtle text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 16 16"
+          width="14"
+          height="14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M5.5 4.5 2 8l3.5 3.5" />
+          <path d="M10.5 4.5 14 8l-3.5 3.5" />
+        </svg>
+      </a>
+    </div>
+  );
 }
 
 export interface PRDetailViewProps {
@@ -1020,12 +1148,7 @@ export function PRDetailView({
                                   signerEmail={c.author_email}
                                   compact
                                 />
-                                <span
-                                  title={c.oid}
-                                  className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted"
-                                >
-                                  {shortOid}
-                                </span>
+                                <CommitShaActions repoId={repoId} oid={c.oid} />
                               </div>
                             </li>
                           );

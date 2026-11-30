@@ -555,4 +555,20 @@ describe("Shell URL router", () => {
       path: "README.md",
     });
   });
+
+  it("routes single-commit detail URLs for both top-level and nested orgs (#182)", () => {
+    const sha = "e06924289ab34cd56ef7890123456789abcdef01";
+    expect(parseRoute(`/acme/widgets/commit/${sha}`)).toEqual({
+      kind: "commits",
+      org: "acme",
+      repo: "widgets",
+      ref: sha,
+    });
+    expect(parseRoute(`/acme/eng/payments/ledger/-/commit/${sha}`)).toEqual({
+      kind: "commits",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      ref: sha,
+    });
+  });
 });
