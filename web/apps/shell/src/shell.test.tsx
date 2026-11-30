@@ -645,7 +645,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     });
 
     // 4. Creating a new PR updates the address bar to its numeric deep link
-    fireEvent.click(screen.getByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click(screen.getByRole("button", { name: "New pull request" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Head branch" })).toHaveTextContent("feat/new-link");
     });

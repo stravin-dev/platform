@@ -157,7 +157,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     await waitFor(() => {
       expect(refUrls).toContain("/api/v1/repos/hello/bar/refs");
@@ -227,7 +227,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     const headTrigger = screen.getByRole("button", { name: "Head branch" });
     await waitFor(() => {
@@ -267,7 +267,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/at least two branches/i);
@@ -291,7 +291,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     expect(screen.getByRole("button", { name: "Create Pull Request" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Head branch" })).toBeDisabled();
@@ -330,7 +330,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     await waitFor(() => {
       expect(refUrls).toContain("/api/v1/repos/hello%2Fworld/bar/refs");
@@ -360,7 +360,7 @@ describe("New Pull Request branch dropdowns (#137)", () => {
       </AuthProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Pull Request" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "New pull request" }))[0]!);
 
     const headTrigger = screen.getByRole("button", { name: "Head branch" });
     await waitFor(() => {

@@ -7,10 +7,106 @@ export interface CheckBadge {
   variant: CheckBadgeVariant;
 }
 
+export type LatestCommitCheckState = "success" | "failure" | "pending" | "neutral";
+
+export interface LatestCommitCheckSummary {
+  passed: number;
+  total: number;
+  failed: number;
+  pending: number;
+  state: LatestCommitCheckState;
+}
+
+const LINKED_ISSUE_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
+
+export function countLinkedIssues(description?: string | null): number {
+  if (!description) return 0;
+  const uniqueIssues = new Set<number>();
+  for (const match of description.matchAll(LINKED_ISSUE_RE)) {
+    const num = Number(match[1]);
+    if (Number.isInteger(num) && num > 0) {
+      uniqueIssues.add(num);
+    }
+  }
+  return uniqueIssues.size;
+}
+
 function runSortTimestamp(run: WorkflowRun): number {
   const raw = run.created_at || run.started_at || run.updated_at || "";
   const parsed = Date.parse(raw);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function workflowRunIdentity(run: WorkflowRun): string {
+  return (run.workflow_name || run.workflow_path || run.id).trim().toLowerCase();
+}
+
+export function summarizeLatestCommitChecks(
+  runs: readonly WorkflowRun[],
+  pr: Pick<PullRequest, "head_commit_oid" | "source_branch">,
+): LatestCommitCheckSummary | null {
+  const headOid = (pr.head_commit_oid ?? "").trim();
+  let matchingRuns: WorkflowRun[];
+
+  if (headOid) {
+    matchingRuns = runs.filter((run) => (run.commit_oid ?? "").trim() === headOid);
+  } else {
+    const sourceBranch = (pr.source_branch ?? "").trim();
+    if (!sourceBranch) return null;
+    const fullBranchRef = `refs/heads/${sourceBranch}`;
+    const branchRuns = runs
+      .filter((run) => run.ref_name === sourceBranch || run.ref_name === fullBranchRef)
+      .sort((a, b) => runSortTimestamp(b) - runSortTimestamp(a));
+    if (branchRuns.length === 0) return null;
+    const latestCommit = (branchRuns[0]!.commit_oid ?? "").trim();
+    matchingRuns = latestCommit
+      ? branchRuns.filter((run) => (run.commit_oid ?? "").trim() === latestCommit)
+      : branchRuns;
+  }
+
+  if (matchingRuns.length === 0) return null;
+
+  const sorted = [...matchingRuns].sort((a, b) => runSortTimestamp(b) - runSortTimestamp(a));
+  const latestByWorkflow = new Map<string, WorkflowRun>();
+  for (const run of sorted) {
+    const key = workflowRunIdentity(run);
+    if (!latestByWorkflow.has(key)) {
+      latestByWorkflow.set(key, run);
+    }
+  }
+
+  let passed = 0;
+  let failed = 0;
+  let pending = 0;
+
+  for (const run of latestByWorkflow.values()) {
+    const status = (run.status || "").toUpperCase();
+    const conclusion = (run.conclusion || "").toUpperCase();
+    if (status === "QUEUED" || status === "IN_PROGRESS") {
+      pending++;
+    } else if (conclusion === "SUCCESS") {
+      passed++;
+    } else if (
+      conclusion === "FAILURE" ||
+      conclusion === "TIMED_OUT" ||
+      conclusion === "INFRA_ERROR" ||
+      conclusion === "EXTERNAL_INFRA_ERROR"
+    ) {
+      failed++;
+    }
+  }
+
+  const total = latestByWorkflow.size;
+  let state: LatestCommitCheckState = "neutral";
+  if (failed > 0) {
+    state = "failure";
+  } else if (pending > 0) {
+    state = "pending";
+  } else if (passed === total && total > 0) {
+    state = "success";
+  }
+
+  return { passed, total, failed, pending, state };
 }
 
 export function matchWorkflowRunsForPR(

@@ -144,6 +144,7 @@ export interface PullRequest {
   stack_merge_mode: StackMergeMode;
   needs_rebase: boolean;
   head_signature_status: SignatureStatus;
+  comment_count?: number;
   created_at: string;
   updated_at: string;
 }
