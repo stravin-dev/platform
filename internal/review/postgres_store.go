@@ -128,12 +128,22 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+prSelectColumns+`
-		FROM review.pull_requests
-		WHERE tenant_id = $1
-		  AND ($2 = '' OR repo_id = $2)
-		  AND ($3 = '' OR state = $3)
-		ORDER BY number DESC
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			pr.tenant_id, pr.id, pr.repo_id, pr.number, pr.title, pr.description, pr.author_id,
+			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
+			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
+			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
+			pr.last_ref_ulid, pr.created_at, pr.updated_at,
+			(SELECT COUNT(*) FROM review.inline_comments c
+			 WHERE c.tenant_id = pr.tenant_id AND c.pull_request_id = pr.id) +
+			(SELECT COUNT(*) FROM review.reviews rv
+			 WHERE rv.tenant_id = pr.tenant_id AND rv.pull_request_id = pr.id AND BTRIM(rv.summary) <> '')
+		FROM review.pull_requests pr
+		WHERE pr.tenant_id = $1
+		  AND ($2 = '' OR pr.repo_id = $2)
+		  AND ($3 = '' OR pr.state = $3)
+		ORDER BY pr.number DESC
 		LIMIT $4 OFFSET $5`,
 		tenantID, filter.RepoID, string(filter.State), limit, offset,
 	)
@@ -141,7 +151,29 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 		return nil, fmt.Errorf("list pull requests: %w", err)
 	}
 	defer rows.Close()
-	return collectPRRows(rows)
+	out := make([]*PullRequest, 0)
+	for rows.Next() {
+		var pr PullRequest
+		var state, mergeMode, sigStatus string
+		if scanErr := rows.Scan(
+			&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
+			&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
+			&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
+			&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
+			&pr.LastRefULID, &pr.CreatedAt, &pr.UpdatedAt,
+			&pr.CommentCount,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		pr.State = PRState(state)
+		pr.StackMergeMode = StackMergeMode(mergeMode)
+		pr.HeadSignatureStatus = SignatureStatus(sigStatus)
+		out = append(out, &pr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID string, filter ListRecentPRsFilter) ([]*RecentPullRequest, error) {

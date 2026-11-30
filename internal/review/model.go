@@ -102,6 +102,7 @@ type PullRequest struct {
 	StackMergeMode      StackMergeMode  `json:"stack_merge_mode"`
 	NeedsRebase         bool            `json:"needs_rebase"`
 	HeadSignatureStatus SignatureStatus `json:"head_signature_status"`
+	CommentCount        int             `json:"comment_count,omitempty"`
 	LastRefULID         string          `json:"last_ref_ulid,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
 	UpdatedAt           time.Time       `json:"updated_at"`

@@ -59,6 +59,17 @@ func clonePR(pr *PullRequest) *PullRequest {
 	return &cp
 }
 
+func (m *MemoryStore) countPRCommentsLocked(tenantID, prID string) int {
+	k := tenantKey{tenantID: tenantID, id: prID}
+	count := len(m.comments[k])
+	for _, rv := range m.reviews[k] {
+		if strings.TrimSpace(rv.Summary) != "" {
+			count++
+		}
+	}
+	return count
+}
+
 func (m *MemoryStore) NextPRNumber(_ context.Context, tenantID, repoID string) (int64, error) {
 	if tenantID == "" || repoID == "" {
 		return 0, fmt.Errorf("%w: tenant_id and repo_id are required", ErrInvalidArgument)
@@ -95,7 +106,9 @@ func (m *MemoryStore) GetPullRequest(_ context.Context, tenantID, prID string) (
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return clonePR(pr), nil
+	cp := clonePR(pr)
+	cp.CommentCount = m.countPRCommentsLocked(pr.TenantID, pr.ID)
+	return cp, nil
 }
 
 func (m *MemoryStore) GetPullRequestByNumber(_ context.Context, tenantID, repoID string, number int64) (*PullRequest, error) {
@@ -103,7 +116,9 @@ func (m *MemoryStore) GetPullRequestByNumber(_ context.Context, tenantID, repoID
 	defer m.mu.RUnlock()
 	for _, pr := range m.prs {
 		if pr.TenantID == tenantID && pr.RepoID == repoID && pr.Number == number {
-			return clonePR(pr), nil
+			cp := clonePR(pr)
+			cp.CommentCount = m.countPRCommentsLocked(pr.TenantID, pr.ID)
+			return cp, nil
 		}
 	}
 	return nil, ErrNotFound
@@ -123,7 +138,9 @@ func (m *MemoryStore) ListPullRequests(_ context.Context, tenantID string, filte
 		if filter.State != "" && pr.State != filter.State {
 			continue
 		}
-		out = append(out, clonePR(pr))
+		cp := clonePR(pr)
+		cp.CommentCount = m.countPRCommentsLocked(pr.TenantID, pr.ID)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Number != out[j].Number {
