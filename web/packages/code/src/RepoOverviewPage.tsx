@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   ApiError,
   Avatar,
@@ -20,7 +28,14 @@ import {
 import { commitAuthorAvatarUrl } from "./commitAvatar";
 import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
 import { CodeBlobViewer } from "./CodeBlobViewer";
-import { FileTreePanel } from "./FileTreePanel";
+import {
+  FileTreePanel,
+  MAX_FILE_TREE_WIDTH,
+  MIN_FILE_TREE_WIDTH,
+  clampFileTreeWidth,
+  readStoredFileTreeWidth,
+  writeStoredFileTreeWidth,
+} from "./FileTreePanel";
 import { useResolvedTheme } from "./useResolvedTheme";
 
 export interface RepoOverviewPageProps {
@@ -163,6 +178,96 @@ export function RepoOverviewPage({
   const refMenuContainerRef = useRef<HTMLDivElement>(null);
   const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
   const resolvedTheme = useResolvedTheme();
+
+  // Desktop file tree width resize & narrow-screen drawer state (#178)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredFileTreeWidth());
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isResizingTree, setIsResizingTree] = useState(false);
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
+  const mobileTreeToggleRef = useRef<HTMLButtonElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mode !== "blob") {
+      setMobileTreeOpen(false);
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (!mobileTreeOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileTreeOpen(false);
+        mobileTreeToggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [mobileTreeOpen]);
+
+  const handleResizePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      resizeCleanupRef.current?.();
+
+      const startX = e.clientX;
+      const startWidth = sidebarWidth;
+      let latestWidth = startWidth;
+      setIsResizingTree(true);
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        latestWidth = clampFileTreeWidth(startWidth + (moveEvent.clientX - startX));
+        setSidebarWidth(latestWidth);
+      };
+
+      const finish = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        resizeCleanupRef.current = null;
+        setIsResizingTree(false);
+        writeStoredFileTreeWidth(latestWidth);
+      };
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+      resizeCleanupRef.current = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+      };
+    },
+    [sidebarWidth],
+  );
+
+  const handleResizeKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = e.shiftKey ? 40 : 16;
+      let nextWidth: number | null = null;
+      if (e.key === "ArrowRight") {
+        nextWidth = clampFileTreeWidth(sidebarWidth + step);
+      } else if (e.key === "ArrowLeft") {
+        nextWidth = clampFileTreeWidth(sidebarWidth - step);
+      } else if (e.key === "Home") {
+        nextWidth = MIN_FILE_TREE_WIDTH;
+      } else if (e.key === "End") {
+        nextWidth = MAX_FILE_TREE_WIDTH;
+      }
+      if (nextWidth === null) return;
+      e.preventDefault();
+      setSidebarWidth(nextWidth);
+      writeStoredFileTreeWidth(nextWidth);
+    },
+    [sidebarWidth],
+  );
 
   // Dismiss branch/tag & Clone popovers on outside click, focus-out, or Escape (#58)
   useEffect(() => {
@@ -882,9 +987,9 @@ export function RepoOverviewPage({
             </nav>
           )}
 
-          {/* File Tree OR Persistent File Tree Sidebar + Inline Blob Viewer (#54, #55) */}
+          {/* File Tree OR Persistent File Tree Sidebar + Inline Blob Viewer (#54, #55, #178) */}
           {mode === "blob" && blob ? (
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+            <div className="flex flex-col lg:flex-row lg:items-start">
               <FileTreePanel
                 org={org}
                 repo={repo}
@@ -894,7 +999,34 @@ export function RepoOverviewPage({
                 resolvedTheme={resolvedTheme}
                 onSelectFile={(nextPath) => void openBlob(nextPath)}
                 client={client}
+                width={sidebarWidth}
+                collapsed={sidebarCollapsed}
+                onCollapsedChange={setSidebarCollapsed}
               />
+
+              {!sidebarCollapsed && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize file tree"
+                  aria-valuenow={sidebarWidth}
+                  aria-valuemin={MIN_FILE_TREE_WIDTH}
+                  aria-valuemax={MAX_FILE_TREE_WIDTH}
+                  tabIndex={0}
+                  onPointerDown={handleResizePointerDown}
+                  onKeyDown={handleResizeKeyDown}
+                  className="group hidden w-4 shrink-0 cursor-col-resize select-none items-center justify-center outline-none lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-5rem)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-10 w-1 rounded-full transition-colors ${
+                      isResizingTree
+                        ? "bg-link"
+                        : "bg-border-subtle group-hover:bg-link group-focus-visible:bg-link"
+                    }`}
+                  />
+                </div>
+              )}
 
               <section
                 aria-label={`File viewer for ${blob.path}`}
@@ -902,6 +1034,18 @@ export function RepoOverviewPage({
               >
                 <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                    <button
+                      ref={mobileTreeToggleRef}
+                      type="button"
+                      data-testid="mobile-file-tree-toggle"
+                      aria-expanded={mobileTreeOpen}
+                      aria-controls="mobile-file-tree-drawer"
+                      onClick={() => setMobileTreeOpen((prev) => !prev)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link hover:bg-surface-elevated lg:hidden"
+                    >
+                      <span aria-hidden="true">☰</span>
+                      <span>Files</span>
+                    </button>
                     <span className="truncate font-mono font-semibold text-text-primary">
                       {blob.path}
                     </span>
@@ -957,6 +1101,45 @@ export function RepoOverviewPage({
                   />
                 )}
               </section>
+
+              {mobileTreeOpen && (
+                <div
+                  data-testid="mobile-file-tree-overlay"
+                  className="fixed inset-0 z-40 flex lg:hidden"
+                >
+                  <div
+                    data-testid="mobile-file-tree-backdrop"
+                    aria-hidden="true"
+                    onClick={() => setMobileTreeOpen(false)}
+                    className="fixed inset-0 bg-canvas/70 backdrop-blur-sm"
+                  />
+                  <div
+                    id="mobile-file-tree-drawer"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Repository files"
+                    className="relative z-10 flex h-full w-80 max-w-[85vw] flex-col border-r border-border-subtle bg-surface shadow-2xl"
+                  >
+                    <FileTreePanel
+                      variant="drawer"
+                      org={org}
+                      repo={repo}
+                      activeRef={displayRef}
+                      currentPath={blob.path}
+                      rootEntries={overview.entries ?? []}
+                      resolvedTheme={resolvedTheme}
+                      onSelectFile={(nextPath) => {
+                        setMobileTreeOpen(false);
+                        if (nextPath !== blob.path) {
+                          void openBlob(nextPath);
+                        }
+                      }}
+                      onCloseDrawer={() => setMobileTreeOpen(false)}
+                      client={client}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <section
