@@ -38,15 +38,24 @@ func memKey(tenantID, id string) string {
 	return tenantID + "\x00" + id
 }
 
-func (s *MemoryStore) CreateRun(_ context.Context, r WorkflowRun) error {
+func (s *MemoryStore) CreateRun(_ context.Context, r WorkflowRun) (WorkflowRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := memKey(r.TenantID, r.ID)
 	if _, exists := s.runs[k]; exists {
-		return fmt.Errorf("%w: run %s already exists", ErrConflict, r.ID)
+		return WorkflowRun{}, fmt.Errorf("%w: run %s already exists", ErrConflict, r.ID)
+	}
+	if r.RunNumber <= 0 {
+		maxNum := 0
+		for _, existing := range s.runs {
+			if existing.TenantID == r.TenantID && existing.RepoID == r.RepoID && existing.RunNumber > maxNum {
+				maxNum = existing.RunNumber
+			}
+		}
+		r.RunNumber = maxNum + 1
 	}
 	s.runs[k] = r
-	return nil
+	return r, nil
 }
 
 func (s *MemoryStore) GetRun(_ context.Context, tenantID, runID string) (WorkflowRun, error) {

@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  Badge,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import {
   Button,
   EmptyState,
   Panel,
@@ -13,30 +19,239 @@ export interface ActionsPageProps {
   repoId: string;
 }
 
-const STATUS_FILTERS = ["ALL", "IN_PROGRESS", "COMPLETED", "QUEUED", "CANCELLED"] as const;
+type NormalizedStatus = "success" | "failure" | "in_progress" | "queued" | "cancelled";
 
-function runStatusBadge(run: WorkflowRun): { label: string; variant: "run" | "success" | "danger" | "neutral" } {
-  if (run.status === "IN_PROGRESS") return { label: "Running", variant: "run" };
-  if (run.status === "QUEUED") return { label: "Queued", variant: "neutral" };
-  if (run.status === "CANCELLED" || run.conclusion === "CANCELLED") {
-    return { label: "Cancelled", variant: "neutral" };
+const STATUS_LABELS: Record<NormalizedStatus, string> = {
+  success: "Success",
+  failure: "Failure",
+  in_progress: "In progress",
+  queued: "Queued",
+  cancelled: "Cancelled",
+};
+
+function normalizeRunStatus(run: WorkflowRun): NormalizedStatus {
+  if (run.status === "IN_PROGRESS") return "in_progress";
+  if (run.status === "QUEUED") return "queued";
+  if (run.status === "CANCELLED" || run.conclusion === "CANCELLED") return "cancelled";
+  if (run.conclusion === "SUCCESS") return "success";
+  return "failure";
+}
+
+function stripBranchPrefix(refName: string): string {
+  return refName.replace(/^refs\/heads\//, "");
+}
+
+function eventVerb(triggerEvent: string): string {
+  switch (triggerEvent.toLowerCase()) {
+    case "push":
+      return "pushed";
+    case "pull_request":
+      return "opened";
+    case "workflow_dispatch":
+      return "triggered";
+    case "schedule":
+      return "scheduled";
+    case "merge_group":
+      return "queued";
+    default:
+      return "triggered";
   }
-  if (run.conclusion === "SUCCESS") return { label: "Passed", variant: "success" };
-  if (run.conclusion === "FAILURE" || run.conclusion === "TIMED_OUT" || run.conclusion === "INFRA_ERROR") {
-    return { label: "Failed", variant: "danger" };
+}
+
+function runActor(run: WorkflowRun): string {
+  return run.actor_name || run.actor_id || "system";
+}
+
+function runWorkflowLabel(run: WorkflowRun): string {
+  return run.workflow_name || run.workflow_path || "Workflow";
+}
+
+function formatRunTimestamp(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const dayDiff = Math.round(
+    (startOfToday.getTime() - startOfDate.getTime()) / (24 * 60 * 60 * 1000),
+  );
+
+  const timeStr = date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  if (dayDiff === 0) return `Today at ${timeStr}`;
+  if (dayDiff === 1) return `Yesterday at ${timeStr}`;
+
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatRunDuration(run: WorkflowRun): string {
+  if (run.status === "QUEUED") return "Queued";
+  if (run.status === "IN_PROGRESS") return "Running";
+
+  const endIso = run.completed_at;
+  const startIso = run.started_at || run.created_at;
+  if (!endIso || !startIso) {
+    return run.status === "CANCELLED" ? "Cancelled" : "0s";
   }
-  return { label: run.status, variant: "neutral" };
+
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return "0s";
+
+  const totalSec = Math.max(0, Math.round((endMs - startMs) / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+function RunStatusIcon({ run }: { run: WorkflowRun }) {
+  const kind = normalizeRunStatus(run);
+
+  if (kind === "success") {
+    return (
+      <svg
+        aria-label="Success"
+        viewBox="0 0 16 16"
+        fill="none"
+        className="h-4 w-4 shrink-0 text-strata-teal"
+      >
+        <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" />
+        <path
+          d="M5 8.2L7.1 10.3L11.2 5.8"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  if (kind === "failure") {
+    return (
+      <svg
+        aria-label="Failure"
+        viewBox="0 0 16 16"
+        fill="none"
+        className="h-4 w-4 shrink-0 text-accent-fg"
+      >
+        <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" />
+        <path
+          d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
+  if (kind === "cancelled") {
+    return (
+      <svg
+        aria-label="Cancelled"
+        viewBox="0 0 16 16"
+        fill="none"
+        className="h-4 w-4 shrink-0 text-text-muted"
+      >
+        <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M8 4.8V8.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        <circle cx="8" cy="11.2" r="0.9" fill="currentColor" />
+      </svg>
+    );
+  }
+
+  if (kind === "in_progress") {
+    return (
+      <svg
+        aria-label="In progress"
+        viewBox="0 0 16 16"
+        fill="none"
+        className="h-4 w-4 shrink-0 animate-spin text-accent-index"
+      >
+        <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.8" />
+        <path
+          d="M14.5 8A6.5 6.5 0 0 0 8 1.5"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
+  return (
+    <svg
+      aria-label="Queued"
+      viewBox="0 0 16 16"
+      fill="none"
+      className="h-4 w-4 shrink-0 text-accent-index"
+    >
+      <circle cx="8" cy="8" r="6.5" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function CalendarIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
+      <rect x="2" y="3" width="12" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M2 6.5H14M5.2 1.8V4M10.8 1.8V4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
+      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M8 4.8V8.2L10.4 9.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function MoreIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" className="h-4 w-4">
+      <circle cx="3.5" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.5" cy="8" r="1.25" />
+    </svg>
+  );
 }
 
 export function ActionsPage({ repoId }: ActionsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [branchQuery, setBranchQuery] = useState("");
-  const [selectedWorkflow, setSelectedWorkflow] = useState<string>("ALL");
-  const [showDispatch, setShowDispatch] = useState(false);
 
+  const [selectedWorkflow, setSelectedWorkflow] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [eventFilter, setEventFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [branchFilter, setBranchFilter] = useState<string>("ALL");
+  const [actorFilter, setActorFilter] = useState<string>("ALL");
+  const [autoRefresh, setAutoRefresh] = useState(false);
+
+  const [openMenuRunId, setOpenMenuRunId] = useState<string | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const [showDispatch, setShowDispatch] = useState(false);
   const [workflowPath, setWorkflowPath] = useState(".stravin/workflows/ci.cue");
   const [refName, setRefName] = useState("main");
   const [commitOid, setCommitOid] = useState("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -51,45 +266,134 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const list = await client.listWorkflowRuns(repoId, {
-        status: statusFilter === "ALL" ? undefined : statusFilter,
-      });
+      const list = await client.listWorkflowRuns(repoId);
       setRuns(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load workflow runs");
     } finally {
       setLoading(false);
     }
-  }, [client, repoId, session.authenticated, statusFilter]);
+  }, [client, repoId, session.authenticated]);
 
   useEffect(() => {
     void loadRuns();
   }, [loadRuns]);
 
+  useEffect(() => {
+    if (!autoRefresh || !session.authenticated || selectedRunId) return;
+    const id = window.setInterval(() => {
+      void loadRuns();
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [autoRefresh, loadRuns, selectedRunId, session.authenticated]);
+
+  useEffect(() => {
+    if (!openMenuRunId) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuRunId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuRunId(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenuRunId]);
+
   const workflowCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of runs) {
-      const name = r.workflow_name || r.workflow_path || "Workflow";
+      const name = runWorkflowLabel(r);
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     return Array.from(counts.entries());
   }, [runs]);
 
+  const distinctOptions = useMemo(() => {
+    const workflows = new Set<string>();
+    const events = new Set<string>();
+    const statuses = new Set<NormalizedStatus>();
+    const branches = new Set<string>();
+    const actors = new Set<string>();
+
+    for (const r of runs) {
+      workflows.add(runWorkflowLabel(r));
+      if (r.trigger_event) events.add(r.trigger_event);
+      statuses.add(normalizeRunStatus(r));
+      const branch = stripBranchPrefix(r.ref_name);
+      if (branch) branches.add(branch);
+      actors.add(runActor(r));
+    }
+
+    return {
+      workflows: Array.from(workflows).sort((a, b) => a.localeCompare(b)),
+      events: Array.from(events).sort((a, b) => a.localeCompare(b)),
+      statuses: Array.from(statuses),
+      branches: Array.from(branches).sort((a, b) => a.localeCompare(b)),
+      actors: Array.from(actors).sort((a, b) => a.localeCompare(b)),
+    };
+  }, [runs]);
+
   const filteredRuns = useMemo(() => {
-    const q = branchQuery.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return runs.filter((r) => {
-      if (selectedWorkflow !== "ALL" && (r.workflow_name || r.workflow_path) !== selectedWorkflow) {
+      if (selectedWorkflow !== "ALL" && runWorkflowLabel(r) !== selectedWorkflow) {
+        return false;
+      }
+      if (eventFilter !== "ALL" && r.trigger_event !== eventFilter) {
+        return false;
+      }
+      if (statusFilter !== "ALL" && normalizeRunStatus(r) !== statusFilter) {
+        return false;
+      }
+      if (branchFilter !== "ALL" && stripBranchPrefix(r.ref_name) !== branchFilter) {
+        return false;
+      }
+      if (actorFilter !== "ALL" && runActor(r) !== actorFilter) {
         return false;
       }
       if (!q) return true;
       return (
-        r.ref_name.toLowerCase().includes(q) ||
-        r.commit_oid.toLowerCase().includes(q) ||
+        (r.commit_title ?? "").toLowerCase().includes(q) ||
         r.workflow_name.toLowerCase().includes(q) ||
+        r.workflow_path.toLowerCase().includes(q) ||
+        r.commit_oid.toLowerCase().includes(q) ||
+        r.ref_name.toLowerCase().includes(q) ||
+        (r.actor_name ?? "").toLowerCase().includes(q) ||
         (r.actor_id ?? "").toLowerCase().includes(q)
       );
     });
-  }, [branchQuery, runs, selectedWorkflow]);
+  }, [
+    actorFilter,
+    branchFilter,
+    eventFilter,
+    runs,
+    searchQuery,
+    selectedWorkflow,
+    statusFilter,
+  ]);
+
+  const hasActiveFilters =
+    selectedWorkflow !== "ALL" ||
+    eventFilter !== "ALL" ||
+    statusFilter !== "ALL" ||
+    branchFilter !== "ALL" ||
+    actorFilter !== "ALL" ||
+    searchQuery.trim() !== "";
+
+  const resetFilters = () => {
+    setSelectedWorkflow("ALL");
+    setEventFilter("ALL");
+    setStatusFilter("ALL");
+    setBranchFilter("ALL");
+    setActorFilter("ALL");
+    setSearchQuery("");
+  };
 
   const handleDispatch = async (e: FormEvent) => {
     e.preventDefault();
@@ -99,12 +403,13 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
       const res = await client.createWorkflowRun({
         repo_id: repoId,
         workflow_path: workflowPath.trim(),
-        workflow_name: workflowPath.split("/").pop()?.replace(/\.cue$/, "") || "CI",
+        workflow_name: workflowPath.split("/").pop()?.replace(/\.(cue|ya?ml)$/, "") || "CI",
         trigger_event: "workflow_dispatch",
         ref_name: refName.trim(),
         commit_oid: commitOid.trim(),
         tree_oid: treeOid.trim(),
         actor_id: session.user_id ?? "web-user",
+        actor_name: session.username || undefined,
       });
       setRuns((prev) => [res.run, ...prev]);
       setShowDispatch(false);
@@ -119,6 +424,7 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
   const handleCancelRun = async (runId: string) => {
     setBusy(true);
     setError(null);
+    setOpenMenuRunId(null);
     try {
       const res = await client.cancelWorkflowRun(runId);
       setRuns((prev) => prev.map((r) => (r.id === runId ? res.run : r)));
@@ -155,99 +461,86 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
     );
   }
 
+  const selectClassName =
+    "rounded-md border border-border-subtle bg-canvas px-2 py-1 text-xs text-text-primary outline-none transition-colors hover:border-text-muted/60 focus:border-link";
+
   return (
-    <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="space-y-4">
-        <div className="rounded-lg border border-border-subtle bg-surface p-3">
-          <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-            Workflows
-          </p>
-          <ul className="space-y-1 text-xs">
-            <li>
-              <button
-                type="button"
-                onClick={() => setSelectedWorkflow("ALL")}
-                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left ${
-                  selectedWorkflow === "ALL"
-                    ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
-                    : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
-                }`}
-              >
-                <span>All Workflows</span>
-                <span className="font-mono text-[11px]">{runs.length}</span>
-              </button>
-            </li>
-            {workflowCounts.map(([name, count]) => (
-              <li key={name}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedWorkflow(name)}
-                  className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left ${
-                    selectedWorkflow === name
-                      ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
-                      : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
-                  }`}
-                >
-                  <span className="truncate">{name}</span>
-                  <span className="font-mono text-[11px]">{count}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+    <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <aside aria-label="Workflow navigation" className="space-y-4">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setSelectedWorkflow("ALL")}
+            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-1.5 text-left text-sm font-medium transition-colors ${
+              selectedWorkflow === "ALL"
+                ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
+                : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+            }`}
+          >
+            <span>All workflows</span>
+            <span className="font-mono text-xs text-text-muted">{runs.length}</span>
+          </button>
         </div>
 
-        <div className="rounded-lg border border-border-subtle bg-surface p-3 text-xs">
-          <p className="pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-            Runner Pools
+        <div className="space-y-1.5">
+          <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+            Workflows
           </p>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-text-primary">
-                <span className="h-2 w-2 rounded-full bg-glacier-mint" />
-                Hosted Pool
-              </span>
-              <Badge variant="core">Active</Badge>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-text-primary">
-                <span className="h-2 w-2 rounded-full bg-accent-review" />
-                External OIDC
-              </span>
-              <Badge variant="review">Pull Lease</Badge>
-            </div>
-          </div>
+          {workflowCounts.length === 0 ? (
+            <p className="px-3 text-xs text-text-muted">No workflows yet</p>
+          ) : (
+            <ul className="space-y-0.5 text-sm">
+              {workflowCounts.map(([name, count]) => (
+                <li key={name}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWorkflow(name)}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-1.5 text-left transition-colors ${
+                      selectedWorkflow === name
+                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                        : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                    }`}
+                  >
+                    <span className="truncate">{name}</span>
+                    <span className="ml-2 shrink-0 font-mono text-xs text-text-muted">{count}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </aside>
 
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <input
-            type="search"
-            aria-label="Filter workflow runs"
-            value={branchQuery}
-            onChange={(e) => setBranchQuery(e.target.value)}
-            placeholder="Filter workflow runs by branch, commit, or actor…"
-            className="min-w-[14rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-          />
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-          >
-            {STATUS_FILTERS.map((s) => (
-              <option key={s} value={s}>
-                Status: {s}
-              </option>
-            ))}
-          </select>
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-lg font-semibold text-text-primary">
+              {selectedWorkflow === "ALL" ? "All workflows" : selectedWorkflow}
+            </h2>
+            <p className="text-xs text-text-muted">
+              {selectedWorkflow === "ALL"
+                ? "Showing runs from all workflows"
+                : `Showing runs for ${selectedWorkflow}`}
+            </p>
+          </div>
           <Button
             size="sm"
             variant="primary"
             onClick={() => setShowDispatch((prev) => !prev)}
           >
-            ▶ Run workflow
+            Run workflow
           </Button>
+        </header>
+
+        <div>
+          <input
+            type="search"
+            aria-label="Search runs"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search runs by commit title, workflow, SHA, branch, or actor…"
+            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
+          />
         </div>
 
         {showDispatch && (
@@ -325,70 +618,238 @@ export function ActionsPage({ repoId }: ActionsPageProps) {
           </p>
         )}
 
-        <Panel
-          title="Recent Workflow Runs"
-          description="Temporal DAG Engine"
-          actions={<Badge variant="success">tree_oid verdict reuse enabled</Badge>}
+        <section
+          aria-label="Workflow runs"
+          className="rounded-lg border border-border-subtle bg-surface"
         >
-          {loading ? (
-            <p className="text-xs text-text-muted">Loading workflow runs…</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs font-semibold text-text-primary">
+                {filteredRuns.length} workflow runs
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoRefresh}
+                onClick={() => setAutoRefresh((prev) => !prev)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  autoRefresh
+                    ? "border-strata-teal/50 bg-strata-teal/15 text-strata-teal"
+                    : "border-border-subtle bg-canvas text-text-muted hover:text-text-primary"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    autoRefresh ? "bg-strata-teal" : "bg-text-muted/60"
+                  }`}
+                />
+                Auto-refresh: 30s
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter by workflow"
+                value={selectedWorkflow}
+                onChange={(e) => setSelectedWorkflow(e.target.value)}
+                className={selectClassName}
+              >
+                <option value="ALL">Workflow: All</option>
+                {distinctOptions.workflows.map((wf) => (
+                  <option key={wf} value={wf}>
+                    {wf}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by event"
+                value={eventFilter}
+                onChange={(e) => setEventFilter(e.target.value)}
+                className={selectClassName}
+              >
+                <option value="ALL">Event: All</option>
+                {distinctOptions.events.map((ev) => (
+                  <option key={ev} value={ev}>
+                    {ev}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className={selectClassName}
+              >
+                <option value="ALL">Status: All</option>
+                {distinctOptions.statuses.map((st) => (
+                  <option key={st} value={st}>
+                    {STATUS_LABELS[st]}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by branch"
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+                className={selectClassName}
+              >
+                <option value="ALL">Branch: All</option>
+                {distinctOptions.branches.map((br) => (
+                  <option key={br} value={br}>
+                    {br}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by actor"
+                value={actorFilter}
+                onChange={(e) => setActorFilter(e.target.value)}
+                className={selectClassName}
+              >
+                <option value="ALL">Actor: All</option>
+                {distinctOptions.actors.map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {loading && runs.length === 0 ? (
+            <p className="px-4 py-8 text-center text-xs text-text-muted">
+              Loading workflow runs…
+            </p>
           ) : filteredRuns.length === 0 ? (
-            <EmptyState
-              title="No workflow runs yet"
-              description="Push commits or trigger a manual workflow_dispatch run to inspect Temporal DAG jobs and live logs."
-            />
+            <div className="p-6">
+              <EmptyState
+                title={hasActiveFilters ? "No matching workflow runs" : "No workflow runs yet"}
+                description={
+                  hasActiveFilters
+                    ? "Try adjusting or clearing your search and filter selections."
+                    : "Push commits or trigger a manual workflow_dispatch run to inspect Temporal DAG jobs and live logs."
+                }
+                action={
+                  hasActiveFilters ? (
+                    <Button size="sm" variant="ghost" onClick={resetFilters}>
+                      Clear filters
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
           ) : (
             <ul className="divide-y divide-border-subtle">
               {filteredRuns.map((run) => {
-                const badge = runStatusBadge(run);
+                const wfLabel = runWorkflowLabel(run);
+                const title = run.commit_title || wfLabel;
+                const shortSha = run.commit_oid.slice(0, 7);
+                const branch = stripBranchPrefix(run.ref_name);
+                const actor = runActor(run);
                 const isActive = run.status === "QUEUED" || run.status === "IN_PROGRESS";
+                const isMenuOpen = openMenuRunId === run.id;
+
                 return (
                   <li
                     key={run.id}
-                    className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                    data-testid={`workflow-run-row-${run.id}`}
+                    className="flex flex-wrap items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-elevated/40 sm:flex-nowrap"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedRunId(run.id)}
-                      className="min-w-0 flex-1 cursor-pointer text-left"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-sm font-semibold text-text-primary hover:text-link">
-                          {run.workflow_name || run.workflow_path}
-                        </span>
-                        <Badge variant={badge.variant}>{badge.label}</Badge>
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <div className="mt-0.5 shrink-0">
+                        <RunStatusIcon run={run} />
                       </div>
-                      <p className="mt-1 font-mono text-xs text-text-muted">
-                        {run.trigger_event} · <span className="text-link">{run.ref_name}</span>{" "}
-                        · {run.commit_oid.slice(0, 8)}
-                      </p>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {isActive && (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={busy}
-                          onClick={() => void handleCancelRun(run.id)}
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRunId(run.id)}
+                          className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
                         >
-                          Cancel
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setSelectedRunId(run.id)}
+                          {title}
+                        </button>
+                        <p className="mt-0.5 truncate text-xs text-text-muted">
+                          {wfLabel}
+                          {run.run_number ? ` #${run.run_number}` : ""}: Commit{" "}
+                          <code className="font-mono text-[11px] text-text-primary">
+                            {shortSha}
+                          </code>{" "}
+                          {eventVerb(run.trigger_event)} by {actor}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      <span className="inline-flex max-w-[180px] truncate rounded-md border border-link/30 bg-link/10 px-2 py-0.5 font-mono text-xs text-link">
+                        {branch}
+                      </span>
+                    </div>
+
+                    <div className="flex min-w-[140px] shrink-0 flex-col items-end gap-0.5 text-xs text-text-muted">
+                      <span className="inline-flex items-center gap-1.5">
+                        <CalendarIcon />
+                        <span>{formatRunTimestamp(run.created_at)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                        <ClockIcon />
+                        <span>{formatRunDuration(run)}</span>
+                      </span>
+                    </div>
+
+                    <div
+                      className="relative shrink-0"
+                      ref={isMenuOpen ? menuContainerRef : undefined}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`More actions for run ${run.run_number || run.id}`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        onClick={() => setOpenMenuRunId(isMenuOpen ? null : run.id)}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
                       >
-                        Inspect DAG
-                      </Button>
+                        <MoreIcon />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border-subtle bg-surface py-1 shadow-lg"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuRunId(null);
+                              setSelectedRunId(run.id);
+                            }}
+                            className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
+                          >
+                            View run details
+                          </button>
+                          {isActive && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={busy}
+                              onClick={() => void handleCancelRun(run.id)}
+                              className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-accent-fg hover:bg-surface-elevated disabled:opacity-50"
+                            >
+                              Cancel run
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </li>
                 );
               })}
             </ul>
           )}
-        </Panel>
+        </section>
       </div>
     </div>
   );

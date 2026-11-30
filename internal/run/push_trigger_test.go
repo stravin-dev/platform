@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -20,7 +21,8 @@ type stubGitWorkflowFetcher struct {
 		entries []run.WorkflowTreeEntry
 		err     error
 	}
-	blobs map[string][]byte
+	blobs   map[string][]byte
+	commits map[string]run.CommitMetadata
 }
 
 func (s *stubGitWorkflowFetcher) ListWorkflowTree(_ context.Context, coreTenantID, coreRepoID, commitOID, dirPath string) (string, []run.WorkflowTreeEntry, error) {
@@ -38,6 +40,14 @@ func (s *stubGitWorkflowFetcher) GetBlob(_ context.Context, _, _, blobOID string
 		return nil, status.Error(codes.NotFound, "blob not found")
 	}
 	return data, nil
+}
+
+func (s *stubGitWorkflowFetcher) GetCommit(_ context.Context, _, _, commitOID string) (run.CommitMetadata, error) {
+	cm, ok := s.commits[commitOID]
+	if !ok {
+		return run.CommitMetadata{}, status.Error(codes.NotFound, "commit not found")
+	}
+	return cm, nil
 }
 
 func TestCoreRefConsumer_PushTriggersWorkflowIdempotentlyAndSkipsNonPush(t *testing.T) {
@@ -125,6 +135,18 @@ jobs:
 			"blob_pr":        []byte(prOnlyYAML),
 			"blob_release":   []byte(releaseOnlyYAML),
 		},
+		commits: map[string]run.CommitMetadata{
+			commitMain: {
+				Message:     "\n  feat(run): add workflow display metadata\n\nDetailed body line.",
+				AuthorName:  "Alice Developer",
+				AuthorEmail: "alice@example.com",
+			},
+			commitRelease: {
+				Message:     strings.Repeat("x", 240) + "\nsecond line",
+				AuthorName:  "",
+				AuthorEmail: "release-bot@example.com",
+			},
+		},
 	}
 
 	resolver := run.NewHTTPReviewRepoResolver(reviewSrv.URL, reviewSrv.Client())
@@ -175,6 +197,15 @@ jobs:
 	if gotRun.CoreTenantID != "default" || gotRun.CoreRepoID != "repo_01core" {
 		t.Fatalf("expected immutable core keys (default, repo_01core), got (%q, %q)", gotRun.CoreTenantID, gotRun.CoreRepoID)
 	}
+	if gotRun.RunNumber != 1 {
+		t.Fatalf("expected first run_number = 1, got %d", gotRun.RunNumber)
+	}
+	if gotRun.CommitTitle != "feat(run): add workflow display metadata" {
+		t.Fatalf("commit_title = %q, want %q", gotRun.CommitTitle, "feat(run): add workflow display metadata")
+	}
+	if gotRun.ActorName != "Alice Developer" {
+		t.Fatalf("actor_name = %q, want %q", gotRun.ActorName, "Alice Developer")
+	}
 
 	// ClaimJobLease must surface CommitOID, RefName, CoreTenantID, CoreRepoID for stravin-runner.
 	claim, err := svc.ClaimJobLease(ctx, run.ClaimLeaseInput{
@@ -207,6 +238,22 @@ jobs:
 	runs, _ = svc.ListWorkflowRuns(ctx, run.ListRunsFilter{RepoID: "acme/demo"})
 	if len(runs) != 2 {
 		t.Fatalf("expected 2 runs after release/v1 push, got %d", len(runs))
+	}
+	var releaseRun run.WorkflowRun
+	for _, r := range runs {
+		if r.CommitOID == commitRelease {
+			releaseRun = r
+			break
+		}
+	}
+	if releaseRun.RunNumber != 2 {
+		t.Fatalf("expected second run_number = 2, got %d", releaseRun.RunNumber)
+	}
+	if releaseRun.ActorName != "release-bot" || strings.Contains(releaseRun.ActorName, "@") {
+		t.Fatalf("expected email local-part actor_name without raw email, got %q", releaseRun.ActorName)
+	}
+	if len([]rune(releaseRun.CommitTitle)) != 200 || !strings.HasSuffix(releaseRun.CommitTitle, "…") {
+		t.Fatalf("expected truncated 200-rune commit_title with ellipsis, got len=%d %q", len([]rune(releaseRun.CommitTitle)), releaseRun.CommitTitle)
 	}
 
 	// Branch deletion (all-zero OID) and tag push must be ignored cleanly.
@@ -251,5 +298,72 @@ jobs:
 	})
 	if err := consumer.HandleMessage(context.Background(), "stravin.core.default.repo_nowf.ref.updated", noWfPayload); err != nil {
 		t.Fatalf("HandleMessage(no workflows dir): %v", err)
+	}
+}
+
+func TestWorkflowRun_RunNumberMonotonicPerTenantRepo(t *testing.T) {
+	store := run.NewMemoryStore()
+	ctx := context.Background()
+
+	r1, err := store.CreateRun(ctx, run.WorkflowRun{
+		ID:       "run_1",
+		TenantID: "t1",
+		RepoID:   "acme/alpha",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun r1: %v", err)
+	}
+	r2, err := store.CreateRun(ctx, run.WorkflowRun{
+		ID:          "run_2",
+		TenantID:    "t1",
+		RepoID:      "acme/alpha",
+		CommitTitle: "fix: retry logic",
+		ActorName:   "Ben",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun r2: %v", err)
+	}
+	rOtherRepo, err := store.CreateRun(ctx, run.WorkflowRun{
+		ID:       "run_3",
+		TenantID: "t1",
+		RepoID:   "acme/beta",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun rOtherRepo: %v", err)
+	}
+	rExplicit, err := store.CreateRun(ctx, run.WorkflowRun{
+		ID:        "run_4",
+		TenantID:  "t1",
+		RepoID:    "acme/alpha",
+		RunNumber: 42,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun rExplicit: %v", err)
+	}
+	rNext, err := store.CreateRun(ctx, run.WorkflowRun{
+		ID:       "run_5",
+		TenantID: "t1",
+		RepoID:   "acme/alpha",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun rNext: %v", err)
+	}
+
+	if r1.RunNumber != 1 || r2.RunNumber != 2 {
+		t.Fatalf("expected alpha runs 1, 2; got %d, %d", r1.RunNumber, r2.RunNumber)
+	}
+	if rOtherRepo.RunNumber != 1 {
+		t.Fatalf("expected beta run_number 1, got %d", rOtherRepo.RunNumber)
+	}
+	if rExplicit.RunNumber != 42 || rNext.RunNumber != 43 {
+		t.Fatalf("expected explicit 42 then 43, got %d, %d", rExplicit.RunNumber, rNext.RunNumber)
+	}
+
+	got, err := store.GetRun(ctx, "t1", "run_2")
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if got.RunNumber != 2 || got.CommitTitle != "fix: retry logic" || got.ActorName != "Ben" {
+		t.Fatalf("unexpected GetRun display metadata: %+v", got)
 	}
 }
