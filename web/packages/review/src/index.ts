@@ -1,5 +1,5 @@
 export { PullsPage, default, type PullsPageProps } from "./PullsPage";
-export { PRDetailView, type PRDetailViewProps } from "./PRDetailView";
+export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
 export { StackStrip, type StackStripProps } from "./StackStrip";
 export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
 export {

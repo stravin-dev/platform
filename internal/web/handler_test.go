@@ -639,6 +639,36 @@ func TestSPAServingFallbackAndEscapedOpenGraphMeta(t *testing.T) {
 		}
 	})
 
+	t.Run("PR tab deep links serve SPA shell with 200 and OG meta when authenticated", func(t *testing.T) {
+		paths := []string{
+			"/acme/core/pulls/42/overview",
+			"/acme/core/pulls/42/commits",
+			"/acme/core/pulls/42/checks",
+			"/acme/core/pulls/42/files",
+			"/acme/eng/core/pulls/42/commits",
+			"/acme/eng/core/pulls/42/checks",
+			"/acme/eng/core/pulls/42/files",
+			"/acme/eng/core/-/pulls/42/commits",
+			"/acme/eng/core/-/pulls/42/checks",
+			"/acme/eng/core/-/pulls/42/files",
+		}
+		for _, p := range paths {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			rec := httptest.NewRecorder()
+			env.bff.ServeHTTP(rec, req)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(body, `<div id="root"></div>`) {
+				t.Fatalf("GET %s: expected 200 SPA shell, got %d: %s", p, rec.Code, body)
+			}
+			if !strings.Contains(body, `property="og:type" content="article"`) {
+				t.Fatalf("GET %s: expected PR OG metadata, got %s", p, body)
+			}
+		}
+	})
+
 	t.Run("authenticated PR route injects strictly HTML-escaped OG meta", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/acme/core/pulls/42", nil)
 		for _, c := range cookies {

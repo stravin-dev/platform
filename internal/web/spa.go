@@ -82,16 +82,21 @@ func (h *Handler) readIndexHTML() string {
 	return string(raw)
 }
 
-// parsePRRoute matches legacy /{tenant}/{repo}/pulls/{id},
-// nested-org /{org_path}/{repo}/pulls/{id}, and bounded nested-org
-// /{org_path}/{repo}/-/pulls/{id} routes.
+func isPRTabSegment(seg string) bool {
+	return seg == "overview" || seg == "commits" || seg == "checks" || seg == "files"
+}
+
+// parsePRRoute matches legacy /{tenant}/{repo}/pulls/{id}[/{tab}],
+// nested-org /{org_path}/{repo}/pulls/{id}[/{tab}], and bounded nested-org
+// /{org_path}/{repo}/-/pulls/{id}[/{tab}] routes.
 func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 	trimmed := strings.Trim(path.Clean("/"+urlPath), "/")
 	parts := strings.Split(trimmed, "/")
 	for i, seg := range parts {
 		if seg == "-" {
-			// /{org_path...}/{repo}/-/pulls/{id}
-			if i >= 2 && i <= 6 && len(parts) == i+3 && parts[i+1] == "pulls" {
+			// /{org_path...}/{repo}/-/pulls/{id}[/{tab}]
+			hasTab := len(parts) == i+4 && isPRTabSegment(parts[i+3])
+			if i >= 2 && i <= 6 && (len(parts) == i+3 || hasTab) && parts[i+1] == "pulls" {
 				for _, p := range parts[:i] {
 					if !isSafePathSegment(p) {
 						return "", "", "", false
@@ -105,18 +110,22 @@ func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 			return "", "", "", false
 		}
 	}
-	if len(parts) < 4 || len(parts) > 7 || parts[len(parts)-2] != "pulls" {
+	effective := parts
+	if len(parts) >= 5 && len(parts) <= 8 && parts[len(parts)-3] == "pulls" && isPRTabSegment(parts[len(parts)-1]) {
+		effective = parts[:len(parts)-1]
+	}
+	if len(effective) < 4 || len(effective) > 7 || effective[len(effective)-2] != "pulls" {
 		return "", "", "", false
 	}
-	if len(parts) > 4 && (parts[2] == "tree" || parts[2] == "blob" || parts[2] == "commits") {
+	if len(effective) > 4 && (effective[2] == "tree" || effective[2] == "blob" || effective[2] == "commits") {
 		return "", "", "", false
 	}
-	for _, p := range parts {
+	for _, p := range effective {
 		if !isSafePathSegment(p) {
 			return "", "", "", false
 		}
 	}
-	return parts[0], parts[len(parts)-3], parts[len(parts)-1], true
+	return effective[0], effective[len(effective)-3], effective[len(effective)-1], true
 }
 
 func injectOpenGraphMeta(indexHTML, title, description, ogType string) string {
