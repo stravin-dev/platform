@@ -96,3 +96,12 @@ export function buildRepoActionsPath(repoId: string): string {
   }
   return "/actions";
 }
+
+export function buildRepoActionRunPath(repoId: string, runId: string): string {
+  const base = buildRepoActionsPath(repoId);
+  const trimmedRunId = runId.trim();
+  if (!trimmedRunId) {
+    return base;
+  }
+  return `${base}/runs/${encodeURIComponent(trimmedRunId)}`;
+}
