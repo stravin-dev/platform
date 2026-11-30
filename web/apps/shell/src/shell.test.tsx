@@ -796,4 +796,147 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(window.location.pathname).toBe("/acme/eng/widgets/-/actions");
     unmountNested();
   });
+
+  it("syncs PR tab navigation with browser history and supports direct deep links (#171)", async () => {
+    const samplePr = {
+      id: "pr-42",
+      tenant_id: "acme",
+      repo_id: "acme/widgets",
+      number: 42,
+      title: "feat: PR tab deep links",
+      description: "URL-synced PR tabs",
+      author_id: "usr_alice",
+      author_username: "alice",
+      source_branch: "feat/pr-tabs",
+      target_branch: "main",
+      head_commit_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      base_commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      object_format: "sha1",
+      state: "OPEN",
+      stack_merge_mode: "FULL_STACK_ATOMIC",
+      needs_rebase: false,
+      head_signature_status: "VERIFIED",
+      created_at: "2026-11-29T10:00:00Z",
+      updated_at: "2026-11-29T10:00:00Z",
+    };
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/diff")) {
+        return new Response(
+          JSON.stringify({ base_oid: samplePr.base_commit_oid, head_oid: samplePr.head_commit_oid, files: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/commits")) {
+        return new Response(
+          JSON.stringify({ ref: samplePr.source_branch, total_commits: 0, commits: [], has_more: false }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/reviews")) {
+        return new Response(JSON.stringify({ reviews: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/comments")) {
+        return new Response(JSON.stringify({ comments: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signatures/")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/run/repos/") && url.endsWith("/runs")) {
+        return new Response(JSON.stringify({ runs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/pulls/42") || url.endsWith("/pulls/pr-42")) {
+        return new Response(JSON.stringify({ pull_request: samplePr, stack_members: [samplePr] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [samplePr] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/orgs/") || url.includes("/users/")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const authedSession = {
+      authenticated: true,
+      user_id: "usr_alice",
+      username: "alice",
+      tenant_id: "acme",
+    };
+
+    // 1. Mount on PR Overview, click Commits -> Checks -> Files -> Overview and verify pushState URLs
+    window.history.pushState(null, "", "/acme/widgets/pulls/42");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Commits/i }));
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42/commits");
+    expect(screen.getByRole("tab", { name: /^Commits/i })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Checks/i }));
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42/checks");
+    expect(screen.getByRole("tab", { name: /^Checks/i })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Files Changed/i }));
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42/files");
+    expect(screen.getByRole("tab", { name: /^Files Changed/i })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Overview/i }));
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42");
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
+
+    // 2. Browser Back/Forward (popstate) switches between PR tabs cleanly
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/pulls/42/files");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("tab", { name: /^Files Changed/i })).toHaveAttribute("aria-selected", "true");
+
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/pulls/42/checks");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("tab", { name: /^Checks/i })).toHaveAttribute("aria-selected", "true");
+    unmount();
+
+    // 3. Direct mount on /files, /checks, /commits, and nested-org /files opens directly to that tab
+    const directCases: Array<{ path: string; tabName: RegExp }> = [
+      { path: "/acme/widgets/pulls/42/files", tabName: /^Files Changed/i },
+      { path: "/acme/widgets/pulls/42/checks", tabName: /^Checks/i },
+      { path: "/acme/widgets/pulls/42/commits", tabName: /^Commits/i },
+      { path: "/acme/eng/widgets/pulls/42/files", tabName: /^Files Changed/i },
+    ];
+    for (const tc of directCases) {
+      window.history.pushState(null, "", tc.path);
+      const { unmount: unmountCase } = render(<App client={client} initialSession={authedSession} />);
+      expect(await screen.findByRole("tab", { name: tc.tabName })).toHaveAttribute("aria-selected", "true");
+      unmountCase();
+    }
+  });
 });

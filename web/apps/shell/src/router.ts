@@ -1,4 +1,5 @@
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
+export type PRTabKind = "overview" | "commits" | "checks" | "files";
 export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
 export type UserTabKind = "overview" | "repositories" | "activity";
 
@@ -46,6 +47,7 @@ export type ParsedRoute =
       repo: string;
       tab: RepoTabKind;
       prId?: string;
+      prTab?: PRTabKind;
       runId?: string;
     };
 
@@ -84,6 +86,13 @@ export function parseOrgTab(raw: string | undefined): OrgTabKind | undefined {
   return undefined;
 }
 
+export function parsePRTab(raw: string | undefined): PRTabKind | undefined {
+  if (raw === "overview" || raw === "commits" || raw === "checks" || raw === "files") {
+    return raw;
+  }
+  return undefined;
+}
+
 function isRepoTab(seg: string): seg is RepoTabKind {
   return (
     seg === "pulls" ||
@@ -110,13 +119,20 @@ export function encodePathSegments(path: string): string {
     .join("/");
 }
 
-export function buildPullsPath(org: string, repo: string, prId?: string): string {
+export function buildPullsPath(
+  org: string,
+  repo: string,
+  prId?: string,
+  prTab?: PRTabKind,
+): string {
   const orgUrl = encodePathSegments(org);
   const repoUrl = encodeURIComponent(repo);
   const base = org.includes("/")
     ? `/${orgUrl}/${repoUrl}/-/pulls`
     : `/${orgUrl}/${repoUrl}/pulls`;
-  return prId ? `${base}/${encodeURIComponent(prId)}` : base;
+  if (!prId) return base;
+  const prBase = `${base}/${encodeURIComponent(prId)}`;
+  return prTab && prTab !== "overview" ? `${prBase}/${prTab}` : prBase;
 }
 
 export function buildActionsPath(org: string, repo: string, runId?: string): string {
@@ -238,7 +254,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       }
       if (isRepoTab(action)) {
         if (action === "pulls" && rest[1]) {
-          return { kind: "repo-tab", org, repo, tab: "pulls", prId: rest[1] };
+          const prTab = parsePRTab(rest[2]);
+          return {
+            kind: "repo-tab",
+            org,
+            repo,
+            tab: "pulls",
+            prId: rest[1],
+            ...(prTab ? { prTab } : {}),
+          };
         }
         if (action === "actions" && rest[1] === "runs" && rest[2]) {
           return { kind: "repo-tab", org, repo, tab: "actions", runId: rest[2] };
@@ -292,7 +316,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (isRepoTab(third)) {
     if (third === "pulls" && segments[3]) {
-      return { kind: "repo-tab", org, repo, tab: "pulls", prId: segments[3] };
+      const prTab = parsePRTab(segments[4]);
+      return {
+        kind: "repo-tab",
+        org,
+        repo,
+        tab: "pulls",
+        prId: segments[3],
+        ...(prTab ? { prTab } : {}),
+      };
     }
     if (third === "actions" && segments[3] === "runs" && segments[4]) {
       return { kind: "repo-tab", org, repo, tab: "actions", runId: segments[4] };
@@ -364,6 +396,28 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       tab: "pulls",
       prId: segments[segments.length - 1]!,
     };
+  }
+
+  // Nested org PR tab deep-link without /-/:
+  // /{org}/{suborg...}/{repo}/pulls/{prId}/{tab} (org depth 1..3 -> 6..8 total segments)
+  if (
+    segments.length >= 6 &&
+    segments.length <= MAX_ORG_SEGMENTS + 4 &&
+    segments[segments.length - 3] === "pulls" &&
+    segments[segments.length - 2]
+  ) {
+    const prTab = parsePRTab(segments[segments.length - 1]);
+    if (prTab) {
+      const prefix = segments.slice(0, -3);
+      return {
+        kind: "repo-tab",
+        org: prefix.slice(0, -1).join("/"),
+        repo: prefix[prefix.length - 1] ?? "",
+        tab: "pulls",
+        prId: segments[segments.length - 2]!,
+        prTab,
+      };
+    }
   }
 
   // Nested org Actions run detail deep-link without /-/:

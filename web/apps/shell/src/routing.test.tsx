@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildActionsPath, parseRoute } from "./router";
+import { buildActionsPath, buildPullsPath, parseRoute } from "./router";
 
 describe("Shell URL router", () => {
   it("routes / to home without any hardcoded org or repo fallback", () => {
@@ -364,6 +364,109 @@ describe("Shell URL router", () => {
     );
     expect(buildActionsPath("acme", "widgets", "run/with space")).toBe(
       "/acme/widgets/actions/runs/run%2Fwith%20space",
+    );
+  });
+
+  it("parses and builds Pull Request tab deep links for top-level, nested-org, and /-/ routes (#171)", () => {
+    expect(parseRoute("/acme/widgets/pulls/42/overview")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "overview",
+    });
+    expect(parseRoute("/acme/widgets/pulls/42/commits")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "commits",
+    });
+    expect(parseRoute("/acme/widgets/pulls/42/checks")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "checks",
+    });
+    expect(parseRoute("/acme/widgets/pulls/42/files")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "files",
+    });
+    expect(parseRoute("/acme/widgets/-/pulls/42/files")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "files",
+    });
+    expect(parseRoute("/acme/eng/widgets/pulls/42/checks")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+      prTab: "checks",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/pulls/7/commits")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "pulls",
+      prId: "7",
+      prTab: "commits",
+    });
+    expect(parseRoute("/acme/eng/payments/ledger/-/pulls/7/files")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng/payments",
+      repo: "ledger",
+      tab: "pulls",
+      prId: "7",
+      prTab: "files",
+    });
+    // Unknown PR tab segment falls back to default (no prTab).
+    expect(parseRoute("/acme/widgets/pulls/42/unknown")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "pulls",
+      prId: "42",
+    });
+    // Code tree paths containing pulls/{id}/files must not be misparsed as PR routes.
+    expect(parseRoute("/acme/widgets/tree/main/pulls/42/files")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "widgets",
+      mode: "tree",
+      ref: "main",
+      path: "pulls/42/files",
+    });
+
+    expect(buildPullsPath("acme", "widgets")).toBe("/acme/widgets/pulls");
+    expect(buildPullsPath("acme", "widgets", "42")).toBe("/acme/widgets/pulls/42");
+    expect(buildPullsPath("acme", "widgets", "42", "overview")).toBe("/acme/widgets/pulls/42");
+    expect(buildPullsPath("acme", "widgets", "42", "commits")).toBe(
+      "/acme/widgets/pulls/42/commits",
+    );
+    expect(buildPullsPath("acme", "widgets", "42", "checks")).toBe(
+      "/acme/widgets/pulls/42/checks",
+    );
+    expect(buildPullsPath("acme", "widgets", "42", "files")).toBe(
+      "/acme/widgets/pulls/42/files",
+    );
+    expect(buildPullsPath("acme/eng", "widgets", "42", "overview")).toBe(
+      "/acme/eng/widgets/-/pulls/42",
+    );
+    expect(buildPullsPath("acme/eng", "widgets", "42", "files")).toBe(
+      "/acme/eng/widgets/-/pulls/42/files",
     );
   });
 });

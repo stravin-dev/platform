@@ -862,10 +862,20 @@ function ShellLayout() {
             <PullsPage
               repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
               initialPrId={effectiveRoute.prId ?? null}
+              activePrTab={effectiveRoute.prId ? (effectiveRoute.prTab ?? "overview") : undefined}
               onSelectPr={(prId) =>
                 navigate(
                   buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId ?? undefined),
                 )
+              }
+              onSelectPrTab={(tab) => {
+                if (!effectiveRoute.prId) return;
+                navigate(
+                  buildPullsPath(effectiveRoute.org, effectiveRoute.repo, effectiveRoute.prId, tab),
+                );
+              }}
+              buildPrTabUrl={(prId, tab) =>
+                buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId, tab)
               }
             />
           ) : effectiveRoute.tab === "actions" ? (

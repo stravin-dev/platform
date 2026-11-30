@@ -50,7 +50,7 @@ import {
   userAvatarUrl,
 } from "./prTimeline";
 
-type DetailTab = "overview" | "commits" | "checks" | "files";
+export type PRDetailTab = "overview" | "commits" | "checks" | "files";
 
 const rendererComponentCache = new Map<
   string,
@@ -82,6 +82,9 @@ export interface PRDetailViewProps {
   prId: string;
   onBack: () => void;
   onSelectPr: (prId: string) => void;
+  activeTab?: PRDetailTab;
+  onTabChange?: (tab: PRDetailTab) => void;
+  buildTabUrl?: (tab: PRDetailTab) => string;
 }
 
 export function PRDetailView({
@@ -89,6 +92,9 @@ export function PRDetailView({
   prId,
   onBack,
   onSelectPr,
+  activeTab,
+  onTabChange,
+  buildTabUrl,
 }: PRDetailViewProps) {
   const { session, client } = useAuth();
   const [pr, setPr] = useState<PullRequest | null>(null);
@@ -101,7 +107,17 @@ export function PRDetailView({
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [runJobsById, setRunJobsById] = useState<Record<string, WorkflowJob[]>>({});
 
-  const [tab, setTab] = useState<DetailTab>("overview");
+  const [internalTab, setInternalTab] = useState<PRDetailTab>(activeTab ?? "overview");
+  const tab = activeTab ?? internalTab;
+  const selectTab = useCallback(
+    (nextTab: PRDetailTab) => {
+      if (activeTab === undefined) {
+        setInternalTab(nextTab);
+      }
+      onTabChange?.(nextTab);
+    },
+    [activeTab, onTabChange],
+  );
   const [viewMode, setViewMode] = useState<"split" | "unified">(() =>
     typeof window !== "undefined" && window.innerWidth < 1024 ? "unified" : "split",
   );
@@ -189,9 +205,11 @@ export function PRDetailView({
   }, [client, prId, repoId]);
 
   useEffect(() => {
-    setTab("overview");
+    if (activeTab === undefined) {
+      setInternalTab("overview");
+    }
     setDeleteSourceBranch(false);
-  }, [repoId, prId]);
+  }, [activeTab, repoId, prId]);
 
   useEffect(() => {
     void loadAll();
@@ -588,22 +606,45 @@ export function PRDetailView({
             ["checks", workflowRuns.length > 0 ? `Checks (${workflowRuns.length})` : "Checks"],
             ["files", `Files Changed (${files.length})`],
           ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            role="tab"
-            type="button"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              tab === id
-                ? "border-accent-review text-text-primary"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+        ).map(([id, label]) => {
+          const tabClass = `shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+            tab === id
+              ? "border-accent-review text-text-primary"
+              : "border-transparent text-text-muted hover:text-text-primary"
+          }`;
+          if (buildTabUrl) {
+            return (
+              <a
+                key={id}
+                role="tab"
+                href={buildTabUrl(id)}
+                aria-selected={tab === id}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    return;
+                  }
+                  e.preventDefault();
+                  selectTab(id);
+                }}
+                className={tabClass}
+              >
+                {label}
+              </a>
+            );
+          }
+          return (
+            <button
+              key={id}
+              role="tab"
+              type="button"
+              aria-selected={tab === id}
+              onClick={() => selectTab(id)}
+              className={tabClass}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
       <ResponsiveDrawer
@@ -1383,7 +1424,7 @@ export function PRDetailView({
             size="sm"
             variant="secondary"
             disabled={busy}
-            onClick={() => setTab("overview")}
+            onClick={() => selectTab("overview")}
           >
             Review
           </Button>

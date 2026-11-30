@@ -1060,4 +1060,113 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
       delete_source_branch: true,
     });
   });
+
+  it("supports controlled activeTab, onTabChange, and buildTabUrl for deep-linked PR tabs (#171)", async () => {
+    const samplePr: PullRequest = {
+      id: "pr-171",
+      tenant_id: "default",
+      repo_id: "acme/widgets",
+      number: 171,
+      title: "Deep-link PR tabs",
+      description: "URL sync for PR tabs",
+      author_id: "u1",
+      author_username: "alice",
+      source_branch: "feat/pr-tabs",
+      target_branch: "main",
+      head_commit_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      base_commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      object_format: "sha1",
+      state: "OPEN",
+      stack_merge_mode: "FULL_STACK_ATOMIC",
+      needs_rebase: false,
+      head_signature_status: "UNVERIFIED",
+      created_at: "2026-11-29T10:00:00Z",
+      updated_at: "2026-11-29T10:00:00Z",
+    };
+
+    const client = new StravinApiClient({ baseUrl: "" });
+    vi.spyOn(client, "getPullRequest").mockResolvedValue({
+      pull_request: samplePr,
+      stack_members: [samplePr],
+    });
+    vi.spyOn(client, "getPullRequestDiff").mockResolvedValue({
+      base_oid: samplePr.base_commit_oid,
+      head_oid: samplePr.head_commit_oid,
+      files: [],
+    });
+    vi.spyOn(client, "listPullRequestCommits").mockResolvedValue({
+      ref: samplePr.source_branch,
+      total_commits: 0,
+      commits: [],
+      has_more: false,
+    });
+    vi.spyOn(client, "listReviews").mockResolvedValue([]);
+    vi.spyOn(client, "listComments").mockResolvedValue([]);
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue([]);
+    vi.spyOn(client, "getCommitSignature").mockRejectedValue(new Error("none"));
+
+    const onTabChange = vi.fn();
+    const buildTabUrl = (tab: "overview" | "commits" | "checks" | "files") =>
+      tab === "overview" ? "/acme/widgets/pulls/171" : `/acme/widgets/pulls/171/${tab}`;
+
+    const { rerender } = render(
+      <AuthProvider
+        client={client}
+        initialSession={{
+          authenticated: true,
+          tenant_id: "default",
+          user_id: "u1",
+          username: "alice",
+        }}
+      >
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="171"
+          activeTab="files"
+          onTabChange={onTabChange}
+          buildTabUrl={buildTabUrl}
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const filesTab = await screen.findByRole("tab", { name: /^Files Changed/i });
+    expect(filesTab).toHaveAttribute("aria-selected", "true");
+    expect(filesTab).toHaveAttribute("href", "/acme/widgets/pulls/171/files");
+    expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute(
+      "href",
+      "/acme/widgets/pulls/171",
+    );
+
+    const checksTab = screen.getByRole("tab", { name: /^Checks/i });
+    expect(checksTab).toHaveAttribute("href", "/acme/widgets/pulls/171/checks");
+    fireEvent.click(checksTab);
+    expect(onTabChange).toHaveBeenCalledWith("checks");
+
+    rerender(
+      <AuthProvider
+        client={client}
+        initialSession={{
+          authenticated: true,
+          tenant_id: "default",
+          user_id: "u1",
+          username: "alice",
+        }}
+      >
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="171"
+          activeTab="checks"
+          onTabChange={onTabChange}
+          buildTabUrl={buildTabUrl}
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole("tab", { name: /^Checks/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+  });
 });

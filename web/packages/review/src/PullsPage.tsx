@@ -11,13 +11,16 @@ import {
   type RefEntry,
   type SelectMenuOption,
 } from "@stravin/ui";
-import { PRDetailView } from "./PRDetailView";
+import { PRDetailView, type PRDetailTab } from "./PRDetailView";
 import { resolveDisplayUsername, userAvatarUrl } from "./prTimeline";
 
 export interface PullsPageProps {
   repoId?: string;
   initialPrId?: string | null;
   onSelectPr?: (prId: string | null) => void;
+  activePrTab?: PRDetailTab;
+  onSelectPrTab?: (tab: PRDetailTab) => void;
+  buildPrTabUrl?: (prId: string, tab: PRDetailTab) => string;
 }
 
 const STATE_FILTERS = ["OPEN", "DRAFT", "MERGED", "CLOSED", "ALL"] as const;
@@ -78,6 +81,9 @@ export function PullsPage({
   repoId = "demo-repo",
   initialPrId = null,
   onSelectPr,
+  activePrTab,
+  onSelectPrTab,
+  buildPrTabUrl,
 }: PullsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [stateFilter, setStateFilter] = useState<StateFilter>("OPEN");
@@ -263,6 +269,9 @@ export function PullsPage({
       <PRDetailView
         repoId={repoId}
         prId={selectedPrId}
+        activeTab={activePrTab}
+        onTabChange={onSelectPrTab}
+        buildTabUrl={buildPrTabUrl ? (tab) => buildPrTabUrl(selectedPrId, tab) : undefined}
         onBack={() => {
           selectPr(null);
           void loadPulls();
