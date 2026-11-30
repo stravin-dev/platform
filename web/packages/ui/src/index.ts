@@ -148,6 +148,7 @@ export {
 
 export {
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,

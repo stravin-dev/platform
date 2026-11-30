@@ -1,11 +1,12 @@
 import {
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
 } from "@stravin/ui";
 
-export { buildCodePath, encodePathSegments, resolveRefAndPath, shortenRefName };
+export { buildCodePath, buildCommitPath, encodePathSegments, resolveRefAndPath, shortenRefName };
 
 export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
@@ -276,6 +277,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       if (action === "tags") {
         return { kind: "tags", org, repo };
       }
+      if (action === "commit" && rest[1]) {
+        return { kind: "commits", org, repo, ref: rest[1] };
+      }
       if (action === "commits") {
         const ref = rest.length >= 2 ? rest.slice(1).join("/") : undefined;
         const params = new URLSearchParams(rawSearch);
@@ -339,6 +343,10 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (third === "tags" && segments.length === 3) {
     return { kind: "tags", org, repo };
+  }
+
+  if (third === "commit" && segments[3]) {
+    return { kind: "commits", org, repo, ref: segments[3] };
   }
 
   if (third === "commits") {
