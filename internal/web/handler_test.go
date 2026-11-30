@@ -19,8 +19,11 @@ import (
 
 	"stravin.dev/platform/internal/auth"
 	"stravin.dev/platform/internal/review"
+	"stravin.dev/platform/internal/run"
 	"stravin.dev/platform/internal/web"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
+	"stravin.dev/platform/pkg/workflow"
 )
 
 type stubBlobFetcher struct {
@@ -1246,5 +1249,135 @@ func TestRunProxyBlocksBlobsEndpoints(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s %s: status = %d, want 404 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestRunLogStreamEndToEndWithRealRunHandlerAndRBAC(t *testing.T) {
+	jwks, err := auth.NewJWKSManager(auth.DefaultIssuer, 3, nil)
+	if err != nil {
+		t.Fatalf("NewJWKSManager: %v", err)
+	}
+	authSvc, err := auth.NewService(auth.ServiceConfig{
+		Store:    auth.NewMemoryStore(),
+		WebAuthn: auth.NewWebAuthnVerifier(auth.WebAuthnConfig{RPID: "localhost", RPOrigin: "http://localhost:8080"}),
+		JWKS:     jwks,
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	blobs, err := run.NewLocalBlobStorage(t.TempDir(), "http://127.0.0.1")
+	if err != nil {
+		t.Fatalf("NewLocalBlobStorage: %v", err)
+	}
+	runStore := run.NewMemoryStore()
+	runSvc := run.NewService(runStore, run.WithBlobStorage(blobs))
+	runSrv := httptest.NewServer(run.NewHandler(runSvc, run.WithRBACChecker(rbac.NewHTTPChecker(authSrv.URL, nil))))
+	t.Cleanup(runSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL: authSrv.URL,
+		RunUpstreamURL:  runSrv.URL,
+		AllowedOrigins:  []string{"http://localhost:8080"},
+		DefaultTenantID: "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	bffSrv := httptest.NewServer(bff)
+	t.Cleanup(bffSrv.Close)
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	readerCookies, _, readerID := env.createUserAndLogin(t, "acme", "log-reader", "strong-passphrase-123")
+	outsiderCookies, _, _ := env.createUserAndLogin(t, "acme", "log-outsider", "strong-passphrase-456")
+
+	// Grant read permission on acme/core only to readerID.
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := authSvc.SetRoleBinding(ctx, readerID, "acme/core", auth.RoleRead); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
+
+	// Create a run, claim lease, append logs, and complete the job so logs are archived.
+	_, jobs, err := runSvc.CreateWorkflowRun(ctx, run.CreateRunInput{
+		RepoID:       "acme/core",
+		WorkflowPath: ".stravin/workflows/ci.yml",
+		TriggerEvent: "push",
+		RefName:      "refs/heads/main",
+		CommitOID:    "2222222222222222222222222222222222222222",
+		Spec: workflow.WorkflowIR{
+			Name: "CI",
+			Jobs: []workflow.JobIR{
+				{ID: "test", Name: "test", RunsOn: []string{"ubuntu-latest"}, Steps: []workflow.StepIR{{ID: "unit", Run: "go test"}}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflowRun: %v", err)
+	}
+	claim, err := runSvc.ClaimJobLease(ctx, run.ClaimLeaseInput{
+		RunnerPool:       run.PoolDefault,
+		RunnerInstanceID: "runner-e2e",
+		Labels:           []string{"ubuntu-latest"},
+		JobID:            jobs[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("ClaimJobLease: %v", err)
+	}
+	if _, err := runSvc.AppendJobLogs(ctx, run.AppendLogsInput{
+		LeaseID: claim.Lease.LeaseID,
+		Tuple:   claim.Lease.Tuple(),
+		Chunks: []run.LogChunk{
+			{Sequence: 1, StepID: "unit", Data: "ok stravin.dev/platform/internal/run\n"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendJobLogs: %v", err)
+	}
+	if _, err := runSvc.ReportJobResult(ctx, run.ReportResultInput{
+		LeaseID:    claim.Lease.LeaseID,
+		Tuple:      claim.Lease.Tuple(),
+		Conclusion: run.ConclusionSuccess,
+	}); err != nil {
+		t.Fatalf("ReportJobResult: %v", err)
+	}
+
+	// Unauthorized outsider receives 403 from stravin-run RBAC through BFF.
+	outReq, _ := http.NewRequest(http.MethodGet, bffSrv.URL+"/api/v1/run/jobs/"+jobs[0].ID+"/logs/stream", nil)
+	for _, c := range outsiderCookies {
+		outReq.AddCookie(c)
+	}
+	outResp, err := http.DefaultClient.Do(outReq)
+	if err != nil {
+		t.Fatalf("outsider SSE request: %v", err)
+	}
+	_ = outResp.Body.Close()
+	if outResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("outsider SSE status = %d, want 403", outResp.StatusCode)
+	}
+
+	// Authorized reader receives 200 SSE with event: log and event: eof.
+	readReq, _ := http.NewRequest(http.MethodGet, bffSrv.URL+"/api/v1/run/jobs/"+jobs[0].ID+"/logs/stream", nil)
+	for _, c := range readerCookies {
+		readReq.AddCookie(c)
+	}
+	readResp, err := http.DefaultClient.Do(readReq)
+	if err != nil {
+		t.Fatalf("reader SSE request: %v", err)
+	}
+	defer func() { _ = readResp.Body.Close() }()
+	if readResp.StatusCode != http.StatusOK {
+		t.Fatalf("reader SSE status = %d, want 200", readResp.StatusCode)
+	}
+	rawBody, err := io.ReadAll(readResp.Body)
+	if err != nil {
+		t.Fatalf("read SSE body: %v", err)
+	}
+	body := string(rawBody)
+	if !strings.Contains(body, "event: log") || !strings.Contains(body, "ok stravin.dev/platform/internal/run") {
+		t.Fatalf("expected streamed log chunk, got:\n%s", body)
+	}
+	if !strings.Contains(body, "event: eof\ndata: {}\n\n") {
+		t.Fatalf("expected event: eof, got:\n%s", body)
 	}
 }

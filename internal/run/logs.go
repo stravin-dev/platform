@@ -1,13 +1,25 @@
 package run
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 )
 
-// LogBroker stores ordered ANSI log chunks per (tenant_id, job_id) and fans out
-// live updates to SSE subscribers (GET /v1/run/jobs/{job_id}/logs/stream).
+// LiveLogStream abstracts durable or in-memory live job log buffering and SSE fan-out.
+type LiveLogStream interface {
+	Append(ctx context.Context, tenantID, jobID string, chunks []LogChunk) (int64, error)
+	Complete(ctx context.Context, tenantID, jobID string) error
+	Snapshot(ctx context.Context, tenantID, jobID string) ([]LogChunk, error)
+	Subscribe(ctx context.Context, tenantID, jobID string) ([]LogChunk, <-chan LogChunk, func())
+}
+
+// LogBroker is an in-memory LiveLogStream that stores ordered ANSI log chunks
+// per (tenant_id, job_id) and fans out live updates to SSE subscribers.
 type LogBroker struct {
 	mu   sync.RWMutex
 	jobs map[string]*jobLogStream
@@ -15,6 +27,7 @@ type LogBroker struct {
 
 type jobLogStream struct {
 	chunks      []LogChunk
+	seenSeq     map[int64]struct{}
 	nextSeq     int64
 	subscribers map[chan LogChunk]struct{}
 	done        bool
@@ -32,27 +45,36 @@ func logKey(tenantID, jobID string) string {
 }
 
 // Append records chunks in sequence order and notifies active SSE subscribers.
-func (b *LogBroker) Append(tenantID, jobID string, chunks []LogChunk) int64 {
+func (b *LogBroker) Append(_ context.Context, tenantID, jobID string, chunks []LogChunk) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	k := logKey(tenantID, jobID)
 	s, ok := b.jobs[k]
 	if !ok {
-		s = &jobLogStream{subscribers: make(map[chan LogChunk]struct{})}
+		s = &jobLogStream{
+			seenSeq:     make(map[int64]struct{}),
+			subscribers: make(map[chan LogChunk]struct{}),
+		}
 		b.jobs[k] = s
 	}
 
 	for _, c := range chunks {
-		s.nextSeq++
 		if c.Sequence <= 0 {
+			s.nextSeq++
 			c.Sequence = s.nextSeq
-		} else if c.Sequence > s.nextSeq {
-			s.nextSeq = c.Sequence
+		} else {
+			if _, dup := s.seenSeq[c.Sequence]; dup {
+				continue
+			}
+			if c.Sequence > s.nextSeq {
+				s.nextSeq = c.Sequence
+			}
 		}
 		if c.Timestamp.IsZero() {
 			c.Timestamp = time.Now().UTC()
 		}
+		s.seenSeq[c.Sequence] = struct{}{}
 		s.chunks = append(s.chunks, c)
 		for ch := range s.subscribers {
 			select {
@@ -61,23 +83,47 @@ func (b *LogBroker) Append(tenantID, jobID string, chunks []LogChunk) int64 {
 			}
 		}
 	}
-	return s.nextSeq
+	return s.nextSeq, nil
 }
 
 // Complete marks a job's log stream finished and closes live subscriber channels.
-func (b *LogBroker) Complete(tenantID, jobID string) {
+func (b *LogBroker) Complete(_ context.Context, tenantID, jobID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	s, ok := b.jobs[logKey(tenantID, jobID)]
-	if !ok || s.done {
-		return
+	k := logKey(tenantID, jobID)
+	s, ok := b.jobs[k]
+	if !ok {
+		b.jobs[k] = &jobLogStream{
+			seenSeq:     make(map[int64]struct{}),
+			subscribers: make(map[chan LogChunk]struct{}),
+			done:        true,
+		}
+		return nil
+	}
+	if s.done {
+		return nil
 	}
 	s.done = true
 	for ch := range s.subscribers {
 		close(ch)
 		delete(s.subscribers, ch)
 	}
+	return nil
+}
+
+// Snapshot returns a copy of all buffered chunks currently recorded for (tenantID, jobID).
+func (b *LogBroker) Snapshot(_ context.Context, tenantID, jobID string) ([]LogChunk, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	s, ok := b.jobs[logKey(tenantID, jobID)]
+	if !ok || len(s.chunks) == 0 {
+		return nil, nil
+	}
+	out := make([]LogChunk, len(s.chunks))
+	copy(out, s.chunks)
+	return out, nil
 }
 
 // Subscribe returns a snapshot of existing chunks and a live channel for subsequent chunks.
@@ -87,7 +133,10 @@ func (b *LogBroker) Subscribe(ctx context.Context, tenantID, jobID string) ([]Lo
 	k := logKey(tenantID, jobID)
 	s, ok := b.jobs[k]
 	if !ok {
-		s = &jobLogStream{subscribers: make(map[chan LogChunk]struct{})}
+		s = &jobLogStream{
+			seenSeq:     make(map[int64]struct{}),
+			subscribers: make(map[chan LogChunk]struct{}),
+		}
 		b.jobs[k] = s
 	}
 
@@ -121,4 +170,47 @@ func (b *LogBroker) Subscribe(ctx context.Context, tenantID, jobID string) ([]Lo
 		unsub()
 	}()
 	return snapshot, ch, unsub
+}
+
+// JobLogObjectKey returns the validated tenant-scoped BlobStorage object key for archived job logs.
+func JobLogObjectKey(tenantID, runID, jobID string) (string, error) {
+	key := fmt.Sprintf("logs/%s/%s/%s.jsonl", tenantID, runID, jobID)
+	if err := validateObjectKey(key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// EncodeLogChunksJSONL serializes ordered LogChunks as newline-delimited JSON (JSONL).
+func EncodeLogChunksJSONL(chunks []LogChunk) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, c := range chunks {
+		if err := enc.Encode(c); err != nil {
+			return nil, fmt.Errorf("encode log chunk %d: %w", c.Sequence, err)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+// DecodeLogChunksJSONL parses newline-delimited JSON (JSONL) back into ordered LogChunks.
+func DecodeLogChunksJSONL(data []byte) ([]LogChunk, error) {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	var out []LogChunk
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var c LogChunk
+		if err := json.Unmarshal(line, &c); err != nil {
+			return nil, fmt.Errorf("decode log chunk: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan log jsonl: %w", err)
+	}
+	return out, nil
 }

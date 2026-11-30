@@ -187,20 +187,32 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 		pathDirs   []string
 		state      = make(map[string]string)
 		outputs    = make(map[string]string)
+		logMu      sync.Mutex
 		logSeq     int64
 		conclusion = run.ConclusionSuccess
 		workDir    = a.cfg.WorkDir
 	)
 
-	appendMaskedLog := func(stepID, line string) {
+	sendLog := func(stepID, line string, mask bool) {
+		if mask {
+			line = MaskSecrets(line, []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken})
+		}
+		logMu.Lock()
 		logSeq++
-		masked := MaskSecrets(line, []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken})
-		_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
-			Sequence:  logSeq,
+		seq := logSeq
+		logMu.Unlock()
+		if err := a.appendLog(ctx, claim.Lease, run.LogChunk{
+			Sequence:  seq,
 			StepID:    stepID,
-			Data:      masked + "\n",
+			Data:      line + "\n",
 			Timestamp: time.Now().UTC(),
-		})
+		}); err != nil {
+			a.cfg.Logger.WarnContext(ctx, "failed to append job log chunk",
+				"job_id", claim.Job.ID, "step_id", stepID, "sequence", seq, "err", err)
+		}
+	}
+	appendMaskedLog := func(stepID, line string) {
+		sendLog(stepID, line, true)
 	}
 
 	checkoutFailed := false
@@ -281,13 +293,7 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 				Secrets:    []string{getToken(), claim.Lease.GitReadToken, a.cfg.CoreEdgeToken},
 				Sandbox:    sandbox,
 				OnLog: func(stepID, line string) {
-					logSeq++
-					_ = a.appendLog(ctx, claim.Lease, run.LogChunk{
-						Sequence:  logSeq,
-						StepID:    stepID,
-						Data:      line + "\n",
-						Timestamp: time.Now().UTC(),
-					})
+					sendLog(stepID, line, false)
 				},
 			})
 			maps.Copy(outputs, res.Outputs)

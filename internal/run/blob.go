@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -16,19 +17,27 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // DefaultMaxUploadPartBytes caps each local loopback multipart upload part (64 MiB).
 const DefaultMaxUploadPartBytes int64 = 64 * 1024 * 1024
 
-// BlobStorage abstracts artifact and cache blob transfer so local loopback disk
-// and scaled-out cloud direct-to-S3 presigned URLs share one wire contract.
+const (
+	defaultS3HTTPTimeout = 15 * time.Second
+	maxDirectObjectBytes = 64 * 1024 * 1024
+)
+
+// BlobStorage abstracts artifact, cache, and job-log blob transfer so local loopback disk
+// and scaled-out cloud S3/Floci storage share one contract.
 type BlobStorage interface {
 	Mode() string
 	MintUploadParts(ctx context.Context, objectKey, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error)
 	CompleteUpload(ctx context.Context, objectKey, uploadID string, etags []PartETag) error
 	MintDownloadURL(ctx context.Context, objectKey string, ttl time.Duration) (string, time.Time, error)
+	PutObject(ctx context.Context, objectKey, contentType string, data []byte) error
+	GetObject(ctx context.Context, objectKey string) ([]byte, error)
 	DeleteObject(ctx context.Context, objectKey string) error
 }
 
@@ -210,6 +219,56 @@ func (s *LocalBlobStorage) MintDownloadURL(_ context.Context, objectKey string, 
 	q.Set("sig", s.signURL(http.MethodGet, downloadResource(objectKey), expUnix))
 	u := fmt.Sprintf("%s/v1/blobs/download?%s", s.baseURL, q.Encode())
 	return u, exp, nil
+}
+
+// PutObject atomically writes data to objectKey under LocalBlobStorage.
+func (s *LocalBlobStorage) PutObject(_ context.Context, objectKey, _ string, data []byte) error {
+	objPath, err := s.safeObjectPath(objectKey)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(objPath), 0o750); err != nil { //#nosec G703 -- path validated under rootDir
+		return fmt.Errorf("create object dir: %w", err)
+	}
+	f, err := os.CreateTemp(filepath.Dir(objPath), "obj-*.tmp") //#nosec G703 -- path validated under rootDir
+	if err != nil {
+		return fmt.Errorf("create temp object: %w", err)
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath) //#nosec G703 -- path validated under rootDir
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write object: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp object: %w", err)
+	}
+	if err := os.Rename(tmpPath, objPath); err != nil { //#nosec G703 -- paths validated under rootDir
+		return fmt.Errorf("commit object: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// GetObject reads the object stored at objectKey from LocalBlobStorage.
+func (s *LocalBlobStorage) GetObject(_ context.Context, objectKey string) ([]byte, error) {
+	objPath, err := s.safeObjectPath(objectKey)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(objPath) //#nosec G304,G703 -- validated path under rootDir
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: object %s", ErrNotFound, objectKey)
+		}
+		return nil, fmt.Errorf("read local object: %w", err)
+	}
+	return data, nil
 }
 
 // DeleteObject removes an object from local disk if it exists.
@@ -407,6 +466,7 @@ func sanitizeToken(raw string) string {
 }
 
 // S3PresignedBlobStorage generates signed direct-to-S3 presigned URLs for cloud mode
+// and performs server-side SigV4 object operations (e.g. archived job logs) against S3/Floci
 // without handing AWS IAM credentials to runners (ADR-0002 / run-artifacts-cache.md).
 type S3PresignedBlobStorage struct {
 	Endpoint   string
@@ -414,20 +474,154 @@ type S3PresignedBlobStorage struct {
 	Region     string
 	AccessKey  string
 	SigningKey []byte
+
+	remoteEnabled bool
+	httpClient    *http.Client
+	bucketMu      sync.Mutex
+	bucketEnsured bool
+	memMu         sync.RWMutex
+	memObjects    map[string][]byte
 }
 
-// NewS3PresignedBlobStorage creates an S3 presigned URL generator.
+// NewS3PresignedBlobStorage creates an S3 presigned URL generator and SigV4 object store.
+// When endpoint is empty, server-side PutObject/GetObject fall back to an in-memory map
+// so unit tests without an S3 endpoint do not perform outbound network calls.
 func NewS3PresignedBlobStorage(endpoint, bucket, region, accessKey string, signingKey []byte) *S3PresignedBlobStorage {
-	if endpoint == "" {
-		endpoint = fmt.Sprintf("https://s3.%s.amazonaws.com", region)
+	trimmedEndpoint := strings.TrimSpace(endpoint)
+	remoteEnabled := trimmedEndpoint != ""
+	if trimmedEndpoint == "" {
+		trimmedEndpoint = fmt.Sprintf("https://s3.%s.amazonaws.com", region)
 	}
 	return &S3PresignedBlobStorage{
-		Endpoint:   strings.TrimRight(endpoint, "/"),
-		Bucket:     bucket,
-		Region:     region,
-		AccessKey:  accessKey,
-		SigningKey: signingKey,
+		Endpoint:      strings.TrimRight(trimmedEndpoint, "/"),
+		Bucket:        bucket,
+		Region:        region,
+		AccessKey:     accessKey,
+		SigningKey:    signingKey,
+		remoteEnabled: remoteEnabled,
+		httpClient:    &http.Client{Timeout: defaultS3HTTPTimeout},
+		memObjects:    make(map[string][]byte),
 	}
+}
+
+// EnsureBucket idempotently creates the configured S3/Floci bucket if it does not yet exist.
+func (s *S3PresignedBlobStorage) EnsureBucket(ctx context.Context) error {
+	if !s.remoteEnabled {
+		return nil
+	}
+	s.bucketMu.Lock()
+	if s.bucketEnsured {
+		s.bucketMu.Unlock()
+		return nil
+	}
+	s.bucketMu.Unlock()
+
+	targetURL := fmt.Sprintf("%s/%s", s.Endpoint, url.PathEscape(s.Bucket))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, nil) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return err
+	}
+	s.signSigV4(req, nil)
+
+	resp, err := s.client().Do(req) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return fmt.Errorf("s3 ensure bucket: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusConflict:
+		s.bucketMu.Lock()
+		s.bucketEnsured = true
+		s.bucketMu.Unlock()
+		return nil
+	default:
+		return fmt.Errorf("s3 ensure bucket: unexpected status %d", resp.StatusCode)
+	}
+}
+
+// PutObject writes an object directly to S3/Floci using SigV4 path-style PUT.
+func (s *S3PresignedBlobStorage) PutObject(ctx context.Context, objectKey, contentType string, data []byte) error {
+	if err := validateObjectKey(objectKey); err != nil {
+		return err
+	}
+	if !s.remoteEnabled {
+		s.memMu.Lock()
+		if s.memObjects == nil {
+			s.memObjects = make(map[string][]byte)
+		}
+		s.memObjects[objectKey] = append([]byte(nil), data...)
+		s.memMu.Unlock()
+		return nil
+	}
+	if err := s.EnsureBucket(ctx); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.objectURL(objectKey), bytes.NewReader(data)) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.ContentLength = int64(len(data))
+	s.signSigV4(req, data)
+
+	resp, err := s.client().Do(req) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return fmt.Errorf("s3 put object: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("s3 put object: unexpected status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// GetObject fetches an object directly from S3/Floci using SigV4 path-style GET.
+func (s *S3PresignedBlobStorage) GetObject(ctx context.Context, objectKey string) ([]byte, error) {
+	if err := validateObjectKey(objectKey); err != nil {
+		return nil, err
+	}
+	if !s.remoteEnabled {
+		s.memMu.RLock()
+		raw, ok := s.memObjects[objectKey]
+		s.memMu.RUnlock()
+		if !ok {
+			return nil, fmt.Errorf("%w: object %s", ErrNotFound, objectKey)
+		}
+		return append([]byte(nil), raw...), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL(objectKey), nil) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return nil, err
+	}
+	s.signSigV4(req, nil)
+
+	resp, err := s.client().Do(req) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return nil, fmt.Errorf("s3 get object: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("%w: object %s", ErrNotFound, objectKey)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("s3 get object: unexpected status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDirectObjectBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("s3 read object: %w", err)
+	}
+	if int64(len(data)) > maxDirectObjectBytes {
+		return nil, fmt.Errorf("%w: object exceeds maximum size", ErrPayloadTooLarge)
+	}
+	return data, nil
 }
 
 // Mode returns "presigned_multipart" per run-artifacts-cache.md Section 5.1.
@@ -489,9 +683,123 @@ func (s *S3PresignedBlobStorage) MintDownloadURL(_ context.Context, objectKey st
 	return s.presign("GET", objectKey, nil, now, ttl), now.Add(ttl), nil
 }
 
-// DeleteObject is a no-op placeholder for S3 object deletion until AWS S3 client is attached.
-func (s *S3PresignedBlobStorage) DeleteObject(_ context.Context, objectKey string) error {
-	return validateObjectKey(objectKey)
+// DeleteObject deletes an object from S3/Floci (idempotent on 404) or in-memory store.
+func (s *S3PresignedBlobStorage) DeleteObject(ctx context.Context, objectKey string) error {
+	if err := validateObjectKey(objectKey); err != nil {
+		return err
+	}
+	if !s.remoteEnabled {
+		s.memMu.Lock()
+		delete(s.memObjects, objectKey)
+		s.memMu.Unlock()
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.objectURL(objectKey), nil) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return err
+	}
+	s.signSigV4(req, nil)
+	resp, err := s.client().Do(req) //nolint:gosec // configured S3/Floci endpoint
+	if err != nil {
+		return fmt.Errorf("s3 delete object: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
+		return nil
+	default:
+		return fmt.Errorf("s3 delete object: unexpected status %d", resp.StatusCode)
+	}
+}
+
+func (s *S3PresignedBlobStorage) client() *http.Client {
+	if s.httpClient != nil {
+		return s.httpClient
+	}
+	return &http.Client{Timeout: defaultS3HTTPTimeout}
+}
+
+func (s *S3PresignedBlobStorage) objectURL(objectKey string) string {
+	parts := strings.Split(strings.TrimPrefix(objectKey, "/"), "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return fmt.Sprintf("%s/%s/%s", s.Endpoint, url.PathEscape(s.Bucket), strings.Join(parts, "/"))
+}
+
+func (s *S3PresignedBlobStorage) signSigV4(req *http.Request, payload []byte) {
+	sum := sha256.Sum256(payload)
+	payloadHash := hex.EncodeToString(sum[:])
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+
+	req.Header.Set("X-Amz-Date", amzDate)
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+	if s.AccessKey == "" || len(s.SigningKey) == 0 {
+		return
+	}
+
+	headersToSign := map[string]string{
+		"host":                 req.URL.Host,
+		"x-amz-content-sha256": payloadHash,
+		"x-amz-date":           amzDate,
+	}
+	if ct := strings.TrimSpace(req.Header.Get("Content-Type")); ct != "" {
+		headersToSign["content-type"] = ct
+	}
+	names := make([]string, 0, len(headersToSign))
+	for k := range headersToSign {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var canonicalHeaders strings.Builder
+	for _, k := range names {
+		canonicalHeaders.WriteString(k)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(headersToSign[k])
+		canonicalHeaders.WriteByte('\n')
+	}
+	signedHeaders := strings.Join(names, ";")
+	canonicalURI := req.URL.EscapedPath()
+	if canonicalURI == "" {
+		canonicalURI = "/"
+	}
+	canonicalReq := strings.Join([]string{
+		req.Method,
+		canonicalURI,
+		req.URL.RawQuery,
+		canonicalHeaders.String(),
+		signedHeaders,
+		payloadHash,
+	}, "\n")
+
+	crSum := sha256.Sum256([]byte(canonicalReq))
+	credScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.Region)
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		credScope,
+		hex.EncodeToString(crSum[:]),
+	}, "\n")
+
+	kDate := hmacSHA256Bytes(append([]byte("AWS4"), s.SigningKey...), dateStamp)
+	kRegion := hmacSHA256Bytes(kDate, s.Region)
+	kService := hmacSHA256Bytes(kRegion, "s3")
+	kSigning := hmacSHA256Bytes(kService, "aws4_request")
+	sig := hex.EncodeToString(hmacSHA256Bytes(kSigning, stringToSign))
+	req.Header.Set("Authorization", fmt.Sprintf(
+		"AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		s.AccessKey, credScope, signedHeaders, sig,
+	))
+}
+
+func hmacSHA256Bytes(key []byte, data string) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(data))
+	return mac.Sum(nil)
 }
 
 func (s *S3PresignedBlobStorage) presign(method, objectKey string, extra map[string]string, now time.Time, ttl time.Duration) string {

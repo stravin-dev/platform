@@ -26,6 +26,7 @@ export function LogViewer({ job, initialChunks }: LogViewerProps) {
     }
 
     setChunks([]);
+    setCollapsedSteps({});
     setStreamState("connecting");
 
     if (typeof EventSource === "undefined") {
@@ -40,7 +41,9 @@ export function LogViewer({ job, initialChunks }: LogViewerProps) {
       try {
         const parsed = JSON.parse(String(evt.data)) as LogChunk;
         setStreamState("live");
-        setChunks((prev) => [...prev, parsed]);
+        setChunks((prev) =>
+          prev.some((c) => c.sequence === parsed.sequence) ? prev : [...prev, parsed],
+        );
       } catch {
         // Ignore malformed frame.
       }

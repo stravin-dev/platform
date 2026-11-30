@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -280,12 +281,12 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobID := r.PathValue("job_id")
+	job, jobErr := h.svc.store.GetJob(r.Context(), tenantID, jobID)
+	if jobErr != nil {
+		writeError(w, r, jobErr)
+		return
+	}
 	if h.rbac != nil {
-		job, jobErr := h.svc.store.GetJob(r.Context(), tenantID, jobID)
-		if jobErr != nil {
-			writeError(w, r, jobErr)
-			return
-		}
 		wfRun, _, runErr := h.svc.GetWorkflowRun(r.Context(), job.RunID)
 		if runErr != nil {
 			writeError(w, r, runErr)
@@ -296,19 +297,26 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	snapshot, ch, unsub := h.svc.Logs().Subscribe(r.Context(), tenantID, jobID)
-	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
 	flusher, canFlush := w.(http.Flusher)
 	if canFlush {
 		flusher.Flush()
 	}
+
+	seen := make(map[int64]struct{})
 	writeChunk := func(c LogChunk) error {
+		if c.Sequence > 0 {
+			if _, dup := seen[c.Sequence]; dup {
+				return nil
+			}
+			seen[c.Sequence] = struct{}{}
+		}
 		raw, mErr := json.Marshal(c)
 		if mErr != nil {
 			return mErr
@@ -321,6 +329,46 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
+	writeEOF := func() {
+		_, _ = fmt.Fprintf(w, "event: eof\ndata: {}\n\n")
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+
+	// Archived logs in S3/BlobStorage are authoritative once persisted.
+	if job.LogObjectKey != "" {
+		archived, aErr := h.svc.LoadArchivedJobLogs(r.Context(), job.LogObjectKey)
+		if aErr != nil && !errors.Is(aErr, ErrNotFound) {
+			slog.WarnContext(r.Context(), "failed to load archived job logs", "job_id", jobID, "key", job.LogObjectKey, "err", aErr)
+		}
+		for _, c := range archived {
+			if err := writeChunk(c); err != nil {
+				return
+			}
+		}
+		writeEOF()
+		return
+	}
+
+	// Terminal job without archived object (e.g. legacy run or crash before archival):
+	// replay any remaining JetStream/broker snapshot and close immediately so SSE never hangs.
+	if job.Status == JobStatusCompleted || job.Status == JobStatusCancelled {
+		chunks, snapErr := h.svc.Logs().Snapshot(r.Context(), tenantID, jobID)
+		if snapErr != nil {
+			slog.WarnContext(r.Context(), "failed to snapshot terminal job logs", "job_id", jobID, "err", snapErr)
+		}
+		for _, c := range chunks {
+			if err := writeChunk(c); err != nil {
+				return
+			}
+		}
+		writeEOF()
+		return
+	}
+
+	snapshot, ch, unsub := h.svc.Logs().Subscribe(r.Context(), tenantID, jobID)
+	defer unsub()
 
 	for _, c := range snapshot {
 		if err := writeChunk(c); err != nil {
@@ -333,10 +381,7 @@ func (h *Handler) handleStreamJobLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		case c, ok := <-ch:
 			if !ok {
-				_, _ = fmt.Fprintf(w, "event: eof\ndata: {}\n\n")
-				if canFlush {
-					flusher.Flush()
-				}
+				writeEOF()
 				return
 			}
 			if err := writeChunk(c); err != nil {

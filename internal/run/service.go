@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ type Service struct {
 	store                     Store
 	blobs                     BlobStorage
 	tokens                    *TokenManager
-	logs                      *LogBroker
+	logs                      LiveLogStream
 	orchestrator              Orchestrator
 	workflowCallResolver      *WorkflowCallResolver
 	repoResolver              RepoResolver
@@ -46,6 +47,15 @@ type ServiceOption func(*Service)
 // WithBlobStorage configures the BlobStorage adapter (local loopback or S3 presigned).
 func WithBlobStorage(b BlobStorage) ServiceOption {
 	return func(s *Service) { s.blobs = b }
+}
+
+// WithLiveLogStream configures the live job log stream backend (in-memory or JetStream).
+func WithLiveLogStream(l LiveLogStream) ServiceOption {
+	return func(s *Service) {
+		if l != nil {
+			s.logs = l
+		}
+	}
 }
 
 // WithTokenManager injects a custom TokenManager.
@@ -113,8 +123,8 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 // Tokens returns the Service's TokenManager (used by local mode and tests).
 func (s *Service) Tokens() *TokenManager { return s.tokens }
 
-// Logs returns the Service's LogBroker.
-func (s *Service) Logs() *LogBroker { return s.logs }
+// Logs returns the Service's LiveLogStream.
+func (s *Service) Logs() LiveLogStream { return s.logs }
 
 // Blobs returns the configured BlobStorage adapter.
 func (s *Service) Blobs() BlobStorage { return s.blobs }
@@ -476,8 +486,11 @@ func (s *Service) cancelRunState(ctx context.Context, tenantID, runID string) (W
 				j.Status = JobStatusCancelled
 				j.Conclusion = ConclusionCancelled
 				j.CompletedAt = &now
+				if key := s.archiveJobLogs(ctx, tenantID, j); key != "" {
+					j.LogObjectKey = key
+				}
 				_ = s.store.UpdateJob(ctx, j)
-				s.logs.Complete(tenantID, j.ID)
+				_ = s.logs.Complete(ctx, tenantID, j.ID)
 				s.notifyJobUpdate(tenantID, j.ID)
 			}
 		}
@@ -774,8 +787,7 @@ func (s *Service) AppendJobLogs(ctx context.Context, in AppendLogsInput) (int64,
 	if err := VerifyLeaseTuple(lease.Tuple(), in.Tuple); err != nil {
 		return 0, err
 	}
-	seq := s.logs.Append(tenantID, lease.JobID, in.Chunks)
-	return seq, nil
+	return s.logs.Append(ctx, tenantID, lease.JobID, in.Chunks)
 }
 
 // ReportResultInput reports terminal job conclusion and outputs for a 6-tuple lease.
@@ -817,6 +829,9 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 	job.Conclusion = in.Conclusion
 	job.Outputs = in.Outputs
 	job.CompletedAt = &now
+	if key := s.archiveJobLogs(ctx, tenantID, job); key != "" {
+		job.LogObjectKey = key
+	}
 	if err := s.store.UpdateJob(ctx, job); err != nil {
 		return WorkflowJob{}, err
 	}
@@ -824,7 +839,7 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 	lease.State = LeaseStateCompleted
 	_ = s.store.UpdateLease(ctx, lease)
 	s.tokens.RevokeJTI(lease.TokenJTI)
-	s.logs.Complete(tenantID, job.ID)
+	_ = s.logs.Complete(ctx, tenantID, job.ID)
 	s.notifyJobUpdate(tenantID, job.ID)
 
 	wfRun, err := s.store.GetRun(ctx, tenantID, job.RunID)
@@ -833,6 +848,44 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 		s.maybeCompleteRun(ctx, wfRun)
 	}
 	return job, nil
+}
+
+// LoadArchivedJobLogs reads and decodes a job's archived JSONL log stream from BlobStorage.
+func (s *Service) LoadArchivedJobLogs(ctx context.Context, objectKey string) ([]LogChunk, error) {
+	raw, err := s.blobs.GetObject(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeLogChunksJSONL(raw)
+}
+
+func (s *Service) archiveJobLogs(ctx context.Context, tenantID string, job WorkflowJob) string {
+	chunks, err := s.logs.Snapshot(ctx, tenantID, job.ID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to snapshot job logs for archival", "job_id", job.ID, "err", err)
+		return ""
+	}
+	if len(chunks) == 0 {
+		return ""
+	}
+	raw, err := EncodeLogChunksJSONL(chunks)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to encode job logs as jsonl", "job_id", job.ID, "err", err)
+		return ""
+	}
+	key, err := JobLogObjectKey(tenantID, job.RunID, job.ID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to build job log object key", "job_id", job.ID, "err", err)
+		return ""
+	}
+	if err := s.blobs.PutObject(ctx, key, "application/x-ndjson", raw); err != nil {
+		slog.WarnContext(ctx, "failed to archive job logs to blob storage", "job_id", job.ID, "key", key, "err", err)
+		return ""
+	}
+	if err := s.store.SetJobLogObjectKey(ctx, tenantID, job.ID, key); err != nil {
+		slog.WarnContext(ctx, "failed to persist job log_object_key", "job_id", job.ID, "key", key, "err", err)
+	}
+	return key
 }
 
 func (s *Service) recordAndEmitVerdict(ctx context.Context, wfRun WorkflowRun, job WorkflowJob, conc Conclusion, reused bool) error {

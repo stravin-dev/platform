@@ -80,15 +80,19 @@ func runServer() error {
 		opts = append(opts, run.WithBlobStorage(localBlobs))
 		tp.Logger.Info("configured local loopback blob storage", "dir", blobDir)
 	} else if s3Bucket := os.Getenv("STRAVIN_RUN_S3_BUCKET"); s3Bucket != "" {
+		s3Endpoint := os.Getenv("STRAVIN_RUN_S3_ENDPOINT")
 		s3Blobs := run.NewS3PresignedBlobStorage(
-			os.Getenv("STRAVIN_RUN_S3_ENDPOINT"),
+			s3Endpoint,
 			s3Bucket,
 			envOr("STRAVIN_RUN_S3_REGION", run.DefaultHomeRegion),
 			envOr("STRAVIN_RUN_S3_ACCESS_KEY", "local-dev"),
 			[]byte(envOr("STRAVIN_RUN_S3_SECRET_KEY", "local-dev-secret")),
 		)
+		if ensureErr := s3Blobs.EnsureBucket(ctx); ensureErr != nil {
+			tp.Logger.Warn("failed to ensure run s3 bucket on startup; will retry on first write", "endpoint", s3Endpoint, "bucket", s3Bucket, "err", ensureErr)
+		}
 		opts = append(opts, run.WithBlobStorage(s3Blobs))
-		tp.Logger.Info("configured S3 presigned blob storage", "bucket", s3Bucket)
+		tp.Logger.Info("configured S3 blob storage", "endpoint", s3Endpoint, "bucket", s3Bucket)
 	}
 
 	var repoResolver run.RepoResolver
@@ -133,6 +137,13 @@ func runServer() error {
 			return jsErr
 		}
 		js = jsConn
+		logStream := run.NewJetStreamLogStream(js, tp.Logger)
+		if streamErr := logStream.EnsureStream(ctx); streamErr != nil {
+			tp.Logger.Warn("failed to ensure STRAVIN_RUN_LOGS stream on startup; falling back to in-memory log broker", "err", streamErr)
+		} else {
+			opts = append(opts, run.WithLiveLogStream(logStream))
+			tp.Logger.Info("configured JetStream live log stream", "stream", run.StreamRunLogs)
+		}
 		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
 	}
 

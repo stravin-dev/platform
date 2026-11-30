@@ -28,6 +28,7 @@ services:
       - ./migrations/review/0005_pr_merge_commit.sql:/docker-entrypoint-initdb.d/16-review-pr-merge-commit.sql:ro
       - ./migrations/run/0002_job_spec.sql:/docker-entrypoint-initdb.d/17-run-job-spec.sql:ro
       - ./migrations/run/0003_run_display_metadata.sql:/docker-entrypoint-initdb.d/32_run_display_metadata.sql:ro
+      - ./migrations/run/0004_job_log_object_key.sql:/docker-entrypoint-initdb.d/33_job_log_object_key.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s
@@ -151,6 +152,11 @@ services:
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
+      STRAVIN_RUN_S3_ENDPOINT: "${STRAVIN_RUN_S3_ENDPOINT:-http://floci:4566}"
+      STRAVIN_RUN_S3_BUCKET: "${STRAVIN_RUN_S3_BUCKET:-stravin-run-blobs}"
+      STRAVIN_RUN_S3_REGION: "${STRAVIN_RUN_S3_REGION:-us-east-1}"
+      STRAVIN_RUN_S3_ACCESS_KEY: "${STRAVIN_RUN_S3_ACCESS_KEY:-test}"
+      STRAVIN_RUN_S3_SECRET_KEY: "${STRAVIN_RUN_S3_SECRET_KEY:-test}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
     ports:
       - "${STRAVIN_RUN_PORT:-8093}:8083"

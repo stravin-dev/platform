@@ -29,6 +29,7 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
 	const ddl = `
 ALTER TABLE run.workflow_jobs ADD COLUMN IF NOT EXISTS spec_json JSONB;
+ALTER TABLE run.workflow_jobs ADD COLUMN IF NOT EXISTS log_object_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_tenant_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_repo_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS run_number INTEGER NOT NULL DEFAULT 0;
@@ -165,9 +166,9 @@ func (s *PostgresStore) CreateJobs(ctx context.Context, jobs []WorkflowJob) erro
 	const q = `
 INSERT INTO run.workflow_jobs (
 	tenant_id, id, run_id, repo_id, job_key, name, runner_pool,
-	labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt,
+	labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt, log_object_key,
 	created_at, started_at, completed_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`
 	for _, j := range jobs {
 		labelsRaw, _ := json.Marshal(j.Labels)
 		needsRaw, _ := json.Marshal(j.Needs)
@@ -178,7 +179,7 @@ INSERT INTO run.workflow_jobs (
 		}
 		if _, err := s.pool.Exec(ctx, q,
 			j.TenantID, j.ID, j.RunID, j.RepoID, j.JobKey, j.Name, j.RunnerPool,
-			labelsRaw, needsRaw, matrixRaw, specRaw, string(j.Status), string(j.Conclusion), j.Attempt,
+			labelsRaw, needsRaw, matrixRaw, specRaw, string(j.Status), string(j.Conclusion), j.Attempt, j.LogObjectKey,
 			j.CreatedAt, j.StartedAt, j.CompletedAt, j.UpdatedAt,
 		); err != nil {
 			return fmt.Errorf("insert workflow_job %s: %w", j.ID, err)
@@ -190,7 +191,7 @@ INSERT INTO run.workflow_jobs (
 func (s *PostgresStore) GetJob(ctx context.Context, tenantID, jobID string) (WorkflowJob, error) {
 	const q = `
 SELECT tenant_id, id, run_id, repo_id, job_key, name, runner_pool,
-       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt,
+       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt, log_object_key,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_jobs
 WHERE tenant_id = $1 AND id = $2`
@@ -200,7 +201,7 @@ WHERE tenant_id = $1 AND id = $2`
 func (s *PostgresStore) ListJobsByRun(ctx context.Context, tenantID, runID string) ([]WorkflowJob, error) {
 	const q = `
 SELECT tenant_id, id, run_id, repo_id, job_key, name, runner_pool,
-       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt,
+       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt, log_object_key,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_jobs
 WHERE tenant_id = $1 AND run_id = $2
@@ -226,11 +227,12 @@ func (s *PostgresStore) UpdateJob(ctx context.Context, job WorkflowJob) error {
 	const q = `
 UPDATE run.workflow_jobs
 SET status = $3, conclusion = $4, attempt = $5,
-    started_at = $6, completed_at = $7, updated_at = $8
+    log_object_key = CASE WHEN $6 <> '' THEN $6 ELSE log_object_key END,
+    started_at = $7, completed_at = $8, updated_at = $9
 WHERE tenant_id = $1 AND id = $2`
 	tag, err := s.pool.Exec(ctx, q,
 		job.TenantID, job.ID, string(job.Status), string(job.Conclusion), job.Attempt,
-		job.StartedAt, job.CompletedAt, time.Now().UTC(),
+		job.LogObjectKey, job.StartedAt, job.CompletedAt, time.Now().UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("update workflow_job: %w", err)
@@ -241,10 +243,25 @@ WHERE tenant_id = $1 AND id = $2`
 	return nil
 }
 
+func (s *PostgresStore) SetJobLogObjectKey(ctx context.Context, tenantID, jobID, objectKey string) error {
+	const q = `
+UPDATE run.workflow_jobs
+SET log_object_key = $3, updated_at = $4
+WHERE tenant_id = $1 AND id = $2`
+	tag, err := s.pool.Exec(ctx, q, tenantID, jobID, objectKey, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("set job log_object_key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: job %s", ErrNotFound, jobID)
+	}
+	return nil
+}
+
 func (s *PostgresStore) FindQueuedJobForPool(ctx context.Context, tenantID, runnerPool string, labels []string) (WorkflowJob, error) {
 	const q = `
 SELECT tenant_id, id, run_id, repo_id, job_key, name, runner_pool,
-       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt,
+       labels_json, needs_json, matrix_json, spec_json, status, conclusion, attempt, log_object_key,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_jobs
 WHERE tenant_id = $1 AND runner_pool = $2 AND status = 'QUEUED'
@@ -685,7 +702,7 @@ func scanJob(row rowScanner, idHint string) (WorkflowJob, error) {
 	var status, conc string
 	err := row.Scan(
 		&j.TenantID, &j.ID, &j.RunID, &j.RepoID, &j.JobKey, &j.Name, &j.RunnerPool,
-		&labelsRaw, &needsRaw, &matrixRaw, &specRaw, &status, &conc, &j.Attempt,
+		&labelsRaw, &needsRaw, &matrixRaw, &specRaw, &status, &conc, &j.Attempt, &j.LogObjectKey,
 		&j.CreatedAt, &j.StartedAt, &j.CompletedAt, &j.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
