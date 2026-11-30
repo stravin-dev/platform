@@ -447,7 +447,7 @@ describe("RepoOverviewPage", () => {
     fireEvent.click(screen.getByLabelText(/Switch branch or tag/i));
     fireEvent.click(screen.getByRole("menuitem", { name: /feat\/lsm-pack/i }));
     await waitFor(() => {
-      expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/tree/feat%2Flsm-pack");
+      expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/tree/feat/lsm-pack");
     });
 
     // Open Clone popover and switch HTTPS -> SSH
@@ -1142,5 +1142,76 @@ describe("Tags navigation and TagsPage (#147)", () => {
       expect(screen.queryByRole("button", { name: "release/v2.0.0" })).not.toBeInTheDocument();
     });
     expect(screen.getByRole("status")).toHaveTextContent("Deleted tag release/v2.0.0.");
+  });
+
+  it("resolves direct slash-branch blob URLs via resolveRepoRefPath and keeps legacy refs/heads compatibility", async () => {
+    const client = new StravinApiClient({ baseUrl: "" });
+    const resolveSpy = vi
+      .spyOn(client, "resolveRepoRefPath")
+      .mockResolvedValue({
+        ref: "feat/lsm-pack",
+        path: "README.md",
+        full_ref: "refs/heads/feat/lsm-pack",
+        kind: "branch",
+      });
+    const overviewSpy = vi
+      .spyOn(client, "getRepoOverview")
+      .mockResolvedValue({
+        ...SAMPLE_OVERVIEW,
+        ref: "feat/lsm-pack",
+      });
+    const blobSpy = vi
+      .spyOn(client, "getRepoBlob")
+      .mockResolvedValue({
+        ref: "feat/lsm-pack",
+        path: "README.md",
+        name: "README.md",
+        oid: "b_readme",
+        size_bytes: 18,
+        is_binary: false,
+        is_svg: false,
+        truncated: false,
+        content_type: "text/plain",
+        content: "# Slash branch ok\n",
+      });
+
+    const { unmount } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="feat"
+        initialMode="blob"
+        initialPath="lsm-pack/README.md"
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith("stravin-dev", "core", "feat/lsm-pack/README.md");
+      expect(overviewSpy).toHaveBeenCalledWith("stravin-dev", "core", "feat/lsm-pack");
+      expect(blobSpy).toHaveBeenCalledWith("stravin-dev", "core", "feat/lsm-pack", "README.md");
+    });
+    expect(await screen.findByText(/# Slash branch ok/)).toBeInTheDocument();
+    unmount();
+
+    // Legacy refs/heads/main URL displays short ref name and emits clean short URLs
+    const onNavigate = vi.fn();
+    overviewSpy.mockResolvedValue({
+      ...SAMPLE_OVERVIEW,
+      ref: "refs/heads/main",
+    });
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="refs/heads/main"
+        initialMode="tree"
+        initialPath=""
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+    const branchBtn = await screen.findByLabelText(/Switch branch or tag/i);
+    expect(branchBtn).toHaveTextContent("main");
   });
 });

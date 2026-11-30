@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildActionsPath, buildPullsPath, parseRoute } from "./router";
+import {
+  buildActionsPath,
+  buildCodePath,
+  buildPullsPath,
+  parseRoute,
+  resolveRefAndPath,
+  shortenRefName,
+} from "./router";
 
 describe("Shell URL router", () => {
   it("routes / to home without any hardcoded org or repo fallback", () => {
@@ -468,5 +475,84 @@ describe("Shell URL router", () => {
     expect(buildPullsPath("acme/eng", "widgets", "42", "files")).toBe(
       "/acme/eng/widgets/-/pulls/42/files",
     );
+  });
+
+  it("builds short-ref tree/blob URLs with unencoded slashes and nested-org /-/ rules", () => {
+    expect(shortenRefName("refs/heads/main")).toBe("main");
+    expect(shortenRefName("refs/heads/feat/login")).toBe("feat/login");
+    expect(shortenRefName("refs/tags/v1.0.0")).toBe("v1.0.0");
+    expect(shortenRefName("714c661")).toBe("714c661");
+
+    expect(buildCodePath("hello", "bar", "blob", "refs/heads/main", "README.md")).toBe(
+      "/hello/bar/blob/main/README.md",
+    );
+    expect(buildCodePath("hello", "bar", "tree", "refs/tags/v1.0.0", "docs")).toBe(
+      "/hello/bar/tree/v1.0.0/docs",
+    );
+    expect(buildCodePath("hello", "bar", "blob", "714c661", "README.md")).toBe(
+      "/hello/bar/blob/714c661/README.md",
+    );
+    expect(buildCodePath("hello", "bar", "blob", "refs/heads/feat/login", "README.md")).toBe(
+      "/hello/bar/blob/feat/login/README.md",
+    );
+    expect(buildCodePath("hello/world", "bar", "blob", "feat/login", "README.md")).toBe(
+      "/hello/world/bar/-/blob/feat/login/README.md",
+    );
+    expect(buildCodePath("hello", "bar", "tree", "feat/a b#1")).toBe(
+      "/hello/bar/tree/feat/a%20b%231",
+    );
+    expect(buildCodePath("hello", "bar", "tree", "refs/heads/main", "", "main")).toBe(
+      "/hello/bar",
+    );
+  });
+
+  it("parses legacy refs%2Fheads%2F and refs%2Ftags%2F URLs and resolves unencoded slash refs", () => {
+    expect(parseRoute("/hello/bar/blob/refs%2Fheads%2Fmain/README.md")).toEqual({
+      kind: "code",
+      org: "hello",
+      repo: "bar",
+      mode: "blob",
+      ref: "refs/heads/main",
+      path: "README.md",
+    });
+    expect(parseRoute("/hello/bar/tree/refs%2Ftags%2Fv1.0.0/docs")).toEqual({
+      kind: "code",
+      org: "hello",
+      repo: "bar",
+      mode: "tree",
+      ref: "refs/tags/v1.0.0",
+      path: "docs",
+    });
+    expect(parseRoute("/hello/world/bar/-/blob/feat/login/README.md")).toEqual({
+      kind: "code",
+      org: "hello/world",
+      repo: "bar",
+      mode: "blob",
+      ref: "feat",
+      path: "login/README.md",
+    });
+
+    const refs = [
+      { name: "refs/heads/main", short_name: "main" },
+      { name: "refs/heads/feat", short_name: "feat" },
+      { name: "refs/heads/feat/login", short_name: "feat/login" },
+      { name: "refs/tags/release/v2.0.0", short_name: "release/v2.0.0" },
+    ];
+    expect(resolveRefAndPath("feat/login/README.md", refs)).toEqual({
+      ref: "feat/login",
+      path: "README.md",
+    });
+    expect(resolveRefAndPath("feat/login", refs)).toEqual({
+      ref: "feat/login",
+      path: "",
+    });
+    expect(resolveRefAndPath("release/v2.0.0/docs/guide.md", refs)).toEqual({
+      ref: "release/v2.0.0",
+      path: "docs/guide.md",
+    });
+    expect(resolveRefAndPath("714c661/README.md", refs)).toEqual({
+      ref: "714c661",
+      path: "README.md",
+    });
   });
 });

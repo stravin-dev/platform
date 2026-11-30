@@ -1000,6 +1000,13 @@ export interface ListRefsResponse {
   next_cursor?: string;
 }
 
+export interface ResolvedRefPath {
+  ref: string;
+  path: string;
+  full_ref?: string;
+  kind?: string;
+}
+
 export interface CommitSummary {
   oid: string;
   short_oid: string;
@@ -2278,6 +2285,17 @@ export class StravinApiClient {
     const qs = params.toString();
     return this.request<ListRefsResponse>(
       `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/refs${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  resolveRepoRefPath(
+    org: string,
+    repo: string,
+    refPath: string,
+  ): Promise<ResolvedRefPath> {
+    const params = new URLSearchParams({ path: refPath });
+    return this.request<ResolvedRefPath>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/resolve-ref?${params.toString()}`,
     );
   }
 
