@@ -237,7 +237,7 @@ describe("@stravin/run", () => {
     });
     vi.spyOn(client, "listRunArtifacts").mockResolvedValue([]);
 
-    render(
+    const { container } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <ActionsPage repoId="acme/demo" />
       </AuthProvider>,
@@ -281,28 +281,40 @@ describe("@stravin/run", () => {
     fireEvent.click(within(sidebar).getByRole("button", { name: /^All workflows/ }));
     expect(screen.getByText("3 workflow runs")).toBeInTheDocument();
 
-    // Dropdown filters: Event, Status, Branch, Actor
-    fireEvent.change(screen.getByLabelText("Filter by event"), { target: { value: "push" } });
-    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
-    expect(screen.getByTestId("workflow-run-row-run-1")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Filter by event"), { target: { value: "ALL" } });
+    // Custom SelectMenu filter controls replace all native <select> elements
+    expect(container.querySelectorAll("select")).toHaveLength(0);
 
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "failure" } });
-    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
-    expect(screen.getByTestId("workflow-run-row-run-3")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "ALL" } });
+    const selectFilterOption = (filterLabel: string, optionLabel: string) => {
+      fireEvent.click(screen.getByRole("button", { name: filterLabel }));
+      const menu = screen.getByRole("menu", { name: filterLabel });
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: optionLabel }));
+    };
 
-    fireEvent.change(screen.getByLabelText("Filter by branch"), {
-      target: { value: "feat/table-ui" },
-    });
+    // Dropdown filters: Workflow, Event, Status, Branch, Actor
+    selectFilterOption("Filter by workflow", "Release");
     expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
     expect(screen.getByTestId("workflow-run-row-run-2")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Filter by branch"), { target: { value: "ALL" } });
+    selectFilterOption("Filter by workflow", "All");
 
-    fireEvent.change(screen.getByLabelText("Filter by actor"), { target: { value: "Alice Dev" } });
+    selectFilterOption("Filter by event", "push");
     expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
     expect(screen.getByTestId("workflow-run-row-run-1")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Filter by actor"), { target: { value: "ALL" } });
+    selectFilterOption("Filter by event", "All");
+
+    selectFilterOption("Filter by status", "Failure");
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-3")).toBeInTheDocument();
+    selectFilterOption("Filter by status", "All");
+
+    selectFilterOption("Filter by branch", "feat/table-ui");
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-2")).toBeInTheDocument();
+    selectFilterOption("Filter by branch", "All");
+
+    selectFilterOption("Filter by actor", "Alice Dev");
+    expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-run-row-run-1")).toBeInTheDocument();
+    selectFilterOption("Filter by actor", "All");
 
     // Search filter
     fireEvent.change(screen.getByLabelText("Search runs"), { target: { value: "timeout" } });
