@@ -43,6 +43,7 @@ import {
   type RepoOverviewResponse,
   type RepoReadmeResponse,
   type RepoTreeResponse,
+  type TreeEntryWithCommit,
 } from "@stravin/ui";
 import {
   BranchesPage,
@@ -505,6 +506,14 @@ describe("RepoOverviewPage", () => {
                 type: "tree",
                 oid: "t_api",
                 size_bytes: 0,
+              },
+              {
+                name: "doc.go",
+                path: "pkg/doc.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_pkg_doc",
+                size_bytes: 16,
               },
             ],
           });
@@ -3309,5 +3318,344 @@ describe("File viewer Outline/Symbols panel & blob rail removal (#229)", () => {
     } finally {
       docWithCaret.caretRangeFromPoint = originalCaretRange;
     }
+  });
+});
+
+describe("Single-child directory compaction (#232)", () => {
+  const COMPACTED_ROOT_ENTRIES: TreeEntryWithCommit[] = [
+    {
+      name: ".github/workflows",
+      path: ".github/workflows",
+      mode: "040000",
+      type: "tree",
+      oid: "tree_workflows",
+      size_bytes: 0,
+      last_commit: {
+        oid: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+        short_oid: "aaaa111",
+        subject: "fix(ci): unblock semantic-release",
+        author_name: "benwart",
+        author_time: "2026-11-30T10:00:00Z",
+      },
+    },
+    {
+      name: "docs",
+      path: "docs",
+      mode: "040000",
+      type: "tree",
+      oid: "tree_docs",
+      size_bytes: 0,
+      last_commit: {
+        oid: "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222",
+        short_oid: "bbbb222",
+        subject: "docs(acp): update architecture",
+        author_name: "benwart",
+        author_time: "2026-11-29T10:00:00Z",
+      },
+    },
+    {
+      name: "src/agy_acp",
+      path: "src/agy_acp",
+      mode: "040000",
+      type: "tree",
+      oid: "tree_agy_acp",
+      size_bytes: 0,
+      last_commit: {
+        oid: "cccc3333cccc3333cccc3333cccc3333cccc3333",
+        short_oid: "cccc333",
+        subject: "chore(release): 1.12.3",
+        author_name: "benwart",
+        author_time: "2026-11-28T10:00:00Z",
+      },
+    },
+    {
+      name: "README.md",
+      path: "README.md",
+      mode: "100644",
+      type: "blob",
+      oid: "blob_readme",
+      size_bytes: 42,
+    },
+  ];
+
+  const WORKFLOW_ENTRIES: TreeEntryWithCommit[] = [
+    {
+      name: "docs.yml",
+      path: ".github/workflows/docs.yml",
+      mode: "100644",
+      type: "blob",
+      oid: "blob_docs_yml",
+      size_bytes: 128,
+    },
+    {
+      name: "release.yml",
+      path: ".github/workflows/release.yml",
+      mode: "100644",
+      type: "blob",
+      oid: "blob_release_yml",
+      size_bytes: 256,
+    },
+  ];
+
+  const DOCS_ENTRIES: TreeEntryWithCommit[] = [
+    {
+      name: "index.md",
+      path: "docs/index.md",
+      mode: "100644",
+      type: "blob",
+      oid: "blob_docs_index",
+      size_bytes: 64,
+    },
+  ];
+
+  it("displays compacted folder names in RepoOverviewPage Code view and navigates to compacted and intermediate paths", async () => {
+    clearFileTreeSessionCache();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/overview")) {
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          entries: COMPACTED_ROOT_ENTRIES,
+          readme: { present: false },
+        });
+      }
+      if (url.includes("/tree?") && url.includes("path=.github%2Fworkflows")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github/workflows",
+          entries: WORKFLOW_ENTRIES,
+        });
+      }
+      if (url.includes("/tree?") && url.includes("path=.github")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github",
+          entries: [
+            {
+              name: "workflows",
+              path: ".github/workflows",
+              mode: "040000",
+              type: "tree",
+              oid: "tree_workflows",
+              size_bytes: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes("/tree?")) {
+        return jsonResponse({
+          ref: "main",
+          path: "",
+          entries: COMPACTED_ROOT_ENTRIES,
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<RepoOverviewPage org="stravin-dev" repo="compact-view" client={client} />);
+
+    // Compacted folder names and uncompacted single-file folder render in table
+    const ghBtn = await screen.findByRole("button", { name: ".github/workflows" });
+    expect(screen.getByRole("button", { name: "src/agy_acp" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "docs" })).toBeInTheDocument();
+    expect(ghBtn.previousElementSibling).toHaveAttribute("data-testid", "repo-entry-icon-folder");
+
+    // Clicking compacted folder navigates to .github/workflows and opens FileTreePanel expanded to its children
+    fireEvent.click(ghBtn);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/compact-view/tree?ref=main&path=.github%2Fworkflows"),
+        expect.anything(),
+      );
+    });
+
+    const panel = await screen.findByTestId("file-tree-panel");
+    const shadowRoot = (panel.querySelector("file-tree-container") as HTMLElement).shadowRoot!;
+    await waitFor(() => {
+      const itemPaths = Array.from(shadowRoot.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain(".github/workflows/");
+      expect(itemPaths).toContain(".github/workflows/docs.yml");
+      expect(itemPaths).toContain(".github/workflows/release.yml");
+      expect(itemPaths).not.toContain(".github/");
+    });
+
+    // Clicking intermediate breadcrumb segment `.github` still fetches `/tree?path=.github`
+    fireEvent.click(screen.getByRole("button", { name: ".github" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/compact-view/tree?ref=main&path=.github"),
+        expect.anything(),
+      );
+    });
+  });
+
+  it("flattens single-child directories in FileTreePanel and lazy-loads compacted folders cleanly", async () => {
+    clearFileTreeSessionCache();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/tree?") && url.includes("path=.github%2Fworkflows")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github/workflows",
+          entries: WORKFLOW_ENTRIES,
+        });
+      }
+      if (url.includes("/tree?") && url.includes("path=.github")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github",
+          entries: [
+            {
+              name: "workflows",
+              path: ".github/workflows",
+              mode: "040000",
+              type: "tree",
+              oid: "tree_workflows",
+              size_bytes: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes("/tree?") && url.includes("path=docs")) {
+        return jsonResponse({
+          ref: "main",
+          path: "docs",
+          entries: DOCS_ENTRIES,
+        });
+      }
+      return jsonResponse({ ref: "main", path: "", entries: [] });
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onSelectFile = vi.fn();
+
+    render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="compact-tree"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={COMPACTED_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    const panel = screen.getByTestId("file-tree-panel");
+    const treeHost = panel.querySelector("file-tree-container") as HTMLElement | null;
+    expect(treeHost).not.toBeNull();
+    const shadowRoot = treeHost!.shadowRoot!;
+    expect(shadowRoot).not.toBeNull();
+
+    // Flattened single-child folders render as single rows (no standalone `.github` or `src` row)
+    await waitFor(() => {
+      const itemPaths = Array.from(shadowRoot.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain(".github/workflows/");
+      expect(itemPaths).toContain("src/agy_acp/");
+      expect(itemPaths).toContain("docs/");
+      expect(itemPaths).not.toContain(".github/");
+      expect(itemPaths).not.toContain("src/");
+    });
+
+    // Clicking `.github/workflows/` expands and lazy-loads its children
+    const workflowsRow = shadowRoot.querySelector(
+      '[data-item-path=".github/workflows/"]',
+    ) as HTMLElement | null;
+    expect(workflowsRow).not.toBeNull();
+    expect(workflowsRow!.textContent).toContain(".github");
+    expect(workflowsRow!.textContent).toContain("workflows");
+
+    fireEvent.click(workflowsRow!);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/compact-tree/tree?ref=main&path=.github%2Fworkflows"),
+        expect.anything(),
+      );
+      const itemPaths = Array.from(shadowRoot.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain(".github/workflows/docs.yml");
+      expect(itemPaths).toContain(".github/workflows/release.yml");
+    });
+
+    // Clicking a directory does NOT fire onSelectFile
+    expect(onSelectFile).not.toHaveBeenCalled();
+
+    // Expanding single-file dir `docs/` shows `docs/index.md` under `docs` (not compacted)
+    const docsRow = shadowRoot.querySelector('[data-item-path="docs/"]') as HTMLElement | null;
+    expect(docsRow).not.toBeNull();
+    fireEvent.click(docsRow!);
+
+    await waitFor(() => {
+      const itemPaths = Array.from(shadowRoot.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain("docs/");
+      expect(itemPaths).toContain("docs/index.md");
+    });
+  });
+
+  it("expands and selects currentPath inside a compacted folder in FileTreePanel without error", async () => {
+    clearFileTreeSessionCache();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/tree?") && url.includes("path=.github%2Fworkflows")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github/workflows",
+          entries: WORKFLOW_ENTRIES,
+        });
+      }
+      if (url.includes("/tree?") && url.includes("path=.github")) {
+        return jsonResponse({
+          ref: "main",
+          path: ".github",
+          entries: [
+            {
+              name: "workflows",
+              path: ".github/workflows",
+              mode: "040000",
+              type: "tree",
+              oid: "tree_workflows",
+              size_bytes: 0,
+            },
+          ],
+        });
+      }
+      return jsonResponse({ ref: "main", path: "", entries: [] });
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="compact-select"
+        activeRef="main"
+        currentPath=".github/workflows/docs.yml"
+        rootEntries={COMPACTED_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const panel = screen.getByTestId("file-tree-panel");
+    const shadowRoot = (panel.querySelector("file-tree-container") as HTMLElement).shadowRoot!;
+
+    await waitFor(() => {
+      const itemPaths = Array.from(shadowRoot.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain(".github/workflows/");
+      expect(itemPaths).toContain(".github/workflows/docs.yml");
+      expect(itemPaths).toContain(".github/workflows/release.yml");
+      expect(itemPaths).not.toContain(".github/");
+    });
   });
 });
