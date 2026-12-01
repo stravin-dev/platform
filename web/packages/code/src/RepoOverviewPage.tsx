@@ -159,6 +159,7 @@ export function RepoOverviewPage({
   const [activeRef, setActiveRef] = useState<string>(initialRef ?? "");
   const [mode, setMode] = useState<"tree" | "blob">(initialMode);
   const [currentPath, setCurrentPath] = useState<string>(initialPath);
+  const isSplitFileView = mode === "blob" || (mode === "tree" && currentPath !== "");
 
   const [treeEntries, setTreeEntries] = useState<TreeEntryWithCommit[]>([]);
   const [treeCommit, setTreeCommit] = useState<VerifiedCommit | null>(null);
@@ -227,14 +228,14 @@ export function RepoOverviewPage({
   }, [blob?.path, activeRef]);
 
   useEffect(() => {
-    if (mode !== "blob") {
+    if (!isSplitFileView) {
       setMobileTreeOpen(false);
       setOutlineSymbolsOpen(false);
       setSelectedSymbol(null);
       setActiveBlobLine(null);
       setActiveSymbolRefIndex(0);
     }
-  }, [mode]);
+  }, [isSplitFileView]);
 
   useEffect(() => {
     if (!mobileTreeOpen) return;
@@ -840,13 +841,28 @@ export function RepoOverviewPage({
   const displayRef = shortenRefName(activeRef || overview.default_branch || "main");
   const safeHomepage = safeHttpsUrl(repository.homepage_url);
   const pathSegments = currentPath ? currentPath.split("/").filter(Boolean) : [];
-  const parentPath = pathSegments.slice(0, -1).join("/");
   const languages: LanguageBreakdown[] = overview.languages ?? [];
   const blobLines = blob?.content !== undefined ? blob.content.split("\n") : [];
   const blobRawUrl = blob ? client.getRepoRawBlobUrl(org, repo, displayRef, blob.path) : "";
   const blobFileName = blob ? blob.name || blob.path.split("/").pop() || "file" : "";
   const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
-  const showRightRail = mode !== "blob";
+  const showRightRail = !isSplitFileView;
+  const activeTreePath = mode === "blob" ? (blob?.path ?? currentPath) : currentPath;
+  const activeTreeKind: "file" | "dir" = mode === "blob" ? "file" : "dir";
+  const mobileTreeToggleButton = (
+    <button
+      ref={mobileTreeToggleRef}
+      type="button"
+      data-testid="mobile-file-tree-toggle"
+      aria-expanded={mobileTreeOpen}
+      aria-controls="mobile-file-tree-drawer"
+      onClick={() => setMobileTreeOpen((prev) => !prev)}
+      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link hover:bg-surface-elevated lg:hidden"
+    >
+      <span aria-hidden="true">☰</span>
+      <span>Files</span>
+    </button>
+  );
 
   return (
     <div className="w-full space-y-5">
@@ -859,7 +875,7 @@ export function RepoOverviewPage({
         </div>
       )}
 
-      {/* 4-tier responsive layout: fluid main + right About rail on tree view; full-width on blob view (#229) */}
+      {/* 4-tier responsive layout: fluid main + right About rail on root overview; full-width in split file view (#229, #231) */}
       <div
         data-testid="repo-overview-layout"
         className={
@@ -1174,14 +1190,15 @@ export function RepoOverviewPage({
             </nav>
           )}
 
-          {/* File Tree OR Persistent File Tree Sidebar + Inline Blob Viewer (#54, #55, #178) */}
-          {mode === "blob" && blob ? (
+          {/* Root File Table OR Split File View (Persistent File Tree Sidebar + Blob Viewer / Empty State) (#54, #55, #178, #231) */}
+          {isSplitFileView ? (
             <div className="flex flex-col lg:flex-row lg:items-start">
               <FileTreePanel
                 org={org}
                 repo={repo}
                 activeRef={displayRef}
-                currentPath={blob.path}
+                currentPath={activeTreePath}
+                currentPathKind={activeTreeKind}
                 rootEntries={overview.entries ?? []}
                 resolvedTheme={resolvedTheme}
                 onSelectFile={(nextPath) => void openBlob(nextPath)}
@@ -1217,24 +1234,14 @@ export function RepoOverviewPage({
                 </div>
               )}
 
-              <section
-                aria-label={`File viewer for ${blob.path}`}
-                className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
-              >
+              {mode === "blob" && blob ? (
+                <section
+                  aria-label={`File viewer for ${blob.path}`}
+                  className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
+                >
                 <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                    <button
-                      ref={mobileTreeToggleRef}
-                      type="button"
-                      data-testid="mobile-file-tree-toggle"
-                      aria-expanded={mobileTreeOpen}
-                      aria-controls="mobile-file-tree-drawer"
-                      onClick={() => setMobileTreeOpen((prev) => !prev)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link hover:bg-surface-elevated lg:hidden"
-                    >
-                      <span aria-hidden="true">☰</span>
-                      <span>Files</span>
-                    </button>
+                    {mobileTreeToggleButton}
                     <span className="truncate font-mono font-semibold text-text-primary">
                       {blob.path}
                     </span>
@@ -1411,7 +1418,53 @@ export function RepoOverviewPage({
                     onSymbolClick={blobPanelMode === "symbols" ? handleSelectSymbol : undefined}
                   />
                 )}
-              </section>
+                </section>
+              ) : mode === "blob" ? (
+                <section
+                  aria-label={`File viewer for ${currentPath}`}
+                  className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
+                >
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                      {mobileTreeToggleButton}
+                      <span className="truncate font-mono font-semibold text-text-primary">
+                        {currentPath}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
+                </section>
+              ) : (
+                <section
+                  aria-label={`File viewer for ${currentPath}`}
+                  data-testid="file-viewer-empty-state"
+                  className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
+                >
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                      {mobileTreeToggleButton}
+                      <span className="truncate font-mono font-semibold text-text-primary">
+                        {currentPath}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 16 16"
+                      width="24"
+                      height="24"
+                      fill="currentColor"
+                      className="h-6 w-6 text-text-muted/70"
+                    >
+                      <path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011Z" />
+                    </svg>
+                    <p className="text-sm font-medium text-text-primary">
+                      Select a file from the tree to view its contents.
+                    </p>
+                  </div>
+                </section>
+              )}
 
               {outlineSymbolsOpen && blobPanelMode !== null && (
                 <FileOutlineSymbolsPanel
@@ -1458,12 +1511,13 @@ export function RepoOverviewPage({
                       org={org}
                       repo={repo}
                       activeRef={displayRef}
-                      currentPath={blob.path}
+                      currentPath={activeTreePath}
+                      currentPathKind={activeTreeKind}
                       rootEntries={overview.entries ?? []}
                       resolvedTheme={resolvedTheme}
                       onSelectFile={(nextPath) => {
                         setMobileTreeOpen(false);
-                        if (nextPath !== blob.path) {
+                        if (mode !== "blob" || nextPath !== activeTreePath) {
                           void openBlob(nextPath);
                         }
                       }}
@@ -1549,19 +1603,6 @@ export function RepoOverviewPage({
                 </div>
               ) : (
                 <div className="divide-y divide-border-subtle">
-                  {pathSegments.length > 0 && (
-                    <div className="flex items-center gap-2.5 px-4 py-2 text-xs hover:bg-surface-elevated/40">
-                      <span aria-hidden="true" className="h-4 w-4 shrink-0" />
-                      <button
-                        type="button"
-                        onClick={() => void openTree(parentPath)}
-                        className="cursor-pointer font-mono font-semibold text-link hover:underline"
-                      >
-                        ..
-                      </button>
-                    </div>
-                  )}
-
                   {visibleEntries.length === 0 ? (
                     <div className="p-6 text-center text-xs text-text-muted">
                       {fileFilter
@@ -1658,7 +1699,7 @@ export function RepoOverviewPage({
           )}
         </div>
 
-        {/* Right About Sidebar (tree/overview mode only; hidden on blob view #229) */}
+        {/* Right About Sidebar (root overview only; hidden in split file view #229, #231) */}
         {showRightRail && (
           <aside className="space-y-4">
           {/* About Card */}

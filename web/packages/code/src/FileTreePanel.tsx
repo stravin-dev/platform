@@ -90,6 +90,7 @@ export interface FileTreePanelProps {
   repo: string;
   activeRef: string;
   currentPath: string;
+  currentPathKind?: "file" | "dir";
   rootEntries: TreeEntryWithCommit[];
   resolvedTheme: ResolvedTheme;
   onSelectFile: (filePath: string) => void;
@@ -102,10 +103,11 @@ export interface FileTreePanelProps {
   onCloseDrawer?: () => void;
 }
 
-function ancestorDirsOf(filePath: string): string[] {
-  const parts = filePath.split("/").filter(Boolean);
+function dirsToExpandOf(targetPath: string, kind: "file" | "dir"): string[] {
+  const parts = targetPath.split("/").filter(Boolean);
+  const limit = kind === "dir" ? parts.length : parts.length - 1;
   const dirs: string[] = [];
-  for (let i = 0; i < parts.length - 1; i += 1) {
+  for (let i = 0; i < limit; i += 1) {
     dirs.push(parts.slice(0, i + 1).join("/"));
   }
   return dirs;
@@ -148,6 +150,7 @@ export function clearFileTreeSessionCache(): void {
 function buildInitialTreePaths(
   rootEntries: TreeEntryWithCommit[],
   currentPath: string,
+  currentPathKind: "file" | "dir",
   knownPaths: ReadonlySet<string>,
 ): string[] {
   const set = new Set<string>();
@@ -157,18 +160,20 @@ function buildInitialTreePaths(
   for (const path of knownPaths) {
     set.add(path);
   }
-  if (currentPath) {
-    set.add(currentPath);
+  const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, "");
+  if (cleanCurrent) {
+    set.add(currentPathKind === "dir" ? `${cleanCurrent}/` : cleanCurrent);
   }
   return Array.from(set);
 }
 
 function buildInitialExpandedPaths(
   currentPath: string,
+  currentPathKind: "file" | "dir",
   expandedDirs: ReadonlySet<string>,
 ): string[] {
   const set = new Set<string>(expandedDirs);
-  for (const dir of ancestorDirsOf(currentPath)) {
+  for (const dir of dirsToExpandOf(currentPath, currentPathKind)) {
     set.add(dir);
   }
   return Array.from(set);
@@ -179,6 +184,7 @@ export function FileTreePanel({
   repo,
   activeRef,
   currentPath,
+  currentPathKind = "file",
   rootEntries,
   resolvedTheme,
   onSelectFile,
@@ -214,6 +220,8 @@ export function FileTreePanel({
   const inFlightDirsRef = useRef<Set<string>>(new Set());
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
+  const currentPathKindRef = useRef(currentPathKind);
+  currentPathKindRef.current = currentPathKind;
   const onSelectFileRef = useRef(onSelectFile);
   onSelectFileRef.current = onSelectFile;
   const variantRef = useRef(variant);
@@ -222,13 +230,13 @@ export function FileTreePanel({
   const sessionState = getOrCreateFileTreeSessionState(cacheKey);
 
   const initialPaths = useMemo(
-    () => buildInitialTreePaths(rootEntries, currentPath, sessionState.knownPaths),
-    [rootEntries, currentPath, sessionState],
+    () => buildInitialTreePaths(rootEntries, currentPath, currentPathKind, sessionState.knownPaths),
+    [rootEntries, currentPath, currentPathKind, sessionState],
   );
 
   const initialExpandedPaths = useMemo(
-    () => buildInitialExpandedPaths(currentPath, sessionState.expandedDirs),
-    [currentPath, sessionState],
+    () => buildInitialExpandedPaths(currentPath, currentPathKind, sessionState.expandedDirs),
+    [currentPath, currentPathKind, sessionState],
   );
 
   const loadDirectoryRef = useRef<(dirPath: string) => Promise<void>>(async () => {});
@@ -241,7 +249,11 @@ export function FileTreePanel({
       void loadDirectoryRef.current(cleanDir);
       return;
     }
-    if (variantRef.current === "drawer" || target !== currentPathRef.current) {
+    if (
+      variantRef.current === "drawer" ||
+      currentPathKindRef.current === "dir" ||
+      target !== currentPathRef.current
+    ) {
       onSelectFileRef.current(target);
     }
   }, []);
@@ -253,7 +265,7 @@ export function FileTreePanel({
         : `stravin-tree-${org}-${repo}`,
     paths: initialPaths,
     initialExpandedPaths,
-    initialSelectedPaths: currentPath ? [currentPath] : [],
+    initialSelectedPaths: currentPath && currentPathKind === "file" ? [currentPath] : [],
     flattenEmptyDirectories: false,
     search: true,
     unsafeCSS: FILE_TREE_SEARCH_UNSAFE_CSS,
@@ -306,23 +318,29 @@ export function FileTreePanel({
     prevCacheKeyRef.current = cacheKey;
     const nextSession = getOrCreateFileTreeSessionState(cacheKey);
     model.resetPaths(
-      buildInitialTreePaths(rootEntries, currentPath, nextSession.knownPaths),
+      buildInitialTreePaths(rootEntries, currentPath, currentPathKind, nextSession.knownPaths),
       {
-        initialExpandedPaths: buildInitialExpandedPaths(currentPath, nextSession.expandedDirs),
+        initialExpandedPaths: buildInitialExpandedPaths(
+          currentPath,
+          currentPathKind,
+          nextSession.expandedDirs,
+        ),
       },
     );
   }, [cacheKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Ensure ancestors of currentPath are expanded, lazy-loaded, and currentPath is selected
+  // Ensure ancestors (and target dir when currentPathKind === "dir") are expanded, lazy-loaded, and file is selected
   useEffect(() => {
-    if (!currentPath) return;
+    const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, "");
+    if (!cleanCurrent) return;
     const activeSession = getOrCreateFileTreeSessionState(cacheKeyRef.current);
-    activeSession.knownPaths.add(currentPath);
-    if (!model.getItem(currentPath)) {
-      model.add(currentPath);
+    const treePath = currentPathKind === "dir" ? `${cleanCurrent}/` : cleanCurrent;
+    activeSession.knownPaths.add(treePath);
+    if (!model.getItem(cleanCurrent)) {
+      model.add(treePath);
     }
-    const ancestors = ancestorDirsOf(currentPath);
-    for (const dir of ancestors) {
+    const dirs = dirsToExpandOf(cleanCurrent, currentPathKind);
+    for (const dir of dirs) {
       activeSession.expandedDirs.add(dir);
       const item = model.getItem(dir);
       if (item && isDirectoryHandle(item) && !item.isExpanded()) {
@@ -330,11 +348,17 @@ export function FileTreePanel({
       }
       void loadDirectory(dir);
     }
-    const fileItem = model.getItem(currentPath);
-    if (fileItem && !fileItem.isSelected()) {
-      fileItem.select();
+    if (currentPathKind === "file") {
+      const fileItem = model.getItem(cleanCurrent);
+      if (fileItem && !fileItem.isSelected()) {
+        fileItem.select();
+      }
+    } else {
+      for (const selected of model.getSelectedPaths()) {
+        model.getItem(selected)?.deselect();
+      }
     }
-  }, [currentPath, loadDirectory, model]);
+  }, [currentPath, currentPathKind, loadDirectory, model]);
 
   // Persist user expand/collapse state and lazy-fetch subdirectories on expansion
   useEffect(() => {
