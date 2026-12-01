@@ -281,6 +281,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/resolve-ref", h.handleRepoResolveRef)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree", h.handleRepoTree)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/tree/{ref}/{path...}", h.handleRepoTree)
+	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/archive", h.handleRepoArchive)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob", h.handleRepoBlob)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/blob/{ref}/{path...}", h.handleRepoBlob)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme", h.handleRepoReadme)

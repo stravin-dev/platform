@@ -2448,6 +2448,19 @@ export class StravinApiClient {
     return `${this.baseUrl}/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/blob?${params.toString()}`;
   }
 
+  getRepoDirectoryDownloadUrl(
+    org: string,
+    repo: string,
+    ref: string | undefined,
+    path: string,
+  ): string {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    if (path) params.set("path", path);
+    const qs = params.toString();
+    return `${this.baseUrl}/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/archive${qs ? `?${qs}` : ""}`;
+  }
+
   getRepoReadme(
     org: string,
     repo: string,

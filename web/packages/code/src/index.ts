@@ -4,8 +4,11 @@ export {
   shortenRefName,
 } from "@stravin/ui";
 export {
+  CODE_VIEW_OPTIONS_STORAGE_KEY,
+  DEFAULT_CODE_VIEW_OPTIONS,
   RepoOverviewPage,
   sortTreeEntries,
+  type CodeViewOptions,
   type RepoOverviewPageProps,
 } from "./RepoOverviewPage";
 export {
@@ -23,8 +26,10 @@ export {
 export { commitAuthorAvatarUrl } from "./commitAvatar";
 export {
   CodeBlobViewer,
+  computeFoldableRanges,
   detectCodeLanguage,
   type CodeBlobViewerProps,
+  type FoldableRange,
 } from "./CodeBlobViewer";
 export {
   FileOutlineSymbolsPanel,

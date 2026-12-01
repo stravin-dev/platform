@@ -13,6 +13,7 @@ vi.mock("@pierre/diffs/react", () => ({
     options?: {
       themeType?: string;
       disableFileHeader?: boolean;
+      overflow?: string;
     };
   }) => {
     const lines = file.contents.split("\n");
@@ -22,6 +23,7 @@ vi.mock("@pierre/diffs/react", () => ({
         data-file-name={file.name}
         data-lang={file.lang ?? ""}
         data-theme-type={options?.themeType ?? ""}
+        data-overflow={options?.overflow ?? ""}
         data-selected-line={selectedLines?.start ?? ""}
       >
         <pre>
@@ -47,6 +49,7 @@ import {
 } from "@stravin/ui";
 import {
   BranchesPage,
+  CODE_VIEW_OPTIONS_STORAGE_KEY,
   CodeBlobViewer,
   CommitLogPage,
   FileTreePanel,
@@ -54,6 +57,7 @@ import {
   SafeHtmlRenderer,
   TagsPage,
   commitAuthorAvatarUrl,
+  computeFoldableRanges,
   detectCodeLanguage,
   extractCodeSymbols,
   extractIdentifierAtOffset,
@@ -75,6 +79,7 @@ import {
 
 beforeEach(() => {
   clearFileTreeSessionCache();
+  window.localStorage.removeItem(CODE_VIEW_OPTIONS_STORAGE_KEY);
 });
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
@@ -3657,5 +3662,336 @@ describe("Single-child directory compaction (#232)", () => {
       expect(itemPaths).toContain(".github/workflows/release.yml");
       expect(itemPaths).not.toContain(".github/");
     });
+  });
+});
+
+describe("File/folder More (•••) menu, Jump to line, and View options (#239)", () => {
+  function createMockClient(blobOverride?: Partial<RepoBlobResponse>) {
+    const defaultBlob: RepoBlobResponse = {
+      ref: "main",
+      path: "cmd/edge/main.go",
+      name: "main.go",
+      oid: "blob_main_go_239",
+      size_bytes: 210,
+      is_binary: false,
+      is_svg: false,
+      truncated: false,
+      content_type: "text/plain; charset=utf-8",
+      content: [
+        "package main",
+        "",
+        "func StartServer() {",
+        "  port := 8080",
+        "  _ = port",
+        "}",
+        "",
+        "func main() {",
+        "  StartServer()",
+        "}",
+      ].join("\n"),
+      ...blobOverride,
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/overview")) return jsonResponse(SAMPLE_OVERVIEW);
+      if (url.includes("/readme")) {
+        return jsonResponse({
+          ref: "main",
+          path: "README.md",
+          sanitized_html: "<p>README</p>",
+          raw_markdown: "README",
+        });
+      }
+      if (url.includes("/blob?")) return jsonResponse(defaultBlob);
+      if (url.includes("/tree?")) {
+        return jsonResponse({
+          ref: "main",
+          path: "cmd/edge",
+          entries: [
+            {
+              name: "main.go",
+              path: "cmd/edge/main.go",
+              mode: "100644",
+              type: "blob",
+              oid: "blob_main_go_239",
+              size_bytes: 210,
+            },
+          ],
+        });
+      }
+      return jsonResponse({ refs: SAMPLE_OVERVIEW.refs });
+    });
+
+    return new StravinApiClient({ fetchImpl: fetchMock });
+  }
+
+  it("keeps Clone button on repo root and replaces it with More (•••) button on folder and file views", async () => {
+    const client = createMockClient();
+
+    // 1. Root overview keeps Clone and has no More options button
+    const { unmount } = render(
+      <RepoOverviewPage org="stravin-dev" repo="core" client={client} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /clone/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "More options" })).not.toBeInTheDocument();
+    unmount();
+
+    // 2. Folder split view replaces Clone with More options button
+    const folderRender = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="tree"
+        initialPath="cmd/edge"
+        client={client}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "More options" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /clone/i })).not.toBeInTheDocument();
+    folderRender.unmount();
+
+    // 3. File split view replaces Clone with More options button
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="cmd/edge/main.go"
+        client={client}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "More options" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /clone/i })).not.toBeInTheDocument();
+  });
+
+  it("renders folder More menu with Download directory, Copy path, Copy permalink and excludes destructive/center items", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const client = createMockClient();
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="tree"
+        initialPath="cmd/edge"
+        client={client}
+      />,
+    );
+
+    const moreBtn = await screen.findByRole("button", { name: "More options" });
+    fireEvent.click(moreBtn);
+
+    const menu = screen.getByRole("menu", { name: "Directory options" });
+    const downloadLink = within(menu).getByRole("menuitem", { name: "Download directory" });
+    expect(downloadLink).toHaveAttribute(
+      "href",
+      "/api/v1/repos/stravin-dev/core/archive?ref=main&path=cmd%2Fedge",
+    );
+    expect(downloadLink).toHaveAttribute("download", "edge.zip");
+
+    expect(within(menu).queryByText("Delete directory")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Center content")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("View options")).not.toBeInTheDocument();
+
+    // Copy path
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Copy path/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("cmd/edge");
+    });
+
+    // Reopen and Copy permalink
+    fireEvent.click(moreBtn);
+    const reopenedMenu = screen.getByRole("menu", { name: "Directory options" });
+    fireEvent.click(within(reopenedMenu).getByRole("menuitem", { name: /Copy permalink/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/stravin-dev/core/tree/${SAMPLE_OVERVIEW.head_oid}/cmd/edge`,
+      );
+    });
+  });
+
+  it("renders file More menu items, hides Delete file & Center content, and supports Jump to line via menu and L key", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const client = createMockClient();
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="cmd/edge/main.go"
+        client={client}
+      />,
+    );
+
+    const moreBtn = await screen.findByRole("button", { name: "More options" });
+    await screen.findByTestId("code-blob-viewer");
+    fireEvent.click(moreBtn);
+
+    const menu = screen.getByRole("menu", { name: "File options" });
+    expect(within(menu).getByText("Raw file content")).toBeInTheDocument();
+    const downloadItem = within(menu).getByRole("menuitem", { name: /Download/i });
+    expect(downloadItem).toHaveAttribute(
+      "href",
+      "/api/v1/repos/stravin-dev/core/blob?ref=main&path=cmd%2Fedge%2Fmain.go&raw=true",
+    );
+    expect(downloadItem).toHaveAttribute("download", "main.go");
+
+    expect(within(menu).getByRole("menuitem", { name: /Jump to line/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Copy path/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Copy permalink/i })).toBeInTheDocument();
+    expect(within(menu).getByText("View options")).toBeInTheDocument();
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "Show code folding buttons" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "Wrap lines" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "Open symbols on click" }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    expect(within(menu).queryByText("Delete file")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Center content")).not.toBeInTheDocument();
+
+    // Jump to line via menu click
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Jump to line/i }));
+    const dialog = screen.getByRole("dialog", { name: "Jump to line" });
+    const lineInput = within(dialog).getByLabelText("Line number");
+    fireEvent.change(lineInput, { target: { value: "9" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Jump to line" })).not.toBeInTheDocument();
+      expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-selected-line", "9");
+    });
+
+    // Jump to line via 'L' keyboard shortcut
+    fireEvent.keyDown(window, { key: "l" });
+    const dialogByKey = screen.getByRole("dialog", { name: "Jump to line" });
+    const keyInput = within(dialogByKey).getByLabelText("Line number");
+    fireEvent.change(keyInput, { target: { value: "3" } });
+    fireEvent.submit(keyInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Jump to line" })).not.toBeInTheDocument();
+      expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-selected-line", "3");
+    });
+
+    // Copy permalink via keyboard shortcut Mod+Shift+<
+    fireEvent.keyDown(window, { key: "<", metaKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/stravin-dev/core/blob/${SAMPLE_OVERVIEW.head_oid}/cmd/edge/main.go`,
+      );
+    });
+  });
+
+  it("persists View options in localStorage and toggles Wrap lines, Open symbols on click, and code folding buttons", async () => {
+    const client = createMockClient();
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="cmd/edge/main.go"
+        client={client}
+      />,
+    );
+
+    const viewer = await screen.findByTestId("code-blob-viewer");
+    const diffsFile = screen.getByTestId("pierre-diffs-file");
+
+    // Defaults: scroll overflow, code folding enabled (fold buttons rendered for lines 3 and 8)
+    expect(diffsFile).toHaveAttribute("data-overflow", "scroll");
+    expect(viewer).toHaveAttribute("data-code-folding", "true");
+    await waitFor(() => {
+      const foldBtns = viewer.querySelectorAll("button[data-stravin-fold-button]");
+      expect(foldBtns.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Clicking fold button on line 3 collapses lines 4-6
+    const foldBtnLine3 = viewer.querySelector(
+      'button[data-stravin-fold-button][data-fold-line="3"]',
+    ) as HTMLButtonElement;
+    expect(foldBtnLine3).toBeTruthy();
+    fireEvent.click(foldBtnLine3);
+    await waitFor(() => {
+      const line4 = viewer.querySelector('[data-line="4"]') as HTMLElement;
+      expect(line4.getAttribute("data-stravin-folded-hidden")).toBe("true");
+      expect(viewer.querySelector("button[data-stravin-fold-indicator]")).toBeTruthy();
+    });
+
+    // Open More menu and toggle all 3 view options
+    fireEvent.click(screen.getByRole("button", { name: "More options" }));
+    const menu = screen.getByRole("menu", { name: "File options" });
+
+    // 1. Toggle Wrap lines -> ON
+    const wrapToggle = within(menu).getByRole("menuitemcheckbox", { name: "Wrap lines" });
+    fireEvent.click(wrapToggle);
+    expect(wrapToggle).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-overflow", "wrap");
+
+    // 2. Toggle Show code folding buttons -> OFF (unfolds hidden lines and removes fold buttons)
+    const foldToggle = within(menu).getByRole("menuitemcheckbox", {
+      name: "Show code folding buttons",
+    });
+    fireEvent.click(foldToggle);
+    expect(foldToggle).toHaveAttribute("aria-checked", "false");
+    await waitFor(() => {
+      expect(viewer.querySelectorAll("button[data-stravin-fold-button]").length).toBe(0);
+      const line4 = viewer.querySelector('[data-line="4"]') as HTMLElement;
+      expect(line4.getAttribute("data-stravin-folded-hidden")).toBeNull();
+    });
+
+    // 3. Toggle Open symbols on click -> OFF
+    const symbolsToggle = within(menu).getByRole("menuitemcheckbox", {
+      name: "Open symbols on click",
+    });
+    fireEvent.click(symbolsToggle);
+    expect(symbolsToggle).toHaveAttribute("aria-checked", "false");
+
+    // Verify localStorage persistence
+    const stored = JSON.parse(window.localStorage.getItem(CODE_VIEW_OPTIONS_STORAGE_KEY) || "{}");
+    expect(stored).toEqual({
+      showCodeFolding: false,
+      wrapLines: true,
+      openSymbolsOnClick: false,
+    });
+
+    // Clicking a symbol in CodeBlobViewer highlights it WITHOUT opening Symbols side panel
+    const line9 = viewer.querySelector('[data-line="9"]') as HTMLElement;
+    const span = document.createElement("span");
+    span.textContent = "StartServer";
+    line9.appendChild(span);
+    fireEvent.click(span);
+
+    await waitFor(() => {
+      expect(viewer).toHaveAttribute("data-highlighted-symbol", "StartServer");
+    });
+    expect(screen.queryByRole("complementary", { name: "Symbols" })).not.toBeInTheDocument();
+  });
+
+  it("computes foldable ranges for both brace and indentation blocks", () => {
+    const goRanges = computeFoldableRanges("func main() {\n  x := 1\n  _ = x\n}");
+    expect(goRanges).toEqual([{ startLine: 1, endLine: 4 }]);
+
+    const pyRanges = computeFoldableRanges("def greet():\n  msg = 'hi'\n  print(msg)\n\nprint('done')");
+    expect(pyRanges).toEqual([{ startLine: 1, endLine: 3 }]);
   });
 });
