@@ -110,6 +110,11 @@
   --cc-revert-bg: rgba(251, 146, 60, 0.16);
   --cc-revert-border: rgba(251, 146, 60, 0.45);
   --cc-revert-fg: #FDBA74;
+
+  /* Inline Search Qualifier Syntax Highlighting Tokens (Dark defaults) */
+  --search-qualifier-bg: rgba(91, 141, 239, 0.18);
+  --search-qualifier-key: #93C5FD;
+  --search-qualifier-value: #64C5B9;
 }
 
 /* Light mode tokens — aligned to Zensical default scheme (extra.css) */
@@ -171,6 +176,11 @@
   --cc-revert-bg: rgba(234, 88, 12, 0.10);
   --cc-revert-border: rgba(234, 88, 12, 0.35);
   --cc-revert-fg: #C2410C;
+
+  /* Inline Search Qualifier Syntax Highlighting Tokens (Light mode) */
+  --search-qualifier-bg: rgba(29, 78, 216, 0.10);
+  --search-qualifier-key: #1D4ED8;
+  --search-qualifier-value: #0F766E;
 }
 
 /* Pre-paint system light preference before JS hydrates data-theme */
@@ -232,6 +242,10 @@
     --cc-revert-bg: rgba(234, 88, 12, 0.10);
     --cc-revert-border: rgba(234, 88, 12, 0.35);
     --cc-revert-fg: #C2410C;
+
+    --search-qualifier-bg: rgba(29, 78, 216, 0.10);
+    --search-qualifier-key: #1D4ED8;
+    --search-qualifier-value: #0F766E;
   }
 }
 

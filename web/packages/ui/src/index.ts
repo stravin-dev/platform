@@ -222,6 +222,17 @@ export {
 } from "./ConventionalTitle";
 
 export {
+  HighlightedSearchInput,
+  HighlightedSearchQuery,
+  SEARCH_QUALIFIER_KEYS,
+  tokenizeSearchQuery,
+  type HighlightedSearchInputProps,
+  type HighlightedSearchQueryProps,
+  type SearchQualifierKey,
+  type SearchQueryToken,
+} from "./HighlightedSearchInput";
+
+export {
   MergeCommitIcon,
   isMergeCommit,
   resolveCommitDisplayMessage,

@@ -6,6 +6,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { HighlightedSearchInput } from "@stravin/ui";
 
 export interface GlobalSearchModalProps {
   open: boolean;
@@ -294,9 +295,8 @@ export function GlobalSearchModal({
               <circle cx="7" cy="7" r="4.5" />
               <path d="m10.5 10.5 3 3" strokeLinecap="round" />
             </svg>
-            <input
+            <HighlightedSearchInput
               ref={inputRef}
-              type="text"
               role="combobox"
               aria-expanded={true}
               aria-controls="global-search-helpers"
@@ -308,7 +308,6 @@ export function GlobalSearchModal({
               }}
               onKeyDown={handleKeyDown}
               placeholder="Search code, pull requests, actions, repositories, commits, orgs, users…"
-              className="min-w-0 flex-1 bg-transparent font-mono text-sm text-text-primary outline-none placeholder:font-sans placeholder:text-text-muted"
             />
             {query.length > 0 && (
               <button

@@ -175,7 +175,7 @@ describe("@stravin/index-client", () => {
 
     const onNavigate = vi.fn();
     const client = new StravinApiClient({ fetchImpl: fetchMock });
-    render(
+    const { container } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <SearchPage
           initialQuery="repo:acme/platform NewHandler"
@@ -185,12 +185,22 @@ describe("@stravin/index-client", () => {
       </AuthProvider>,
     );
 
+    // Inline qualifier highlighting in /search input mirror
+    const searchMirror = screen.getByTestId("highlighted-search-mirror");
+    expect(
+      searchMirror.querySelector('[data-search-token="qualifier"][data-qualifier-key="repo"]')
+        ?.textContent,
+    ).toBe("repo:acme/platform");
+    expect(searchMirror.querySelector('[data-search-token="text"]')?.textContent).toBe(
+      "NewHandler",
+    );
+
     // Code hit & snippet highlight
     await waitFor(() => {
       expect(screen.getByText("internal/web/handler.go")).toBeInTheDocument();
     });
     expect(screen.getByText("40")).toBeInTheDocument();
-    expect(screen.getByText("NewHandler").tagName).toBe("MARK");
+    expect(container.querySelector("mark")?.textContent).toBe("NewHandler");
     expect(screen.getByText("1 result")).toBeInTheDocument();
     expect(screen.getByText("(42 ms)")).toBeInTheDocument();
     expect(screen.getByText("in acme/platform")).toBeInTheDocument();

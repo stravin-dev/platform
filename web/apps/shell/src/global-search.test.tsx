@@ -135,6 +135,16 @@ describe("Global header search bar, modal overlay, and repo Code Search tab remo
 
     // Type query and submit -> navigates to /search?q=...&type=prs
     fireEvent.change(input, { target: { value: "repo:acme/platform type:prs auth" } });
+
+    // Inline syntax highlighting in modal search input mirror
+    const modalQualifiers = dialog.querySelectorAll('[data-search-token="qualifier"]');
+    expect(Array.from(modalQualifiers).map((el) => el.textContent)).toEqual([
+      "repo:acme/platform",
+      "type:prs",
+    ]);
+    const modalTexts = dialog.querySelectorAll('[data-search-token="text"]');
+    expect(Array.from(modalTexts).map((el) => el.textContent)).toEqual(["auth"]);
+
     fireEvent.submit(input.closest("form")!);
 
     expect(screen.queryByRole("dialog", { name: "Global search" })).not.toBeInTheDocument();
@@ -142,6 +152,19 @@ describe("Global header search bar, modal overlay, and repo Code Search tab remo
     const params = new URLSearchParams(window.location.search);
     expect(params.get("q")).toBe("repo:acme/platform type:prs auth");
     expect(params.get("type")).toBe("prs");
+
+    // Top-header search bar displays the active query with inline filter highlighting
+    const headerQuery = screen.getByTestId("header-search-query");
+    expect(
+      Array.from(headerQuery.querySelectorAll('[data-search-token="qualifier"]')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["repo:acme/platform", "type:prs"]);
+    expect(
+      Array.from(headerQuery.querySelectorAll('[data-search-token="text"]')).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["auth"]);
   });
 
   it("removes Code Search tab from desktop and mobile repo tab menus", () => {
