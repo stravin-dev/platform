@@ -982,4 +982,127 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     });
     unmountCommit();
   });
+
+  it("renders Public, Private, and Internal visibility badges next to the repo selector on repo routes (#209)", async () => {
+    const baseRepos = mockRepos("acme", ["public-repo", "private-repo", "internal-repo"]);
+    const repos: RepositoryItem[] = [
+      { ...baseRepos[0]!, visibility: "public" },
+      { ...baseRepos[1]!, visibility: "private" },
+      { ...baseRepos[2]!, visibility: "internal" },
+    ];
+    const client = createStubClient(
+      { acme: repos },
+      {
+        "acme/public-repo": { kind: "repo", org: "acme", repo: "public-repo" },
+        "acme/private-repo": { kind: "repo", org: "acme", repo: "private-repo" },
+        "acme/internal-repo": { kind: "repo", org: "acme", repo: "internal-repo" },
+      },
+    );
+
+    const cases: Array<{ repo: string; expectedLabel: string }> = [
+      { repo: "public-repo", expectedLabel: "Public" },
+      { repo: "private-repo", expectedLabel: "Private" },
+      { repo: "internal-repo", expectedLabel: "Internal" },
+    ];
+
+    for (const tc of cases) {
+      window.history.pushState(null, "", `/acme/${tc.repo}`);
+      const { unmount } = render(
+        <App client={client} initialSession={{ authenticated: false }} />,
+      );
+
+      const header = screen.getByRole("banner");
+      const switcherBtn = await within(header).findByRole("button", {
+        name: "Switch repository",
+      });
+      const badge = await within(header).findByTestId("header-repo-visibility");
+      expect(badge).toHaveTextContent(tc.expectedLabel);
+      // Verify badge is rendered directly after the repo switcher control in the header breadcrumb row
+      const switcherContainer = switcherBtn.parentElement;
+      const badgeContainer = badge.parentElement;
+      expect(switcherContainer?.nextElementSibling).toBe(badgeContainer);
+
+      unmount();
+    }
+  });
+
+  it("falls back to repo overview metadata for visibility badge on direct deep link when not in ownerRepos (#209)", async () => {
+    const fallbackRepo = mockRepos("acme", ["deep-linked"])[0]!;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/resolve?")) {
+        return new Response(
+          JSON.stringify({ kind: "repo", org: "acme", repo: "deep-linked" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/orgs/acme/repos") || url.includes("/users/acme/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/v1/repos/acme/deep-linked/overview")) {
+        return new Response(
+          JSON.stringify({
+            repository: { ...fallbackRepo, visibility: "public" },
+            ref: "main",
+            default_branch: "main",
+            branch_count: 1,
+            tag_count: 0,
+            refs: [],
+            total_commits: 1,
+            entries: [],
+            languages: [],
+            readme: { present: false },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    window.history.pushState(null, "", "/acme/deep-linked");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const header = screen.getByRole("banner");
+    const badge = await within(header).findByTestId("header-repo-visibility");
+    expect(badge).toHaveTextContent("Public");
+  });
+
+  it("hides header visibility badge on non-repository routes and when visibility is unknown (#209)", async () => {
+    const client = createStubClient(
+      { acme: mockRepos("acme", ["widgets"]) },
+      {
+        alice: { kind: "user", username: "alice", canonical_path: "alice" },
+        acme: { kind: "org", org: "acme", canonical_path: "acme", redirect: false },
+      },
+    );
+
+    const nonRepoRoutes = ["/", "/search", "/settings", "/alice", "/acme"];
+    for (const route of nonRepoRoutes) {
+      window.history.pushState(null, "", route);
+      const { unmount } = render(
+        <App client={client} initialSession={{ authenticated: false }} />,
+      );
+      const header = screen.getByRole("banner");
+      expect(within(header).queryByTestId("header-repo-visibility")).not.toBeInTheDocument();
+      unmount();
+    }
+
+    // Repo route where repo is absent from ownerRepos and overview 404s -> badge stays hidden
+    const emptyClient = createStubClient(
+      {},
+      { "acme/unknown": { kind: "repo", org: "acme", repo: "unknown" } },
+    );
+    window.history.pushState(null, "", "/acme/unknown");
+    render(<App client={emptyClient} initialSession={{ authenticated: false }} />);
+    const header = screen.getByRole("banner");
+    await within(header).findByRole("button", { name: "Switch repository" });
+    expect(within(header).queryByTestId("header-repo-visibility")).not.toBeInTheDocument();
+  });
 });

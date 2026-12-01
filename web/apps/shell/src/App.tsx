@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AuthProvider,
+  Badge,
   Button,
   NotificationBell,
   ResponsiveDrawer,
@@ -18,6 +19,7 @@ import {
   ThemeProvider,
   ThemeToggle,
   useAuth,
+  type RepoVisibility,
   type RepositoryItem,
   type SessionUser,
   type StravinApiClient,
@@ -78,6 +80,19 @@ const SettingsPage = lazy(() => import("@stravin/settings"));
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
 
+function formatRepoVisibilityLabel(visibility: string | undefined): string | null {
+  switch (visibility?.toLowerCase()) {
+    case "public":
+      return "Public";
+    case "private":
+      return "Private";
+    case "internal":
+      return "Internal";
+    default:
+      return null;
+  }
+}
+
 function ShellLayout() {
   const { session, loading, client, signOut, openAuthModal } = useAuth();
   const [locationPath, setLocationPath] = useState<string>(
@@ -88,7 +103,14 @@ function ShellLayout() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
-  const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
+  const [ownerReposState, setOwnerReposState] = useState<{
+    org: string;
+    repos: RepositoryItem[];
+  } | null>(null);
+  const [fallbackRepoVisibility, setFallbackRepoVisibility] = useState<{
+    key: string;
+    visibility: RepoVisibility;
+  } | null>(null);
   const [resolvedBareRoute, setResolvedBareRoute] = useState<{
     path: string;
     tab?: string;
@@ -136,31 +158,90 @@ function ShellLayout() {
         ? effectiveRoute.tab
         : null;
 
+  const ownerReposLoadedForActiveOrg = Boolean(activeOrg && ownerReposState?.org === activeOrg);
+  const ownerRepos = useMemo(
+    () => (ownerReposLoadedForActiveOrg ? ownerReposState?.repos ?? [] : []),
+    [ownerReposLoadedForActiveOrg, ownerReposState],
+  );
+
   useEffect(() => {
     if (!isRepoSurface || !activeOrg) {
-      setOwnerRepos([]);
+      setOwnerReposState(null);
       return;
     }
     let active = true;
     client
       .listOrgRepos(activeOrg)
       .then((list) => {
-        if (active) setOwnerRepos(list);
+        if (active) setOwnerReposState({ org: activeOrg, repos: list });
       })
       .catch(() =>
         client
           .listUserRepos(activeOrg)
           .then((list) => {
-            if (active) setOwnerRepos(list);
+            if (active) setOwnerReposState({ org: activeOrg, repos: list });
           })
           .catch(() => {
-            if (active) setOwnerRepos([]);
+            if (active) setOwnerReposState({ org: activeOrg, repos: [] });
           }),
       );
     return () => {
       active = false;
     };
   }, [activeOrg, client, isRepoSurface]);
+
+  const activeRepoKey = isRepoSurface && activeOrg && activeRepo ? `${activeOrg}/${activeRepo}` : null;
+  const matchedOwnerRepo = useMemo(
+    () => (activeRepo ? ownerRepos.find((r) => r.name === activeRepo) : undefined),
+    [activeRepo, ownerRepos],
+  );
+
+  useEffect(() => {
+    if (
+      !isRepoSurface ||
+      !activeOrg ||
+      !activeRepo ||
+      !activeRepoKey ||
+      !ownerReposLoadedForActiveOrg ||
+      matchedOwnerRepo ||
+      typeof client.getRepoOverview !== "function"
+    ) {
+      return;
+    }
+    let active = true;
+    client
+      .getRepoOverview(activeOrg, activeRepo)
+      .then((overview) => {
+        const visibility = overview?.repository?.visibility;
+        if (active && visibility) {
+          setFallbackRepoVisibility({ key: activeRepoKey, visibility });
+        }
+      })
+      .catch(() => {
+        // Ignore metadata fetch errors; badge stays hidden when visibility is unknown.
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    activeOrg,
+    activeRepo,
+    activeRepoKey,
+    client,
+    isRepoSurface,
+    matchedOwnerRepo,
+    ownerReposLoadedForActiveOrg,
+  ]);
+
+  const activeRepoVisibilityLabel = useMemo(() => {
+    if (!isRepoSurface || !activeRepoKey) return null;
+    const visibility =
+      matchedOwnerRepo?.visibility ??
+      (fallbackRepoVisibility?.key === activeRepoKey
+        ? fallbackRepoVisibility.visibility
+        : undefined);
+    return formatRepoVisibilityLabel(visibility);
+  }, [activeRepoKey, fallbackRepoVisibility, isRepoSurface, matchedOwnerRepo]);
 
   useEffect(() => {
     const onPopState = () =>
@@ -525,6 +606,14 @@ function ShellLayout() {
                   }}
                   onNavigate={navigate}
                 />
+
+                {activeRepoVisibilityLabel && (
+                  <span className="hidden shrink-0 sm:inline-flex">
+                    <Badge variant="neutral" data-testid="header-repo-visibility">
+                      {activeRepoVisibilityLabel}
+                    </Badge>
+                  </span>
+                )}
               </>
             )}
           </div>

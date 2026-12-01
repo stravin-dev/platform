@@ -1012,7 +1012,7 @@ export interface OrgTeamView {
   created_at: string;
 }
 
-export type RepoVisibility = "public" | "private";
+export type RepoVisibility = "public" | "private" | "internal";
 export type RepoOwnerType = "user" | "org";
 export type RepoCIStatus = "passing" | "running" | "failing" | "none";
 

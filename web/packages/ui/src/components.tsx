@@ -57,6 +57,7 @@ export interface BadgeProps {
   variant?: BadgeVariant;
   className?: string;
   title?: string;
+  "data-testid"?: string;
 }
 
 export function Badge({
@@ -64,10 +65,12 @@ export function Badge({
   variant = "neutral",
   className = "",
   title,
+  "data-testid": testId,
 }: BadgeProps) {
   return (
     <span
       title={title}
+      data-testid={testId}
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium leading-tight ${BADGE_CLASSES[variant]} ${className}`}
     >
       {children}
