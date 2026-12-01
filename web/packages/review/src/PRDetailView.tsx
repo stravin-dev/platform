@@ -932,11 +932,6 @@ export function PRDetailView({
             >
               {pr.state}
             </Badge>
-            <VerifiedBadge
-              status={signature?.status ?? pr.head_signature_status}
-              keyFingerprint={signature?.key_fingerprint}
-              signerEmail={signature?.signer_principal_id}
-            />
           </div>
           <h1 className="font-display text-xl font-semibold text-text-primary">
             <ConventionalTitle text={pr.title} />{" "}

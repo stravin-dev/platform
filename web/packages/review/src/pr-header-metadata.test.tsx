@@ -1,9 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
+  ThemeProvider,
   type PullRequest,
   type SessionUser,
   type VerifiedCommit,
@@ -272,9 +273,11 @@ describe("PRDetailView header metadata (#199)", () => {
     });
 
     render(
-      <AuthProvider initialSession={authedSession} client={client}>
-        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
-      </AuthProvider>,
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
     );
 
     const diffstat = await screen.findByTestId("pr-header-diffstat");
@@ -292,5 +295,31 @@ describe("PRDetailView header metadata (#199)", () => {
     // PR header diffstat still reflects the full PR (+100 -20), not the single commit (+5 -1).
     expect(screen.getByTestId("pr-header-diffstat")).toHaveTextContent("+100");
     expect(screen.getByTestId("pr-header-diffstat")).toHaveTextContent("-20");
+  });
+
+  it("renders PR state badge in the header without a duplicate signature VerifiedBadge (#201)", async () => {
+    const { client, pr } = createClient({ repoId: "acme/platform" });
+
+    render(
+      <AuthProvider initialSession={authedSession} client={client}>
+        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+      </AuthProvider>,
+    );
+
+    const backButton = await screen.findByRole("button", { name: "← Pull Requests" });
+    const headerBadgeRow = backButton.parentElement!;
+
+    expect(within(headerBadgeRow).getByText("OPEN")).toBeInTheDocument();
+    expect(
+      within(headerBadgeRow).queryByText(/^(Verified|Unverified|Invalid Sig|Unknown Key|Key Expired|Email Mismatch)$/i),
+    ).not.toBeInTheDocument();
+
+    // Sidebar Commit Signature panel remains intact.
+    const signatureHeadings = screen.getAllByText("Commit Signature");
+    expect(signatureHeadings.length).toBeGreaterThan(0);
+    for (const heading of signatureHeadings) {
+      const signaturePanel = heading.closest("section") ?? heading.parentElement!.parentElement!;
+      expect(within(signaturePanel).getByText("Verified")).toBeInTheDocument();
+    }
   });
 });
