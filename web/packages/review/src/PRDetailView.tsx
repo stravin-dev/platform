@@ -13,6 +13,7 @@ import {
   Avatar,
   Badge,
   Button,
+  CommitShaActions,
   ConventionalTitle,
   EmptyState,
   MergeCommitIcon,
@@ -211,140 +212,6 @@ function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
         )}
       </button>
     </span>
-  );
-}
-
-interface CommitShaActionsProps {
-  repoId: string;
-  oid: string;
-  commitDiffHref: string;
-  onSelectCommit?: () => void;
-}
-
-function CommitShaActions({
-  repoId,
-  oid,
-  commitDiffHref,
-  onSelectCommit,
-}: CommitShaActionsProps) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const shortOid = oid.slice(0, 7);
-  const parsedRepo = splitRepoSlug(repoId);
-  const browseTreeHref = parsedRepo
-    ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", oid)
-    : `#tree-${encodeURIComponent(oid)}`;
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(oid);
-      setCopied(true);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
-
-  return (
-    <div className="inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border-subtle bg-canvas">
-      <a
-        href={commitDiffHref}
-        title={oid}
-        onClick={(e) => {
-          if (
-            !onSelectCommit ||
-            e.metaKey ||
-            e.ctrlKey ||
-            e.shiftKey ||
-            e.altKey ||
-            e.button !== 0
-          ) {
-            return;
-          }
-          e.preventDefault();
-          onSelectCommit();
-        }}
-        className="inline-flex h-7 items-center px-2 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-      >
-        {shortOid}
-      </a>
-      <button
-        type="button"
-        onClick={() => void handleCopy()}
-        aria-label="Copy full SHA"
-        title={copied ? "Copied" : "Copy full SHA"}
-        data-copied={copied ? "true" : undefined}
-        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center border-l border-border-subtle text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-      >
-        {copied ? (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="text-strata-teal"
-          >
-            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-          </svg>
-        ) : (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-          </svg>
-        )}
-      </button>
-      <a
-        href={browseTreeHref}
-        aria-label="Browse repository at this point in the history"
-        title="Browse repository at this point in the history"
-        className="inline-flex h-7 w-7 items-center justify-center border-l border-border-subtle text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-      >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M5.5 4.5 2 8l3.5 3.5" />
-          <path d="M10.5 4.5 14 8l-3.5 3.5" />
-        </svg>
-      </a>
-    </div>
   );
 }
 
@@ -824,9 +691,17 @@ export function PRDetailView({
             signerEmail={signature?.signer_principal_id}
           />
           {pr.head_commit_oid && (
-            <p className="font-mono text-[11px] text-text-muted">
-              HEAD: {pr.head_commit_oid.slice(0, 12)}
-            </p>
+            <div className="flex items-center gap-2 text-xs text-text-muted">
+              <span className="font-mono text-[11px]">HEAD</span>
+              <CommitShaActions
+                repoId={repoId}
+                oid={pr.head_commit_oid}
+                commitHref={resolveCommitDiffUrl(pr.head_commit_oid)}
+                onCommitClick={() =>
+                  applyDiffScope({ kind: "commit", oid: pr.head_commit_oid })
+                }
+              />
+            </div>
           )}
         </div>
       </Panel>
@@ -1194,9 +1069,16 @@ export function PRDetailView({
                                 signerEmail={c.author_email}
                                 compact
                               />
-                              <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-xs text-text-muted">
-                                {shortOid}
-                              </span>
+                              <CommitShaActions
+                                repoId={repoId}
+                                oid={c.oid}
+                                shortOid={c.short_oid}
+                                commitHref={resolveCommitDiffUrl(c.oid)}
+                                onCommitClick={() =>
+                                  applyDiffScope({ kind: "commit", oid: c.oid })
+                                }
+                                showBrowse
+                              />
                             </div>
                           </li>
                         );
@@ -1487,8 +1369,10 @@ export function PRDetailView({
                                 <CommitShaActions
                                   repoId={repoId}
                                   oid={c.oid}
-                                  commitDiffHref={commitDiffHref}
-                                  onSelectCommit={openCommitDiff}
+                                  shortOid={c.short_oid}
+                                  commitHref={commitDiffHref}
+                                  onCommitClick={openCommitDiff}
+                                  showBrowse
                                 />
                               </div>
                             </li>
@@ -1511,6 +1395,8 @@ export function PRDetailView({
                 commits={commits}
                 headCommitOid={pr.head_commit_oid}
                 jobsByRunId={runJobsById}
+                buildCommitDiffUrl={resolveCommitDiffUrl}
+                onSelectCommit={(oid) => applyDiffScope({ kind: "commit", oid })}
                 getJobLogStreamUrl={
                   typeof client.jobLogStreamUrl === "function"
                     ? (jobId) => client.jobLogStreamUrl(jobId)

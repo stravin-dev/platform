@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Button,
+  CommitShaActions,
   EmptyState,
   apiClient,
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   useOptionalAuth,
   type RefEntry,
@@ -165,9 +167,22 @@ export function TagsPage({
                       {tag.short_name}
                     </button>
                     {tag.target_oid && (
-                      <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-text-muted">
-                        {tag.target_oid.slice(0, 7)}
-                      </span>
+                      <CommitShaActions
+                        org={org}
+                        repo={repo}
+                        oid={tag.target_oid}
+                        showBrowse
+                        onCommitClick={
+                          onNavigate
+                            ? () => navigateTo(buildCommitPath(org, repo, tag.target_oid))
+                            : undefined
+                        }
+                        onBrowseClick={
+                          onNavigate
+                            ? () => navigateTo(buildCodePath(org, repo, "tree", tag.target_oid))
+                            : undefined
+                        }
+                      />
                     )}
                   </div>
 

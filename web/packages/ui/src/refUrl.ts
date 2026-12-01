@@ -54,6 +54,20 @@ export function buildCodePath(
 }
 
 /**
+ * Splits a repository slug ("org/repo" or nested "org/suborg/repo") into
+ * its organization path and repository name. Returns null when fewer than
+ * two non-empty segments are present.
+ */
+export function splitRepoSlug(repoId: string): { org: string; repo: string } | null {
+  const segments = repoId.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  return {
+    org: segments.slice(0, -1).join("/"),
+    repo: segments[segments.length - 1]!,
+  };
+}
+
+/**
  * Builds a single-commit detail URL, preserving nested-org "/-/" rules.
  */
 export function buildCommitPath(org: string, repo: string, oid: string): string {

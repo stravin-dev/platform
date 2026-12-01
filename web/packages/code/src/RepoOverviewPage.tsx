@@ -12,11 +12,13 @@ import {
   Avatar,
   Badge,
   Button,
+  CommitShaActions,
   ConventionalTitle,
   EmptyState,
   VerifiedBadge,
   apiClient,
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
@@ -1226,9 +1228,17 @@ export function RepoOverviewPage({
                       signerEmail={treeCommit.author_email}
                       compact
                     />
-                    <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-link">
-                      {treeCommit.short_oid || treeCommit.oid.slice(0, 7)}
-                    </span>
+                    <CommitShaActions
+                      org={org}
+                      repo={repo}
+                      oid={treeCommit.oid}
+                      shortOid={treeCommit.short_oid}
+                      onCommitClick={
+                        onNavigate
+                          ? () => onNavigate(buildCommitPath(org, repo, treeCommit.oid))
+                          : undefined
+                      }
+                    />
                     {treeCommit.author_time && (
                       <span className="text-text-muted">
                         {formatRelativeTime(treeCommit.author_time)}

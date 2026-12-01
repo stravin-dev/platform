@@ -1046,9 +1046,28 @@ describe("CommitLogPage (#53)", () => {
     fireEvent.click(screen.getByLabelText("Toggle commit message body for a8f31c9"));
     expect(screen.getByText("Adds range-GET index streaming for packfiles.")).toBeInTheDocument();
 
+    // Commit SHA link, copy button, and browse-tree link
+    const shaLink = screen.getByRole("link", { name: "a8f31c9" });
+    expect(shaLink).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/commit/a8f31c9000000000000000000000000000000000",
+    );
+    fireEvent.click(shaLink);
+    expect(onNavigate).toHaveBeenCalledWith(
+      "/stravin-dev/core/commit/a8f31c9000000000000000000000000000000000",
+    );
+
+    expect(screen.getAllByRole("button", { name: "Copy full commit SHA" }).length).toBeGreaterThan(0);
+
     // Navigate to tree at commit OID
-    const browseButtons = screen.getAllByRole("button", { name: "Browse" });
-    fireEvent.click(browseButtons[0]!);
+    const browseLinks = screen.getAllByRole("link", {
+      name: "Browse repository at this commit",
+    });
+    expect(browseLinks[0]).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/tree/a8f31c9000000000000000000000000000000000",
+    );
+    fireEvent.click(browseLinks[0]!);
     expect(onNavigate).toHaveBeenCalledWith(
       "/stravin-dev/core/tree/a8f31c9000000000000000000000000000000000",
     );
@@ -1249,7 +1268,12 @@ describe("CommitLogPage (#53)", () => {
     expect(mergeRow?.className).toContain("opacity-65");
     expect(mergeRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
     expect(mergeRow?.textContent).toContain("1111111");
-    expect(mergeRow?.textContent).toContain("Browse");
+    expect(
+      mergeRow?.querySelector('a[aria-label="Browse repository at this commit"]'),
+    ).not.toBeNull();
+    expect(
+      mergeRow?.querySelector('button[aria-label="Copy full commit SHA"]'),
+    ).not.toBeNull();
 
     const normalDesc = screen.getByText("upgrade PR Checks tab (#191)");
     const normalRow = normalDesc.closest("li");
@@ -1513,5 +1537,110 @@ describe("Tags navigation and TagsPage (#147)", () => {
     );
     const branchBtn = await screen.findByLabelText(/Switch branch or tag/i);
     expect(branchBtn).toHaveTextContent("main");
+  });
+});
+
+describe("Unified CommitShaActions across @stravin/code views (#202)", () => {
+  it("renders commit link + copy (no browse) in RepoOverviewPage latest commit bar, and full 3-control pill in BranchesPage and TagsPage", async () => {
+    const onNavigate = vi.fn();
+    const overviewFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/overview")) return jsonResponse(SAMPLE_OVERVIEW);
+      if (url.includes("/tree")) {
+        return jsonResponse({
+          ref: "main",
+          path: "",
+          entries: [],
+          latest_commit: SAMPLE_OVERVIEW.latest_commit,
+        });
+      }
+      if (url.includes("/readme")) return jsonResponse({ error: "not found" }, 404);
+      if (url.includes("/refs")) {
+        return jsonResponse({
+          refs: [
+            {
+              name: "refs/heads/main",
+              short_name: "main",
+              kind: "branch",
+              target_oid: "a8f31c9000000000000000000000000000000000",
+              is_default: true,
+            },
+            {
+              name: "refs/tags/v1.0.0",
+              short_name: "v1.0.0",
+              kind: "tag",
+              target_oid: "b9e42d0000000000000000000000000000000000",
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl: overviewFetch });
+
+    // 1. RepoOverviewPage latest commit bar: commit link + copy, NO browse link
+    const { unmount } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+    const overviewShaLink = await screen.findByRole("link", { name: "a8f31c9" });
+    expect(overviewShaLink).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/commit/a8f31c9000000000000000000000000000000000",
+    );
+    expect(screen.getByRole("button", { name: "Copy full commit SHA" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Browse repository at this commit" }),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // 2. BranchesPage: commit link + copy + browse link
+    const { unmount: unmountBranches } = render(
+      <BranchesPage
+        org="stravin-dev"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+    const branchShaLink = await screen.findByRole("link", { name: "a8f31c9" });
+    expect(branchShaLink).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/commit/a8f31c9000000000000000000000000000000000",
+    );
+    expect(screen.getByRole("button", { name: "Copy full commit SHA" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Browse repository at this commit" }),
+    ).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/tree/a8f31c9000000000000000000000000000000000",
+    );
+    unmountBranches();
+
+    // 3. TagsPage: commit link + copy + browse link
+    render(
+      <TagsPage
+        org="stravin-dev"
+        repo="core"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+    const tagShaLink = await screen.findByRole("link", { name: "b9e42d0" });
+    expect(tagShaLink).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/commit/b9e42d0000000000000000000000000000000000",
+    );
+    expect(screen.getByRole("button", { name: "Copy full commit SHA" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Browse repository at this commit" }),
+    ).toHaveAttribute(
+      "href",
+      "/stravin-dev/core/tree/b9e42d0000000000000000000000000000000000",
+    );
   });
 });
