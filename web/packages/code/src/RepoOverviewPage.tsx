@@ -172,6 +172,7 @@ export function RepoOverviewPage({
   const [cloneProtocol, setCloneProtocol] = useState<"https" | "ssh">("https");
   const [copiedClone, setCopiedClone] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(false);
+  const blobCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [goToFileOpen, setGoToFileOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
@@ -192,8 +193,20 @@ export function RepoOverviewPage({
     return () => {
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
+      if (blobCopyTimerRef.current !== null) {
+        clearTimeout(blobCopyTimerRef.current);
+        blobCopyTimerRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (blobCopyTimerRef.current !== null) {
+      clearTimeout(blobCopyTimerRef.current);
+      blobCopyTimerRef.current = null;
+    }
+    setCopiedBlob(false);
+  }, [blob?.path, activeRef]);
 
   useEffect(() => {
     if (mode !== "blob") {
@@ -670,6 +683,22 @@ export function RepoOverviewPage({
     }
   };
 
+  const handleCopyBlob = async (value: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedBlob(true);
+      if (blobCopyTimerRef.current !== null) {
+        clearTimeout(blobCopyTimerRef.current);
+      }
+      blobCopyTimerRef.current = setTimeout(() => {
+        setCopiedBlob(false);
+        blobCopyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      setCopiedBlob(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="w-full py-12 text-center text-sm text-text-muted">
@@ -721,6 +750,9 @@ export function RepoOverviewPage({
   const parentPath = pathSegments.slice(0, -1).join("/");
   const languages: LanguageBreakdown[] = overview.languages ?? [];
   const blobLines = blob?.content !== undefined ? blob.content.split("\n") : [];
+  const blobRawUrl = blob ? client.getRepoRawBlobUrl(org, repo, displayRef, blob.path) : "";
+  const blobFileName = blob ? blob.name || blob.path.split("/").pop() || "file" : "";
+  const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
 
   return (
     <div className="w-full space-y-5">
@@ -1095,7 +1127,7 @@ export function RepoOverviewPage({
                       aria-expanded={mobileTreeOpen}
                       aria-controls="mobile-file-tree-drawer"
                       onClick={() => setMobileTreeOpen((prev) => !prev)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link hover:bg-surface-elevated lg:hidden"
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link hover:bg-surface-elevated lg:hidden"
                     >
                       <span aria-hidden="true">☰</span>
                       <span>Files</span>
@@ -1118,30 +1150,83 @@ export function RepoOverviewPage({
                     {blob.truncated && <Badge variant="warning">Truncated</Badge>}
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {!blob.is_binary && !blob.is_svg && blob.content !== undefined && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void copyText(blob.content ?? "", setCopiedBlob)}
-                      >
-                        {copiedBlob ? "Copied" : "Copy"}
-                      </Button>
-                    )}
+                  <div
+                    data-testid="file-blob-actions"
+                    className="inline-flex h-8 shrink-0 items-stretch divide-x divide-border-subtle overflow-hidden rounded-md border border-border-subtle bg-surface"
+                  >
                     <a
-                      href={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
-                      download={blob.name}
-                      className="inline-flex items-center rounded-md border border-border-subtle bg-canvas px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
+                      href={blobRawUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-full items-center px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
                     >
                       Raw
                     </a>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void openTree(parentPath)}
+                    {canCopyBlob && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyBlob(blob.content ?? "")}
+                        aria-label="Copy raw file contents"
+                        title={copiedBlob ? "Copied" : "Copy raw file contents"}
+                        data-copied={copiedBlob ? "true" : undefined}
+                        className="inline-flex h-full w-8 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                      >
+                        {copiedBlob ? (
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.75"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="text-strata-teal"
+                          >
+                            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                          </svg>
+                        ) : (
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+                            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+                          </svg>
+                        )}
+                      </button>
+                    )}
+                    <a
+                      href={blobRawUrl}
+                      download={blobFileName}
+                      aria-label="Download file"
+                      title="Download file"
+                      className="inline-flex h-full w-8 items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
                     >
-                      Back to tree
-                    </Button>
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 16 16"
+                        width="14"
+                        height="14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M8 2.5v7.5" />
+                        <path d="M5 7.25 8 10.25 11 7.25" />
+                        <path d="M2.5 11.25v1.5A1.25 1.25 0 0 0 3.75 14h8.5a1.25 1.25 0 0 0 1.25-1.25v-1.5" />
+                      </svg>
+                    </a>
                   </div>
                 </header>
 
@@ -1150,7 +1235,7 @@ export function RepoOverviewPage({
                 ) : (
                   <CodeBlobViewer
                     blob={blob}
-                    rawUrl={client.getRepoRawBlobUrl(org, repo, displayRef, blob.path)}
+                    rawUrl={blobRawUrl}
                     resolvedTheme={resolvedTheme}
                   />
                 )}

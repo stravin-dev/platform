@@ -917,6 +917,94 @@ describe("RepoOverviewPage", () => {
     const mainGoBtn = within(treeSection).getByRole("button", { name: "main.go" });
     expect(within(mainGoBtn.parentElement!).getByTestId("repo-entry-icon-file")).toBeInTheDocument();
   });
+
+  it("renders unified h-8 [ Raw | Copy | Download ] pill group and removes Back to tree (#224)", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { client } = createMockClient();
+    const { unmount } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    const actions = await screen.findByTestId("file-blob-actions");
+    expect(actions.className).toContain("inline-flex");
+    expect(actions.className).toContain("h-8");
+    expect(actions.className).toContain("items-stretch");
+    expect(actions.className).toContain("divide-x");
+    expect(actions.className).toContain("overflow-hidden");
+    expect(actions.className).toContain("rounded-md");
+    expect(actions.className).toContain("border");
+
+    // Sibling header toggle button matches h-8 height
+    expect(screen.getByTestId("mobile-file-tree-toggle").className).toContain("h-8");
+
+    // Segment 1: Raw opens in a new tab without download attribute
+    const rawLink = within(actions).getByRole("link", { name: "Raw" });
+    expect(rawLink).toHaveAttribute(
+      "href",
+      "/api/v1/repos/stravin-dev/core/blob?ref=main&path=cmd%2Fmain.go&raw=true",
+    );
+    expect(rawLink).toHaveAttribute("target", "_blank");
+    expect(rawLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(rawLink).not.toHaveAttribute("download");
+    expect(rawLink.className).toContain("h-full");
+
+    // Segment 2: Copy copies raw file contents and shows copied feedback
+    const copyBtn = within(actions).getByRole("button", { name: "Copy raw file contents" });
+    expect(copyBtn.className).toContain("h-full");
+    expect(copyBtn).not.toHaveAttribute("data-copied");
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(SAMPLE_TEXT_BLOB.content);
+      expect(copyBtn).toHaveAttribute("data-copied", "true");
+      expect(copyBtn).toHaveAttribute("title", "Copied");
+    });
+
+    // Segment 3: Download links to raw URL with exact file basename
+    const downloadLink = within(actions).getByRole("link", { name: "Download file" });
+    expect(downloadLink).toHaveAttribute(
+      "href",
+      "/api/v1/repos/stravin-dev/core/blob?ref=main&path=cmd%2Fmain.go&raw=true",
+    );
+    expect(downloadLink).toHaveAttribute("download", "main.go");
+    expect(downloadLink.className).toContain("h-full");
+
+    // Back to tree button is removed
+    expect(screen.queryByRole("button", { name: "Back to tree" })).not.toBeInTheDocument();
+    unmount();
+
+    // Binary/SVG blob omits Copy segment while keeping Raw and Download
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="icon.svg"
+        client={client}
+      />,
+    );
+
+    const svgActions = await screen.findByTestId("file-blob-actions");
+    expect(within(svgActions).getByRole("link", { name: "Raw" })).toHaveAttribute("target", "_blank");
+    expect(
+      within(svgActions).queryByRole("button", { name: "Copy raw file contents" }),
+    ).not.toBeInTheDocument();
+    const svgDownload = within(svgActions).getByRole("link", { name: "Download file" });
+    expect(svgDownload).toHaveAttribute("download", "icon.svg");
+    expect(screen.queryByRole("button", { name: "Back to tree" })).not.toBeInTheDocument();
+  });
 });
 
 describe("CodeBlobViewer & language detection (#55)", () => {
