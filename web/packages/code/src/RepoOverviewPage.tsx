@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent as ReactFormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -143,6 +144,77 @@ function buildCloneUrls(org: string, repo: string): { httpsUrl: string; sshUrl: 
   };
 }
 
+export const CODE_VIEW_OPTIONS_STORAGE_KEY = "stravin.codeViewOptions";
+
+export interface CodeViewOptions {
+  showCodeFolding: boolean;
+  wrapLines: boolean;
+  openSymbolsOnClick: boolean;
+}
+
+export const DEFAULT_CODE_VIEW_OPTIONS: CodeViewOptions = {
+  showCodeFolding: true,
+  wrapLines: false,
+  openSymbolsOnClick: true,
+};
+
+export function readStoredCodeViewOptions(): CodeViewOptions {
+  if (typeof window === "undefined") return { ...DEFAULT_CODE_VIEW_OPTIONS };
+  try {
+    const raw = window.localStorage.getItem(CODE_VIEW_OPTIONS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CODE_VIEW_OPTIONS };
+    const parsed = JSON.parse(raw) as Partial<CodeViewOptions> | null;
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_CODE_VIEW_OPTIONS };
+    return {
+      showCodeFolding:
+        typeof parsed.showCodeFolding === "boolean"
+          ? parsed.showCodeFolding
+          : DEFAULT_CODE_VIEW_OPTIONS.showCodeFolding,
+      wrapLines:
+        typeof parsed.wrapLines === "boolean"
+          ? parsed.wrapLines
+          : DEFAULT_CODE_VIEW_OPTIONS.wrapLines,
+      openSymbolsOnClick:
+        typeof parsed.openSymbolsOnClick === "boolean"
+          ? parsed.openSymbolsOnClick
+          : DEFAULT_CODE_VIEW_OPTIONS.openSymbolsOnClick,
+    };
+  } catch {
+    return { ...DEFAULT_CODE_VIEW_OPTIONS };
+  }
+}
+
+export function writeStoredCodeViewOptions(options: CodeViewOptions): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CODE_VIEW_OPTIONS_STORAGE_KEY, JSON.stringify(options));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
+function triggerFileDownload(url: string, filename: string): void {
+  if (typeof document === "undefined" || !url) return;
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener noreferrer";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
 export function RepoOverviewPage({
   org,
   repo,
@@ -177,6 +249,13 @@ export function RepoOverviewPage({
   const [refTab, setRefTab] = useState<"branch" | "tag">("branch");
   const [refSearch, setRefSearch] = useState("");
   const [cloneMenuOpen, setCloneMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [jumpToLineOpen, setJumpToLineOpen] = useState(false);
+  const [jumpLineInput, setJumpLineInput] = useState("");
+  const [jumpLineError, setJumpLineError] = useState<string | null>(null);
+  const [viewOptions, setViewOptions] = useState<CodeViewOptions>(() =>
+    readStoredCodeViewOptions(),
+  );
   const [cloneProtocol, setCloneProtocol] = useState<"https" | "ssh">("https");
   const [copiedClone, setCopiedClone] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(false);
@@ -188,6 +267,8 @@ export function RepoOverviewPage({
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
   const refMenuContainerRef = useRef<HTMLDivElement>(null);
   const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
+  const moreMenuContainerRef = useRef<HTMLDivElement>(null);
+  const jumpLineInputRef = useRef<HTMLInputElement>(null);
   const loadedRefsRef = useRef<{ key: string; refs: RefEntry[] }>({ key: "", refs: [] });
   const resolvedTheme = useResolvedTheme();
 
@@ -231,6 +312,8 @@ export function RepoOverviewPage({
     setSelectedSymbol(null);
     setActiveBlobLine(null);
     setActiveSymbolRefIndex(0);
+    setJumpToLineOpen(false);
+    setJumpLineError(null);
   }, [blob?.path, activeRef]);
 
   useEffect(() => {
@@ -239,11 +322,15 @@ export function RepoOverviewPage({
       pathCopyTimerRef.current = null;
     }
     setCopiedPath(false);
+    setMoreMenuOpen(false);
   }, [currentPath, activeRef]);
 
   useEffect(() => {
     if (!isSplitFileView) {
       setMobileTreeOpen(false);
+      setMoreMenuOpen(false);
+      setJumpToLineOpen(false);
+      setJumpLineError(null);
       setOutlineSymbolsOpen(false);
       setSelectedSymbol(null);
       setActiveBlobLine(null);
@@ -320,9 +407,9 @@ export function RepoOverviewPage({
     [sidebarWidth],
   );
 
-  // Dismiss branch/tag & Clone popovers on outside click, focus-out, or Escape (#58)
+  // Dismiss branch/tag, Clone, and More popovers on outside click, focus-out, or Escape (#58, #239)
   useEffect(() => {
-    if (!refMenuOpen && !cloneMenuOpen) return;
+    if (!refMenuOpen && !cloneMenuOpen && !moreMenuOpen) return;
 
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
@@ -331,6 +418,9 @@ export function RepoOverviewPage({
       }
       if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
         setCloneMenuOpen(false);
+      }
+      if (moreMenuOpen && moreMenuContainerRef.current && !moreMenuContainerRef.current.contains(target)) {
+        setMoreMenuOpen(false);
       }
     };
 
@@ -342,12 +432,16 @@ export function RepoOverviewPage({
       if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
         setCloneMenuOpen(false);
       }
+      if (moreMenuOpen && moreMenuContainerRef.current && !moreMenuContainerRef.current.contains(target)) {
+        setMoreMenuOpen(false);
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setRefMenuOpen(false);
         setCloneMenuOpen(false);
+        setMoreMenuOpen(false);
       }
     };
 
@@ -359,7 +453,28 @@ export function RepoOverviewPage({
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [refMenuOpen, cloneMenuOpen]);
+  }, [refMenuOpen, cloneMenuOpen, moreMenuOpen]);
+
+  // Dismiss Jump to line modal on Escape and focus input when opened
+  useEffect(() => {
+    if (!jumpToLineOpen) return;
+    const focusTimer = setTimeout(() => {
+      jumpLineInputRef.current?.focus();
+      jumpLineInputRef.current?.select();
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setJumpToLineOpen(false);
+        setJumpLineError(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [jumpToLineOpen]);
 
   // Sync props when route changes from shell
   useEffect(() => {
@@ -613,6 +728,7 @@ export function RepoOverviewPage({
     const nextOpen = !refMenuOpen;
     setRefMenuOpen(nextOpen);
     setCloneMenuOpen(false);
+    setMoreMenuOpen(false);
     if (nextOpen && refs.length === 0) {
       try {
         const listed = await client.listRepoRefs(org, repo);
@@ -733,12 +849,22 @@ export function RepoOverviewPage({
         if (matchIdx >= 0) nextIdx = matchIdx;
       }
       setSelectedSymbol(symbol);
-      setOutlineSymbolsOpen(true);
+      if (viewOptions.openSymbolsOnClick) {
+        setOutlineSymbolsOpen(true);
+      }
       setActiveSymbolRefIndex(nextIdx);
       setActiveBlobLine(line ?? refs[nextIdx]?.line ?? null);
     },
-    [blob?.content],
+    [blob?.content, viewOptions.openSymbolsOnClick],
   );
+
+  const toggleViewOption = useCallback((key: keyof CodeViewOptions) => {
+    setViewOptions((prev) => {
+      const next: CodeViewOptions = { ...prev, [key]: !prev[key] };
+      writeStoredCodeViewOptions(next);
+      return next;
+    });
+  }, []);
 
   const handleCloseOutlineSymbols = useCallback(() => {
     setOutlineSymbolsOpen(false);
@@ -807,7 +933,7 @@ export function RepoOverviewPage({
     }
   };
 
-  const handleCopyPath = async (value: string) => {
+  const handleCopyPath = useCallback(async (value: string) => {
     try {
       await navigator.clipboard?.writeText(value);
       setCopiedPath(true);
@@ -821,7 +947,124 @@ export function RepoOverviewPage({
     } catch {
       setCopiedPath(false);
     }
-  };
+  }, []);
+
+  const currentDisplayRef = shortenRefName(activeRef || overview?.default_branch || "main");
+  const currentRelativePath = currentPath ? currentPath.split("/").filter(Boolean).join("/") : "";
+  const currentPermalinkRef = overview?.head_oid || treeCommit?.oid || currentDisplayRef;
+  const currentBlobLineCount = blob?.content !== undefined ? blob.content.split("\n").length : 0;
+  const canJumpToLine = Boolean(mode === "blob" && blob && !blob.is_binary && !blob.is_svg);
+
+  const buildPermalink = useCallback(
+    (targetMode: "tree" | "blob", targetPath: string) => {
+      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      const codePath = buildCodePath(org, repo, targetMode, currentPermalinkRef, targetPath);
+      return `${origin}${codePath}`;
+    },
+    [org, repo, currentPermalinkRef],
+  );
+
+  const handleCopyPermalink = useCallback(
+    async (targetMode: "tree" | "blob", targetPath: string) => {
+      try {
+        await navigator.clipboard?.writeText(buildPermalink(targetMode, targetPath));
+      } catch {
+        // Ignore clipboard errors in restricted contexts
+      }
+    },
+    [buildPermalink],
+  );
+
+  const openJumpToLineModal = useCallback(() => {
+    setMoreMenuOpen(false);
+    setJumpLineInput(activeBlobLine != null ? String(activeBlobLine) : "");
+    setJumpLineError(null);
+    setJumpToLineOpen(true);
+  }, [activeBlobLine]);
+
+  const handleJumpToLineSubmit = useCallback(
+    (e: ReactFormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const trimmed = jumpLineInput.trim();
+      const parsed = Number.parseInt(trimmed, 10);
+      if (
+        !/^\d+$/.test(trimmed) ||
+        Number.isNaN(parsed) ||
+        parsed < 1 ||
+        parsed > currentBlobLineCount
+      ) {
+        setJumpLineError(`Enter a line number between 1 and ${currentBlobLineCount}.`);
+        return;
+      }
+      setJumpLineError(null);
+      setJumpToLineOpen(false);
+      handleSelectBlobLine(parsed);
+    },
+    [jumpLineInput, currentBlobLineCount, handleSelectBlobLine],
+  );
+
+  // Keyboard shortcuts for split file/folder views (#239)
+  useEffect(() => {
+    if (!isSplitFileView || !overview) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableEventTarget(e.target)) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      const lowerKey = e.key.toLowerCase();
+
+      if (!mod && !e.altKey && lowerKey === "l" && canJumpToLine) {
+        e.preventDefault();
+        openJumpToLineModal();
+        return;
+      }
+
+      if (!mod || !e.shiftKey || e.altKey) return;
+
+      if (lowerKey === "s" && mode === "blob" && blob) {
+        e.preventDefault();
+        const rawUrl = client.getRepoRawBlobUrl(org, repo, currentDisplayRef, blob.path);
+        const fileName = blob.name || blob.path.split("/").pop() || "file";
+        triggerFileDownload(rawUrl, fileName);
+        return;
+      }
+
+      if (e.key === ">" || e.key === "." || e.code === "Period") {
+        const targetPath = mode === "blob" && blob ? blob.path : currentRelativePath;
+        if (targetPath) {
+          e.preventDefault();
+          void handleCopyPath(targetPath);
+        }
+        return;
+      }
+
+      if (e.key === "<" || e.key === "," || e.code === "Comma") {
+        const targetMode: "tree" | "blob" = mode === "blob" && blob ? "blob" : "tree";
+        const targetPath = mode === "blob" && blob ? blob.path : currentRelativePath;
+        if (targetPath) {
+          e.preventDefault();
+          void handleCopyPermalink(targetMode, targetPath);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isSplitFileView,
+    overview,
+    canJumpToLine,
+    openJumpToLineModal,
+    mode,
+    blob,
+    client,
+    org,
+    repo,
+    currentDisplayRef,
+    currentRelativePath,
+    handleCopyPath,
+    handleCopyPermalink,
+  ]);
 
   if (loading) {
     return (
@@ -876,6 +1119,11 @@ export function RepoOverviewPage({
   const blobLines = blob?.content !== undefined ? blob.content.split("\n") : [];
   const blobRawUrl = blob ? client.getRepoRawBlobUrl(org, repo, displayRef, blob.path) : "";
   const blobFileName = blob ? blob.name || blob.path.split("/").pop() || "file" : "";
+  const directoryDownloadUrl =
+    mode === "tree" && relativePath && typeof client.getRepoDirectoryDownloadUrl === "function"
+      ? client.getRepoDirectoryDownloadUrl(org, repo, displayRef, relativePath)
+      : "";
+  const directoryDownloadFilename = `${pathSegments[pathSegments.length - 1] || repo}.zip`;
   const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
   const showRightRail = !isSplitFileView;
   const activeTreePath = mode === "blob" ? (blob?.path ?? currentPath) : currentPath;
@@ -1060,6 +1308,7 @@ export function RepoOverviewPage({
                 onClick={() => {
                   setGoToFileOpen((prev) => !prev);
                   setCloneMenuOpen(false);
+                  setMoreMenuOpen(false);
                   setTimeout(() => fileFilterInputRef.current?.focus(), 0);
                 }}
               >
@@ -1069,93 +1318,320 @@ export function RepoOverviewPage({
                 </kbd>
               </Button>
 
-              {/* Strata Teal Clone Popover */}
-              <div
-                ref={cloneMenuContainerRef}
-                onBlur={(e) => {
-                  const next = e.relatedTarget as Node | null;
-                  if (next && !cloneMenuContainerRef.current?.contains(next)) {
-                    setCloneMenuOpen(false);
-                  }
-                }}
-                className="relative"
-              >
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  aria-haspopup="dialog"
-                  aria-expanded={cloneMenuOpen}
-                  onClick={() => {
-                    setCloneMenuOpen((prev) => !prev);
-                    setRefMenuOpen(false);
+              {isSplitFileView ? (
+                /* File / Folder More (•••) Menu (#239) */
+                <div
+                  ref={moreMenuContainerRef}
+                  onBlur={(e) => {
+                    const next = e.relatedTarget as Node | null;
+                    if (next && !moreMenuContainerRef.current?.contains(next)) {
+                      setMoreMenuOpen(false);
+                    }
                   }}
+                  className="relative"
                 >
-                  <span>&lt;/&gt; Clone</span>
-                  <span aria-hidden="true" className="text-[10px]">
-                    ▾
-                  </span>
-                </Button>
-
-                {cloneMenuOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Clone repository"
-                    className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-surface p-3.5 shadow-2xl"
+                  <button
+                    type="button"
+                    aria-label="More options"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    onClick={() => {
+                      setMoreMenuOpen((prev) => !prev);
+                      setRefMenuOpen(false);
+                    }}
+                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
                   >
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="font-display text-xs font-semibold text-text-primary">
-                        Clone repository
-                      </span>
-                      <div className="flex rounded-md border border-border-subtle bg-canvas p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setCloneProtocol("https")}
-                          className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
-                            cloneProtocol === "https"
-                              ? "bg-strata-teal text-limestone-50"
-                              : "text-text-muted"
-                          }`}
-                        >
-                          HTTPS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCloneProtocol("ssh")}
-                          className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
-                            cloneProtocol === "ssh"
-                              ? "bg-strata-teal text-limestone-50"
-                              : "text-text-muted"
-                          }`}
-                        >
-                          SSH
-                        </button>
-                      </div>
-                    </div>
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 16 16"
+                      width="16"
+                      height="16"
+                      fill="currentColor"
+                    >
+                      <circle cx="3.5" cy="8" r="1.25" />
+                      <circle cx="8" cy="8" r="1.25" />
+                      <circle cx="12.5" cy="8" r="1.25" />
+                    </svg>
+                  </button>
 
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        readOnly
-                        aria-label="Clone URL"
-                        value={activeCloneUrl}
-                        className="min-w-0 flex-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-link outline-none"
-                      />
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void copyText(activeCloneUrl, setCopiedClone)}
-                      >
-                        {copiedClone ? "Copied" : "Copy"}
-                      </Button>
+                  {moreMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label={mode === "blob" ? "File options" : "Directory options"}
+                      className="absolute right-0 top-full z-20 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-2xl"
+                    >
+                      {mode === "blob" && blob ? (
+                        <>
+                          <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
+                            Raw file content
+                          </div>
+                          <a
+                            href={blobRawUrl}
+                            download={blobFileName}
+                            role="menuitem"
+                            onClick={() => setMoreMenuOpen(false)}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                          >
+                            <span>Download</span>
+                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                              ⌘ ⇧ S
+                            </kbd>
+                          </a>
+
+                          {!blob.is_binary && !blob.is_svg && (
+                            <>
+                              <div
+                                role="separator"
+                                className="my-1 border-t border-border-subtle"
+                              />
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={openJumpToLineModal}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                              >
+                                <span>Jump to line</span>
+                                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                                  L
+                                </kbd>
+                              </button>
+                            </>
+                          )}
+
+                          <div
+                            role="separator"
+                            className="my-1 border-t border-border-subtle"
+                          />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              void handleCopyPath(blob.path);
+                              setMoreMenuOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                          >
+                            <span>Copy path</span>
+                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                              ⌘ ⇧ &gt;
+                            </kbd>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              void handleCopyPermalink("blob", blob.path);
+                              setMoreMenuOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                          >
+                            <span>Copy permalink</span>
+                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                              ⌘ ⇧ &lt;
+                            </kbd>
+                          </button>
+
+                          <div
+                            role="separator"
+                            className="my-1 border-t border-border-subtle"
+                          />
+                          <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
+                            View options
+                          </div>
+                          {(
+                            [
+                              {
+                                key: "showCodeFolding" as const,
+                                label: "Show code folding buttons",
+                              },
+                              {
+                                key: "wrapLines" as const,
+                                label: "Wrap lines",
+                              },
+                              {
+                                key: "openSymbolsOnClick" as const,
+                                label: "Open symbols on click",
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const checked = viewOptions[opt.key];
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={checked}
+                                onClick={() => toggleViewOption(opt.key)}
+                                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-text-muted"
+                                >
+                                  {checked && (
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      width="13"
+                                      height="13"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.75"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                                    </svg>
+                                  )}
+                                </span>
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </>
+                      ) : (
+                        <>
+                          {directoryDownloadUrl ? (
+                            <a
+                              href={directoryDownloadUrl}
+                              download={directoryDownloadFilename}
+                              role="menuitem"
+                              onClick={() => setMoreMenuOpen(false)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                            >
+                              <span>Download directory</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled
+                              className="flex w-full cursor-not-allowed items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-muted"
+                            >
+                              <span>Download directory</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              void handleCopyPath(relativePath);
+                              setMoreMenuOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                          >
+                            <span>Copy path</span>
+                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                              ⌘ ⇧ &gt;
+                            </kbd>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              void handleCopyPermalink("tree", relativePath);
+                              setMoreMenuOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                          >
+                            <span>Copy permalink</span>
+                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                              ⌘ ⇧ &lt;
+                            </kbd>
+                          </button>
+                        </>
+                      )}
                     </div>
-                    <p className="mt-2 text-[11px] text-text-muted">
-                      {cloneProtocol === "https"
-                        ? "Clone over stravin-edge smart HTTP v2 using a PAT or passkey session."
-                        : "Clone using an SSH key registered in stravin-auth Settings."}
-                    </p>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              ) : (
+                /* Strata Teal Clone Popover (root repository overview only) */
+                <div
+                  ref={cloneMenuContainerRef}
+                  onBlur={(e) => {
+                    const next = e.relatedTarget as Node | null;
+                    if (next && !cloneMenuContainerRef.current?.contains(next)) {
+                      setCloneMenuOpen(false);
+                    }
+                  }}
+                  className="relative"
+                >
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-haspopup="dialog"
+                    aria-expanded={cloneMenuOpen}
+                    onClick={() => {
+                      setCloneMenuOpen((prev) => !prev);
+                      setRefMenuOpen(false);
+                    }}
+                  >
+                    <span>&lt;/&gt; Clone</span>
+                    <span aria-hidden="true" className="text-[10px]">
+                      ▾
+                    </span>
+                  </Button>
+
+                  {cloneMenuOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Clone repository"
+                      className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-surface p-3.5 shadow-2xl"
+                    >
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="font-display text-xs font-semibold text-text-primary">
+                          Clone repository
+                        </span>
+                        <div className="flex rounded-md border border-border-subtle bg-canvas p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setCloneProtocol("https")}
+                            className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                              cloneProtocol === "https"
+                                ? "bg-strata-teal text-limestone-50"
+                                : "text-text-muted"
+                            }`}
+                          >
+                            HTTPS
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCloneProtocol("ssh")}
+                            className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                              cloneProtocol === "ssh"
+                                ? "bg-strata-teal text-limestone-50"
+                                : "text-text-muted"
+                            }`}
+                          >
+                            SSH
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          aria-label="Clone URL"
+                          value={activeCloneUrl}
+                          className="min-w-0 flex-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-link outline-none"
+                        />
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void copyText(activeCloneUrl, setCopiedClone)}
+                        >
+                          {copiedClone ? "Copied" : "Copy"}
+                        </Button>
+                      </div>
+                      <p className="mt-2 text-[11px] text-text-muted">
+                        {cloneProtocol === "https"
+                          ? "Clone over stravin-edge smart HTTP v2 using a PAT or passkey session."
+                          : "Clone using an SSH key registered in stravin-auth Settings."}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1486,6 +1962,8 @@ export function RepoOverviewPage({
                     resolvedTheme={resolvedTheme}
                     highlightedSymbol={blobPanelMode === "symbols" ? selectedSymbol : null}
                     activeLine={activeBlobLine}
+                    wrapLines={viewOptions.wrapLines}
+                    showCodeFolding={viewOptions.showCodeFolding}
                     onSymbolClick={blobPanelMode === "symbols" ? handleSelectSymbol : undefined}
                   />
                 )}
@@ -1934,6 +2412,85 @@ export function RepoOverviewPage({
           </aside>
         )}
       </div>
+
+      {/* Jump to line modal (#239) */}
+      {jumpToLineOpen && canJumpToLine && (
+        <div
+          data-testid="jump-to-line-overlay"
+          className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-24"
+        >
+          <div
+            data-testid="jump-to-line-backdrop"
+            aria-hidden="true"
+            onClick={() => {
+              setJumpToLineOpen(false);
+              setJumpLineError(null);
+            }}
+            className="fixed inset-0 bg-canvas/70 backdrop-blur-sm"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Jump to line"
+            className="relative z-10 w-full max-w-md overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
+              <h2 className="font-display text-sm font-semibold text-text-primary">
+                Jump to line
+              </h2>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setJumpToLineOpen(false);
+                  setJumpLineError(null);
+                }}
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                >
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </div>
+            <form onSubmit={handleJumpToLineSubmit} className="p-4">
+              <div className="flex items-center gap-2">
+                <input
+                  ref={jumpLineInputRef}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={blobLines.length}
+                  aria-label="Line number"
+                  value={jumpLineInput}
+                  onChange={(e) => {
+                    setJumpLineInput(e.target.value);
+                    if (jumpLineError) setJumpLineError(null);
+                  }}
+                  placeholder={`1–${blobLines.length}`}
+                  className="min-w-0 flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
+                />
+                <Button size="sm" variant="secondary" type="submit">
+                  Go
+                </Button>
+              </div>
+              {jumpLineError && (
+                <p role="alert" className="mt-2 text-xs text-accent-fg">
+                  {jumpLineError}
+                </p>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -94,6 +95,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/refs", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleListRepoRefs))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/resolve-ref", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleResolveRepoRefPath))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoTree))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/archive", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoArchive))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoBlob))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoReadme))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/commits", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoCommits))
@@ -788,6 +790,35 @@ func (h *Handler) handleGetRepoTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) handleGetRepoArchive(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	org := r.PathValue("org")
+	repo := r.PathValue("repo")
+	ref := q.Get("ref")
+	repoPath := q.Get("path")
+	if refPath := q.Get("ref_path"); refPath != "" {
+		resolved, err := h.svc.ResolveRepoRefPath(r.Context(), org, repo, refPath)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		ref = resolved.Ref
+		repoPath = resolved.Path
+	}
+	filename, zipBytes, err := h.svc.GetRepoDirectoryArchive(r.Context(), org, repo, ref, repoPath)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(zipBytes) //nolint:gosec // sandboxed zip archive attachment with CSP default-src 'none'; sandbox + nosniff
 }
 
 func (h *Handler) handleGetRepoBlob(w http.ResponseWriter, r *http.Request) {

@@ -286,6 +286,65 @@ func (h *Handler) handleRepoTree(w http.ResponseWriter, r *http.Request) {
 	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
 }
 
+func (h *Handler) handleRepoArchive(w http.ResponseWriter, r *http.Request) {
+	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
+	if !ok {
+		return
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if _, err := review.ValidateRefName(ref); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cleanPath, err := review.ValidateRepoPath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := url.Values{}
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	if cleanPath != "" {
+		q.Set("path", cleanPath)
+	}
+
+	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/archive"
+	body, status, upHeaders, err := h.callReviewUpstream(r.Context(), tid, sess, upPath, q.Encode())
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	if status != http.StatusOK {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write(body) //nolint:gosec // upstream JSON error forwarded with nosniff
+		return
+	}
+
+	fallbackName := repo
+	if cleanPath != "" {
+		if idx := strings.LastIndexByte(cleanPath, '/'); idx >= 0 {
+			fallbackName = cleanPath[idx+1:]
+		} else {
+			fallbackName = cleanPath
+		}
+	}
+	fallbackName = strings.ReplaceAll(fallbackName, `"`, "") + ".zip"
+
+	w.Header().Set("Content-Security-Policy", SandboxBlobCSP)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Type", "application/zip")
+	if disp := upHeaders.Get("Content-Disposition"); disp != "" && strings.HasPrefix(strings.ToLower(disp), "attachment") {
+		w.Header().Set("Content-Disposition", disp)
+	} else {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fallbackName))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body) //nolint:gosec // sandboxed zip archive attachment with CSP default-src 'none'; sandbox + nosniff
+}
+
 func (h *Handler) handleRepoBlob(w http.ResponseWriter, r *http.Request) {
 	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
 	if !ok {

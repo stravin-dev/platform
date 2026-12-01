@@ -1,6 +1,7 @@
 package review
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -56,6 +57,14 @@ const (
 	MaxCommitLogLimit uint32 = 100
 	// MaxDirCompactionDepth bounds recursive single-child directory compaction in tree listings.
 	MaxDirCompactionDepth = 10
+	// MaxArchiveDepth caps recursive directory traversal when building directory zip archives.
+	MaxArchiveDepth = 32
+	// MaxArchiveFiles caps the number of files written into a directory zip archive.
+	MaxArchiveFiles = 2000
+	// MaxArchiveTotalBytes caps the total uncompressed bytes included in a directory zip archive (16 MiB).
+	MaxArchiveTotalBytes uint64 = 16 << 20
+	// MaxArchiveSingleBlobBytes caps a single blob read when building a directory zip archive (8 MiB).
+	MaxArchiveSingleBlobBytes uint64 = 8 << 20
 )
 
 var reRepoSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
@@ -993,6 +1002,184 @@ func (s *Service) GetRepoBlob(ctx context.Context, ownerSlug, name, ref, repoPat
 		meta.Content = string(raw)
 	}
 	return meta, raw, nil
+}
+
+// GetRepoDirectoryArchive walks the tree at (ref, repoPath) and packs all files under it
+// into a safe zip archive with path-traversal protection and bounded file/size limits.
+func (s *Service) GetRepoDirectoryArchive(ctx context.Context, ownerSlug, name, ref, repoPath string) (string, []byte, error) {
+	if _, err := tenant.FromContext(ctx); err != nil {
+		return "", nil, err
+	}
+	cleanRef, err := ValidateRefName(ref)
+	if err != nil {
+		return "", nil, err
+	}
+	cleanPath, err := ValidateRepoPath(repoPath)
+	if err != nil {
+		return "", nil, err
+	}
+	coreTenant, coreRepo, defaultBranch, err := s.resolveCoreRepoKeyAndBranch(ctx, ownerSlug, name)
+	if err != nil {
+		return "", nil, err
+	}
+	if cleanRef == "" {
+		cleanRef = defaultBranch
+	}
+	if s.gitData == nil {
+		return "", nil, fmt.Errorf("core gitdata client is not configured")
+	}
+
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+	commitOID := s.resolveRefCommitOID(coreCtx, coreTenant, coreRepo, cleanRef)
+
+	rootTree, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+		TenantID:  coreTenant,
+		RepoID:    coreRepo,
+		CommitOID: commitOID,
+		Path:      cleanPath,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if cleanPath != "" && (rootTree == nil || (rootTree.TreeOID == "" && len(rootTree.Entries) == 0)) {
+		return "", nil, ErrNotFound
+	}
+
+	dirBase := name
+	if cleanPath != "" {
+		dirBase = path.Base(cleanPath)
+	}
+	dirBase = sanitizeArchiveFilename(dirBase)
+	if dirBase == "" {
+		dirBase = "archive"
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	type walkItem struct {
+		treePath string
+		depth    int
+		entries  []TreeEntry
+	}
+	var rootEntries []TreeEntry
+	if rootTree != nil {
+		rootEntries = rootTree.Entries
+	}
+	stack := []walkItem{{treePath: cleanPath, depth: 0, entries: rootEntries}}
+
+	fileCount := 0
+	var totalBytes uint64
+
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		for _, entry := range cur.entries {
+			entryPath := entry.Path
+			if entryPath == "" {
+				if cur.treePath == "" {
+					entryPath = entry.Name
+				} else {
+					entryPath = cur.treePath + "/" + entry.Name
+				}
+			}
+			validEntryPath, pathErr := ValidateRepoPath(entryPath)
+			if pathErr != nil || validEntryPath == "" {
+				continue
+			}
+
+			if entry.Type == "tree" {
+				if cur.depth+1 > MaxArchiveDepth {
+					continue
+				}
+				subTree, subErr := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+					TenantID:  coreTenant,
+					RepoID:    coreRepo,
+					CommitOID: commitOID,
+					Path:      validEntryPath,
+				})
+				if subErr != nil {
+					_ = zw.Close()
+					return "", nil, subErr
+				}
+				if subTree != nil && len(subTree.Entries) > 0 {
+					stack = append(stack, walkItem{
+						treePath: validEntryPath,
+						depth:    cur.depth + 1,
+						entries:  subTree.Entries,
+					})
+				}
+				continue
+			}
+
+			if entry.Type != "blob" {
+				continue
+			}
+			if fileCount >= MaxArchiveFiles {
+				_ = zw.Close()
+				return "", nil, fmt.Errorf("%w: directory exceeds maximum archive file count (%d)", ErrInvalidArgument, MaxArchiveFiles)
+			}
+
+			relPath := validEntryPath
+			if cleanPath != "" {
+				prefix := cleanPath + "/"
+				if !strings.HasPrefix(validEntryPath, prefix) {
+					continue
+				}
+				relPath = strings.TrimPrefix(validEntryPath, prefix)
+			}
+			cleanRel, relErr := ValidateRepoPath(relPath)
+			if relErr != nil || cleanRel == "" {
+				continue
+			}
+
+			raw, blobErr := s.gitData.GetBlob(coreCtx, &GetBlobRequest{
+				TenantID: coreTenant,
+				RepoID:   coreRepo,
+				BlobOID:  entry.OID,
+				MaxBytes: MaxArchiveSingleBlobBytes,
+			})
+			if blobErr != nil {
+				_ = zw.Close()
+				return "", nil, blobErr
+			}
+
+			totalBytes += uint64(len(raw))
+			if totalBytes > MaxArchiveTotalBytes {
+				_ = zw.Close()
+				return "", nil, fmt.Errorf("%w: directory exceeds maximum archive size (%d bytes)", ErrInvalidArgument, MaxArchiveTotalBytes)
+			}
+
+			fw, createErr := zw.Create(dirBase + "/" + cleanRel)
+			if createErr != nil {
+				_ = zw.Close()
+				return "", nil, createErr
+			}
+			if _, writeErr := fw.Write(raw); writeErr != nil {
+				_ = zw.Close()
+				return "", nil, writeErr
+			}
+			fileCount++
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		return "", nil, err
+	}
+	return dirBase + ".zip", buf.Bytes(), nil
+}
+
+func sanitizeArchiveFilename(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '"' || r == ';' {
+			return -1
+		}
+		return r
+	}, cleaned)
+	cleaned = strings.Trim(cleaned, ".")
+	return cleaned
 }
 
 // GetRepoReadme locates README.md/README.MD/readme.md at ref, fetches it via GitData.GetBlob,

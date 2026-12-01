@@ -1,9 +1,11 @@
 package web_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -498,5 +500,133 @@ func TestBFF_PrivateOrgAndPersonalRepoInheritance(t *testing.T) {
 		if rec := doGET("/api/v1/users/alice/repos", cookies); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "secret") {
 			t.Fatalf("%s user repo list leaked private repo: %d %s", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestBFF_RepoDirectoryArchiveDownloadAndRBAC(t *testing.T) {
+	gd := &stubCoreGitData{
+		refs: &review.ListRefsResponse{
+			DefaultBranch: "main",
+			HeadOID:       "a8f31c9000000000000000000000000000000000",
+			Refs: []review.RefEntry{
+				{Name: "refs/heads/main", ShortName: "main", TargetOID: "a8f31c9000000000000000000000000000000000", Kind: "branch", IsDefault: true},
+			},
+		},
+		trees: map[string]*review.ListTreeResponse{
+			".github/workflows": {
+				TreeOID: "tree-wf",
+				Entries: []review.TreeEntry{
+					{Name: "ci.yml", Path: ".github/workflows/ci.yml", Type: "blob", OID: "blob-ci", SizeBytes: 18},
+					{Name: "nested", Path: ".github/workflows/nested", Type: "tree", OID: "tree-nested"},
+				},
+			},
+			".github/workflows/nested": {
+				TreeOID: "tree-nested",
+				Entries: []review.TreeEntry{
+					{Name: "release.yml", Path: ".github/workflows/nested/release.yml", Type: "blob", OID: "blob-rel", SizeBytes: 22},
+				},
+			},
+		},
+		blobs: map[string][]byte{
+			"blob-ci":  []byte("name: CI\non: push\n"),
+			"blob-rel": []byte("name: Release\non: tag\n"),
+		},
+	}
+
+	env := newBrowserTestEnv(t, gd)
+	aliceCookies, _, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	bobCookies, _, _ := env.createUserAndLogin(t, "acme", "bob", "StrongPass!456")
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "stravin-dev",
+		DisplayName: "Stravin",
+	}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := env.reviewSvc.UpsertRepository(ctx, review.UpsertRepositoryInput{
+		OwnerType:     review.RepoOwnerTypeOrg,
+		OwnerSlug:     "stravin-dev",
+		Name:          "secret-repo",
+		Visibility:    review.RepoVisibilityPrivate,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertRepository: %v", err)
+	}
+
+	doGET := func(rawURL string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Unauthorized user and anonymous caller get 404 on private repo archive.
+	for name, cookies := range map[string][]*http.Cookie{
+		"non-member Bob": bobCookies,
+		"anonymous":      nil,
+	} {
+		rec := doGET("/api/v1/repos/stravin-dev/secret-repo/archive?ref=main&path=.github/workflows", cookies)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s GET private archive = %d, want 404", name, rec.Code)
+		}
+	}
+
+	// 2. Path traversal attempts are rejected with 400.
+	for _, badPath := range []string{"../etc", ".github/../../secret", "foo\\bar"} {
+		rec := doGET("/api/v1/repos/stravin-dev/secret-repo/archive?ref=main&path="+badPath, aliceCookies)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("path traversal %q = %d, want 400", badPath, rec.Code)
+		}
+	}
+
+	// 3. Missing directory returns 404.
+	if rec := doGET("/api/v1/repos/stravin-dev/secret-repo/archive?ref=main&path=does/not/exist", aliceCookies); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing directory archive = %d, want 404", rec.Code)
+	}
+
+	// 4. Authorized owner downloads valid zip containing nested directory files and sandbox headers.
+	rec := doGET("/api/v1/repos/stravin-dev/secret-repo/archive?ref=main&path=.github/workflows", aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Alice GET archive = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", ct)
+	}
+	if disp := rec.Header().Get("Content-Disposition"); disp != `attachment; filename="workflows.zip"` {
+		t.Fatalf("Content-Disposition = %q, want attachment; filename=\"workflows.zip\"", disp)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("Content-Security-Policy = %q, want sandbox", csp)
+	}
+	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", nosniff)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	gotFiles := map[string]string{}
+	for _, f := range zr.File {
+		rc, openErr := f.Open()
+		if openErr != nil {
+			t.Fatalf("open zip entry %s: %v", f.Name, openErr)
+		}
+		data, readErr := io.ReadAll(rc)
+		_ = rc.Close()
+		if readErr != nil {
+			t.Fatalf("read zip entry %s: %v", f.Name, readErr)
+		}
+		gotFiles[f.Name] = string(data)
+	}
+	if gotFiles["workflows/ci.yml"] != "name: CI\non: push\n" {
+		t.Fatalf("workflows/ci.yml = %q", gotFiles["workflows/ci.yml"])
+	}
+	if gotFiles["workflows/nested/release.yml"] != "name: Release\non: tag\n" {
+		t.Fatalf("workflows/nested/release.yml = %q", gotFiles["workflows/nested/release.yml"])
 	}
 }

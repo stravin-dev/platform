@@ -136,5 +136,8 @@ describe("Wave 5 Profile, Org, and Repo Overview API client methods", () => {
     expect(client.getRepoRawBlobUrl("stravin-dev", "core", "main", "icon.svg")).toBe(
       "/api/v1/repos/stravin-dev/core/blob?ref=main&path=icon.svg&raw=true",
     );
+    expect(client.getRepoDirectoryDownloadUrl("stravin-dev", "core", "main", ".github/workflows")).toBe(
+      "/api/v1/repos/stravin-dev/core/archive?ref=main&path=.github%2Fworkflows",
+    );
   });
 });
