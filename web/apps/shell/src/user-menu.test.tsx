@@ -94,7 +94,7 @@ describe("Header user account dropdown menu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Profile" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Repositories" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Organizations" })).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: "Code Search" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Search" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Settings" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
 
@@ -140,7 +140,7 @@ describe("Header user account dropdown menu", () => {
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Organizations" }));
     expect(window.location.pathname + window.location.search).toBe("/alice");
 
-    fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Code Search" }));
+    fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Search" }));
     expect(window.location.pathname).toBe("/search");
 
     fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Settings" }));

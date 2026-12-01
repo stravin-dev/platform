@@ -186,6 +186,72 @@ export interface DashboardResponse {
   public_users: PublicUserSummary[];
 }
 
+export type SearchCategory =
+  | "code"
+  | "prs"
+  | "actions"
+  | "repos"
+  | "commits"
+  | "orgs"
+  | "users";
+
+export interface ParsedSearchQualifiers {
+  text: string;
+  repo?: string;
+  org?: string;
+  lang?: string;
+  path?: string;
+  branch?: string;
+  state?: string;
+  status?: string;
+  type?: string;
+}
+
+export interface UnifiedSearchCounts {
+  code: number;
+  pull_requests: number;
+  actions: number;
+  repositories: number;
+  commits: number;
+  organizations: number;
+  users: number;
+}
+
+export interface SearchCommit {
+  repo_full_name: string;
+  owner_slug: string;
+  repo_name: string;
+  oid: string;
+  short_oid: string;
+  subject: string;
+  author_name: string;
+  author_email?: string;
+  author_time: string;
+}
+
+export interface SearchOrganization {
+  id: string;
+  slug: string;
+  full_path: string;
+  display_name: string;
+  description: string;
+  avatar_url?: string;
+}
+
+export interface UnifiedSearchResponse {
+  query: string;
+  parsed: ParsedSearchQualifiers;
+  took_ms: number;
+  counts: UnifiedSearchCounts;
+  code: CodeSearchHit[];
+  pull_requests: RecentPullRequest[];
+  actions: WorkflowRun[];
+  repositories: RepositoryItem[];
+  commits: SearchCommit[];
+  organizations: SearchOrganization[];
+  users: PublicUserSummary[];
+}
+
 export interface ReviewItem {
   id: string;
   tenant_id: string;
@@ -2407,6 +2473,36 @@ export class StravinApiClient {
 
   getDashboard(): Promise<DashboardResponse> {
     return this.request<DashboardResponse>("/api/v1/dashboard");
+  }
+
+  async unifiedSearch(q: string, type?: string): Promise<UnifiedSearchResponse> {
+    const params = new URLSearchParams();
+    params.set("q", q);
+    if (type) params.set("type", type);
+    const res = await this.request<UnifiedSearchResponse>(
+      `/api/v1/search?${params.toString()}`,
+    );
+    return {
+      query: res.query ?? q,
+      parsed: res.parsed ?? { text: "" },
+      took_ms: res.took_ms ?? 0,
+      counts: res.counts ?? {
+        code: 0,
+        pull_requests: 0,
+        actions: 0,
+        repositories: 0,
+        commits: 0,
+        organizations: 0,
+        users: 0,
+      },
+      code: res.code ?? [],
+      pull_requests: res.pull_requests ?? [],
+      actions: res.actions ?? [],
+      repositories: res.repositories ?? [],
+      commits: res.commits ?? [],
+      organizations: res.organizations ?? [],
+      users: res.users ?? [],
+    };
   }
 }
 

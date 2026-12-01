@@ -217,7 +217,7 @@ export function UserAccountMenu({
                 <circle cx="7" cy="7" r="4.5" />
                 <path d="m10.5 10.5 3 3" />
               </MenuIcon>
-              <span>Code Search</span>
+              <span>Search</span>
             </button>
           </div>
 
