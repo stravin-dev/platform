@@ -210,6 +210,13 @@ export {
 } from "./ConventionalTitle";
 
 export {
+  MergeCommitIcon,
+  isMergeCommit,
+  type MergeCommitIconProps,
+  type MergeCommitLike,
+} from "./MergeCommitIcon";
+
+export {
   NotificationBell,
   type NotificationBellProps,
 } from "./notifications";
