@@ -583,17 +583,10 @@ export function ActionsPage({
       </aside>
 
       <div className="min-w-0 space-y-4">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="font-display text-lg font-semibold text-text-primary">
-              {selectedWorkflow === "ALL" ? "All workflows" : selectedWorkflow}
-            </h2>
-            <p className="text-xs text-text-muted">
-              {selectedWorkflow === "ALL"
-                ? "Showing runs from all workflows"
-                : `Showing runs for ${selectedWorkflow}`}
-            </p>
-          </div>
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="min-w-0 font-display text-lg font-semibold text-text-primary">
+            {selectedWorkflow === "ALL" ? "All workflows" : selectedWorkflow}
+          </h2>
           <Button
             size="sm"
             variant="primary"

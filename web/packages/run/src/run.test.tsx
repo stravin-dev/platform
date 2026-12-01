@@ -475,13 +475,16 @@ describe("@stravin/run", () => {
     const sidebar = screen.getByLabelText("Workflow navigation");
     fireEvent.click(within(sidebar).getByRole("button", { name: /^Release/ }));
     expect(screen.getByText("1 workflow runs")).toBeInTheDocument();
-    expect(screen.getByText("Showing runs for Release")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Release" })).toBeInTheDocument();
+    expect(screen.queryByText(/Showing runs (for|from)/)).toBeNull();
     expect(screen.queryByTestId("workflow-run-row-run-1")).toBeNull();
     expect(screen.getByTestId("workflow-run-row-run-2")).toBeInTheDocument();
 
     // Reset via sidebar All workflows
     fireEvent.click(within(sidebar).getByRole("button", { name: /^All workflows/ }));
     expect(screen.getByText("3 workflow runs")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "All workflows" })).toBeInTheDocument();
+    expect(screen.queryByText(/Showing runs (for|from)/)).toBeNull();
 
     // Custom SelectMenu filter controls replace all native <select> elements
     expect(container.querySelectorAll("select")).toHaveLength(0);
