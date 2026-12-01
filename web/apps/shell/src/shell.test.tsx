@@ -1,7 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { StravinApiClient, type RepositoryItem } from "@stravin/ui";
+import {
+  StravinApiClient,
+  clearPersistedRepoRefs,
+  getPersistedRepoRef,
+  setPersistedRepoRef,
+  type RepositoryItem,
+} from "@stravin/ui";
 import { App } from "./App";
 
 function mockRepos(owner: string, names: string[]): RepositoryItem[] {
@@ -82,6 +88,8 @@ function createStubClient(
 describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#57)", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearPersistedRepoRefs();
     document.documentElement.removeAttribute("data-theme");
     window.history.pushState(null, "", "/");
   });
@@ -1104,5 +1112,259 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const header = screen.getByRole("banner");
     await within(header).findByRole("button", { name: "Switch repository" });
     expect(within(header).queryByTestId("header-repo-visibility")).not.toBeInTheDocument();
+  });
+});
+
+describe("Persist selected branch across repo sections (#240)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearPersistedRepoRefs();
+    window.history.pushState(null, "", "/");
+  });
+
+  afterEach(() => {
+    clearPersistedRepoRefs();
+    vi.restoreAllMocks();
+  });
+
+  function createRepoBranchStubClient() {
+    const repoCatalog: Record<string, RepositoryItem[]> = {
+      acme: mockRepos("acme", ["widgets", "gadgets"]),
+      otherorg: mockRepos("otherorg", ["tools"]),
+    };
+    const refsByRepo: Record<string, Array<{ name: string; short_name: string; target_oid: string; kind: "branch" | "tag"; is_default?: boolean }>> = {
+      "acme/widgets": [
+        { name: "refs/heads/main", short_name: "main", target_oid: "1111111", kind: "branch", is_default: true },
+        { name: "refs/heads/feat/lsm-pack", short_name: "feat/lsm-pack", target_oid: "2222222", kind: "branch" },
+        { name: "refs/heads/release/v2", short_name: "release/v2", target_oid: "3333333", kind: "branch" },
+      ],
+      "acme/gadgets": [
+        { name: "refs/heads/main", short_name: "main", target_oid: "4444444", kind: "branch", is_default: true },
+      ],
+      "otherorg/tools": [
+        { name: "refs/heads/main", short_name: "main", target_oid: "5555555", kind: "branch", is_default: true },
+      ],
+    };
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+
+      if (url.startsWith("/api/v1/resolve?")) {
+        const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+        const path = params.get("path") ?? "";
+        const [org, repo] = path.split("/");
+        if (org && repo && refsByRepo[`${org}/${repo}`]) {
+          return new Response(JSON.stringify({ kind: "repo", org, repo }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      const matchOrgRepos = url.match(/\/api\/v1\/orgs\/([^/?]+)\/repos/);
+      if (matchOrgRepos) {
+        const org = decodeURIComponent(matchOrgRepos[1] ?? "");
+        return new Response(JSON.stringify({ repositories: repoCatalog[org] ?? [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const matchResolveRef = url.match(/\/api\/v1\/repos\/([^/]+)\/([^/]+)\/resolve-ref\?(.+)/);
+      if (matchResolveRef) {
+        const org = decodeURIComponent(matchResolveRef[1] ?? "");
+        const repo = decodeURIComponent(matchResolveRef[2] ?? "");
+        const tail = new URLSearchParams(matchResolveRef[3] ?? "").get("path") ?? "";
+        const repoRefs = refsByRepo[`${org}/${repo}`] ?? [];
+        const matched = repoRefs.find(
+          (r) => tail === r.short_name || tail.startsWith(`${r.short_name}/`),
+        );
+        const ref = matched ? matched.short_name : tail.split("/")[0] ?? "";
+        const path = matched
+          ? tail.slice(matched.short_name.length).replace(/^\/+/, "")
+          : tail.split("/").slice(1).join("/");
+        return new Response(JSON.stringify({ ref, path }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const matchOverview = url.match(/\/api\/v1\/repos\/([^/]+)\/([^/]+)\/overview(?:\?(.*))?$/);
+      if (matchOverview) {
+        const org = decodeURIComponent(matchOverview[1] ?? "");
+        const repo = decodeURIComponent(matchOverview[2] ?? "");
+        const refParam = new URLSearchParams(matchOverview[3] ?? "").get("ref") || "main";
+        const repoRefs = refsByRepo[`${org}/${repo}`] ?? [];
+        return new Response(
+          JSON.stringify({
+            repository: {
+              id: `${org}-${repo}`,
+              tenant_id: org,
+              owner_type: "org",
+              owner_slug: org,
+              name: repo,
+              full_name: `${org}/${repo}`,
+              description: `${repo} repository`,
+              visibility: "public",
+              default_branch: "main",
+              languages: { Go: 1000 },
+              topics: [],
+              license_spdx: "Apache-2.0",
+              homepage_url: "",
+              release_count: 0,
+              watch_count: 0,
+              star_count: 0,
+              open_pr_count: 0,
+              ci_status: "passing",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-02T00:00:00Z",
+            },
+            ref: refParam,
+            default_branch: "main",
+            head_oid: "1111111",
+            branch_count: repoRefs.length,
+            tag_count: 0,
+            total_commits: 5,
+            refs: repoRefs,
+            entries: [
+              {
+                name: "README.md",
+                path: "README.md",
+                mode: "100644",
+                type: "blob",
+                oid: "blob-readme",
+                size_bytes: 24,
+              },
+            ],
+            readme: { present: false, path: "" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      const matchBlob = url.match(/\/api\/v1\/repos\/([^/]+)\/([^/]+)\/blob\?(.+)/);
+      if (matchBlob) {
+        const params = new URLSearchParams(matchBlob[3] ?? "");
+        const ref = params.get("ref") || "main";
+        const path = params.get("path") || "README.md";
+        return new Response(
+          JSON.stringify({
+            ref,
+            path,
+            oid: "blob-readme",
+            size_bytes: 24,
+            is_binary: false,
+            content: `# ${ref}\nHello from ${ref}\n`,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.includes("/runs") || url.includes("/workflows")) {
+        return new Response(JSON.stringify({ runs: [], workflows: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    return new StravinApiClient({ baseUrl: "", fetchImpl });
+  }
+
+  it("keeps selected non-default branch in file view when clicking Code tab", async () => {
+    const client = createRepoBranchStubClient();
+    window.history.pushState(null, "", "/acme/widgets/blob/main/README.md");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    // Wait for file view branch selector to render on main
+    const branchTrigger = await screen.findByRole("button", {
+      name: /Switch branch or tag, current ref main/i,
+    });
+    fireEvent.click(branchTrigger);
+
+    // Switch to non-default branch feat/lsm-pack
+    const featureOption = await screen.findByRole("menuitem", { name: /feat\/lsm-pack/i });
+    fireEvent.click(featureOption);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/widgets/blob/feat/lsm-pack/README.md");
+      expect(getPersistedRepoRef("acme", "widgets")).toBe("feat/lsm-pack");
+    });
+
+    // Click Code nav tab -> should navigate to /acme/widgets/tree/feat/lsm-pack, NOT /acme/widgets
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/widgets/tree/feat/lsm-pack");
+    });
+  });
+
+  it("preserves selected branch across file view -> Pull Requests -> Actions -> Code", async () => {
+    const client = createRepoBranchStubClient();
+    window.history.pushState(null, "", "/acme/widgets/blob/feat/lsm-pack/README.md");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    await waitFor(() => {
+      expect(getPersistedRepoRef("acme", "widgets")).toBe("feat/lsm-pack");
+    });
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Pull Requests" }));
+    expect(window.location.pathname).toBe("/acme/widgets/pulls");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Actions" }));
+    expect(window.location.pathname).toBe("/acme/widgets/actions");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/widgets/tree/feat/lsm-pack");
+    });
+  });
+
+  it("deep-linking to an explicit ref URL overrides stored ref and updates it", async () => {
+    setPersistedRepoRef("acme", "widgets", "feat/lsm-pack", "main");
+    const client = createRepoBranchStubClient();
+    window.history.pushState(null, "", "/acme/widgets/blob/release/v2/README.md");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    await waitFor(() => {
+      expect(getPersistedRepoRef("acme", "widgets")).toBe("release/v2");
+    });
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/widgets/tree/release/v2");
+    });
+  });
+
+  it("does not leak selected branch when switching to another repository", async () => {
+    setPersistedRepoRef("acme", "widgets", "feat/lsm-pack", "main");
+    const client = createRepoBranchStubClient();
+    window.history.pushState(null, "", "/acme/gadgets/pulls");
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/gadgets");
+    });
+    expect(getPersistedRepoRef("acme", "gadgets")).toBeUndefined();
+    expect(getPersistedRepoRef("acme", "widgets")).toBe("feat/lsm-pack");
   });
 });

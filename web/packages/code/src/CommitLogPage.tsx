@@ -12,9 +12,12 @@ import {
   apiClient,
   buildCodePath,
   buildCommitPath,
+  clearPersistedRepoRef,
   encodePathSegments,
+  getPersistedRepoRef,
   isMergeCommit,
   resolveCommitDisplayMessage,
+  setPersistedRepoRef,
   shortenRefName,
   type RepoCommitsResponse,
   type StravinApiClient,
@@ -84,13 +87,33 @@ export function CommitLogPage({
       setError(null);
       setNotFound(false);
 
+      const persistedRef = !initialRef ? getPersistedRepoRef(org, repo) : undefined;
+      const effectiveRef = initialRef || persistedRef;
+
       try {
-        const res = await client.getRepoCommits(org, repo, {
-          ref: initialRef || undefined,
-          path: requestedPath || undefined,
-          limit: requestedLimit,
-        });
+        let res: RepoCommitsResponse;
+        try {
+          res = await client.getRepoCommits(org, repo, {
+            ref: effectiveRef || undefined,
+            path: requestedPath || undefined,
+            limit: requestedLimit,
+          });
+        } catch (fetchErr) {
+          if (fetchErr instanceof ApiError && fetchErr.status === 404 && persistedRef) {
+            clearPersistedRepoRef(org, repo);
+            res = await client.getRepoCommits(org, repo, {
+              ref: undefined,
+              path: requestedPath || undefined,
+              limit: requestedLimit,
+            });
+          } else {
+            throw fetchErr;
+          }
+        }
         setData(res);
+        if (initialRef) {
+          setPersistedRepoRef(org, repo, initialRef);
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           setNotFound(true);
@@ -164,7 +187,8 @@ export function CommitLogPage({
     );
   }
 
-  const displayRef = shortenRefName(data?.ref || initialRef || "main");
+  const activePersistedRef = initialRef || getPersistedRepoRef(org, repo);
+  const displayRef = shortenRefName(data?.ref || activePersistedRef || "main");
   const commits: VerifiedCommit[] = data?.commits ?? [];
   const totalCommits = data?.total_commits ?? commits.length;
 
@@ -177,7 +201,7 @@ export function CommitLogPage({
             variant="ghost"
             onClick={() =>
               navigateTo(
-                initialRef
+                activePersistedRef
                   ? buildCodePath(org, repo, "tree", displayRef)
                   : `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`,
               )

@@ -7,8 +7,13 @@ import {
   apiClient,
   buildCodePath,
   buildCommitPath,
+  clearPersistedRepoRef,
   encodePathSegments,
+  getPersistedRepoRef,
+  setPersistedRepoRef,
+  shortenRefName,
   useOptionalAuth,
+  usePersistedRepoRef,
   type RefEntry,
   type StravinApiClient,
 } from "@stravin/ui";
@@ -88,6 +93,9 @@ export function BranchesPage({
     try {
       await client.deleteRepoBranch(`${org}/${repo}`, branchName);
       setBranches((prev) => prev.filter((b) => b.short_name !== branchName));
+      if (getPersistedRepoRef(org, repo) === shortenRefName(branchName)) {
+        clearPersistedRepoRef(org, repo);
+      }
       setConfirmingBranch(null);
       setNotice(`Deleted branch ${branchName}.`);
     } catch (err) {
@@ -98,13 +106,17 @@ export function BranchesPage({
     }
   };
 
+  const persistedRef = usePersistedRepoRef(org, repo);
   const repoBaseUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`;
+  const backToCodeUrl = persistedRef
+    ? buildCodePath(org, repo, "tree", persistedRef, "", defaultBranch)
+    : repoBaseUrl;
 
   return (
     <div className="w-full space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
         <div className="flex items-center gap-2.5">
-          <Button size="sm" variant="ghost" onClick={() => navigateTo(repoBaseUrl)}>
+          <Button size="sm" variant="ghost" onClick={() => navigateTo(backToCodeUrl)}>
             ← {org}/{repo}
           </Button>
           <h1 className="font-display text-lg font-semibold text-text-primary">Branches</h1>
@@ -172,7 +184,15 @@ export function BranchesPage({
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => navigateTo(branchTreeUrl)}
+                      onClick={() => {
+                        setPersistedRepoRef(
+                          org,
+                          repo,
+                          branch.short_name || branch.name,
+                          defaultBranch,
+                        );
+                        navigateTo(branchTreeUrl);
+                      }}
                       className="cursor-pointer truncate font-mono font-semibold text-link hover:underline"
                     >
                       {branch.short_name}

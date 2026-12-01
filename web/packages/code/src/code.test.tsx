@@ -40,6 +40,9 @@ vi.mock("@pierre/diffs/react", () => ({
 
 import {
   StravinApiClient,
+  clearPersistedRepoRefs,
+  getPersistedRepoRef,
+  setPersistedRepoRef,
   type RepoBlobResponse,
   type RepoCommitsResponse,
   type RepoOverviewResponse,
@@ -80,6 +83,7 @@ import {
 beforeEach(() => {
   clearFileTreeSessionCache();
   window.localStorage.removeItem(CODE_VIEW_OPTIONS_STORAGE_KEY);
+  clearPersistedRepoRefs();
 });
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
@@ -3993,5 +3997,148 @@ describe("File/folder More (•••) menu, Jump to line, and View options (#23
 
     const pyRanges = computeFoldableRanges("def greet():\n  msg = 'hi'\n  print(msg)\n\nprint('done')");
     expect(pyRanges).toEqual([{ startLine: 1, endLine: 3 }]);
+  });
+});
+
+describe("Per-repo persisted branch/ref behavior (#240)", () => {
+  it("loads persisted ref when RepoOverviewPage mounts without initialRef", async () => {
+    setPersistedRepoRef("stravin-dev", "core", "feat/lsm-pack", "main");
+    const overviewCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/overview")) {
+        overviewCalls.push(url);
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: "feat/lsm-pack",
+          readme: { present: false, path: "" },
+        });
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+
+    await waitFor(() => {
+      expect(overviewCalls.some((u) => u.includes("ref=feat%2Flsm-pack"))).toBe(true);
+    });
+    expect(screen.getByRole("button", { name: /feat\/lsm-pack/i })).toBeInTheDocument();
+  });
+
+  it("falls back to default branch and clears persisted ref when persisted branch returns 404", async () => {
+    setPersistedRepoRef("stravin-dev", "core", "deleted/stale-branch", "main");
+    const overviewCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/overview")) {
+        overviewCalls.push(url);
+        if (url.includes("ref=deleted%2Fstale-branch")) {
+          return new Response(JSON.stringify({ error: "ref not found" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: "main",
+          default_branch: "main",
+          readme: { present: false, path: "" },
+        });
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /main/i })).toBeInTheDocument();
+    });
+    expect(overviewCalls.length).toBeGreaterThanOrEqual(2);
+    expect(getPersistedRepoRef("stravin-dev", "core")).toBeUndefined();
+  });
+
+  it("uses persisted ref in CommitLogPage when initialRef is omitted and preserves it on back-to-code", async () => {
+    setPersistedRepoRef("stravin-dev", "core", "feat/lsm-pack", "main");
+    const commitCalls: string[] = [];
+    const onNavigate = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/commits")) {
+        commitCalls.push(url);
+        return jsonResponse({
+          ref: "feat/lsm-pack",
+          total_commits: 1,
+          has_more: false,
+          commits: [
+            {
+              oid: "2222222000000000000000000000000000000000",
+              short_oid: "2222222",
+              tree_oid: "t2",
+              parent_oids: [],
+              subject: "feat: lsm pack",
+              author_name: "Ada",
+              author_email: "ada@stravin.dev",
+              author_time: "2026-11-27T12:00:00Z",
+              committer_name: "Ada",
+              committer_email: "ada@stravin.dev",
+              committer_time: "2026-11-27T12:00:00Z",
+              verified: false,
+              verification_status: "UNVERIFIED",
+              verification_reason: "unsigned",
+            },
+          ],
+        } satisfies RepoCommitsResponse);
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<CommitLogPage org="stravin-dev" repo="core" onNavigate={onNavigate} client={client} />);
+
+    await waitFor(() => {
+      expect(commitCalls.some((u) => u.includes("ref=feat%2Flsm-pack"))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "← Code" }));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/tree/feat/lsm-pack");
+  });
+
+  it("updates and clears persisted ref when selecting default or non-default branch in BranchesPage", async () => {
+    setPersistedRepoRef("stravin-dev", "core", "feat/lsm-pack", "main");
+    const onNavigate = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/refs")) {
+        return jsonResponse({
+          default_branch: "main",
+          refs: [
+            {
+              name: "refs/heads/main",
+              short_name: "main",
+              target_oid: "1111111",
+              kind: "branch",
+              is_default: true,
+            },
+            {
+              name: "refs/heads/feat/lsm-pack",
+              short_name: "feat/lsm-pack",
+              target_oid: "2222222",
+              kind: "branch",
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<BranchesPage org="stravin-dev" repo="core" onNavigate={onNavigate} client={client} />);
+
+    const mainBtn = await screen.findByRole("button", { name: "main" });
+    fireEvent.click(mainBtn);
+    expect(getPersistedRepoRef("stravin-dev", "core")).toBeUndefined();
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
   });
 });
