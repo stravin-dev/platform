@@ -518,4 +518,17 @@ describe("PullsPage layout upgrade (#179)", () => {
     expect(within(plainRow).getByText("Update onboarding documentation")).toBeInTheDocument();
     expect(within(plainRow).queryByTestId("conventional-type-pill")).not.toBeInTheDocument();
   });
+
+  it("renders New pull request button with unified h-8 toolbar height (#219)", async () => {
+    const client = createPullsListClient([makePr()], []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" />
+      </AuthProvider>,
+    );
+
+    const newPrBtn = await screen.findByRole("button", { name: "New pull request" });
+    expect(newPrBtn).toHaveClass("h-8", "box-border", "inline-flex", "items-center", "border");
+  });
 });

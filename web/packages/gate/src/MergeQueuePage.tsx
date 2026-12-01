@@ -131,7 +131,7 @@ export function MergeQueuePage({
               aria-label="Target branch"
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-32 rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-link outline-none focus:border-link"
+              className="box-border h-8 w-32 rounded-md border border-border-subtle bg-canvas px-2.5 py-0 font-mono text-xs text-link outline-none focus:border-link"
             />
           </label>
           <Button size="sm" variant="ghost" disabled={loading} onClick={() => void loadQueue()}>

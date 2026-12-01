@@ -757,7 +757,7 @@ export function RepoOverviewPage({
                   aria-expanded={refMenuOpen}
                   aria-label={`Switch branch or tag, current ref ${displayRef}`}
                   onClick={() => void handleOpenRefMenu()}
-                  className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-strata-teal/70 bg-surface px-3 py-1.5 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
+                  className="box-border inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-3 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
                 >
                   <span aria-hidden="true" className="text-link">
                     ⎇
@@ -884,7 +884,7 @@ export function RepoOverviewPage({
                 }}
               >
                 <span>Go to file</span>
-                <kbd className="rounded border border-border-subtle bg-canvas px-1 py-0.5 font-mono text-[10px] text-text-muted">
+                <kbd className="inline-flex h-4 items-center justify-center rounded border border-border-subtle bg-canvas px-1 font-mono text-[10px] leading-none text-text-muted">
                   t
                 </kbd>
               </Button>

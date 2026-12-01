@@ -174,4 +174,18 @@ describe("@stravin/gate", () => {
 
     expect(await screen.findByText("Queued #1")).toBeInTheDocument();
   });
+
+  it("aligns Merge Queue Target branch input and Refresh button to unified h-8 height (#219)", () => {
+    const client = new StravinApiClient({ fetchImpl: vi.fn() });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <MergeQueuePage repoId="core" initialQueue={sampleQueue} />
+      </AuthProvider>,
+    );
+
+    const targetBranchInput = screen.getByRole("textbox", { name: "Target branch" });
+    const refreshBtn = screen.getByRole("button", { name: "Refresh" });
+    expect(targetBranchInput).toHaveClass("h-8", "box-border");
+    expect(refreshBtn).toHaveClass("h-8", "box-border", "inline-flex", "items-center");
+  });
 });

@@ -201,7 +201,7 @@ export function CommitLogPage({
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
             placeholder="Filter by path (e.g. cmd/main.go)"
-            className="w-60 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
+            className="box-border h-8 w-60 rounded-md border border-border-subtle bg-canvas px-2.5 py-0 font-mono text-xs text-text-primary outline-none focus:border-link"
           />
           <Button size="sm" variant="secondary" type="submit">
             Filter

@@ -1808,4 +1808,85 @@ describe("Unified CommitShaActions across @stravin/code views (#202)", () => {
       "/stravin-dev/core/tree/b9e42d0000000000000000000000000000000000",
     );
   });
+
+  it("unifies top-toolbar control heights to h-8 across Code, Branches, Tags, and Commits pages (#219)", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/overview")) {
+        return jsonResponse(SAMPLE_OVERVIEW);
+      }
+      if (url.includes("/readme")) {
+        return jsonResponse({ error: "not found" }, 404);
+      }
+      if (url.includes("/refs")) {
+        return jsonResponse({
+          default_branch: "main",
+          refs: SAMPLE_OVERVIEW.refs,
+        });
+      }
+      if (url.includes("/commits")) {
+        return jsonResponse({
+          ref: "main",
+          commits: [SAMPLE_OVERVIEW.latest_commit!],
+          total_commits: 1,
+          has_more: false,
+        } satisfies RepoCommitsResponse);
+      }
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl });
+
+    // 1. RepoOverviewPage: branch switcher, Go to file (+ compact <kbd>), Clone
+    const { unmount } = render(
+      <RepoOverviewPage org="stravin-dev" repo="core" client={client} />,
+    );
+    const refSwitcher = await screen.findByRole("button", {
+      name: /Switch branch or tag/i,
+    });
+    const goToFileBtn = screen.getByRole("button", { name: /Go to file/i });
+    const cloneBtn = screen.getByRole("button", { name: /Clone/i });
+    expect(refSwitcher).toHaveClass("h-8", "box-border", "inline-flex", "items-center");
+    expect(goToFileBtn).toHaveClass("h-8", "box-border", "inline-flex", "items-center");
+    expect(cloneBtn).toHaveClass("h-8", "box-border", "inline-flex", "items-center", "border");
+    const kbd = goToFileBtn.querySelector("kbd");
+    expect(kbd).not.toBeNull();
+    expect(kbd).toHaveClass("h-4", "leading-none");
+    unmount();
+
+    // 2. BranchesPage: back button + filter input
+    const { unmount: unmountBranches } = render(
+      <BranchesPage org="stravin-dev" repo="core" client={client} />,
+    );
+    expect(await screen.findByRole("textbox", { name: "Filter branches" }).catch(() =>
+      screen.getByRole("searchbox", { name: "Filter branches" }),
+    )).toHaveClass("h-8", "box-border");
+    expect(screen.getByRole("button", { name: /stravin-dev\/core/i })).toHaveClass(
+      "h-8",
+      "box-border",
+    );
+    unmountBranches();
+
+    // 3. TagsPage: back button + filter input
+    const { unmount: unmountTags } = render(
+      <TagsPage org="stravin-dev" repo="core" client={client} />,
+    );
+    expect(await screen.findByRole("searchbox", { name: "Filter tags" })).toHaveClass(
+      "h-8",
+      "box-border",
+    );
+    expect(screen.getByRole("button", { name: /stravin-dev\/core/i })).toHaveClass(
+      "h-8",
+      "box-border",
+    );
+    unmountTags();
+
+    // 4. CommitLogPage: back button + path filter input + Filter button
+    render(<CommitLogPage org="stravin-dev" repo="core" client={client} />);
+    expect(await screen.findByRole("searchbox", { name: "Filter commits by path" })).toHaveClass(
+      "h-8",
+      "box-border",
+    );
+    expect(screen.getByRole("button", { name: /Code/i })).toHaveClass("h-8", "box-border");
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveClass("h-8", "box-border");
+  });
 });
