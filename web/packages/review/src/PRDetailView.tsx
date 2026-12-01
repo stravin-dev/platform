@@ -322,11 +322,16 @@ export function PRDetailView({
       setPr(detail.pull_request);
       setStackMembers(detail.stack_members ?? []);
       setMergeMode(detail.pull_request.stack_merge_mode || "FULL_STACK_ATOMIC");
-      setCommits(commitsRes.commits ?? []);
+      const prCommits = commitsRes.commits ?? [];
+      setCommits(prCommits);
       setReviews(reviewList);
       setComments(commentList);
 
-      const matchedRuns = matchWorkflowRunsForPR(allRuns, detail.pull_request);
+      const matchedRuns = matchWorkflowRunsForPR(
+        allRuns,
+        detail.pull_request,
+        prCommits.map((c) => c.oid),
+      );
       setWorkflowRuns(matchedRuns);
       if (matchedRuns.length > 0 && typeof client.getWorkflowRun === "function") {
         void Promise.all(
@@ -381,6 +386,21 @@ export function PRDetailView({
       setDiffScope({ kind: "all" });
     }
   }, [repoId, prId, selectedCommitSha]);
+
+  const refreshWorkflowRuns = useCallback(async () => {
+    if (!pr || typeof client.listWorkflowRuns !== "function") return;
+    try {
+      const allRuns = await client.listWorkflowRuns(repoId);
+      const matchedRuns = matchWorkflowRunsForPR(
+        allRuns,
+        pr,
+        commits.map((c) => c.oid),
+      );
+      setWorkflowRuns(matchedRuns);
+    } catch {
+      // Keep existing runs on transient refresh failure.
+    }
+  }, [client, commits, pr, repoId]);
 
   useEffect(() => {
     void loadAll();
@@ -1295,12 +1315,20 @@ export function PRDetailView({
               <PRWorkflowChecksPanel
                 repoId={repoId}
                 runs={workflowRuns}
+                commits={commits}
+                headCommitOid={pr.head_commit_oid}
                 jobsByRunId={runJobsById}
                 getJobLogStreamUrl={
                   typeof client.jobLogStreamUrl === "function"
                     ? (jobId) => client.jobLogStreamUrl(jobId)
                     : undefined
                 }
+                onRerunRun={
+                  typeof client.rerunWorkflowRun === "function"
+                    ? (runId, opts) => client.rerunWorkflowRun(runId, opts)
+                    : undefined
+                }
+                onRunsChanged={refreshWorkflowRuns}
               />
 
               <Panel title="Readiness & Policy Checks">

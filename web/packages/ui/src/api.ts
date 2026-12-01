@@ -1604,6 +1604,20 @@ export class StravinApiClient {
     );
   }
 
+  async rerunWorkflowRun(
+    runId: string,
+    opts?: { failedOnly?: boolean },
+  ): Promise<WorkflowRun> {
+    const res = await this.request<{ run: WorkflowRun; jobs?: WorkflowJob[] }>(
+      `/api/v1/run/runs/${encodeURIComponent(runId)}/rerun`,
+      {
+        method: "POST",
+        body: { failed_only: Boolean(opts?.failedOnly) },
+      },
+    );
+    return res.run;
+  }
+
   async listRunArtifacts(runId: string): Promise<RunArtifact[]> {
     const res = await this.request<{ artifacts: RunArtifact[] | null }>(
       `/api/v1/run/runs/${encodeURIComponent(runId)}/artifacts`,

@@ -112,13 +112,22 @@ export function summarizeLatestCommitChecks(
 export function matchWorkflowRunsForPR(
   runs: WorkflowRun[],
   pr: Pick<PullRequest, "head_commit_oid" | "source_branch">,
+  commitOids?: readonly string[],
 ): WorkflowRun[] {
   const headOid = (pr.head_commit_oid ?? "").trim();
   const sourceBranch = (pr.source_branch ?? "").trim();
   const fullBranchRef = sourceBranch ? `refs/heads/${sourceBranch}` : "";
+  const commitSet =
+    commitOids && commitOids.length > 0
+      ? new Set(commitOids.map((oid) => oid.trim()).filter(Boolean))
+      : null;
 
   const matched = runs.filter((run) => {
-    if (headOid && run.commit_oid === headOid) {
+    const runCommit = (run.commit_oid ?? "").trim();
+    if (headOid && runCommit === headOid) {
+      return true;
+    }
+    if (commitSet && runCommit && commitSet.has(runCommit)) {
       return true;
     }
     if (sourceBranch && (run.ref_name === sourceBranch || run.ref_name === fullBranchRef)) {
@@ -127,7 +136,116 @@ export function matchWorkflowRunsForPR(
     return false;
   });
 
-  return matched.sort((a, b) => runSortTimestamp(b) - runSortTimestamp(a));
+  return matched.sort((a, b) => {
+    const timeDiff = runSortTimestamp(b) - runSortTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const numDiff = (b.run_number ?? 0) - (a.run_number ?? 0);
+    if (numDiff !== 0) return numDiff;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+export interface WorkflowRunDateGroup {
+  key: string;
+  label: string;
+  sortKey: number;
+  runs: WorkflowRun[];
+}
+
+export function isFailedWorkflowRun(run: WorkflowRun): boolean {
+  const status = (run.status || "").toUpperCase();
+  const conclusion = (run.conclusion || "").toUpperCase();
+  if (status === "FAILED") {
+    return true;
+  }
+  return (
+    conclusion === "FAILURE" ||
+    conclusion === "TIMED_OUT" ||
+    conclusion === "INFRA_ERROR" ||
+    conclusion === "EXTERNAL_INFRA_ERROR"
+  );
+}
+
+export function groupWorkflowRunsByDate(
+  runs: readonly WorkflowRun[],
+  now: Date = new Date(),
+): WorkflowRunDateGroup[] {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const byDay = new Map<string, WorkflowRunDateGroup>();
+
+  const sorted = [...runs].sort((a, b) => {
+    const timeDiff = runSortTimestamp(b) - runSortTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const numDiff = (b.run_number ?? 0) - (a.run_number ?? 0);
+    if (numDiff !== 0) return numDiff;
+    return b.id.localeCompare(a.id);
+  });
+
+  for (const run of sorted) {
+    const raw = run.created_at || run.started_at || run.updated_at || "";
+    const parsed = new Date(raw);
+    let key: string;
+    let label: string;
+    let sortKey: number;
+
+    if (!raw || Number.isNaN(parsed.getTime())) {
+      key = "undated";
+      label = "Undated";
+      sortKey = Number.NEGATIVE_INFINITY;
+    } else {
+      const startOfDate = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+      const dayDiff = Math.round(
+        (startOfToday.getTime() - startOfDate.getTime()) / (24 * 60 * 60 * 1000),
+      );
+      key = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
+      sortKey = startOfDate.getTime();
+      if (dayDiff === 0) {
+        label = "Today";
+      } else if (dayDiff === 1) {
+        label = "Yesterday";
+      } else {
+        label = parsed.toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        });
+      }
+    }
+
+    const existing = byDay.get(key);
+    if (existing) {
+      existing.runs.push(run);
+    } else {
+      byDay.set(key, { key, label, sortKey, runs: [run] });
+    }
+  }
+
+  return Array.from(byDay.values()).sort((a, b) => b.sortKey - a.sortKey);
+}
+
+export function selectRunsToRerun(
+  runs: readonly WorkflowRun[],
+  failedOnly: boolean,
+): WorkflowRun[] {
+  const sorted = [...runs].sort((a, b) => {
+    const timeDiff = runSortTimestamp(b) - runSortTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const numDiff = (b.run_number ?? 0) - (a.run_number ?? 0);
+    if (numDiff !== 0) return numDiff;
+    return b.id.localeCompare(a.id);
+  });
+
+  const selectedByWorkflow = new Map<string, WorkflowRun>();
+  for (const run of sorted) {
+    if (failedOnly && !isFailedWorkflowRun(run)) {
+      continue;
+    }
+    const key = workflowRunIdentity(run);
+    if (!selectedByWorkflow.has(key)) {
+      selectedByWorkflow.set(key, run);
+    }
+  }
+  return Array.from(selectedByWorkflow.values());
 }
 
 export function workflowCheckBadge(status: string, conclusion?: string): CheckBadge {

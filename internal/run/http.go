@@ -67,6 +67,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	tenanted.HandleFunc("GET /v1/runs", h.handleListRuns)
 	tenanted.HandleFunc("GET /v1/runs/{run_id}", h.handleGetRun)
 	tenanted.HandleFunc("POST /v1/runs/{run_id}/cancel", h.handleCancelRun)
+	tenanted.HandleFunc("POST /v1/runs/{run_id}/rerun", h.handleRerunRun)
 
 	// Phase 1 Pull Job-Lease API (ADR-0002 / ADR-0005).
 	tenanted.HandleFunc("POST /v1/runner/leases", h.handleClaimLease)
@@ -213,6 +214,47 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": wfRun})
+}
+
+func (h *Handler) handleRerunRun(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("run_id")
+	if h.rbac != nil {
+		wfRun, _, err := h.svc.GetWorkflowRun(r.Context(), runID)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, wfRun.RepoID, rbac.RoleWrite); !ok {
+			writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+			return
+		}
+	}
+	var body struct {
+		FailedOnly bool   `json:"failed_only"`
+		ActorID    string `json:"actor_id,omitempty"`
+		ActorName  string `json:"actor_name,omitempty"`
+	}
+	_ = decodeJSON(r, &body)
+
+	actorID := strings.TrimSpace(r.Header.Get(rbac.ActorHeaderName))
+	if actorID == "" {
+		actorID = strings.TrimSpace(body.ActorID)
+	}
+	actorName := strings.TrimSpace(r.Header.Get("X-Stravin-Username"))
+	if actorName == "" {
+		actorName = strings.TrimSpace(body.ActorName)
+	}
+
+	wfRun, jobs, err := h.svc.RerunWorkflowRun(r.Context(), runID, RerunRunInput{
+		ActorID:    actorID,
+		ActorName:  actorName,
+		FailedOnly: body.FailedOnly,
+	})
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"run": wfRun, "jobs": jobs})
 }
 
 func (h *Handler) handleClaimLease(w http.ResponseWriter, r *http.Request) {

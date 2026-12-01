@@ -346,6 +346,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/run/runs", h.handleRunCreateProxy)
 	mux.HandleFunc("GET /api/v1/run/runs/{run_id}", h.handleRunByIDProxy(auth.RoleRead))
 	mux.HandleFunc("POST /api/v1/run/runs/{run_id}/cancel", h.handleRunByIDProxy(auth.RoleWrite))
+	mux.HandleFunc("POST /api/v1/run/runs/{run_id}/rerun", h.handleRunByIDProxy(auth.RoleWrite))
 	mux.HandleFunc("GET /api/v1/run/runs/{run_id}/artifacts", h.handleRunByIDProxy(auth.RoleRead))
 	mux.HandleFunc("/api/v1/run/blobs", h.handleNotFoundProxyRoute)
 	mux.HandleFunc("/api/v1/run/blobs/", h.handleNotFoundProxyRoute)
