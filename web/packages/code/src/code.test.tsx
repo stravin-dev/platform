@@ -319,6 +319,13 @@ describe("RepoOverviewPage", () => {
       if (url.pathname === "/api/v1/repos/stravin-dev/core/tree") {
         const path = url.searchParams.get("path") || "";
         if (path === "cmd") return jsonResponse(SAMPLE_SUBTREE);
+        if (path === ".github/workflows") {
+          return jsonResponse({
+            ref: "main",
+            path: ".github/workflows",
+            entries: [],
+          });
+        }
         return jsonResponse({
           ref: "main",
           path: "",
@@ -1218,6 +1225,91 @@ describe("RepoOverviewPage", () => {
     const svgDownload = within(svgActions).getByRole("link", { name: "Download file" });
     expect(svgDownload).toHaveAttribute("download", "icon.svg");
     expect(screen.queryByRole("button", { name: "Back to tree" })).not.toBeInTheDocument();
+  });
+
+  it("renders breadcrumb copy-path button for files and folders, omits at root, and resets on path change (#234)", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { client } = createMockClient();
+
+    // 1. Repo root: breadcrumb and copy-path button do not render
+    const { unmount: unmountRoot } = render(
+      <RepoOverviewPage org="stravin-dev" repo="core" client={client} />,
+    );
+    await screen.findByText(/stream tiered LSM compaction indices/i);
+    expect(screen.queryByRole("navigation", { name: "Repository path breadcrumb" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy path" })).not.toBeInTheDocument();
+    unmountRoot();
+
+    // 2. File (blob) view: copies exact repo-relative path without repo name, shows feedback, and resets on path change
+    const { unmount: unmountBlob } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    const blobBreadcrumb = await screen.findByRole("navigation", {
+      name: "Repository path breadcrumb",
+    });
+    const blobCopyBtn = within(blobBreadcrumb).getByRole("button", { name: "Copy path" });
+    expect(blobCopyBtn).toHaveAttribute("title", "Copy path");
+    expect(blobCopyBtn).not.toHaveAttribute("data-copied");
+
+    fireEvent.click(blobCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("cmd/main.go");
+      expect(blobCopyBtn).toHaveAttribute("data-copied", "true");
+      expect(blobCopyBtn).toHaveAttribute("title", "Copied");
+      expect(blobCopyBtn).toHaveAttribute("aria-label", "Copied path");
+    });
+
+    // Navigating via breadcrumb to parent folder resets copied feedback
+    fireEvent.click(within(blobBreadcrumb).getByRole("button", { name: "cmd" }));
+    await waitFor(() => {
+      const resetBtn = within(
+        screen.getByRole("navigation", { name: "Repository path breadcrumb" }),
+      ).getByRole("button", { name: "Copy path" });
+      expect(resetBtn).not.toHaveAttribute("data-copied");
+      expect(resetBtn).toHaveAttribute("title", "Copy path");
+    });
+    unmountBlob();
+
+    // 3. Folder (tree) view: copies nested folder path without repo name or leading/trailing slashes
+    writeText.mockClear();
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="tree"
+        initialPath=".github/workflows"
+        client={client}
+      />,
+    );
+
+    const treeBreadcrumb = await screen.findByRole("navigation", {
+      name: "Repository path breadcrumb",
+    });
+    const treeCopyBtn = within(treeBreadcrumb).getByRole("button", { name: "Copy path" });
+    expect(treeCopyBtn).toHaveAttribute("title", "Copy path");
+    expect(treeCopyBtn).not.toHaveAttribute("data-copied");
+
+    fireEvent.click(treeCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(".github/workflows");
+      expect(treeCopyBtn).toHaveAttribute("data-copied", "true");
+      expect(treeCopyBtn).toHaveAttribute("title", "Copied");
+      expect(treeCopyBtn).toHaveAttribute("aria-label", "Copied path");
+    });
   });
 });
 

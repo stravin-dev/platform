@@ -181,6 +181,8 @@ export function RepoOverviewPage({
   const [copiedClone, setCopiedClone] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(false);
   const blobCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const pathCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [goToFileOpen, setGoToFileOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
@@ -212,6 +214,10 @@ export function RepoOverviewPage({
         clearTimeout(blobCopyTimerRef.current);
         blobCopyTimerRef.current = null;
       }
+      if (pathCopyTimerRef.current !== null) {
+        clearTimeout(pathCopyTimerRef.current);
+        pathCopyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -226,6 +232,14 @@ export function RepoOverviewPage({
     setActiveBlobLine(null);
     setActiveSymbolRefIndex(0);
   }, [blob?.path, activeRef]);
+
+  useEffect(() => {
+    if (pathCopyTimerRef.current !== null) {
+      clearTimeout(pathCopyTimerRef.current);
+      pathCopyTimerRef.current = null;
+    }
+    setCopiedPath(false);
+  }, [currentPath, activeRef]);
 
   useEffect(() => {
     if (!isSplitFileView) {
@@ -793,6 +807,22 @@ export function RepoOverviewPage({
     }
   };
 
+  const handleCopyPath = async (value: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedPath(true);
+      if (pathCopyTimerRef.current !== null) {
+        clearTimeout(pathCopyTimerRef.current);
+      }
+      pathCopyTimerRef.current = setTimeout(() => {
+        setCopiedPath(false);
+        pathCopyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      setCopiedPath(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="w-full py-12 text-center text-sm text-text-muted">
@@ -841,6 +871,7 @@ export function RepoOverviewPage({
   const displayRef = shortenRefName(activeRef || overview.default_branch || "main");
   const safeHomepage = safeHttpsUrl(repository.homepage_url);
   const pathSegments = currentPath ? currentPath.split("/").filter(Boolean) : [];
+  const relativePath = pathSegments.join("/");
   const languages: LanguageBreakdown[] = overview.languages ?? [];
   const blobLines = blob?.content !== undefined ? blob.content.split("\n") : [];
   const blobRawUrl = blob ? client.getRepoRawBlobUrl(org, repo, displayRef, blob.path) : "";
@@ -1187,6 +1218,46 @@ export function RepoOverviewPage({
                   </span>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => void handleCopyPath(relativePath)}
+                aria-label={copiedPath ? "Copied path" : "Copy path"}
+                title={copiedPath ? "Copied" : "Copy path"}
+                data-copied={copiedPath ? "true" : undefined}
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+              >
+                {copiedPath ? (
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="text-strata-teal"
+                  >
+                    <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                  </svg>
+                ) : (
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+                    <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+                  </svg>
+                )}
+              </button>
             </nav>
           )}
 
