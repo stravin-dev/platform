@@ -35,7 +35,10 @@ export function buildRepoSwitcherEntries(
     seen.add(repo.name);
     entries.push({
       name: repo.name,
-      visibility: repo.visibility === "private" ? "private" : "public",
+      visibility:
+        repo.visibility === "private" || repo.visibility === "internal"
+          ? repo.visibility
+          : "public",
     });
   }
 
