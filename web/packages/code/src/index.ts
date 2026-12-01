@@ -27,6 +27,26 @@ export {
   type CodeBlobViewerProps,
 } from "./CodeBlobViewer";
 export {
+  FileOutlineSymbolsPanel,
+  type FileOutlineSymbolsPanelProps,
+} from "./FileOutlineSymbolsPanel";
+export {
+  IDENTIFIER_PATTERN,
+  extractCodeSymbols,
+  extractIdentifierAtOffset,
+  extractMarkdownHeadings,
+  findSymbolReferences,
+  getBlobPanelMode,
+  isMarkdownFile,
+  trimReferenceSnippet,
+  type BlobPanelMode,
+  type CodeSymbol,
+  type CodeSymbolKind,
+  type MarkdownHeading,
+  type SymbolReference,
+  type TrimmedReferenceSnippet,
+} from "./fileSymbols";
+export {
   FileTreePanel,
   type FileTreePanelProps,
 } from "./FileTreePanel";

@@ -36,6 +36,13 @@ import {
 import { commitAuthorAvatarUrl } from "./commitAvatar";
 import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
 import { CodeBlobViewer } from "./CodeBlobViewer";
+import { FileOutlineSymbolsPanel } from "./FileOutlineSymbolsPanel";
+import {
+  extractCodeSymbols,
+  extractMarkdownHeadings,
+  findSymbolReferences,
+  getBlobPanelMode,
+} from "./fileSymbols";
 import {
   FileTreePanel,
   MAX_FILE_TREE_WIDTH,
@@ -190,6 +197,12 @@ export function RepoOverviewPage({
   const mobileTreeToggleRef = useRef<HTMLButtonElement>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
 
+  // Outline / Symbols side panel & full-file symbol highlight state (#229)
+  const [outlineSymbolsOpen, setOutlineSymbolsOpen] = useState(false);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const [activeBlobLine, setActiveBlobLine] = useState<number | null>(null);
+  const [activeSymbolRefIndex, setActiveSymbolRefIndex] = useState(0);
+
   useEffect(() => {
     return () => {
       resizeCleanupRef.current?.();
@@ -207,11 +220,19 @@ export function RepoOverviewPage({
       blobCopyTimerRef.current = null;
     }
     setCopiedBlob(false);
+    setOutlineSymbolsOpen(false);
+    setSelectedSymbol(null);
+    setActiveBlobLine(null);
+    setActiveSymbolRefIndex(0);
   }, [blob?.path, activeRef]);
 
   useEffect(() => {
     if (mode !== "blob") {
       setMobileTreeOpen(false);
+      setOutlineSymbolsOpen(false);
+      setSelectedSymbol(null);
+      setActiveBlobLine(null);
+      setActiveSymbolRefIndex(0);
     }
   }, [mode]);
 
@@ -671,6 +692,77 @@ export function RepoOverviewPage({
     return list.slice(0, 6);
   }, [treeCommit, treeEntries]);
 
+  const blobPanelMode = useMemo(() => getBlobPanelMode(blob), [blob]);
+
+  const markdownHeadings = useMemo(
+    () => (blobPanelMode === "outline" && blob?.content ? extractMarkdownHeadings(blob.content) : []),
+    [blobPanelMode, blob?.content],
+  );
+
+  const codeSymbols = useMemo(
+    () => (blobPanelMode === "symbols" && blob?.content ? extractCodeSymbols(blob.content, blob.path) : []),
+    [blobPanelMode, blob?.content, blob?.path],
+  );
+
+  const symbolReferences = useMemo(
+    () => (selectedSymbol && blob?.content ? findSymbolReferences(blob.content, selectedSymbol) : []),
+    [selectedSymbol, blob?.content],
+  );
+
+  const handleSelectSymbol = useCallback(
+    (symbol: string, line?: number) => {
+      const refs = blob?.content ? findSymbolReferences(blob.content, symbol) : [];
+      let nextIdx = 0;
+      if (line != null && refs.length > 0) {
+        const matchIdx = refs.findIndex((r) => r.line === line);
+        if (matchIdx >= 0) nextIdx = matchIdx;
+      }
+      setSelectedSymbol(symbol);
+      setOutlineSymbolsOpen(true);
+      setActiveSymbolRefIndex(nextIdx);
+      setActiveBlobLine(line ?? refs[nextIdx]?.line ?? null);
+    },
+    [blob?.content],
+  );
+
+  const handleCloseOutlineSymbols = useCallback(() => {
+    setOutlineSymbolsOpen(false);
+  }, []);
+
+  const handleBackToAllSymbols = useCallback(() => {
+    setSelectedSymbol(null);
+    setActiveSymbolRefIndex(0);
+  }, []);
+
+  const handleStepReference = useCallback(
+    (direction: -1 | 1) => {
+      if (symbolReferences.length === 0) return;
+      const nextIdx =
+        (activeSymbolRefIndex + direction + symbolReferences.length) % symbolReferences.length;
+      setActiveSymbolRefIndex(nextIdx);
+      setActiveBlobLine(symbolReferences[nextIdx]?.line ?? null);
+    },
+    [symbolReferences, activeSymbolRefIndex],
+  );
+
+  const handleSelectReference = useCallback((index: number, line: number) => {
+    setActiveSymbolRefIndex(index);
+    setActiveBlobLine(line);
+  }, []);
+
+  const handleSelectBlobLine = useCallback(
+    (line: number) => {
+      setActiveBlobLine(line);
+      if (selectedSymbol && symbolReferences.length > 0) {
+        const matchIdx = symbolReferences.findIndex((r) => r.line === line);
+        if (matchIdx >= 0) {
+          setActiveSymbolRefIndex(matchIdx);
+        }
+      }
+    },
+    [selectedSymbol, symbolReferences],
+  );
+
   const { httpsUrl, sshUrl } = useMemo(() => buildCloneUrls(org, repo), [org, repo]);
   const activeCloneUrl = cloneProtocol === "https" ? httpsUrl : sshUrl;
 
@@ -754,6 +846,7 @@ export function RepoOverviewPage({
   const blobRawUrl = blob ? client.getRepoRawBlobUrl(org, repo, displayRef, blob.path) : "";
   const blobFileName = blob ? blob.name || blob.path.split("/").pop() || "file" : "";
   const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
+  const showRightRail = mode !== "blob";
 
   return (
     <div className="w-full space-y-5">
@@ -766,8 +859,15 @@ export function RepoOverviewPage({
         </div>
       )}
 
-      {/* 4-tier responsive layout: fluid main + 300px right About rail (>=1440px), 260px (1024-1439px), stacked (<1024px) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_260px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
+      {/* 4-tier responsive layout: fluid main + right About rail on tree view; full-width on blob view (#229) */}
+      <div
+        data-testid="repo-overview-layout"
+        className={
+          showRightRail
+            ? "grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_260px] 2xl:grid-cols-[minmax(0,1fr)_300px]"
+            : "grid grid-cols-1 gap-6"
+        }
+      >
         {/* Main Code Browser Column */}
         <div className="min-w-0 space-y-4">
           {/* Ref Switcher & Primary Toolbar */}
@@ -1153,83 +1253,149 @@ export function RepoOverviewPage({
                     {blob.truncated && <Badge variant="warning">Truncated</Badge>}
                   </div>
 
-                  <div
-                    data-testid="file-blob-actions"
-                    className="inline-flex h-8 shrink-0 items-stretch divide-x divide-border-subtle overflow-hidden rounded-md border border-border-subtle bg-surface"
-                  >
-                    <a
-                      href={blobRawUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex h-full items-center px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div
+                      data-testid="file-blob-actions"
+                      className="inline-flex h-8 shrink-0 items-stretch divide-x divide-border-subtle overflow-hidden rounded-md border border-border-subtle bg-surface"
                     >
-                      Raw
-                    </a>
-                    {canCopyBlob && (
+                      <a
+                        href={blobRawUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-full items-center px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
+                      >
+                        Raw
+                      </a>
+                      {canCopyBlob && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyBlob(blob.content ?? "")}
+                          aria-label="Copy raw file contents"
+                          title={copiedBlob ? "Copied" : "Copy raw file contents"}
+                          data-copied={copiedBlob ? "true" : undefined}
+                          className="inline-flex h-full w-8 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                        >
+                          {copiedBlob ? (
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 16 16"
+                              width="14"
+                              height="14"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.75"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="text-strata-teal"
+                            >
+                              <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                            </svg>
+                          ) : (
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 16 16"
+                              width="14"
+                              height="14"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+                              <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+                            </svg>
+                          )}
+                        </button>
+                      )}
+                      <a
+                        href={blobRawUrl}
+                        download={blobFileName}
+                        aria-label="Download file"
+                        title="Download file"
+                        className="inline-flex h-full w-8 items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                      >
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M8 2.5v7.5" />
+                          <path d="M5 7.25 8 10.25 11 7.25" />
+                          <path d="M2.5 11.25v1.5A1.25 1.25 0 0 0 3.75 14h8.5a1.25 1.25 0 0 0 1.25-1.25v-1.5" />
+                        </svg>
+                      </a>
+                    </div>
+
+                    {blobPanelMode === "outline" && (
                       <button
                         type="button"
-                        onClick={() => void handleCopyBlob(blob.content ?? "")}
-                        aria-label="Copy raw file contents"
-                        title={copiedBlob ? "Copied" : "Copy raw file contents"}
-                        data-copied={copiedBlob ? "true" : undefined}
-                        className="inline-flex h-full w-8 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                        aria-label="Toggle outline"
+                        aria-pressed={outlineSymbolsOpen}
+                        title="Outline"
+                        onClick={() => setOutlineSymbolsOpen((prev) => !prev)}
+                        className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+                          outlineSymbolsOpen
+                            ? "border-link bg-surface-elevated text-text-primary"
+                            : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+                        }`}
                       >
-                        {copiedBlob ? (
-                          <svg
-                            aria-hidden="true"
-                            viewBox="0 0 16 16"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.75"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="text-strata-teal"
-                          >
-                            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                          </svg>
-                        ) : (
-                          <svg
-                            aria-hidden="true"
-                            viewBox="0 0 16 16"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-                            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-                          </svg>
-                        )}
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="15"
+                          height="15"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        >
+                          <circle cx="3" cy="4" r="0.75" fill="currentColor" stroke="none" />
+                          <path d="M6 4h7.5" />
+                          <circle cx="3" cy="8" r="0.75" fill="currentColor" stroke="none" />
+                          <path d="M6 8h7.5" />
+                          <circle cx="3" cy="12" r="0.75" fill="currentColor" stroke="none" />
+                          <path d="M6 12h7.5" />
+                        </svg>
                       </button>
                     )}
-                    <a
-                      href={blobRawUrl}
-                      download={blobFileName}
-                      aria-label="Download file"
-                      title="Download file"
-                      className="inline-flex h-full w-8 items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-                    >
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 16 16"
-                        width="14"
-                        height="14"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
+
+                    {blobPanelMode === "symbols" && (
+                      <button
+                        type="button"
+                        aria-label="Toggle symbols"
+                        aria-pressed={outlineSymbolsOpen}
+                        title="Symbols"
+                        onClick={() => setOutlineSymbolsOpen((prev) => !prev)}
+                        className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+                          outlineSymbolsOpen
+                            ? "border-link bg-surface-elevated text-text-primary"
+                            : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+                        }`}
                       >
-                        <path d="M8 2.5v7.5" />
-                        <path d="M5 7.25 8 10.25 11 7.25" />
-                        <path d="M2.5 11.25v1.5A1.25 1.25 0 0 0 3.75 14h8.5a1.25 1.25 0 0 0 1.25-1.25v-1.5" />
-                      </svg>
-                    </a>
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="15"
+                          height="15"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <rect x="2" y="2.5" width="12" height="11" rx="1.75" />
+                          <path d="M6.25 6 4.25 8l2 2" />
+                          <path d="M9.75 6 11.75 8l-2 2" />
+                        </svg>
+                      </button>
+                    )}
                   </div>
                 </header>
 
@@ -1240,9 +1406,34 @@ export function RepoOverviewPage({
                     blob={blob}
                     rawUrl={blobRawUrl}
                     resolvedTheme={resolvedTheme}
+                    highlightedSymbol={blobPanelMode === "symbols" ? selectedSymbol : null}
+                    activeLine={activeBlobLine}
+                    onSymbolClick={blobPanelMode === "symbols" ? handleSelectSymbol : undefined}
                   />
                 )}
               </section>
+
+              {outlineSymbolsOpen && blobPanelMode !== null && (
+                <FileOutlineSymbolsPanel
+                  mode={blobPanelMode}
+                  org={org}
+                  repo={repo}
+                  headings={markdownHeadings}
+                  symbols={codeSymbols}
+                  selectedSymbol={selectedSymbol}
+                  references={symbolReferences}
+                  activeRefIndex={activeSymbolRefIndex}
+                  activeLine={activeBlobLine}
+                  onSelectLine={handleSelectBlobLine}
+                  onSelectSymbol={handleSelectSymbol}
+                  onBackToAllSymbols={handleBackToAllSymbols}
+                  onStepReference={handleStepReference}
+                  onSelectReference={handleSelectReference}
+                  onNavigate={onNavigate}
+                  onClose={handleCloseOutlineSymbols}
+                  height={sidebarHeight}
+                />
+              )}
 
               {mobileTreeOpen && (
                 <div
@@ -1467,8 +1658,9 @@ export function RepoOverviewPage({
           )}
         </div>
 
-        {/* Right About Sidebar */}
-        <aside className="space-y-4">
+        {/* Right About Sidebar (tree/overview mode only; hidden on blob view #229) */}
+        {showRightRail && (
+          <aside className="space-y-4">
           {/* About Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
             <h2 className="font-display text-sm font-semibold text-text-primary">About</h2>
@@ -1627,7 +1819,8 @@ export function RepoOverviewPage({
               </div>
             )}
           </section>
-        </aside>
+          </aside>
+        )}
       </div>
     </div>
   );

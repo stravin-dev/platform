@@ -5,20 +5,35 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 vi.mock("@pierre/diffs/react", () => ({
   File: ({
     file,
+    selectedLines,
     options,
   }: {
     file: { name: string; contents: string; lang?: string };
-    options?: { themeType?: string; disableFileHeader?: boolean };
-  }) => (
-    <div
-      data-testid="pierre-diffs-file"
-      data-file-name={file.name}
-      data-lang={file.lang ?? ""}
-      data-theme-type={options?.themeType ?? ""}
-    >
-      <pre>{file.contents}</pre>
-    </div>
-  ),
+    selectedLines?: { start: number; end: number } | null;
+    options?: {
+      themeType?: string;
+      disableFileHeader?: boolean;
+    };
+  }) => {
+    const lines = file.contents.split("\n");
+    return (
+      <div
+        data-testid="pierre-diffs-file"
+        data-file-name={file.name}
+        data-lang={file.lang ?? ""}
+        data-theme-type={options?.themeType ?? ""}
+        data-selected-line={selectedLines?.start ?? ""}
+      >
+        <pre>
+          {lines.map((lineText, idx) => (
+            <div key={idx + 1} data-line={idx + 1}>
+              {lineText}
+            </div>
+          ))}
+        </pre>
+      </div>
+    );
+  },
 }));
 
 import {
@@ -39,7 +54,14 @@ import {
   TagsPage,
   commitAuthorAvatarUrl,
   detectCodeLanguage,
+  extractCodeSymbols,
+  extractIdentifierAtOffset,
+  extractMarkdownHeadings,
+  findSymbolReferences,
+  getBlobPanelMode,
+  isMarkdownFile,
   sortTreeEntries,
+  trimReferenceSnippet,
 } from "./index";
 import {
   FILE_TREE_BOTTOM_MARGIN,
@@ -2626,5 +2648,394 @@ describe("Unified CommitShaActions across @stravin/code views (#202)", () => {
     );
     expect(screen.getByRole("button", { name: /Code/i })).toHaveClass("h-8", "box-border");
     expect(screen.getByRole("button", { name: "Filter" })).toHaveClass("h-8", "box-border");
+  });
+});
+
+const BASE_TEST_BLOB: RepoBlobResponse = {
+  ref: "main",
+  path: "cmd/main.go",
+  name: "main.go",
+  oid: "b10b000000000000000000000000000000000001",
+  size_bytes: 128,
+  content_type: "text/plain; charset=utf-8",
+  is_binary: false,
+  is_svg: false,
+  truncated: false,
+  content: "package main\nfunc main() {}\n",
+};
+
+describe("fileSymbols helpers (#229)", () => {
+  it("detects Markdown extensions and blob panel modes", () => {
+    expect(isMarkdownFile("README.md")).toBe(true);
+    expect(isMarkdownFile("docs/guide.MDX")).toBe(true);
+    expect(isMarkdownFile("CHANGELOG.markdown")).toBe(true);
+    expect(isMarkdownFile("notes.mkd")).toBe(true);
+    expect(isMarkdownFile("notes.mkdn")).toBe(true);
+    expect(isMarkdownFile("src/main.py")).toBe(false);
+    expect(isMarkdownFile("Makefile")).toBe(false);
+
+    expect(
+      getBlobPanelMode({
+        ...BASE_TEST_BLOB,
+        path: "README.md",
+        name: "README.md",
+      }),
+    ).toBe("outline");
+    expect(getBlobPanelMode(BASE_TEST_BLOB)).toBe("symbols");
+    expect(getBlobPanelMode({ ...BASE_TEST_BLOB, is_binary: true })).toBeNull();
+    expect(getBlobPanelMode({ ...BASE_TEST_BLOB, is_svg: true })).toBeNull();
+  });
+
+  it("extracts Markdown headings while ignoring fenced code blocks", () => {
+    const md = [
+      "# agy-acp",
+      "",
+      "Intro paragraph.",
+      "",
+      "## Architecture Highlights",
+      "```bash",
+      "# not a heading inside backticks",
+      "## still not a heading",
+      "```",
+      "~~~python",
+      "# also ignored in tilde fence",
+      "~~~",
+      "### Tooling (`asdf` + **uv**)",
+      "## [CLI Structure](https://example.com)",
+    ].join("\n");
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { text: "agy-acp", level: 1, line: 1 },
+      { text: "Architecture Highlights", level: 2, line: 5 },
+      { text: "Tooling (asdf + uv)", level: 3, line: 13 },
+      { text: "CLI Structure", level: 2, line: 14 },
+    ]);
+  });
+
+  it("extracts code symbols across Python, TypeScript, and Go", () => {
+    const py = [
+      "# comment def ignored():",
+      "MAX_RETRIES = 3",
+      "class Client:",
+      "    def connect(self):",
+      "        pass",
+      "async def run_cli(args):",
+      "    return 0",
+    ].join("\n");
+    expect(extractCodeSymbols(py, "src/cli.py")).toEqual([
+      { name: "MAX_RETRIES", kind: "const", line: 2 },
+      { name: "Client", kind: "class", line: 3 },
+      { name: "connect", kind: "method", line: 4 },
+      { name: "run_cli", kind: "function", line: 6 },
+    ]);
+
+    const ts = [
+      "export interface Config { port: number; }",
+      "export type Mode = 'fast' | 'safe';",
+      "export function startServer(cfg: Config) {",
+      "  if (cfg.port) return;",
+      "}",
+    ].join("\n");
+    expect(extractCodeSymbols(ts, "src/server.ts")).toEqual([
+      { name: "Config", kind: "interface", line: 1 },
+      { name: "Mode", kind: "type", line: 2 },
+      { name: "startServer", kind: "function", line: 3 },
+    ]);
+
+    const go = [
+      "package main",
+      "type Engine struct{}",
+      "func (e *Engine) Start() error { return nil }",
+      "func main() {}",
+    ].join("\n");
+    expect(extractCodeSymbols(go, "cmd/main.go")).toEqual([
+      { name: "Engine", kind: "struct", line: 2 },
+      { name: "Start", kind: "method", line: 3 },
+      { name: "main", kind: "function", line: 4 },
+    ]);
+  });
+
+  it("finds whole-word symbol references and trims snippets safely", () => {
+    const src = [
+      '"""Module execution entrypoint for python -m agy_acp."""',
+      "other_agy_acp = 1",
+      "from agy_acp.cli import main",
+    ].join("\n");
+
+    const refs = findSymbolReferences(src, "agy_acp");
+    expect(refs).toHaveLength(2);
+    expect(refs[0]).toMatchObject({ line: 1, matchStart: 45, matchEnd: 52 });
+    expect(refs[1]).toMatchObject({ line: 3, matchStart: 5, matchEnd: 12 });
+
+    expect(extractIdentifierAtOffset("from agy_acp.cli import main", 7)).toBe("agy_acp");
+    expect(extractIdentifierAtOffset("12345", 2)).toBeNull();
+
+    const snippet = trimReferenceSnippet("    from agy_acp.cli import main", 9, 16);
+    expect(snippet).toEqual({ before: "from ", match: "agy_acp", after: ".cli import main" });
+  });
+});
+
+describe("File viewer Outline/Symbols panel & blob rail removal (#229)", () => {
+  function makeMockClient(blobsByPath: Record<string, RepoBlobResponse>) {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/overview")) return jsonResponse(SAMPLE_OVERVIEW);
+      if (url.includes("/readme")) return jsonResponse(SAMPLE_README);
+      if (url.includes("/blob")) {
+        const parsed = new URL(url, "http://localhost");
+        const path = parsed.searchParams.get("path") ?? "";
+        const matched = blobsByPath[path] ?? Object.values(blobsByPath)[0];
+        return jsonResponse(matched);
+      }
+      if (url.includes("/tree")) {
+        return jsonResponse({
+          ref: "main",
+          path: "",
+          entries: SAMPLE_OVERVIEW.entries,
+        } satisfies RepoTreeResponse);
+      }
+      return jsonResponse({});
+    });
+    return new StravinApiClient({ fetchImpl });
+  }
+
+  it("hides About/Releases/Contributors/Languages rail on blob view while keeping it on tree view", async () => {
+    const pyBlob: RepoBlobResponse = {
+      ...BASE_TEST_BLOB,
+      path: "src/__main__.py",
+      name: "__main__.py",
+      content: '"""Entrypoint for agy_acp."""\nfrom agy_acp.cli import main\n',
+    };
+    const client = makeMockClient({ "src/__main__.py": pyBlob });
+
+    // Tree view keeps right rail
+    const { unmount } = render(
+      <RepoOverviewPage org="stravin-dev" repo="core" initialMode="tree" client={client} />,
+    );
+    expect(await screen.findByRole("heading", { name: "About" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Releases" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Contributors" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Languages" })).toBeInTheDocument();
+    expect(screen.getByTestId("repo-overview-layout").className).toContain(
+      "lg:grid-cols-[minmax(0,1fr)_260px]",
+    );
+    unmount();
+
+    // Blob view removes right rail and spans full width
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="src/__main__.py"
+        client={client}
+      />,
+    );
+    await screen.findByTestId("code-blob-viewer");
+    expect(screen.queryByRole("heading", { name: "About" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Releases" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Contributors" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Languages" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("repo-overview-layout").className).not.toContain("260px");
+  });
+
+  it("renders Outline toggle and indented Outline panel for Markdown files and navigates on heading click", async () => {
+    const mdBlob: RepoBlobResponse = {
+      ...BASE_TEST_BLOB,
+      path: "README.md",
+      name: "README.md",
+      content: [
+        "# agy-acp",
+        "## Architecture Highlights",
+        "```sh",
+        "# ignored comment heading",
+        "```",
+        "### CLI Structure",
+      ].join("\n"),
+    };
+    const client = makeMockClient({ "README.md": mdBlob });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="README.md"
+        client={client}
+      />,
+    );
+
+    const toggle = await screen.findByRole("button", { name: "Toggle outline" });
+    expect(toggle).toHaveClass("h-8", "w-8");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("button", { name: "Toggle symbols" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("file-outline-panel")).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+    const panel = screen.getByTestId("file-outline-panel");
+    expect(within(panel).getByRole("heading", { name: "Outline" })).toBeInTheDocument();
+    const h1Btn = within(panel).getByRole("button", { name: "agy-acp" });
+    const h2Btn = within(panel).getByRole("button", { name: "Architecture Highlights" });
+    const h3Btn = within(panel).getByRole("button", { name: "CLI Structure" });
+    expect(h1Btn).toHaveAttribute("data-heading-depth", "0");
+    expect(h2Btn).toHaveAttribute("data-heading-depth", "1");
+    expect(h3Btn).toHaveAttribute("data-heading-depth", "2");
+    expect(within(panel).queryByText("ignored comment heading")).not.toBeInTheDocument();
+
+    fireEvent.click(h3Btn);
+    expect(screen.getByTestId("code-blob-viewer")).toHaveAttribute("data-active-line", "6");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Close outline" }));
+    expect(screen.queryByTestId("file-outline-panel")).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("omits Outline/Symbols toggle for binary and SVG files", async () => {
+    const svgBlob: RepoBlobResponse = {
+      ...BASE_TEST_BLOB,
+      path: "assets/logo.svg",
+      name: "logo.svg",
+      is_svg: true,
+      content: undefined,
+    };
+    const client = makeMockClient({ "assets/logo.svg": svgBlob });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="assets/logo.svg"
+        client={client}
+      />,
+    );
+
+    await screen.findByTestId("binary-metadata-renderer");
+    expect(screen.queryByRole("button", { name: "Toggle outline" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Toggle symbols" })).not.toBeInTheDocument();
+  });
+
+  it("supports Symbols toggle, Symbol Detail view, interactive symbol click highlighting all instances, and persistent highlights after closing panel", async () => {
+    const pyBlob: RepoBlobResponse = {
+      ...BASE_TEST_BLOB,
+      path: "src/__main__.py",
+      name: "__main__.py",
+      content: [
+        '"""Module execution entrypoint for python -m agy_acp."""',
+        "",
+        "import sys",
+        "",
+        "from agy_acp.cli import main",
+        "",
+        "def bootstrap():",
+        "    return main(sys.argv[1:])",
+      ].join("\n"),
+    };
+    const onNavigate = vi.fn();
+    const client = makeMockClient({ "src/__main__.py": pyBlob });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialMode="blob"
+        initialPath="src/__main__.py"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    const toggle = await screen.findByRole("button", { name: "Toggle symbols" });
+    expect(toggle).toHaveClass("h-8", "w-8");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("file-symbols-panel")).not.toBeInTheDocument();
+
+    // 1. Clicking an identifier in the code viewer highlights ALL occurrences and auto-opens Symbols panel in detail view
+    const viewer = screen.getByTestId("code-blob-viewer");
+    const line5 = viewer.querySelector('[data-line="5"]') as HTMLElement;
+    expect(line5).not.toBeNull();
+    const docWithCaret = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    const originalCaretRange = docWithCaret.caretRangeFromPoint;
+    try {
+      docWithCaret.caretRangeFromPoint = () =>
+        ({
+          startContainer: line5.firstChild as Node,
+          startOffset: (line5.textContent ?? "").indexOf("agy_acp") + 2,
+        }) as Range;
+      fireEvent.click(line5);
+
+      const panel = screen.getByTestId("file-symbols-panel");
+      expect(panel).toHaveAttribute("data-symbols-view", "detail");
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+      expect(within(panel).getByTestId("selected-symbol-name")).toHaveTextContent("agy_acp");
+      expect(within(panel).getByText("2 References")).toBeInTheDocument();
+      expect(within(panel).getByText("Search")).toBeInTheDocument();
+
+      // Verify ALL whole-word occurrences are highlighted with <mark> in the file viewer
+      const highlightedMarks = viewer.querySelectorAll("mark[data-stravin-symbol-match]");
+      expect(highlightedMarks).toHaveLength(2);
+      expect(highlightedMarks[0]).toHaveTextContent("agy_acp");
+      expect(highlightedMarks[1]).toHaveTextContent("agy_acp");
+
+      // Prev/Next reference navigation updates active line
+      expect(viewer).toHaveAttribute("data-active-line", "5");
+      fireEvent.click(within(panel).getByRole("button", { name: "Previous reference" }));
+      expect(viewer).toHaveAttribute("data-active-line", "1");
+      fireEvent.click(within(panel).getByRole("button", { name: "Next reference" }));
+      expect(viewer).toHaveAttribute("data-active-line", "5");
+
+      // Collapsible "In this file" section
+      const inFileBtn = within(panel).getByRole("button", { name: "In this file" });
+      expect(inFileBtn).toHaveAttribute("aria-expanded", "true");
+      fireEvent.click(inFileBtn);
+      expect(inFileBtn).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(inFileBtn);
+      expect(inFileBtn).toHaveAttribute("aria-expanded", "true");
+
+      // Search for this symbol link
+      const searchLink = within(panel).getByRole("link", { name: "Search for this symbol" });
+      expect(searchLink).toHaveAttribute(
+        "href",
+        "/search?q=agy_acp%20repo%3Astravin-dev%2Fcore",
+      );
+      fireEvent.click(searchLink);
+      expect(onNavigate).toHaveBeenCalledWith("/search?q=agy_acp%20repo%3Astravin-dev%2Fcore");
+
+      // 2. Closing the Symbols panel preserves the highlighted instances in the file view
+      fireEvent.click(within(panel).getByRole("button", { name: "Close symbols" }));
+      expect(screen.queryByTestId("file-symbols-panel")).not.toBeInTheDocument();
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      const persistedMarks = viewer.querySelectorAll("mark[data-stravin-symbol-match]");
+      expect(persistedMarks).toHaveLength(2);
+      expect(persistedMarks[0]).toHaveTextContent("agy_acp");
+
+      // 3. Clicking a different symbol updates highlights and reopens Symbols panel
+      const line8 = viewer.querySelector('[data-line="8"]') as HTMLElement;
+      docWithCaret.caretRangeFromPoint = () =>
+        ({
+          startContainer: line8.firstChild as Node,
+          startOffset: (line8.textContent ?? "").indexOf("main") + 1,
+        }) as Range;
+      fireEvent.click(line8);
+
+      const reopenedPanel = screen.getByTestId("file-symbols-panel");
+      expect(within(reopenedPanel).getByTestId("selected-symbol-name")).toHaveTextContent("main");
+      const newMarks = viewer.querySelectorAll("mark[data-stravin-symbol-match]");
+      expect(newMarks).toHaveLength(2);
+      expect(newMarks[0]).toHaveTextContent("main");
+      expect(newMarks[1]).toHaveTextContent("main");
+
+      // 4. "<- All symbols" navigates back to extracted symbols list
+      fireEvent.click(within(reopenedPanel).getByRole("button", { name: /All symbols/i }));
+      expect(reopenedPanel).toHaveAttribute("data-symbols-view", "list");
+      expect(within(reopenedPanel).getByRole("heading", { name: "Symbols" })).toBeInTheDocument();
+      expect(within(reopenedPanel).getByRole("button", { name: /bootstrap/i })).toBeInTheDocument();
+    } finally {
+      docWithCaret.caretRangeFromPoint = originalCaretRange;
+    }
   });
 });
