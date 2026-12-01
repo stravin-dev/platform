@@ -620,4 +620,82 @@ describe("@stravin/run", () => {
     fireEvent.click(backBtn);
     expect(onSelectRun).toHaveBeenCalledWith(null);
   });
+
+  it("renders PR back button and invokes onBackFromRun when PR return context is provided (#194)", async () => {
+    const sampleRun: WorkflowRun = {
+      id: "run-42",
+      tenant_id: "acme",
+      repo_id: "acme/demo",
+      workflow_path: ".stravin/workflows/ci.cue",
+      workflow_name: "CI",
+      trigger_event: "pull_request",
+      ref_name: "refs/heads/feat/pr-back",
+      commit_oid: "abcdef1234567890abcdef1234567890abcdef12",
+      tree_oid: "1111111111111111111111111111111111111111",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      temporal_workflow_id: "wf-42",
+      temporal_run_id: "tr-42",
+      actor_id: "usr-alice",
+      run_number: 42,
+      commit_title: "feat(run): PR back link",
+      actor_name: "Alice Dev",
+      created_at: "2026-11-28T10:00:00Z",
+      started_at: "2026-11-28T10:00:05Z",
+      completed_at: "2026-11-28T10:01:05Z",
+      updated_at: "2026-11-28T10:01:05Z",
+    };
+
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue([sampleRun]);
+    vi.spyOn(client, "getWorkflowRun").mockResolvedValue({
+      run: sampleRun,
+      jobs: sampleJobs,
+    });
+    vi.spyOn(client, "listRunArtifacts").mockResolvedValue([]);
+
+    const onSelectRun = vi.fn();
+    const onBackFromRun = vi.fn();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage
+          repoId="acme/demo"
+          selectedRunId="run-42"
+          onSelectRun={onSelectRun}
+          backLabel="← Pull Request #42"
+          emptyBackLabel="← Back to Pull Request #42"
+          onBackFromRun={onBackFromRun}
+        />
+      </AuthProvider>,
+    );
+
+    const prBackBtn = await screen.findByRole("button", { name: "← Pull Request #42" });
+    expect(screen.queryByRole("button", { name: "← Actions" })).not.toBeInTheDocument();
+    fireEvent.click(prBackBtn);
+    expect(onBackFromRun).toHaveBeenCalledTimes(1);
+    expect(onSelectRun).not.toHaveBeenCalled();
+    unmount();
+
+    // Error / not-found state uses emptyBackLabel and invokes onBackFromRun
+    vi.spyOn(client, "getWorkflowRun").mockRejectedValue(new Error("run not found"));
+    const onBackFromMissing = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage
+          repoId="acme/demo"
+          selectedRunId="run-missing"
+          onSelectRun={onSelectRun}
+          backLabel="← Pull Request #42"
+          emptyBackLabel="← Back to Pull Request #42"
+          onBackFromRun={onBackFromMissing}
+        />
+      </AuthProvider>,
+    );
+
+    const emptyBackBtn = await screen.findByRole("button", {
+      name: "← Back to Pull Request #42",
+    });
+    fireEvent.click(emptyBackBtn);
+    expect(onBackFromMissing).toHaveBeenCalledTimes(1);
+  });
 });

@@ -309,11 +309,11 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
     // All runs on HEAD_OID succeeded -> re-run controls must be hidden.
     expect(screen.queryByTestId("pr-checks-rerun-controls")).not.toBeInTheDocument();
 
-    // Per-run deep links point to each specific run.
+    // Per-run deep links point to each specific run with PR return context (#194).
     const firstLink = within(runItems[0]!).getByRole("link");
-    expect(firstLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-2");
+    expect(firstLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-2?pr=191");
     const secondLink = within(runItems[1]!).getByRole("link");
-    expect(secondLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-1");
+    expect(secondLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-1?pr=191");
 
     // Switch to the earlier commit via SelectMenu.
     fireEvent.click(commitSelect);
@@ -327,7 +327,7 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
     expect(olderItems[0]).toHaveTextContent("Lint #9");
     expect(within(olderItems[0]!).getByRole("link")).toHaveAttribute(
       "href",
-      "/acme/widgets/actions/runs/run-older-1",
+      "/acme/widgets/actions/runs/run-older-1?pr=191",
     );
 
     // Earlier commit has a failed run -> re-run controls appear.
@@ -508,6 +508,24 @@ describe("buildRepoActionRunPath (#172)", () => {
       "/hello/world/bar/-/actions",
     );
   });
+  it("appends ?pr=<number> when a valid positive PR number is provided (#194)", () => {
+    expect(buildRepoActionRunPath("hello/bar", "run_123", 42)).toBe(
+      "/hello/bar/actions/runs/run_123?pr=42",
+    );
+    expect(buildRepoActionRunPath("hello/world/bar", "run_123", 42)).toBe(
+      "/hello/world/bar/-/actions/runs/run_123?pr=42",
+    );
+    expect(buildRepoActionRunPath("hello/bar", "run_123", 0)).toBe(
+      "/hello/bar/actions/runs/run_123",
+    );
+    expect(buildRepoActionRunPath("hello/bar", "run_123", -5)).toBe(
+      "/hello/bar/actions/runs/run_123",
+    );
+    expect(buildRepoActionRunPath("hello/bar", "run_123", 1.5)).toBe(
+      "/hello/bar/actions/runs/run_123",
+    );
+    expect(buildRepoActionRunPath("hello/bar", "", 42)).toBe("/hello/bar/actions");
+  });
 });
 
 describe("PRWorkflowChecksPanel per-run deep links (#172, #191)", () => {
@@ -561,5 +579,49 @@ describe("PRWorkflowChecksPanel per-run deep links (#172, #191)", () => {
       "href",
       "/hello/world/bar/-/actions/runs/run_123",
     );
+  });
+
+  it("appends ?pr=<number> to run links when prNumber is provided (#194)", () => {
+    const { rerender } = render(
+      <PRWorkflowChecksPanel
+        repoId="hello/bar"
+        prNumber={42}
+        runs={[
+          makeRun({
+            id: "run_123",
+            repo_id: "hello/bar",
+            workflow_name: "CI",
+            commit_title: "",
+          }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: /View Actions/i })).toHaveAttribute(
+      "href",
+      "/hello/bar/actions",
+    );
+    expect(
+      within(screen.getByTestId("pr-workflow-run")).getByRole("link", { name: "CI" }),
+    ).toHaveAttribute("href", "/hello/bar/actions/runs/run_123?pr=42");
+
+    rerender(
+      <PRWorkflowChecksPanel
+        repoId="hello/world/bar"
+        prNumber={42}
+        runs={[
+          makeRun({
+            id: "run_123",
+            repo_id: "hello/world/bar",
+            workflow_name: "CI",
+            commit_title: "",
+          }),
+        ]}
+      />,
+    );
+
+    expect(
+      within(screen.getByTestId("pr-workflow-run")).getByRole("link", { name: "CI" }),
+    ).toHaveAttribute("href", "/hello/world/bar/-/actions/runs/run_123?pr=42");
   });
 });

@@ -374,6 +374,45 @@ describe("Shell URL router", () => {
     );
   });
 
+  it("parses and validates ?pr=<number> return origin on Actions run detail routes (#194)", () => {
+    expect(parseRoute("/acme/widgets/actions/runs/run_123?pr=42")).toEqual({
+      kind: "repo-tab",
+      org: "acme",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+      returnPrNumber: "42",
+    });
+    expect(parseRoute("/acme/eng/widgets/-/actions/runs/run_123?pr=7")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+      returnPrNumber: "7",
+    });
+    expect(parseRoute("/acme/eng/widgets/actions/runs/run_123?pr=99")).toEqual({
+      kind: "repo-tab",
+      org: "acme/eng",
+      repo: "widgets",
+      tab: "actions",
+      runId: "run_123",
+      returnPrNumber: "99",
+    });
+    // Invalid or unsafe ?pr values are ignored
+    for (const bad of ["0", "-1", "01", "abc", "../evil", "42/../../settings"]) {
+      expect(
+        parseRoute(`/acme/widgets/actions/runs/run_123?pr=${encodeURIComponent(bad)}`),
+      ).toEqual({
+        kind: "repo-tab",
+        org: "acme",
+        repo: "widgets",
+        tab: "actions",
+        runId: "run_123",
+      });
+    }
+  });
+
   it("parses and builds Pull Request tab deep links for top-level, nested-org, and /-/ routes (#171)", () => {
     expect(parseRoute("/acme/widgets/pulls/42/overview")).toEqual({
       kind: "repo-tab",

@@ -795,6 +795,32 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     fireEvent.click(screen.getByRole("button", { name: /← Actions/i }));
     expect(window.location.pathname).toBe("/acme/eng/widgets/-/actions");
     unmountNested();
+
+    // 6. Opening a run with ?pr=42 shows ← Pull Request #42 and navigates back to PR Checks tab (#194)
+    window.history.pushState(null, "", "/acme/widgets/actions/runs/run_123?pr=42");
+    const { unmount: unmountPrOrigin } = render(<App client={client} initialSession={authedSession} />);
+    const prBackBtn = await screen.findByRole("button", { name: "← Pull Request #42" });
+    expect(screen.queryByRole("button", { name: "← Actions" })).not.toBeInTheDocument();
+    fireEvent.click(prBackBtn);
+    expect(window.location.pathname).toBe("/acme/widgets/pulls/42/checks");
+    expect(window.location.search).toBe("");
+    unmountPrOrigin();
+
+    // 7. Nested-org run with ?pr=42 returns to /-/pulls/42/checks (#194)
+    window.history.pushState(null, "", "/acme/eng/widgets/-/actions/runs/run_123?pr=42");
+    const { unmount: unmountNestedPr } = render(<App client={client} initialSession={authedSession} />);
+    const nestedPrBackBtn = await screen.findByRole("button", { name: "← Pull Request #42" });
+    fireEvent.click(nestedPrBackBtn);
+    expect(window.location.pathname).toBe("/acme/eng/widgets/-/pulls/42/checks");
+    unmountNestedPr();
+
+    // 8. Invalid ?pr= value falls back to ← Actions (#194)
+    window.history.pushState(null, "", "/acme/widgets/actions/runs/run_123?pr=invalid");
+    const { unmount: unmountBadPr } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("button", { name: "← Actions" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "← Actions" }));
+    expect(window.location.pathname).toBe("/acme/widgets/actions");
+    unmountBadPr();
   });
 
   it("syncs PR tab navigation with browser history and supports direct deep links (#171)", async () => {

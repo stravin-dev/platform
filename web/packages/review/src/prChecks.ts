@@ -311,11 +311,19 @@ export function buildRepoActionsPath(repoId: string): string {
   return "/actions";
 }
 
-export function buildRepoActionRunPath(repoId: string, runId: string): string {
+export function buildRepoActionRunPath(
+  repoId: string,
+  runId: string,
+  prNumber?: number,
+): string {
   const base = buildRepoActionsPath(repoId);
   const trimmedRunId = runId.trim();
   if (!trimmedRunId) {
     return base;
   }
-  return `${base}/runs/${encodeURIComponent(trimmedRunId)}`;
+  const runPath = `${base}/runs/${encodeURIComponent(trimmedRunId)}`;
+  if (typeof prNumber === "number" && Number.isInteger(prNumber) && prNumber > 0) {
+    return `${runPath}?pr=${prNumber}`;
+  }
+  return runPath;
 }

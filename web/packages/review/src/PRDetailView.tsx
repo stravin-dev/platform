@@ -1314,6 +1314,7 @@ export function PRDetailView({
             <div className="space-y-4">
               <PRWorkflowChecksPanel
                 repoId={repoId}
+                prNumber={pr.number}
                 runs={workflowRuns}
                 commits={commits}
                 headCommitOid={pr.head_commit_oid}
