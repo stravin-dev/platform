@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@pierre/diffs/react", () => ({
@@ -46,8 +46,13 @@ import {
   FILE_TREE_STICKY_TOP,
   MIN_FILE_TREE_HEIGHT,
   MIN_FILE_TREE_WIDTH,
+  clearFileTreeSessionCache,
   computeFileTreeHeight,
 } from "./FileTreePanel";
+
+beforeEach(() => {
+  clearFileTreeSessionCache();
+});
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
   repository: {
@@ -1393,6 +1398,430 @@ describe("FileTreePanel dynamic height (#226)", () => {
     const drawerPanel = screen.getByTestId("mobile-file-tree-panel");
     expect(drawerPanel.style.height).toBe("");
     expect(drawerPanel.className).toContain("h-full");
+  });
+});
+
+describe("FileTreePanel state preservation across navigation (#230)", () => {
+  const MULTI_DIR_ROOT_ENTRIES = [
+    {
+      name: "cmd",
+      path: "cmd",
+      mode: "040000",
+      type: "tree" as const,
+      oid: "t_cmd",
+      size_bytes: 0,
+    },
+    {
+      name: "docs",
+      path: "docs",
+      mode: "040000",
+      type: "tree" as const,
+      oid: "t_docs",
+      size_bytes: 0,
+    },
+    {
+      name: "pkg",
+      path: "pkg",
+      mode: "040000",
+      type: "tree" as const,
+      oid: "t_pkg",
+      size_bytes: 0,
+    },
+    {
+      name: "README.md",
+      path: "README.md",
+      mode: "100644",
+      type: "blob" as const,
+      oid: "b_readme",
+      size_bytes: 120,
+    },
+  ];
+
+  function createMultiDirClient() {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/tree")) {
+        const ref = url.searchParams.get("ref") || "main";
+        const path = url.searchParams.get("path") || "";
+        if (path === "cmd") {
+          return jsonResponse({
+            ref,
+            path: "cmd",
+            entries: [
+              {
+                name: "main.go",
+                path: "cmd/main.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_cmd_main",
+                size_bytes: 42,
+              },
+            ],
+          });
+        }
+        if (path === "pkg") {
+          return jsonResponse({
+            ref,
+            path: "pkg",
+            entries: [
+              {
+                name: "util.go",
+                path: "pkg/util.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_pkg_util",
+                size_bytes: 64,
+              },
+            ],
+          });
+        }
+        if (path === "docs") {
+          return jsonResponse({
+            ref,
+            path: "docs",
+            entries: [
+              {
+                name: "guide.md",
+                path: "docs/guide.md",
+                mode: "100644",
+                type: "blob",
+                oid: "b_docs_guide",
+                size_bytes: 80,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ref, path: "", entries: MULTI_DIR_ROOT_ENTRIES });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    return {
+      fetchMock,
+      client: new StravinApiClient({ fetchImpl: fetchMock }),
+    };
+  }
+
+  function getShadowRoot(panelTestId = "file-tree-panel"): ShadowRoot {
+    const panel = screen.getByTestId(panelTestId);
+    const host = panel.querySelector("file-tree-container") as HTMLElement | null;
+    expect(host).not.toBeNull();
+    expect(host!.shadowRoot).not.toBeNull();
+    return host!.shadowRoot!;
+  }
+
+  function getVisibleItemPaths(panelTestId = "file-tree-panel"): string[] {
+    const shadow = getShadowRoot(panelTestId);
+    return Array.from(shadow.querySelectorAll("[data-item-path]"))
+      .map((el) => el.getAttribute("data-item-path"))
+      .filter((p): p is string => Boolean(p));
+  }
+
+  function clickTreeItem(path: string, panelTestId = "file-tree-panel") {
+    const shadow = getShadowRoot(panelTestId);
+    const el =
+      shadow.querySelector(`[data-item-path="${path}"]`) ??
+      shadow.querySelector(`[data-item-path="${path}/"]`);
+    expect(el).not.toBeNull();
+    fireEvent.click(el!);
+  }
+
+  it("preserves expanded and collapsed folders and loaded children across rerender and full remount for same org/repo@ref", async () => {
+    const { client, fetchMock } = createMultiDirClient();
+    const onSelectFile = vi.fn();
+
+    const { rerender, unmount } = render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-persist"
+        activeRef="main"
+        currentPath="cmd/main.go"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    // Initial mount: cmd auto-expands and loads cmd/main.go; pkg and docs start collapsed
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("cmd/main.go");
+    });
+    expect(getVisibleItemPaths()).not.toContain("pkg/util.go");
+    expect(getVisibleItemPaths()).not.toContain("docs/guide.md");
+
+    // Expand pkg -> loads pkg/util.go
+    clickTreeItem("pkg");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("pkg/util.go");
+    });
+
+    // Collapse cmd -> hides cmd/main.go while pkg/util.go stays visible
+    clickTreeItem("cmd");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).not.toContain("cmd/main.go");
+    });
+    expect(getVisibleItemPaths()).toContain("pkg/util.go");
+
+    // 1. Prop-change navigation (rerender) to README.md preserves pkg expanded & cmd collapsed
+    rerender(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-persist"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("pkg/util.go");
+      expect(getVisibleItemPaths()).not.toContain("cmd/main.go");
+      expect(getVisibleItemPaths()).not.toContain("docs/guide.md");
+    });
+
+    const pkgFetchesBeforeRemount = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes("path=pkg"),
+    ).length;
+    expect(pkgFetchesBeforeRemount).toBe(1);
+
+    // 2. Full unmount + remount navigating to docs/guide.md:
+    //    - docs auto-expands (ancestor of currentPath)
+    //    - pkg stays expanded with pkg/util.go already populated (no re-fetch)
+    //    - cmd stays collapsed
+    unmount();
+
+    const remounted = render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-persist"
+        activeRef="main"
+        currentPath="docs/guide.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      const visible = getVisibleItemPaths();
+      expect(visible).toContain("docs/guide.md");
+      expect(visible).toContain("pkg/util.go");
+      expect(visible).not.toContain("cmd/main.go");
+    });
+
+    const pkgFetchesAfterRemount = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes("path=pkg"),
+    ).length;
+    expect(pkgFetchesAfterRemount).toBe(1);
+
+    // 3. Mobile drawer shares the same org/repo@ref expanded/collapsed state
+    remounted.unmount();
+    render(
+      <FileTreePanel
+        variant="drawer"
+        org="stravin-dev"
+        repo="tree-persist"
+        activeRef="main"
+        currentPath="docs/guide.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      const visible = getVisibleItemPaths("mobile-file-tree-panel");
+      expect(visible).toContain("docs/guide.md");
+      expect(visible).toContain("pkg/util.go");
+      expect(visible).not.toContain("cmd/main.go");
+    });
+  });
+
+  it("resets folder state cleanly when switching activeRef or repo", async () => {
+    const { client } = createMultiDirClient();
+    const onSelectFile = vi.fn();
+
+    const { rerender } = render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-switch-a"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    clickTreeItem("pkg");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("pkg/util.go");
+    });
+
+    // Switch ref -> fresh state for new ref (pkg is NOT leaked as expanded)
+    rerender(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-switch-a"
+        activeRef="feat/lsm-pack"
+        currentPath="README.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).not.toContain("pkg/util.go");
+    });
+
+    // Switch repo -> fresh state for new repo (pkg is NOT leaked from tree-switch-a@main)
+    rerender(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="tree-switch-b"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).not.toContain("pkg/util.go");
+    });
+
+    // Switch org -> fresh state for new org (pkg is NOT leaked from stravin-dev/tree-switch-a@main)
+    rerender(
+      <FileTreePanel
+        org="other-org"
+        repo="tree-switch-a"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={MULTI_DIR_ROOT_ENTRIES}
+        resolvedTheme="dark"
+        onSelectFile={onSelectFile}
+        client={client}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).not.toContain("pkg/util.go");
+    });
+  });
+
+  it("preserves FileTreePanel folder state across RepoOverviewPage route-driven blob navigation", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/overview")) {
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: "main",
+          entries: MULTI_DIR_ROOT_ENTRIES,
+        });
+      }
+      if (url.pathname.endsWith("/tree")) {
+        const path = url.searchParams.get("path") || "";
+        if (path === "cmd") {
+          return jsonResponse({
+            ref: "main",
+            path: "cmd",
+            entries: [
+              {
+                name: "main.go",
+                path: "cmd/main.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_cmd_main",
+                size_bytes: 42,
+              },
+            ],
+          });
+        }
+        if (path === "pkg") {
+          return jsonResponse({
+            ref: "main",
+            path: "pkg",
+            entries: [
+              {
+                name: "util.go",
+                path: "pkg/util.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_pkg_util",
+                size_bytes: 64,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ref: "main", path: "", entries: MULTI_DIR_ROOT_ENTRIES });
+      }
+      if (url.pathname.endsWith("/blob")) {
+        const path = url.searchParams.get("path") || "";
+        return jsonResponse({
+          ...SAMPLE_TEXT_BLOB,
+          path,
+          name: path.split("/").pop() || path,
+          content: `// file: ${path}\n`,
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    const { rerender } = render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    await screen.findByTestId("file-tree-panel");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("cmd/main.go");
+    });
+
+    // Expand pkg and collapse cmd
+    clickTreeItem("pkg");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).toContain("pkg/util.go");
+    });
+    clickTreeItem("cmd");
+    await waitFor(() => {
+      expect(getVisibleItemPaths()).not.toContain("cmd/main.go");
+    });
+
+    // Simulate shell router updating initialPath on navigation (triggers loadOverview -> loading -> remount)
+    rerender(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="README.md"
+        client={client}
+      />,
+    );
+
+    await screen.findByLabelText("File viewer for README.md");
+    await waitFor(() => {
+      const visible = getVisibleItemPaths();
+      expect(visible).toContain("pkg/util.go");
+      expect(visible).not.toContain("cmd/main.go");
+    });
   });
 });
 

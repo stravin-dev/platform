@@ -116,6 +116,64 @@ function toTreePath(entry: TreeEntryWithCommit): string {
   return entry.type === "tree" ? `${clean}/` : clean;
 }
 
+interface FileTreeSessionState {
+  expandedDirs: Set<string>;
+  loadedDirs: Set<string>;
+  knownPaths: Set<string>;
+}
+
+const fileTreeSessionCache = new Map<string, FileTreeSessionState>();
+
+function buildFileTreeCacheKey(org: string, repo: string, activeRef: string): string {
+  return `${org}/${repo}@${activeRef}`;
+}
+
+function getOrCreateFileTreeSessionState(key: string): FileTreeSessionState {
+  let state = fileTreeSessionCache.get(key);
+  if (!state) {
+    state = {
+      expandedDirs: new Set<string>(),
+      loadedDirs: new Set<string>([""]),
+      knownPaths: new Set<string>(),
+    };
+    fileTreeSessionCache.set(key, state);
+  }
+  return state;
+}
+
+export function clearFileTreeSessionCache(): void {
+  fileTreeSessionCache.clear();
+}
+
+function buildInitialTreePaths(
+  rootEntries: TreeEntryWithCommit[],
+  currentPath: string,
+  knownPaths: ReadonlySet<string>,
+): string[] {
+  const set = new Set<string>();
+  for (const entry of rootEntries) {
+    set.add(toTreePath(entry));
+  }
+  for (const path of knownPaths) {
+    set.add(path);
+  }
+  if (currentPath) {
+    set.add(currentPath);
+  }
+  return Array.from(set);
+}
+
+function buildInitialExpandedPaths(
+  currentPath: string,
+  expandedDirs: ReadonlySet<string>,
+): string[] {
+  const set = new Set<string>(expandedDirs);
+  for (const dir of ancestorDirsOf(currentPath)) {
+    set.add(dir);
+  }
+  return Array.from(set);
+}
+
 export function FileTreePanel({
   org,
   repo,
@@ -149,7 +207,10 @@ export function FileTreePanel({
   const asideRef = useRef<HTMLElement | null>(null);
   const onHeightChangeRef = useRef(onHeightChange);
   onHeightChangeRef.current = onHeightChange;
-  const loadedDirsRef = useRef<Set<string>>(new Set([""]));
+  const cacheKey = buildFileTreeCacheKey(org, repo, activeRef);
+  const cacheKeyRef = useRef(cacheKey);
+  cacheKeyRef.current = cacheKey;
+  const prevCacheKeyRef = useRef(cacheKey);
   const inFlightDirsRef = useRef<Set<string>>(new Set());
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
@@ -158,20 +219,16 @@ export function FileTreePanel({
   const variantRef = useRef(variant);
   variantRef.current = variant;
 
-  const initialPaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const entry of rootEntries) {
-      set.add(toTreePath(entry));
-    }
-    if (currentPath) {
-      set.add(currentPath);
-    }
-    return Array.from(set);
-  }, [rootEntries, currentPath]);
+  const sessionState = getOrCreateFileTreeSessionState(cacheKey);
+
+  const initialPaths = useMemo(
+    () => buildInitialTreePaths(rootEntries, currentPath, sessionState.knownPaths),
+    [rootEntries, currentPath, sessionState],
+  );
 
   const initialExpandedPaths = useMemo(
-    () => ancestorDirsOf(currentPath),
-    [currentPath],
+    () => buildInitialExpandedPaths(currentPath, sessionState.expandedDirs),
+    [currentPath, sessionState],
   );
 
   const loadDirectoryRef = useRef<(dirPath: string) => Promise<void>>(async () => {});
@@ -207,25 +264,33 @@ export function FileTreePanel({
     async (rawDirPath: string) => {
       const dirPath = rawDirPath.replace(/^\/+|\/+$/g, "");
       if (!dirPath) return;
-      if (loadedDirsRef.current.has(dirPath) || inFlightDirsRef.current.has(dirPath)) {
+      const requestCacheKey = buildFileTreeCacheKey(org, repo, activeRef);
+      const targetSession = getOrCreateFileTreeSessionState(requestCacheKey);
+      const inFlightKey = `${requestCacheKey}::${dirPath}`;
+      if (targetSession.loadedDirs.has(dirPath) || inFlightDirsRef.current.has(inFlightKey)) {
         return;
       }
-      inFlightDirsRef.current.add(dirPath);
+      inFlightDirsRef.current.add(inFlightKey);
       setLoadingDir(dirPath);
       try {
         const res = await client.getRepoTree(org, repo, activeRef || undefined, dirPath);
-        loadedDirsRef.current.add(dirPath);
-        const ops = (res.entries ?? [])
-          .map((entry) => toTreePath(entry))
-          .filter((p) => !model.getItem(p.replace(/\/+$/, "")))
-          .map((path) => ({ type: "add" as const, path }));
-        if (ops.length > 0) {
-          model.batch(ops);
+        targetSession.loadedDirs.add(dirPath);
+        const treePaths = (res.entries ?? []).map((entry) => toTreePath(entry));
+        for (const p of treePaths) {
+          targetSession.knownPaths.add(p);
+        }
+        if (cacheKeyRef.current === requestCacheKey) {
+          const ops = treePaths
+            .filter((p) => !model.getItem(p.replace(/\/+$/, "")))
+            .map((path) => ({ type: "add" as const, path }));
+          if (ops.length > 0) {
+            model.batch(ops);
+          }
         }
       } catch {
         // Leave directory retryable if a transient fetch fails
       } finally {
-        inFlightDirsRef.current.delete(dirPath);
+        inFlightDirsRef.current.delete(inFlightKey);
         setLoadingDir((prev) => (prev === dirPath ? null : prev));
       }
     },
@@ -233,23 +298,32 @@ export function FileTreePanel({
   );
   loadDirectoryRef.current = loadDirectory;
 
-  // Reset loaded directory cache when repo or ref changes
+  // Reset tree model when switching repo or ref (preserve per-key state across file navigation)
   useEffect(() => {
-    loadedDirsRef.current = new Set([""]);
-    inFlightDirsRef.current = new Set();
-    model.resetPaths(initialPaths, {
-      initialExpandedPaths: ancestorDirsOf(currentPath),
-    });
-  }, [org, repo, activeRef]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (prevCacheKeyRef.current === cacheKey) {
+      return;
+    }
+    prevCacheKeyRef.current = cacheKey;
+    const nextSession = getOrCreateFileTreeSessionState(cacheKey);
+    model.resetPaths(
+      buildInitialTreePaths(rootEntries, currentPath, nextSession.knownPaths),
+      {
+        initialExpandedPaths: buildInitialExpandedPaths(currentPath, nextSession.expandedDirs),
+      },
+    );
+  }, [cacheKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ensure ancestors of currentPath are expanded, lazy-loaded, and currentPath is selected
   useEffect(() => {
     if (!currentPath) return;
+    const activeSession = getOrCreateFileTreeSessionState(cacheKeyRef.current);
+    activeSession.knownPaths.add(currentPath);
     if (!model.getItem(currentPath)) {
       model.add(currentPath);
     }
     const ancestors = ancestorDirsOf(currentPath);
     for (const dir of ancestors) {
+      activeSession.expandedDirs.add(dir);
       const item = model.getItem(dir);
       if (item && isDirectoryHandle(item) && !item.isExpanded()) {
         item.expand();
@@ -262,16 +336,33 @@ export function FileTreePanel({
     }
   }, [currentPath, loadDirectory, model]);
 
-  // Lazy-fetch subdirectories when the user expands a folder in the tree
+  // Persist user expand/collapse state and lazy-fetch subdirectories on expansion
   useEffect(() => {
     return model.subscribe(() => {
+      const activeSession = getOrCreateFileTreeSessionState(cacheKeyRef.current);
+      const isSearching = Boolean(model.getSearchValue().trim());
       const count = model.getVisibleCount();
       const rows = model.getVisibleRows(0, count);
       for (const row of rows) {
-        if (row.kind === "directory" && row.isExpanded) {
-          const cleanDir = row.path.replace(/\/+$/, "");
-          if (cleanDir && !loadedDirsRef.current.has(cleanDir)) {
+        if (row.kind !== "directory") continue;
+        const cleanDir = row.path.replace(/\/+$/, "");
+        if (!cleanDir) continue;
+        if (row.isExpanded) {
+          if (!isSearching) {
+            activeSession.expandedDirs.add(cleanDir);
+          }
+          if (!activeSession.loadedDirs.has(cleanDir)) {
             void loadDirectory(cleanDir);
+          }
+        } else if (!isSearching) {
+          activeSession.expandedDirs.delete(cleanDir);
+        }
+      }
+      if (!isSearching) {
+        for (const dir of Array.from(activeSession.expandedDirs)) {
+          const item = model.getItem(dir);
+          if (item && isDirectoryHandle(item) && !item.isExpanded()) {
+            activeSession.expandedDirs.delete(dir);
           }
         }
       }
