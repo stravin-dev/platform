@@ -362,12 +362,26 @@ describe("RepoOverviewPage", () => {
     expect(within(readmeSection).getByText("README.md")).toBeInTheDocument();
     expect(within(readmeSection).queryByText("Sanitized Markdown")).not.toBeInTheDocument();
 
-    // Drill into directory `cmd`
+    // Drill into directory `cmd` -> opens split file view with expanded folder & empty state (#231)
     fireEvent.click(screen.getByRole("button", { name: "cmd" }));
-    expect(await screen.findByRole("button", { name: "main.go" })).toBeInTheDocument();
+    const treePanel = await screen.findByTestId("file-tree-panel");
+    expect(screen.getByTestId("file-viewer-empty-state")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Select a file from the tree to view its contents/i),
+    ).toBeInTheDocument();
 
-    // Open text blob `cmd/main.go`
-    fireEvent.click(screen.getByRole("button", { name: "main.go" }));
+    const treeHost = treePanel.querySelector("file-tree-container");
+    expect(treeHost).not.toBeNull();
+    const mainGoItem = await waitFor(() => {
+      const item = treeHost?.shadowRoot?.querySelector(
+        '[data-item-path="cmd/main.go"]',
+      ) as HTMLElement | null;
+      expect(item).not.toBeNull();
+      return item!;
+    });
+
+    // Open text blob `cmd/main.go` from the expanded FileTreePanel
+    fireEvent.click(mainGoItem);
     expect(await screen.findByText(/package main/)).toBeInTheDocument();
     expect(screen.getByTestId("pierre-diffs-file")).toHaveAttribute("data-lang", "go");
     expect(screen.getByTestId("file-tree-panel")).toBeInTheDocument();
@@ -382,6 +396,173 @@ describe("RepoOverviewPage", () => {
     fireEvent.click(svgBtn);
     expect(await screen.findByText(/SVG \(Sandboxed Download Only\)/i)).toBeInTheDocument();
     expect(screen.getByTestId("binary-metadata-renderer")).toBeInTheDocument();
+  });
+
+  it("opens split file view with expanded folder, empty state, and hidden right rail on folder click, then returns to root via breadcrumb (#231)", async () => {
+    const { client, fetchMock } = createMockClient();
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage org="stravin-dev" repo="core" client={client} onNavigate={onNavigate} />,
+    );
+
+    // Root overview renders table, README, and right-side About rail
+    expect(await screen.findByLabelText("Repository file tree")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "About" })).toBeInTheDocument();
+    expect(screen.queryByTestId("file-tree-panel")).not.toBeInTheDocument();
+
+    // Click folder `cmd` in root code view
+    fireEvent.click(screen.getByRole("button", { name: "cmd" }));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/tree/main/cmd");
+
+    // Split file view renders FileTreePanel, resize handle, and empty-state viewer card
+    const panel = await screen.findByTestId("file-tree-panel");
+    expect(screen.getByRole("separator", { name: "Resize file tree" })).toBeInTheDocument();
+    const emptyState = screen.getByTestId("file-viewer-empty-state");
+    expect(emptyState).toBeInTheDocument();
+    expect(
+      within(emptyState).getByText("Select a file from the tree to view its contents."),
+    ).toBeInTheDocument();
+    expect(within(emptyState).getByTestId("mobile-file-tree-toggle")).toBeInTheDocument();
+
+    // Right-side repo metadata rail and root table are hidden
+    expect(screen.queryByRole("heading", { name: "About" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository file tree")).not.toBeInTheDocument();
+
+    // `cmd` is expanded and lazy-loaded in FileTreePanel (not added as a fake file node)
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/stravin-dev/core/tree?ref=main&path=cmd"),
+        expect.anything(),
+      );
+    });
+    const treeHost = panel.querySelector("file-tree-container");
+    expect(treeHost).not.toBeNull();
+    const mainGoItem = await waitFor(() => {
+      const cmdDir = treeHost?.shadowRoot?.querySelector(
+        '[data-item-path="cmd/"]',
+      ) as HTMLElement | null;
+      expect(cmdDir).not.toBeNull();
+      expect(treeHost?.shadowRoot?.querySelector('[data-item-path="cmd"]')).toBeNull();
+      const fileItem = treeHost?.shadowRoot?.querySelector(
+        '[data-item-path="cmd/main.go"]',
+      ) as HTMLElement | null;
+      expect(fileItem).not.toBeNull();
+      return fileItem!;
+    });
+
+    // Clicking a file in the expanded folder loads and displays it
+    fireEvent.click(mainGoItem);
+    expect(await screen.findByText(/package main/)).toBeInTheDocument();
+    expect(screen.queryByTestId("file-viewer-empty-state")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "About" })).not.toBeInTheDocument();
+
+    // Clicking the root repo breadcrumb returns to the root overview table + About rail
+    fireEvent.click(screen.getByRole("button", { name: "core" }));
+    expect(await screen.findByLabelText("Repository file tree")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "About" })).toBeInTheDocument();
+    expect(screen.queryByTestId("file-tree-panel")).not.toBeInTheDocument();
+  });
+
+  it("expands and lazy-loads nested subdirectory URL directly in split file view with mobile drawer support (#231)", async () => {
+    const nestedOverview: RepoOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      entries: [
+        {
+          name: "pkg",
+          path: "pkg",
+          mode: "040000",
+          type: "tree",
+          oid: "t_pkg",
+          size_bytes: 0,
+        },
+        ...SAMPLE_OVERVIEW.entries,
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/overview") {
+        return jsonResponse(nestedOverview);
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/tree") {
+        const path = url.searchParams.get("path") || "";
+        if (path === "pkg") {
+          return jsonResponse({
+            ref: "main",
+            path: "pkg",
+            entries: [
+              {
+                name: "api",
+                path: "pkg/api",
+                mode: "040000",
+                type: "tree",
+                oid: "t_api",
+                size_bytes: 0,
+              },
+            ],
+          });
+        }
+        if (path === "pkg/api") {
+          return jsonResponse({
+            ref: "main",
+            path: "pkg/api",
+            entries: [
+              {
+                name: "server.go",
+                path: "pkg/api/server.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_server",
+                size_bytes: 32,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ref: "main", path: "", entries: nestedOverview.entries });
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/blob") {
+        return jsonResponse({
+          ...SAMPLE_TEXT_BLOB,
+          path: "pkg/api/server.go",
+          name: "server.go",
+          content: "package api\n\nfunc Serve() {}",
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="tree"
+        initialPath="pkg/api"
+        client={client}
+      />,
+    );
+
+    const panel = await screen.findByTestId("file-tree-panel");
+    expect(screen.getByTestId("file-viewer-empty-state")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "About" })).not.toBeInTheDocument();
+
+    // Both parent `pkg` and target `pkg/api` are lazy-loaded and expanded without fake file items
+    const treeHost = panel.querySelector("file-tree-container");
+    expect(treeHost).not.toBeNull();
+    await waitFor(() => {
+      expect(treeHost?.shadowRoot?.querySelector('[data-item-path="pkg/"]')).not.toBeNull();
+      expect(treeHost?.shadowRoot?.querySelector('[data-item-path="pkg/api/"]')).not.toBeNull();
+      expect(treeHost?.shadowRoot?.querySelector('[data-item-path="pkg/api"]')).toBeNull();
+      expect(
+        treeHost?.shadowRoot?.querySelector('[data-item-path="pkg/api/server.go"]'),
+      ).not.toBeNull();
+    });
+
+    // Mobile drawer toggle works in folder-only split view
+    const toggleBtn = screen.getByTestId("mobile-file-tree-toggle");
+    fireEvent.click(toggleBtn);
+    expect(screen.getByRole("dialog", { name: "Repository files" })).toBeInTheDocument();
   });
 
   it("navigates to commit log page from latest-commit bar (#53)", async () => {
@@ -944,12 +1125,11 @@ describe("RepoOverviewPage", () => {
       expect(fileRow.textContent).not.toMatch(/[•◦▸]/);
     }
 
-    // Drill into `cmd` and confirm parent `..` row and nested file row have no bullet markers
+    // Clicking folder `cmd` opens the split file view (FileTreePanel + empty state) with no bullet markers
     fireEvent.click(cmdBtn);
-    const parentBtn = await within(treeSection).findByRole("button", { name: ".." });
-    expect(parentBtn.parentElement?.textContent).not.toMatch(/[•◦▸]/);
-    const mainGoBtn = within(treeSection).getByRole("button", { name: "main.go" });
-    expect(within(mainGoBtn.parentElement!).getByTestId("repo-entry-icon-file")).toBeInTheDocument();
+    expect(await screen.findByTestId("file-tree-panel")).toBeInTheDocument();
+    const emptyState = screen.getByTestId("file-viewer-empty-state");
+    expect(emptyState.textContent).not.toMatch(/[•◦▸]/);
   });
 
   it("renders unified h-8 [ Raw | Copy | Download ] pill group and removes Back to tree (#224)", async () => {
