@@ -12,6 +12,7 @@ import {
   Avatar,
   Badge,
   Button,
+  ConventionalTitle,
   EmptyState,
   VerifiedBadge,
   apiClient,
@@ -1213,7 +1214,9 @@ export function RepoOverviewPage({
                     <span className="shrink-0 font-mono font-semibold text-text-primary">
                       {treeCommit.author_name}
                     </span>
-                    <span className="truncate text-text-muted">{treeCommit.subject}</span>
+                    <span className="truncate text-text-primary">
+                      <ConventionalTitle text={treeCommit.subject} />
+                    </span>
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1303,7 +1306,11 @@ export function RepoOverviewPage({
                           </div>
 
                           <span className="hidden truncate text-text-muted md:inline">
-                            {entry.last_commit?.subject ?? ""}
+                            {entry.last_commit?.subject ? (
+                              <ConventionalTitle text={entry.last_commit.subject} />
+                            ) : (
+                              ""
+                            )}
                           </span>
 
                           <span className="shrink-0 text-right text-text-muted">

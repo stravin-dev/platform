@@ -356,7 +356,7 @@ describe("PullsPage deep-link selection (#129)", () => {
       </AuthProvider>,
     );
 
-    const prButton = await screen.findByText("feat: deep link pull requests");
+    const prButton = await screen.findByText("deep link pull requests");
     fireEvent.click(prButton.closest("button")!);
     expect(onSelectPr).toHaveBeenCalledWith("1");
 
@@ -388,7 +388,7 @@ describe("PullsPage deep-link selection (#129)", () => {
         <PullsPage repoId="acme/widgets" initialPrId={null} onSelectPr={onSelectPr} />
       </AuthProvider>,
     );
-    expect(await screen.findByText("feat: deep link pull requests")).toBeInTheDocument();
+    expect(await screen.findByText("deep link pull requests")).toBeInTheDocument();
   });
 
   it("loads numeric initialPrId directly on Overview tab even for MERGED PRs not in the OPEN list", async () => {
@@ -451,7 +451,7 @@ describe("PullsPage deep-link selection (#129)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("feat: merged direct link")).toBeInTheDocument();
+    expect(await screen.findByText("merged direct link")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
   });
 
@@ -480,7 +480,7 @@ describe("PullsPage deep-link selection (#129)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("feat: second stacked PR")).toBeInTheDocument();
+    expect(await screen.findByText("second stacked PR")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
   });
 });
@@ -753,7 +753,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     expect(timelineEl).toHaveTextContent("Looks great now!");
     expect(timelineEl).toHaveTextContent("Needs date grouping on Commits tab.");
     expect(timelineEl).toHaveTextContent("Please sort newest first here.");
-    expect(timelineEl).toHaveTextContent("refactor: polish timeline UI");
+    expect(timelineEl).toHaveTextContent("Refactor polish timeline UI");
     expect(timelineEl).toHaveTextContent("bbbbbbb");
   });
 
@@ -809,10 +809,10 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
 
     // Within Nov 29 group, newer commit (08:30) appears before older commit (07:30)
     const nov29Text = groups[0]?.textContent ?? "";
-    expect(nov29Text.indexOf("refactor: polish timeline UI")).toBeGreaterThan(-1);
-    expect(nov29Text.indexOf("fix: edge case handling")).toBeGreaterThan(-1);
-    expect(nov29Text.indexOf("refactor: polish timeline UI")).toBeLessThan(
-      nov29Text.indexOf("fix: edge case handling"),
+    expect(nov29Text.indexOf("Refactor polish timeline UI")).toBeGreaterThan(-1);
+    expect(nov29Text.indexOf("Fix edge case handling")).toBeGreaterThan(-1);
+    expect(nov29Text.indexOf("Refactor polish timeline UI")).toBeLessThan(
+      nov29Text.indexOf("Fix edge case handling"),
     );
 
     // Per-commit verification badges and short SHAs preserved
@@ -821,7 +821,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     expect(groups[0]).toHaveTextContent("Verified");
     expect(groups[0]).toHaveTextContent("Unverified");
     expect(groups[1]).toHaveTextContent("aaaaaaa");
-    expect(groups[1]).toHaveTextContent("feat: initial scaffold");
+    expect(groups[1]).toHaveTextContent("Feat initial scaffold");
   });
 
   it("handles identical timestamps deterministically and places undated commits last", async () => {

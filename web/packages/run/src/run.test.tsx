@@ -447,7 +447,11 @@ describe("@stravin/run", () => {
 
     // Rich row rendering: commit title, #run_number, 7-char SHA, event verb, stripped branch pill, duration
     const row1 = screen.getByTestId("workflow-run-row-run-1");
-    expect(within(row1).getByText("feat(run): upgrade actions table")).toBeInTheDocument();
+    expect(within(row1).getByTestId("conventional-type-pill")).toHaveTextContent("Feat");
+    expect(within(row1).getByTestId("conventional-scope")).toHaveTextContent("run:");
+    expect(within(row1).getByTestId("conventional-description")).toHaveTextContent(
+      "upgrade actions table",
+    );
     expect(within(row1).getByText(/CI #12: Commit/)).toBeInTheDocument();
     expect(within(row1).getByText("abcdef1")).toBeInTheDocument();
     expect(within(row1).getByText(/pushed by Alice Dev/)).toBeInTheDocument();
@@ -528,7 +532,7 @@ describe("@stravin/run", () => {
 
     // Clicking title opens RunDetailView
     const firstRow = screen.getByTestId("workflow-run-row-run-1");
-    fireEvent.click(within(firstRow).getByRole("button", { name: "feat(run): upgrade actions table" }));
+    fireEvent.click(within(firstRow).getByRole("button", { name: "Feat run: upgrade actions table" }));
     await waitFor(() => {
       expect(client.getWorkflowRun).toHaveBeenCalledWith("run-1");
     });
@@ -584,7 +588,7 @@ describe("@stravin/run", () => {
     });
 
     // Run title renders as a link when buildRunUrl is provided and triggers onSelectRun on click
-    const runLink = screen.getByRole("link", { name: "feat(run): deep link support" });
+    const runLink = screen.getByRole("link", { name: "Feat run: deep link support" });
     expect(runLink).toHaveAttribute("href", "/acme/demo/actions/runs/run-42");
     fireEvent.click(runLink);
     expect(onSelectRun).toHaveBeenCalledWith("run-42");

@@ -614,7 +614,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     // 1. Start on PR list, click PR -> URL updates to /acme/widgets/pulls/42 and opens Overview tab
     window.history.pushState(null, "", "/acme/widgets/pulls");
     const { unmount } = render(<App client={client} initialSession={authedSession} />);
-    const prRow = await screen.findByText("feat: deep link PR view");
+    const prRow = await screen.findByText("deep link PR view");
     fireEvent.click(prRow.closest("button")!);
     expect(window.location.pathname).toBe("/acme/widgets/pulls/42");
     expect(await screen.findByRole("tab", { name: /^Overview/i })).toHaveAttribute(
@@ -626,7 +626,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const backButton = await screen.findByRole("button", { name: /← Pull Requests/i });
     fireEvent.click(backButton);
     expect(window.location.pathname).toBe("/acme/widgets/pulls");
-    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(await screen.findByText("deep link PR view")).toBeInTheDocument();
 
     // 3. Browser Forward/Back popstate syncs selected PR cleanly
     act(() => {
@@ -641,7 +641,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     });
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /← Pull Requests/i })).not.toBeInTheDocument();
-      expect(screen.getByText("feat: deep link PR view")).toBeInTheDocument();
+      expect(screen.getByText("deep link PR view")).toBeInTheDocument();
     });
 
     // 4. Creating a new PR updates the address bar to its numeric deep link
@@ -662,7 +662,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/widgets/pulls/42");
     const { unmount: unmountDirect } = render(<App client={client} initialSession={authedSession} />);
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
-    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(await screen.findByText("deep link PR view")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
     unmountDirect();
 
@@ -670,7 +670,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/widgets/pulls/pr-42");
     const { unmount: unmountLegacy } = render(<App client={client} initialSession={authedSession} />);
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
-    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(await screen.findByText("deep link PR view")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
     unmountLegacy();
 
@@ -678,7 +678,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     window.history.pushState(null, "", "/acme/eng/widgets/pulls/42");
     const { unmount: unmountNested } = render(<App client={client} initialSession={authedSession} />);
     expect(await screen.findByRole("button", { name: /← Pull Requests/i })).toBeInTheDocument();
-    expect(await screen.findByText("feat: deep link PR view")).toBeInTheDocument();
+    expect(await screen.findByText("deep link PR view")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /^Overview/i })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button", { name: /← Pull Requests/i }));
     expect(window.location.pathname).toBe("/acme/eng/widgets/-/pulls");
@@ -753,7 +753,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     // 1. Start on Actions list, click run -> URL updates to /acme/widgets/actions/runs/run_123
     window.history.pushState(null, "", "/acme/widgets/actions");
     const { unmount } = render(<App client={client} initialSession={authedSession} />);
-    const runLink = await screen.findByRole("link", { name: "feat: actions deep link" });
+    const runLink = await screen.findByRole("link", { name: "Feat actions deep link" });
     expect(runLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run_123");
     fireEvent.click(runLink);
     expect(window.location.pathname).toBe("/acme/widgets/actions/runs/run_123");
@@ -762,7 +762,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     // 2. Click Back -> URL returns to /acme/widgets/actions
     fireEvent.click(screen.getByRole("button", { name: /← Actions/i }));
     expect(window.location.pathname).toBe("/acme/widgets/actions");
-    expect(await screen.findByRole("link", { name: "feat: actions deep link" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Feat actions deep link" })).toBeInTheDocument();
 
     // 3. Browser Forward/Back popstate syncs run detail view cleanly
     act(() => {
@@ -777,7 +777,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     });
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /← Actions/i })).not.toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "feat: actions deep link" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Feat actions deep link" })).toBeInTheDocument();
     });
     unmount();
 

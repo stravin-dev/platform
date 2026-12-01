@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Avatar,
   Button,
+  ConventionalTitle,
   buildCodePath,
   type ReviewItem,
   type SessionUser,
@@ -405,7 +406,7 @@ export function CommitScopeSelector({
                       />
                       <span className="min-w-0">
                         <span className="block line-clamp-2 text-xs font-semibold text-text-primary">
-                          {c.subject || shortOid}
+                          <ConventionalTitle text={c.subject || shortOid} />
                         </span>
                         <span className="mt-0.5 block text-[11px] text-text-muted">
                           {c.author_name || "Unknown author"} committed{" "}
@@ -551,7 +552,7 @@ export function CommitContextBanner({
       <div className="space-y-3 px-4 py-3">
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-text-primary">
-            {commit?.subject || `Commit ${shortOid}`}
+            <ConventionalTitle text={commit?.subject || `Commit ${shortOid}`} />
           </h3>
           {commit?.body && (
             <p className="whitespace-pre-wrap text-xs text-text-muted">{commit.body}</p>

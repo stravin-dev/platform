@@ -381,7 +381,7 @@ describe("PRDetailView commit-scoped Files Changed viewer (#186)", () => {
 
     expect(trigger).toHaveTextContent("Commit 3489f0b");
     const banner = await screen.findByTestId("single-commit-banner");
-    expect(within(banner).getByText(sampleCommits[0]!.subject)).toBeInTheDocument();
+    expect(within(banner).getByText("viewport-height scrollable file tree")).toBeInTheDocument();
     expect(within(banner).getByText(sampleCommits[0]!.body!)).toBeInTheDocument();
     expect(within(banner).getByRole("link", { name: /Browse files/i })).toHaveAttribute(
       "href",
@@ -414,7 +414,9 @@ describe("PRDetailView commit-scoped Files Changed viewer (#186)", () => {
     await waitFor(() => {
       expect(trigger).toHaveTextContent(`Commit ${SHA_2.slice(0, 7)}`);
     });
-    expect(within(screen.getByTestId("single-commit-banner")).getByText(sampleCommits[1]!.subject)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("single-commit-banner")).getByText("add commit picker dialog"),
+    ).toBeInTheDocument();
 
     fireEvent.click(within(screen.getByTestId("single-commit-banner")).getByRole("button", { name: /Prev/i }));
     await waitFor(() => {
@@ -525,7 +527,9 @@ describe("PRDetailView commit-scoped Files Changed viewer (#186)", () => {
     );
 
     fireEvent.click(await screen.findByRole("tab", { name: /^Commits/i }));
-    const titleLink = await screen.findByRole("link", { name: sampleCommits[1]!.subject });
+    const titleLink = await screen.findByRole("link", {
+      name: "Feat review: add commit picker dialog",
+    });
     expect(titleLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-186/commits/${SHA_2}`);
 
     fireEvent.click(titleLink);

@@ -3,6 +3,7 @@ import {
   Avatar,
   Badge,
   Button,
+  ConventionalTitle,
   EmptyState,
   OrgPathLabel,
   Panel,
@@ -389,7 +390,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                           onClick={(e) => handleLinkClick(e, href)}
                           className="text-sm font-medium text-text-primary transition-colors hover:text-link hover:underline"
                         >
-                          {pr.title}
+                          <ConventionalTitle text={pr.title} />
                         </a>
                         <p className="mt-0.5 font-mono text-xs text-text-muted">
                           {pr.repo_full_name} #{pr.number} · {pr.source_branch} → {pr.target_branch}

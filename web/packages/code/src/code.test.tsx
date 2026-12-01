@@ -1035,8 +1035,9 @@ describe("CommitLogPage (#53)", () => {
     );
 
     expect(
-      await screen.findByText("feat(pack): stream tiered LSM compaction indices"),
+      await screen.findByText("stream tiered LSM compaction indices"),
     ).toBeInTheDocument();
+    expect(screen.getByText("pack:")).toBeInTheDocument();
     expect(screen.getByText("Verified")).toBeInTheDocument();
     expect(screen.getByText("a8f31c9")).toBeInTheDocument();
     expect(screen.getByText("42 commits")).toBeInTheDocument();
@@ -1136,6 +1137,61 @@ describe("CommitLogPage (#53)", () => {
     const samAvatar = screen.getByRole("img", { name: "Sam Rivera avatar" });
     expect(samAvatar.tagName.toLowerCase()).toBe("img");
     expect(samAvatar).toHaveAttribute("src", "/api/v1/avatars/users/sam_r");
+  });
+
+  it("renders conventional commit subjects with type pill and scope and keeps non-conventional subjects verbatim (#188)", async () => {
+    const commitsPayload = {
+      ref: "refs/heads/main",
+      path: "",
+      total_commits: 2,
+      has_more: false,
+      commits: [
+        {
+          oid: "1111111000000000000000000000000000000000",
+          short_oid: "1111111",
+          tree_oid: "t1",
+          parent_oids: [],
+          author_name: "benwart",
+          author_email: "benwart@stravin.dev",
+          author_time: "2026-11-30T08:00:00Z",
+          committer_name: "benwart",
+          committer_email: "benwart@stravin.dev",
+          committer_time: "2026-11-30T08:00:00Z",
+          subject: "fix(code,web): viewport-height scrollable and resizable file viewer tree",
+          verified: true,
+          verification_status: "VERIFIED" as const,
+          verification_reason: "valid",
+        },
+        {
+          oid: "2222222000000000000000000000000000000000",
+          short_oid: "2222222",
+          tree_oid: "t2",
+          parent_oids: [],
+          author_name: "benwart",
+          author_email: "benwart@stravin.dev",
+          author_time: "2026-11-29T08:00:00Z",
+          committer_name: "benwart",
+          committer_email: "benwart@stravin.dev",
+          committer_time: "2026-11-29T08:00:00Z",
+          subject: "Initial commit",
+          verified: false,
+          verification_status: "UNVERIFIED" as const,
+          verification_reason: "unsigned",
+        },
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(commitsPayload));
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<CommitLogPage org="stravin-dev" repo="platform" initialRef="main" client={client} />);
+
+    expect(await screen.findByTestId("conventional-type-pill")).toHaveTextContent("Fix");
+    expect(screen.getByTestId("conventional-scope")).toHaveTextContent("code,web:");
+    expect(screen.getByTestId("conventional-description")).toHaveTextContent(
+      "viewport-height scrollable and resizable file viewer tree",
+    );
+    expect(screen.getByText("Initial commit")).toBeInTheDocument();
+    expect(screen.getAllByTestId("conventional-type-pill")).toHaveLength(1);
   });
 });
 
