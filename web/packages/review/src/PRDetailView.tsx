@@ -21,6 +21,7 @@ import {
   VerifiedBadge,
   buildCodePath,
   isMergeCommit,
+  shortenRefName,
   useAuth,
   type CommitSignature,
   type InlineComment,
@@ -89,6 +90,128 @@ function groupThreads(comments: InlineComment[]): Map<string, InlineComment[]> {
     map.set(c.thread_id, list);
   }
   return map;
+}
+
+type DiffStatBlockKind = "addition" | "deletion" | "neutral";
+
+function computeDiffStatBlocks(
+  additions: number,
+  deletions: number,
+): DiffStatBlockKind[] {
+  const total = additions + deletions;
+  let green = 0;
+  let red = 0;
+  if (total > 0 && total < 5) {
+    green = additions;
+    red = deletions;
+  } else if (total >= 5) {
+    green = Math.floor((additions / total) * 5);
+    red = Math.floor((deletions / total) * 5);
+  }
+  const neutral = Math.max(0, 5 - green - red);
+  return [
+    ...Array<DiffStatBlockKind>(green).fill("addition"),
+    ...Array<DiffStatBlockKind>(red).fill("deletion"),
+    ...Array<DiffStatBlockKind>(neutral).fill("neutral"),
+  ];
+}
+
+function sumDiffTotals(files: readonly DiffFileDescriptor[]): {
+  additions: number;
+  deletions: number;
+} {
+  let additions = 0;
+  let deletions = 0;
+  for (const f of files) {
+    additions += f.additions ?? 0;
+    deletions += f.deletions ?? 0;
+  }
+  return { additions, deletions };
+}
+
+interface SourceBranchPillProps {
+  branch: string;
+  href: string;
+}
+
+function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(branch);
+      setCopied(true);
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+      timerRef.current = setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <span className="inline-flex items-center overflow-hidden rounded-md border border-strata-teal/35 bg-strata-teal/15 font-mono text-xs text-link">
+      <a
+        href={href}
+        className="inline-flex items-center px-2 py-0.5 transition-colors hover:bg-strata-teal/25 hover:underline"
+      >
+        {shortenRefName(branch)}
+      </a>
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        aria-label="Copy source branch name"
+        title={copied ? "Copied" : "Copy source branch name"}
+        data-copied={copied ? "true" : undefined}
+        className="inline-flex cursor-pointer items-center justify-center border-l border-strata-teal/35 px-1.5 py-0.5 text-link transition-colors hover:bg-strata-teal/25"
+      >
+        {copied ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="text-strata-teal"
+          >
+            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+          </svg>
+        ) : (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+          </svg>
+        )}
+      </button>
+    </span>
+  );
 }
 
 interface CommitShaActionsProps {
@@ -254,6 +377,10 @@ export function PRDetailView({
   const [pr, setPr] = useState<PullRequest | null>(null);
   const [stackMembers, setStackMembers] = useState<PullRequest[]>([]);
   const [files, setFiles] = useState<DiffFileDescriptor[]>([]);
+  const [fullDiffTotals, setFullDiffTotals] = useState<{
+    additions: number;
+    deletions: number;
+  } | null>(null);
   const [commits, setCommits] = useState<VerifiedCommit[]>([]);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [comments, setComments] = useState<InlineComment[]>([]);
@@ -422,6 +549,10 @@ export function PRDetailView({
   }, [commits, diffScope, pr?.base_commit_oid]);
 
   useEffect(() => {
+    setFullDiffTotals(null);
+  }, [repoId, prId]);
+
+  useEffect(() => {
     let cancelled = false;
     setDiffLoading(true);
     void client
@@ -429,7 +560,11 @@ export function PRDetailView({
       .catch(() => ({ base_oid: "", head_oid: "", files: [] }))
       .then((diffRes) => {
         if (cancelled) return;
-        setFiles((diffRes.files ?? []).map(toDiffFileDescriptor));
+        const mappedFiles = (diffRes.files ?? []).map(toDiffFileDescriptor);
+        setFiles(mappedFiles);
+        if (diffQueryOptions === undefined) {
+          setFullDiffTotals(sumDiffTotals(mappedFiles));
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -440,6 +575,16 @@ export function PRDetailView({
       cancelled = true;
     };
   }, [client, repoId, prId, diffQueryOptions]);
+
+  const headerDiffTotals = useMemo(
+    () => fullDiffTotals ?? sumDiffTotals(files),
+    [fullDiffTotals, files],
+  );
+  const headerDiffBlocks = useMemo(
+    () => computeDiffStatBlocks(headerDiffTotals.additions, headerDiffTotals.deletions),
+    [headerDiffTotals],
+  );
+  const parsedRepo = useMemo(() => splitRepoSlug(repoId), [repoId]);
 
   const resolveCommitDiffUrl = useCallback(
     (sha: string) => {
@@ -810,14 +955,52 @@ export function PRDetailView({
               <span className="font-mono font-medium text-text-primary">{prAuthor}</span>
             </span>
             <span>·</span>
-            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-link">
-              {pr.source_branch}
+            <a
+              href={
+                parsedRepo
+                  ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", pr.target_branch)
+                  : `#tree-${encodeURIComponent(shortenRefName(pr.target_branch))}`
+              }
+              className="inline-flex items-center rounded-md border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-xs text-link transition-colors hover:bg-strata-teal/25 hover:underline"
+            >
+              {shortenRefName(pr.target_branch)}
+            </a>
+            <span aria-hidden="true">←</span>
+            <SourceBranchPill
+              branch={pr.source_branch}
+              href={
+                parsedRepo
+                  ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", pr.source_branch)
+                  : `#tree-${encodeURIComponent(shortenRefName(pr.source_branch))}`
+              }
+            />
+            <span
+              data-testid="pr-header-diffstat"
+              title={`${headerDiffTotals.additions} additions, ${headerDiffTotals.deletions} deletions`}
+              className="inline-flex items-center gap-1.5 font-mono text-xs font-medium"
+            >
+              <span className="text-glacier-mint">+{headerDiffTotals.additions}</span>
+              <span className="text-rivet-terracotta">-{headerDiffTotals.deletions}</span>
+              <span
+                aria-hidden="true"
+                data-testid="pr-header-diffstat-bar"
+                className="inline-flex items-center gap-0.5"
+              >
+                {headerDiffBlocks.map((kind, index) => (
+                  <span
+                    key={index}
+                    data-diffstat-block={kind}
+                    className={`inline-block h-2 w-2 rounded-[2px] ${
+                      kind === "addition"
+                        ? "bg-glacier-mint"
+                        : kind === "deletion"
+                          ? "bg-rivet-terracotta"
+                          : "border border-border-subtle bg-surface-elevated/60"
+                    }`}
+                  />
+                ))}
+              </span>
             </span>
-            <span aria-hidden="true">→</span>
-            <span className="rounded border border-strata-teal/35 bg-strata-teal/15 px-2 py-0.5 font-mono text-link">
-              {pr.target_branch}
-            </span>
-            <span>· {files.length} files changed</span>
           </div>
         </div>
 
