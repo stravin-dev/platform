@@ -4,11 +4,12 @@ import {
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
+  type SearchCategory,
 } from "@stravin/ui";
 
 export { buildCodePath, buildCommitPath, encodePathSegments, resolveRefAndPath, shortenRefName };
 
-export type RepoTabKind = "pulls" | "actions" | "queue" | "search" | "settings";
+export type RepoTabKind = "pulls" | "actions" | "queue" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
 export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
 export type UserTabKind = "overview" | "repositories" | "activity";
@@ -18,7 +19,8 @@ const MAX_ORG_SEGMENTS = MAX_ORG_DEPTH + 1; // depth 0..3 -> 1..4 segments
 
 export type ParsedRoute =
   | { kind: "home" }
-  | { kind: "search" }
+  | { kind: "search"; query?: string; searchType?: SearchCategory }
+  | { kind: "repo-search-redirect"; org: string; repo: string; query?: string }
   | { kind: "settings" }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
@@ -105,14 +107,54 @@ export function parsePRTab(raw: string | undefined): PRTabKind | undefined {
   return undefined;
 }
 
+export function parseSearchCategory(raw: string | undefined | null): SearchCategory | undefined {
+  switch (raw?.trim().toLowerCase()) {
+    case "code":
+      return "code";
+    case "prs":
+    case "pr":
+    case "pull_requests":
+    case "pulls":
+      return "prs";
+    case "actions":
+    case "runs":
+    case "workflows":
+      return "actions";
+    case "repos":
+    case "repo":
+    case "repositories":
+      return "repos";
+    case "commits":
+    case "commit":
+      return "commits";
+    case "orgs":
+    case "org":
+    case "organizations":
+      return "orgs";
+    case "users":
+    case "user":
+      return "users";
+    default:
+      return undefined;
+  }
+}
+
+export function buildLegacyRepoSearchRedirect(
+  org: string,
+  repo: string,
+  extraQuery?: string,
+): string {
+  const scope = `repo:${org}/${repo}`;
+  const trimmed = extraQuery?.trim() ?? "";
+  const combined = trimmed ? `${scope} ${trimmed}` : scope;
+  const params = new URLSearchParams();
+  params.set("q", combined);
+  params.set("type", "code");
+  return `/search?${params.toString()}`;
+}
+
 function isRepoTab(seg: string): seg is RepoTabKind {
-  return (
-    seg === "pulls" ||
-    seg === "actions" ||
-    seg === "queue" ||
-    seg === "search" ||
-    seg === "settings"
-  );
+  return seg === "pulls" || seg === "actions" || seg === "queue" || seg === "settings";
 }
 
 function safeDecode(seg: string): string {
@@ -210,7 +252,14 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   }
 
   if (first === "search" && segments.length === 1) {
-    return { kind: "search" };
+    const params = new URLSearchParams(rawSearch);
+    const query = params.get("q")?.trim() || undefined;
+    const searchType = parseSearchCategory(params.get("type"));
+    return {
+      kind: "search",
+      ...(query ? { query } : {}),
+      ...(searchType ? { searchType } : {}),
+    };
   }
 
   if (first === "settings" && segments.length === 1) {
@@ -270,6 +319,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       const repo = prefix[prefix.length - 1] ?? "";
       if (!action) {
         return { kind: "code", org, repo, mode: "tree", path: "" };
+      }
+      if (action === "search") {
+        const params = new URLSearchParams(rawSearch);
+        const query = params.get("q")?.trim() || undefined;
+        return { kind: "repo-search-redirect", org, repo, ...(query ? { query } : {}) };
       }
       if (isRepoTab(action)) {
         if (action === "pulls" && rest[1]) {
@@ -353,6 +407,12 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (!third) {
     return { kind: "resolve", path: segments.join("/") };
+  }
+
+  if (third === "search") {
+    const params = new URLSearchParams(rawSearch);
+    const query = params.get("q")?.trim() || undefined;
+    return { kind: "repo-search-redirect", org, repo, ...(query ? { query } : {}) };
   }
 
   if (isRepoTab(third)) {

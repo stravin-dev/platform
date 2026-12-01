@@ -546,7 +546,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               onClick={(e) => handleLinkClick(e, "/search")}
               className="rounded-md px-2.5 py-1.5 text-xs font-medium text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
             >
-              Code Search
+              Search
             </a>
           </nav>
         </div>
@@ -614,7 +614,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               New organization
             </Button>
             <Button size="sm" variant="ghost" onClick={() => onNavigate("/search")}>
-              Code search
+              Search
             </Button>
             {username && (
               <Button size="sm" variant="ghost" onClick={() => onNavigate(profilePath)}>

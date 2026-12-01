@@ -23,6 +23,7 @@ import {
   type StravinApiClient,
 } from "@stravin/ui";
 import { DashboardPage } from "./DashboardPage";
+import { GlobalSearchModal } from "./GlobalSearchModal";
 import {
   RepoSwitcherMenu,
   RepoVisibilityIcon,
@@ -31,6 +32,7 @@ import {
 import { UserAccountMenu } from "./UserAccountMenu";
 import {
   buildActionsPath,
+  buildLegacyRepoSearchRedirect,
   buildPullsPath,
   encodePathSegments,
   parseOrgTab,
@@ -85,6 +87,7 @@ function ShellLayout() {
   const [repoMenuOpen, setRepoMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [ownerRepos, setOwnerRepos] = useState<RepositoryItem[]>([]);
   const [resolvedBareRoute, setResolvedBareRoute] = useState<{
     path: string;
@@ -164,6 +167,49 @@ function ShellLayout() {
       setLocationPath(window.location.pathname + window.location.search);
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (parsed.kind !== "repo-search-redirect") return;
+    const target = buildLegacyRepoSearchRedirect(parsed.org, parsed.repo, parsed.query);
+    if (window.location.pathname + window.location.search !== target) {
+      window.history.replaceState(null, "", target);
+    }
+    setLocationPath(target);
+  }, [parsed]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "/" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target.isContentEditable ||
+          target.getAttribute("contenteditable") === "true"
+        ) {
+          return;
+        }
+      }
+      event.preventDefault();
+      setRepoMenuOpen(false);
+      setCreateMenuOpen(false);
+      setUserMenuOpen(false);
+      setSearchModalOpen(true);
+    };
+    document.addEventListener("keydown", onGlobalKeyDown);
+    return () => document.removeEventListener("keydown", onGlobalKeyDown);
   }, []);
 
   useEffect(() => {
@@ -484,6 +530,36 @@ function ShellLayout() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              aria-label="Search Stravin (Press / to search)"
+              onClick={() => {
+                setRepoMenuOpen(false);
+                setCreateMenuOpen(false);
+                setUserMenuOpen(false);
+                setSearchModalOpen(true);
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-canvas px-2.5 text-xs text-text-muted transition-colors hover:border-accent-fg/60 hover:text-text-primary sm:min-w-[13rem]"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              >
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="m10.5 10.5 3 3" strokeLinecap="round" />
+              </svg>
+              <span className="hidden items-center gap-1 sm:inline-flex">
+                <span>Type</span>
+                <kbd className="rounded border border-border-subtle bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-text-primary">
+                  /
+                </kbd>
+                <span>to search</span>
+              </span>
+            </button>
             <ThemeToggle />
             {loading ? (
               <span className="text-xs text-text-muted">Checking session…</span>
@@ -617,18 +693,6 @@ function ShellLayout() {
             </button>
             <button
               type="button"
-              onClick={() => navigateRepoTab("search")}
-              aria-current={activeRepoTab === "search" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "search"
-                  ? "border-accent-index text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Code Search
-            </button>
-            <button
-              type="button"
               onClick={() => navigateRepoTab("settings")}
               aria-current={activeRepoTab === "settings" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
@@ -713,13 +777,6 @@ function ShellLayout() {
                   Merge Queue
                 </Button>
                 <Button
-                  variant={activeRepoTab === "search" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("search")}
-                  className="justify-start"
-                >
-                  Code Search
-                </Button>
-                <Button
                   variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
                   onClick={() => navigateRepoTab("settings")}
                   className="justify-start"
@@ -753,7 +810,7 @@ function ShellLayout() {
               onClick={() => navigate("/search")}
               className="justify-start"
             >
-              Code Search
+              Search
             </Button>
             <Button
               variant={effectiveRoute.kind === "settings" ? "secondary" : "ghost"}
@@ -806,7 +863,15 @@ function ShellLayout() {
           ) : effectiveRoute.kind === "home" ? (
             <DashboardPage onNavigate={navigate} />
           ) : effectiveRoute.kind === "search" ? (
-            <SearchPage />
+            <SearchPage
+              initialQuery={effectiveRoute.query ?? ""}
+              initialType={effectiveRoute.searchType ?? "code"}
+              onNavigate={navigate}
+            />
+          ) : effectiveRoute.kind === "repo-search-redirect" ? (
+            <div className="w-full text-sm text-text-muted">
+              Redirecting to search…
+            </div>
           ) : effectiveRoute.kind === "settings" ? (
             <SettingsPage />
           ) : effectiveRoute.kind === "new-repo" ? (
@@ -939,13 +1004,25 @@ function ShellLayout() {
             />
           ) : effectiveRoute.tab === "queue" ? (
             <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
-          ) : effectiveRoute.tab === "search" ? (
-            <SearchPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : (
             <SettingsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           )}
         </Suspense>
       </main>
+
+      <GlobalSearchModal
+        open={searchModalOpen}
+        onClose={() => setSearchModalOpen(false)}
+        activeOrg={activeOrg}
+        activeRepo={activeRepo}
+        initialQuery={effectiveRoute.kind === "search" ? (effectiveRoute.query ?? "") : ""}
+        onSubmitSearch={(query, type) => {
+          const params = new URLSearchParams();
+          params.set("q", query);
+          params.set("type", type ?? "code");
+          navigate(`/search?${params.toString()}`);
+        }}
+      />
     </div>
   );
 }

@@ -221,6 +221,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	// Session bootstrap & BFF-terminated auth flows
 	mux.HandleFunc("GET /api/v1/me", h.handleMe)
 	mux.HandleFunc("GET /api/v1/dashboard", h.handleDashboard)
+	mux.HandleFunc("GET /api/v1/search", h.handleUnifiedSearch)
 	mux.HandleFunc("POST /api/v1/auth/login/password", h.handlePasswordLogin)
 	mux.HandleFunc("POST /api/v1/auth/passkeys/login/finish", h.handlePasskeyLoginFinish)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.handleLogout)

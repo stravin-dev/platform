@@ -302,7 +302,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(worldLink).toHaveAttribute("href", "/hello/world");
     expect(window.location.pathname).toBe("/hello/world");
     expect(within(subOrgHeader).queryByRole("link", { name: "hello/world" })).not.toBeInTheDocument();
-    expect(within(subOrgHeader).getAllByText("/")).toHaveLength(2);
+    expect(within(subOrgHeader).getAllByText("/", { selector: "span" })).toHaveLength(2);
 
     // Clicking parent org segment navigates to /hello
     fireEvent.click(helloLink);
@@ -326,7 +326,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(
       within(deepHeader).getByRole("button", { name: "Switch repository" }),
     ).toBeInTheDocument();
-    expect(within(deepHeader).getAllByText("/")).toHaveLength(4);
+    expect(within(deepHeader).getAllByText("/", { selector: "span" })).toHaveLength(4);
 
     // Clicking intermediate parent segment navigates to /acme/eng (resolved as org via /api/v1/resolve)
     fireEvent.click(engLink);
