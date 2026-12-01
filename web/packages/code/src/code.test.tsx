@@ -325,7 +325,9 @@ describe("RepoOverviewPage", () => {
 
     // README card
     expect(await screen.findByText("Stravin Core")).toBeInTheDocument();
-    expect(screen.getByText("Sanitized Markdown")).toBeInTheDocument();
+    const readmeSection = screen.getByLabelText("README preview");
+    expect(within(readmeSection).getByText("README.md")).toBeInTheDocument();
+    expect(within(readmeSection).queryByText("Sanitized Markdown")).not.toBeInTheDocument();
 
     // Drill into directory `cmd`
     fireEvent.click(screen.getByRole("button", { name: "cmd" }));

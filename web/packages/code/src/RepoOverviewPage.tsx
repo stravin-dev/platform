@@ -1348,7 +1348,6 @@ export function RepoOverviewPage({
                 <span className="font-mono text-xs font-semibold text-text-primary">
                   {readme.path || "README.md"}
                 </span>
-                <Badge variant="neutral">Sanitized Markdown</Badge>
               </header>
               <div className="p-5">
                 <SafeHtmlRenderer
