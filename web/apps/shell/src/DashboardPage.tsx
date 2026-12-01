@@ -11,8 +11,14 @@ import {
   type DashboardResponse,
   type RecentPullRequest,
   type RepositoryItem,
+  type WorkflowRun,
 } from "@stravin/ui";
-import { encodePathSegments } from "./router";
+import {
+  PullRequestListRow,
+  summarizeLatestCommitChecks,
+  type LatestCommitCheckSummary,
+} from "@stravin/review/list-row";
+import { buildPullsPath, encodePathSegments, type PRTabKind } from "./router";
 
 export interface DashboardPageProps {
   onNavigate: (path: string) => void;
@@ -39,17 +45,19 @@ function orgHref(fullPath: string): string {
   return `/${encodePathSegments(fullPath)}`;
 }
 
-function prHref(pr: RecentPullRequest): string {
+function prHref(pr: RecentPullRequest, tab?: PRTabKind): string {
   const owner = pr.owner_slug;
   const repo = pr.repo_name || pr.repo_id;
   if (!owner) {
     return "/";
   }
-  const encodedOwner = encodePathSegments(owner);
-  const encodedRepo = encodeURIComponent(repo);
-  return owner.includes("/")
-    ? `/${encodedOwner}/${encodedRepo}/-/pulls`
-    : `/${encodedOwner}/${encodedRepo}/pulls`;
+  return buildPullsPath(owner, repo, String(pr.number), tab);
+}
+
+function prRepoKey(pr: RecentPullRequest): string {
+  if (pr.repo_full_name) return pr.repo_full_name;
+  if (pr.owner_slug && pr.repo_name) return `${pr.owner_slug}/${pr.repo_name}`;
+  return pr.repo_id;
 }
 
 const EMPTY_DASHBOARD: DashboardResponse = {
@@ -67,6 +75,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const [data, setData] = useState<DashboardResponse>(EMPTY_DASHBOARD);
   const [dataLoading, setDataLoading] = useState(true);
   const [repoFilter, setRepoFilter] = useState("");
+  const [runsByRepo, setRunsByRepo] = useState<Record<string, WorkflowRun[]>>({});
 
   useEffect(() => {
     if (authLoading) return;
@@ -129,7 +138,59 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     };
   }, [authLoading, client, session.authenticated, session.username]);
 
-  const handleLinkClick = (e: ReactMouseEvent<HTMLAnchorElement>, path: string) => {
+  useEffect(() => {
+    if (
+      !session.authenticated ||
+      data.pull_requests.length === 0 ||
+      typeof client.listWorkflowRuns !== "function"
+    ) {
+      setRunsByRepo({});
+      return;
+    }
+
+    const repoKeys = Array.from(
+      new Set(data.pull_requests.map(prRepoKey).filter((key) => key.length > 0)),
+    );
+    if (repoKeys.length === 0) {
+      setRunsByRepo({});
+      return;
+    }
+
+    let active = true;
+    void Promise.all(
+      repoKeys.map(async (repoKey) => {
+        try {
+          const runs = await client.listWorkflowRuns(repoKey);
+          return [repoKey, runs] as const;
+        } catch {
+          return [repoKey, [] as WorkflowRun[]] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (!active) return;
+      const next: Record<string, WorkflowRun[]> = {};
+      for (const [repoKey, runs] of entries) {
+        next[repoKey] = runs;
+      }
+      setRunsByRepo(next);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [client, data.pull_requests, session.authenticated]);
+
+  const checkSummaryByPrId = useMemo(() => {
+    const map = new Map<string, LatestCommitCheckSummary | null>();
+    for (const pr of data.pull_requests) {
+      const runs = runsByRepo[prRepoKey(pr)];
+      if (!runs || runs.length === 0) continue;
+      map.set(pr.id, summarizeLatestCommitChecks(runs, pr));
+    }
+    return map;
+  }, [data.pull_requests, runsByRepo]);
+
+  const handleLinkClick = (e: ReactMouseEvent<HTMLElement>, path: string) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
       return;
     }
@@ -573,28 +634,21 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               No open pull requests across your accessible repositories.
             </p>
           ) : (
-            <ul className="divide-y divide-border-subtle">
+            <ul className="-m-4 divide-y divide-border-subtle overflow-hidden rounded-b-lg">
               {data.pull_requests.map((pr) => {
                 const href = prHref(pr);
+                const checksHref = prHref(pr, "checks");
                 return (
-                  <li
+                  <PullRequestListRow
                     key={pr.id}
-                    className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                  >
-                    <div className="min-w-0">
-                      <a
-                        href={href}
-                        onClick={(e) => handleLinkClick(e, href)}
-                        className="text-sm font-medium text-text-primary transition-colors hover:text-link hover:underline"
-                      >
-                        {pr.title}
-                      </a>
-                      <p className="mt-0.5 font-mono text-xs text-text-muted">
-                        {pr.repo_full_name} #{pr.number} · {pr.source_branch} → {pr.target_branch}
-                      </p>
-                    </div>
-                    <Badge variant="review">{pr.state}</Badge>
-                  </li>
+                    pr={pr}
+                    repoLabel={pr.repo_full_name || prRepoKey(pr)}
+                    checkSummary={checkSummaryByPrId.get(pr.id) ?? null}
+                    href={href}
+                    onOpenPr={(e) => handleLinkClick(e, href)}
+                    checksHref={checksHref}
+                    onOpenChecks={(e) => handleLinkClick(e, checksHref)}
+                  />
                 );
               })}
             </ul>

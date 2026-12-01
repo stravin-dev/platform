@@ -206,6 +206,10 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
 			pr.last_ref_ulid, pr.created_at, pr.updated_at,
+			(SELECT COUNT(*) FROM review.inline_comments c
+			 WHERE c.tenant_id = pr.tenant_id AND c.pull_request_id = pr.id) +
+			(SELECT COUNT(*) FROM review.reviews rv
+			 WHERE rv.tenant_id = pr.tenant_id AND rv.pull_request_id = pr.id AND BTRIM(rv.summary) <> ''),
 			COALESCE(r.owner_slug, ''), COALESCE(r.name, '')
 		FROM review.pull_requests pr
 		%s review.repositories r
@@ -236,6 +240,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 			&item.ObjectFormat, &state, &item.StackID, &item.ParentPullRequestID,
 			&item.StackPosition, &mergeMode, &item.NeedsRebase, &sigStatus,
 			&item.LastRefULID, &item.CreatedAt, &item.UpdatedAt,
+			&item.CommentCount,
 			&item.OwnerSlug, &item.RepoName,
 		); scanErr != nil {
 			return nil, scanErr

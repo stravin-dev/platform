@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./diff": "./src/diff/registry.ts"
+    "./diff": "./src/diff/registry.ts",
+    "./list-row": "./src/PullRequestListRow.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
