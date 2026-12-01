@@ -183,6 +183,7 @@ export function RepoOverviewPage({
 
   // Desktop file tree width resize & narrow-screen drawer state (#178)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredFileTreeWidth());
+  const [sidebarHeight, setSidebarHeight] = useState<number | undefined>(undefined);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isResizingTree, setIsResizingTree] = useState(false);
   const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
@@ -1088,6 +1089,7 @@ export function RepoOverviewPage({
                 width={sidebarWidth}
                 collapsed={sidebarCollapsed}
                 onCollapsedChange={setSidebarCollapsed}
+                onHeightChange={setSidebarHeight}
               />
 
               {!sidebarCollapsed && (
@@ -1101,7 +1103,8 @@ export function RepoOverviewPage({
                   tabIndex={0}
                   onPointerDown={handleResizePointerDown}
                   onKeyDown={handleResizeKeyDown}
-                  className="group hidden w-4 shrink-0 cursor-col-resize select-none items-center justify-center outline-none lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-5rem)]"
+                  style={sidebarHeight !== undefined ? { height: `${sidebarHeight}px` } : undefined}
+                  className="group hidden w-4 shrink-0 cursor-col-resize select-none items-center justify-center outline-none lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
                 >
                   <span
                     aria-hidden="true"

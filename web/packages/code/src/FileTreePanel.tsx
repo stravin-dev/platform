@@ -12,6 +12,30 @@ export const MAX_FILE_TREE_WIDTH = 520;
 export const DEFAULT_FILE_TREE_WIDTH = 260;
 export const FILE_TREE_WIDTH_STORAGE_KEY = "stravin.fileTreeWidth";
 
+export const MIN_FILE_TREE_HEIGHT = 200;
+export const FILE_TREE_STICKY_TOP = 64; // matches lg:top-16 (4rem)
+export const FILE_TREE_BOTTOM_MARGIN = 20; // matches <main> py-5 / lg:px-5 (1.25rem)
+
+export function computeFileTreeHeight(
+  topOffset: number,
+  viewportHeight: number,
+  options?: {
+    stickyTop?: number;
+    bottomMargin?: number;
+    minHeight?: number;
+  },
+): number {
+  const stickyTop = options?.stickyTop ?? FILE_TREE_STICKY_TOP;
+  const bottomMargin = options?.bottomMargin ?? FILE_TREE_BOTTOM_MARGIN;
+  const minHeight = options?.minHeight ?? MIN_FILE_TREE_HEIGHT;
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) {
+    return minHeight;
+  }
+  const safeTop = Number.isFinite(topOffset) ? Math.max(stickyTop, topOffset) : stickyTop;
+  const available = Math.floor(viewportHeight - safeTop - bottomMargin);
+  return Math.max(minHeight, available);
+}
+
 const FILE_TREE_SEARCH_UNSAFE_CSS = `
 :host {
   min-width: 0;
@@ -74,6 +98,7 @@ export interface FileTreePanelProps {
   width?: number;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  onHeightChange?: (height: number) => void;
   onCloseDrawer?: () => void;
 }
 
@@ -104,6 +129,7 @@ export function FileTreePanel({
   width,
   collapsed: collapsedProp,
   onCollapsedChange,
+  onHeightChange,
   onCloseDrawer,
 }: FileTreePanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
@@ -119,6 +145,10 @@ export function FileTreePanel({
   );
 
   const [loadingDir, setLoadingDir] = useState<string | null>(null);
+  const [panelHeight, setPanelHeight] = useState<number | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const onHeightChangeRef = useRef(onHeightChange);
+  onHeightChangeRef.current = onHeightChange;
   const loadedDirsRef = useRef<Set<string>>(new Set([""]));
   const inFlightDirsRef = useRef<Set<string>>(new Set());
   const currentPathRef = useRef(currentPath);
@@ -248,6 +278,60 @@ export function FileTreePanel({
     });
   }, [loadDirectory, model]);
 
+  // Dynamically fit the desktop sidebar between its viewport top offset and the page bottom margin (#226)
+  useEffect(() => {
+    if (variant !== "sidebar" || collapsed || typeof window === "undefined") {
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastMeasuredHeight: number | null = null;
+
+    const measure = () => {
+      rafId = null;
+      const el = asideRef.current;
+      if (!el) return;
+      const nextHeight = computeFileTreeHeight(el.getBoundingClientRect().top, window.innerHeight);
+      if (nextHeight === lastMeasuredHeight) return;
+      lastMeasuredHeight = nextHeight;
+      setPanelHeight(nextHeight);
+      onHeightChangeRef.current?.(nextHeight);
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      if (typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(measure);
+      } else {
+        measure();
+      }
+    };
+
+    measure();
+    window.addEventListener("scroll", scheduleMeasure, { passive: true });
+    window.addEventListener("resize", scheduleMeasure, { passive: true });
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(scheduleMeasure);
+      if (document.body) {
+        observer.observe(document.body);
+      }
+      if (asideRef.current?.parentElement) {
+        observer.observe(asideRef.current.parentElement);
+      }
+    }
+
+    return () => {
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener("scroll", scheduleMeasure);
+      window.removeEventListener("resize", scheduleMeasure);
+      observer?.disconnect();
+    };
+  }, [variant, collapsed, currentPath]);
+
   const treeStyle = useMemo<CSSProperties>(
     () =>
       ({
@@ -336,12 +420,16 @@ export function FileTreePanel({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Repository file tree sidebar"
       data-testid="file-tree-panel"
       data-collapsed="false"
       data-theme={resolvedTheme}
-      style={{ width: `${resolvedWidth}px` }}
-      className="hidden shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-5rem)]"
+      style={{
+        width: `${resolvedWidth}px`,
+        ...(panelHeight !== null ? { height: `${panelHeight}px` } : {}),
+      }}
+      className="hidden shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
     >
       <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
         <span className="truncate font-mono text-xs font-semibold text-text-primary">

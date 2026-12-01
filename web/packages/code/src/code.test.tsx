@@ -41,7 +41,13 @@ import {
   detectCodeLanguage,
   sortTreeEntries,
 } from "./index";
-import { MIN_FILE_TREE_WIDTH } from "./FileTreePanel";
+import {
+  FILE_TREE_BOTTOM_MARGIN,
+  FILE_TREE_STICKY_TOP,
+  MIN_FILE_TREE_HEIGHT,
+  MIN_FILE_TREE_WIDTH,
+  computeFileTreeHeight,
+} from "./FileTreePanel";
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
   repository: {
@@ -414,8 +420,9 @@ describe("RepoOverviewPage", () => {
     expect(panel.className).toContain("lg:sticky");
     expect(panel.className).toContain("lg:top-16");
     expect(panel.className).toContain("lg:flex");
-    expect(panel.className).toContain("lg:h-[calc(100vh-5rem)]");
+    expect(panel.className).not.toContain("lg:h-[calc(100vh-5rem)]");
     expect(panel.style.width).toBe("260px");
+    expect(panel.style.height).toMatch(/^\d+px$/);
 
     const scrollContainer = screen.getByTestId("file-tree-scroll");
     expect(scrollContainer.className).toContain("overflow-y-auto");
@@ -1172,6 +1179,220 @@ describe("FileTreePanel theme colors", () => {
       expect(itemPaths).toContain("README.md");
       expect(itemPaths).not.toContain("icon.svg");
     });
+  });
+});
+
+describe("FileTreePanel dynamic height (#226)", () => {
+  it("computes height from top offset and bottom margin, clamping sticky top and min-height floor", () => {
+    expect(FILE_TREE_STICKY_TOP).toBe(64);
+    expect(FILE_TREE_BOTTOM_MARGIN).toBe(20);
+    expect(MIN_FILE_TREE_HEIGHT).toBe(200);
+
+    // Unscrolled below header/tabs/toolbar/breadcrumbs: 900 - 240 - 20 = 640
+    expect(computeFileTreeHeight(240, 900)).toBe(640);
+
+    // Partially scrolled: 900 - 120 - 20 = 760
+    expect(computeFileTreeHeight(120, 900)).toBe(760);
+
+    // Sticky at top-16 (64px) or above: clamped to 900 - 64 - 20 = 816
+    expect(computeFileTreeHeight(64, 900)).toBe(816);
+    expect(computeFileTreeHeight(20, 900)).toBe(816);
+    expect(computeFileTreeHeight(-40, 900)).toBe(816);
+
+    // Very short viewport enforces MIN_FILE_TREE_HEIGHT floor
+    expect(computeFileTreeHeight(240, 350)).toBe(MIN_FILE_TREE_HEIGHT);
+    expect(computeFileTreeHeight(240, 0)).toBe(MIN_FILE_TREE_HEIGHT);
+    expect(computeFileTreeHeight(240, Number.NaN)).toBe(MIN_FILE_TREE_HEIGHT);
+  });
+
+  it("updates panel height on scroll and window resize, clamping sticky state and min-height floor", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    const originalInnerHeight = window.innerHeight;
+    let currentTop = 240;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(
+        () =>
+          ({
+            top: currentTop,
+            bottom: currentTop + 400,
+            left: 0,
+            right: 260,
+            width: 260,
+            height: 400,
+            x: 0,
+            y: currentTop,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      writable: true,
+      value: 900,
+    });
+
+    try {
+      render(
+        <FileTreePanel
+          org="stravin-dev"
+          repo="core"
+          activeRef="main"
+          currentPath="README.md"
+          rootEntries={SAMPLE_OVERVIEW.entries}
+          resolvedTheme="dark"
+          onSelectFile={vi.fn()}
+          client={client}
+        />,
+      );
+
+      const panel = screen.getByTestId("file-tree-panel");
+      // Initial unscrolled offset: 900 - 240 - 20 = 640px
+      expect(panel.style.height).toBe("640px");
+
+      // Scroll down partially: top moves to 120 -> 900 - 120 - 20 = 760px
+      currentTop = 120;
+      fireEvent(window, new Event("scroll"));
+      await waitFor(() => {
+        expect(panel.style.height).toBe("760px");
+      });
+
+      // Scroll into sticky position (top <= 64): clamped to 900 - 64 - 20 = 816px
+      currentTop = 40;
+      fireEvent(window, new Event("scroll"));
+      await waitFor(() => {
+        expect(panel.style.height).toBe("816px");
+      });
+
+      // Shrink viewport to very short height: clamped to MIN_FILE_TREE_HEIGHT (200px)
+      currentTop = 240;
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 350,
+      });
+      fireEvent(window, new Event("resize"));
+      await waitFor(() => {
+        expect(panel.style.height).toBe(`${MIN_FILE_TREE_HEIGHT}px`);
+      });
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
+  it("keeps the RepoOverviewPage resize separator height aligned with FileTreePanel on mount and scroll", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/overview") {
+        return jsonResponse({ ...SAMPLE_OVERVIEW, ref: "main" });
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/tree") {
+        return jsonResponse(
+          url.searchParams.get("path") === "cmd"
+            ? SAMPLE_SUBTREE
+            : { ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries },
+        );
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/blob") {
+        return jsonResponse(SAMPLE_TEXT_BLOB);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const originalInnerHeight = window.innerHeight;
+    let currentTop = 220;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(
+        () =>
+          ({
+            top: currentTop,
+            bottom: currentTop + 400,
+            left: 0,
+            right: 260,
+            width: 260,
+            height: 400,
+            x: 0,
+            y: currentTop,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      writable: true,
+      value: 900,
+    });
+
+    try {
+      render(
+        <RepoOverviewPage
+          org="stravin-dev"
+          repo="core"
+          initialRef="main"
+          initialMode="blob"
+          initialPath="cmd/main.go"
+          client={client}
+        />,
+      );
+
+      const panel = await screen.findByTestId("file-tree-panel");
+      const separator = screen.getByRole("separator", { name: "Resize file tree" });
+
+      // Initial unscrolled: 900 - 220 - 20 = 660px on both panel and separator
+      expect(panel.style.height).toBe("660px");
+      expect(separator.style.height).toBe("660px");
+      expect(separator.className).not.toContain("lg:h-[calc(100vh-5rem)]");
+
+      // Scroll to sticky top: 900 - 64 - 20 = 816px on both
+      currentTop = 64;
+      fireEvent(window, new Event("scroll"));
+      await waitFor(() => {
+        expect(panel.style.height).toBe("816px");
+        expect(separator.style.height).toBe("816px");
+      });
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
+  it("leaves mobile drawer variant unchanged without sidebar inline height", () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        variant="drawer"
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const drawerPanel = screen.getByTestId("mobile-file-tree-panel");
+    expect(drawerPanel.style.height).toBe("");
+    expect(drawerPanel.className).toContain("h-full");
   });
 });
 
