@@ -19,6 +19,7 @@ import {
 
 export interface PRWorkflowChecksPanelProps {
   repoId: string;
+  prNumber?: number;
   runs: WorkflowRun[];
   commits?: VerifiedCommit[];
   headCommitOid?: string;
@@ -325,6 +326,7 @@ function buildCommitOptions(
 
 export function PRWorkflowChecksPanel({
   repoId,
+  prNumber,
   runs,
   commits = [],
   headCommitOid,
@@ -471,7 +473,7 @@ export function PRWorkflowChecksPanel({
                     const shortSha = (run.commit_oid ?? "").slice(0, 7);
                     const branch = stripBranchPrefix(run.ref_name);
                     const actor = runActor(run);
-                    const runPath = buildRepoActionRunPath(repoId, run.id);
+                    const runPath = buildRepoActionRunPath(repoId, run.id, prNumber);
 
                     return (
                       <li

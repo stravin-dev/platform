@@ -60,6 +60,7 @@ export type ParsedRoute =
       prTab?: PRTabKind;
       prCommitSha?: string;
       runId?: string;
+      returnPrNumber?: string;
     };
 
 const RESERVED_TOP_LEVEL = new Set<string>([
@@ -140,6 +141,17 @@ export function buildPullsPath(
     return `${prBase}/commits/${encodeURIComponent(commitSha)}`;
   }
   return prTab && prTab !== "overview" ? `${prBase}/${prTab}` : prBase;
+}
+
+const POSITIVE_PR_NUMBER_RE = /^[1-9]\d*$/;
+
+export function parseReturnPrNumber(search: string): string | undefined {
+  if (!search) return undefined;
+  const raw = new URLSearchParams(search).get("pr")?.trim();
+  if (!raw || !POSITIVE_PR_NUMBER_RE.test(raw)) {
+    return undefined;
+  }
+  return raw;
 }
 
 export function buildActionsPath(org: string, repo: string, runId?: string): string {
@@ -283,7 +295,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
           };
         }
         if (action === "actions" && rest[1] === "runs" && rest[2]) {
-          return { kind: "repo-tab", org, repo, tab: "actions", runId: rest[2] };
+          const returnPrNumber = parseReturnPrNumber(rawSearch);
+          return {
+            kind: "repo-tab",
+            org,
+            repo,
+            tab: "actions",
+            runId: rest[2],
+            ...(returnPrNumber ? { returnPrNumber } : {}),
+          };
         }
         return { kind: "repo-tab", org, repo, tab: action };
       }
@@ -359,7 +379,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       };
     }
     if (third === "actions" && segments[3] === "runs" && segments[4]) {
-      return { kind: "repo-tab", org, repo, tab: "actions", runId: segments[4] };
+      const returnPrNumber = parseReturnPrNumber(rawSearch);
+      return {
+        kind: "repo-tab",
+        org,
+        repo,
+        tab: "actions",
+        runId: segments[4],
+        ...(returnPrNumber ? { returnPrNumber } : {}),
+      };
     }
     return { kind: "repo-tab", org, repo, tab: third };
   }
@@ -488,12 +516,14 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     segments[segments.length - 1]
   ) {
     const prefix = segments.slice(0, -3);
+    const returnPrNumber = parseReturnPrNumber(rawSearch);
     return {
       kind: "repo-tab",
       org: prefix.slice(0, -1).join("/"),
       repo: prefix[prefix.length - 1] ?? "",
       tab: "actions",
       runId: segments[segments.length - 1]!,
+      ...(returnPrNumber ? { returnPrNumber } : {}),
     };
   }
 

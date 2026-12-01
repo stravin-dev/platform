@@ -24,6 +24,9 @@ export interface ActionsPageProps {
   selectedRunId?: string | null;
   onSelectRun?: (runId: string | null) => void;
   buildRunUrl?: (runId: string) => string;
+  backLabel?: string;
+  emptyBackLabel?: string;
+  onBackFromRun?: () => void;
 }
 
 type NormalizedStatus = "success" | "failure" | "in_progress" | "queued" | "cancelled";
@@ -247,6 +250,9 @@ export function ActionsPage({
   selectedRunId: controlledRunId,
   onSelectRun,
   buildRunUrl,
+  backLabel,
+  emptyBackLabel,
+  onBackFromRun,
 }: ActionsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
@@ -513,7 +519,13 @@ export function ActionsPage({
       <RunDetailView
         key={activeRunId}
         runId={activeRunId}
+        backLabel={backLabel}
+        emptyBackLabel={emptyBackLabel}
         onBack={() => {
+          if (onBackFromRun) {
+            onBackFromRun();
+            return;
+          }
           selectRun(null);
           void loadRuns();
         }}

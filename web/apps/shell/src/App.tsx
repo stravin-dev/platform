@@ -913,6 +913,29 @@ function ShellLayout() {
               buildRunUrl={(runId) =>
                 buildActionsPath(effectiveRoute.org, effectiveRoute.repo, runId)
               }
+              backLabel={
+                effectiveRoute.returnPrNumber
+                  ? `← Pull Request #${effectiveRoute.returnPrNumber}`
+                  : undefined
+              }
+              emptyBackLabel={
+                effectiveRoute.returnPrNumber
+                  ? `← Back to Pull Request #${effectiveRoute.returnPrNumber}`
+                  : undefined
+              }
+              onBackFromRun={
+                effectiveRoute.returnPrNumber
+                  ? () =>
+                      navigate(
+                        buildPullsPath(
+                          effectiveRoute.org,
+                          effectiveRoute.repo,
+                          effectiveRoute.returnPrNumber,
+                          "checks",
+                        ),
+                      )
+                  : undefined
+              }
             />
           ) : effectiveRoute.tab === "queue" ? (
             <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />

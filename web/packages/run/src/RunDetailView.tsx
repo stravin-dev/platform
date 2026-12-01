@@ -16,6 +16,8 @@ import { ArtifactsPanel } from "./ArtifactsPanel";
 export interface RunDetailViewProps {
   runId: string;
   onBack: () => void;
+  backLabel?: string;
+  emptyBackLabel?: string;
   initialRun?: WorkflowRun;
   initialJobs?: WorkflowJob[];
   initialLogChunks?: LogChunk[];
@@ -25,6 +27,8 @@ export interface RunDetailViewProps {
 export function RunDetailView({
   runId,
   onBack,
+  backLabel = "← Actions",
+  emptyBackLabel = "← Back to Actions",
   initialRun,
   initialJobs,
   initialLogChunks,
@@ -84,7 +88,7 @@ export function RunDetailView({
       <EmptyState
         title="Workflow run not found"
         description={error ?? "Unable to load this workflow run."}
-        action={<Button onClick={onBack}>← Back to Actions</Button>}
+        action={<Button onClick={onBack}>{emptyBackLabel}</Button>}
       />
     );
   }
@@ -100,7 +104,7 @@ export function RunDetailView({
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="ghost" onClick={onBack}>
-              ← Actions
+              {backLabel}
             </Button>
             <Badge
               variant={
