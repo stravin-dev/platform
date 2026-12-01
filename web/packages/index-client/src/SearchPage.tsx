@@ -12,6 +12,8 @@ import {
   Button,
   ConventionalTitle,
   EmptyState,
+  HighlightedSearchInput,
+  HighlightedSearchQuery,
   buildCodePath,
   buildCommitPath,
   encodePathSegments,
@@ -780,6 +782,11 @@ export function SearchPage({
       <h2 className="font-display text-base font-semibold text-text-primary">
         Your search did not match any {activeCategoryDef.label.toLowerCase()}
       </h2>
+      {executedQuery.trim() && (
+        <p className="mt-1.5 font-mono text-xs">
+          <HighlightedSearchQuery query={executedQuery.trim()} />
+        </p>
+      )}
       {otherCategoryMatches.length > 0 ? (
         <p className="mt-2 text-xs text-text-muted">
           However we found{" "}
@@ -1041,13 +1048,12 @@ export function SearchPage({
           <label htmlFor="unified-search-input" className="sr-only">
             Search Stravin
           </label>
-          <input
+          <HighlightedSearchInput
             id="unified-search-input"
-            type="search"
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
             placeholder="Search with qualifiers (e.g. repo:org/name lang:go state:open query)…"
-            className="min-w-[16rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-accent-fg focus:ring-1 focus:ring-accent-fg"
+            containerClassName="min-w-[16rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-2 focus-within:border-accent-fg focus-within:ring-1 focus-within:ring-accent-fg"
           />
           <Button type="submit" variant="primary" disabled={loading}>
             {loading ? "Searching…" : "Search"}

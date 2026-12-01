@@ -12,6 +12,7 @@ import {
 import {
   AuthProvider,
   Button,
+  HighlightedSearchQuery,
   NotificationBell,
   ResponsiveDrawer,
   StravinMark,
@@ -552,13 +553,22 @@ function ShellLayout() {
                 <circle cx="7" cy="7" r="4.5" />
                 <path d="m10.5 10.5 3 3" strokeLinecap="round" />
               </svg>
-              <span className="hidden items-center gap-1 sm:inline-flex">
-                <span>Type</span>
-                <kbd className="rounded border border-border-subtle bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-text-primary">
-                  /
-                </kbd>
-                <span>to search</span>
-              </span>
+              {effectiveRoute.kind === "search" && effectiveRoute.query?.trim() ? (
+                <span
+                  data-testid="header-search-query"
+                  className="hidden max-w-[18rem] truncate font-mono text-xs sm:inline-block"
+                >
+                  <HighlightedSearchQuery query={effectiveRoute.query.trim()} />
+                </span>
+              ) : (
+                <span className="hidden items-center gap-1 sm:inline-flex">
+                  <span>Type</span>
+                  <kbd className="rounded border border-border-subtle bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-text-primary">
+                    /
+                  </kbd>
+                  <span>to search</span>
+                </span>
+              )}
             </button>
             <ThemeToggle />
             {loading ? (
