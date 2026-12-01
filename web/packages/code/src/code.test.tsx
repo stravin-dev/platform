@@ -41,6 +41,7 @@ import {
   detectCodeLanguage,
   sortTreeEntries,
 } from "./index";
+import { MIN_FILE_TREE_WIDTH } from "./FileTreePanel";
 
 const SAMPLE_OVERVIEW: RepoOverviewResponse = {
   repository: {
@@ -973,6 +974,73 @@ describe("FileTreePanel theme colors", () => {
     expect(treeHost!.style.getPropertyValue("--trees-selected-bg-override")).toBe(
       "var(--color-surface)",
     );
+  });
+
+  it("shrinks search box cleanly with symmetric margins at MIN_FILE_TREE_WIDTH and keeps search filtering working (#213)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        width={MIN_FILE_TREE_WIDTH}
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const panel = screen.getByTestId("file-tree-panel");
+    expect(panel.style.width).toBe(`${MIN_FILE_TREE_WIDTH}px`);
+
+    const scrollContainer = screen.getByTestId("file-tree-scroll");
+    expect(scrollContainer.className).toContain("min-w-0");
+    expect(scrollContainer.className).toContain("overflow-x-hidden");
+
+    const treeHost = panel.querySelector("file-tree-container") as HTMLElement | null;
+    expect(treeHost).not.toBeNull();
+    expect(treeHost!.style.minWidth).toBe("0px");
+    expect(treeHost!.style.getPropertyValue("--trees-padding-inline-override")).toBe("8px");
+
+    const shadowRoot = treeHost!.shadowRoot;
+    expect(shadowRoot).not.toBeNull();
+
+    const unsafeStyle = shadowRoot!.querySelector("style[data-file-tree-unsafe-css]");
+    expect(unsafeStyle).not.toBeNull();
+    const cssText = unsafeStyle!.textContent ?? "";
+    expect(cssText).toContain("[data-file-tree-search-container]");
+    expect(cssText).toContain("[data-file-tree-search-input]");
+    expect(cssText).toContain("min-width: 0;");
+    expect(cssText).toContain("width: 100%;");
+    expect(cssText).toContain("max-width: 100%;");
+    expect(cssText).toContain("box-sizing: border-box;");
+
+    const searchContainer = shadowRoot!.querySelector(
+      "[data-file-tree-search-container]",
+    ) as HTMLElement | null;
+    expect(searchContainer).not.toBeNull();
+
+    const searchInput = shadowRoot!.querySelector(
+      "[data-file-tree-search-input]",
+    ) as HTMLInputElement | null;
+    expect(searchInput).not.toBeNull();
+
+    fireEvent.input(searchInput!, { target: { value: "README" } });
+
+    await waitFor(() => {
+      expect(searchContainer!.getAttribute("data-open")).toBe("true");
+      const itemPaths = Array.from(shadowRoot!.querySelectorAll("[data-item-path]")).map((el) =>
+        el.getAttribute("data-item-path"),
+      );
+      expect(itemPaths).toContain("README.md");
+      expect(itemPaths).not.toContain("icon.svg");
+    });
   });
 });
 
