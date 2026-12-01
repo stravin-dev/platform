@@ -413,7 +413,9 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText(basePr.title)).toBeInTheDocument();
+    expect(
+      await screen.findByText("show workflow checks on PR Checks tab"),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
     unmount();
@@ -438,7 +440,9 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText(basePr.title)).toBeInTheDocument();
+    expect(
+      await screen.findByText("show workflow checks on PR Checks tab"),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
   });

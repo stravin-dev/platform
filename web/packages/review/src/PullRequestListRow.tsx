@@ -2,6 +2,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   Avatar,
   Badge,
+  ConventionalTitle,
   type PRState,
   type PullRequest,
 } from "@stravin/ui";
@@ -271,11 +272,11 @@ export function PullRequestListRow({
           <div className="flex flex-wrap items-center gap-2">
             {href ? (
               <a href={href} onClick={onOpenPr} className={TITLE_CLASS}>
-                {pr.title}
+                <ConventionalTitle text={pr.title} />
               </a>
             ) : (
               <button type="button" onClick={onOpenPr} className={TITLE_CLASS}>
-                {pr.title}
+                <ConventionalTitle text={pr.title} />
               </button>
             )}
             {pr.stack_id && (

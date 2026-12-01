@@ -143,7 +143,9 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     const shaLink = await screen.findByRole("link", { name: SHORT_SHA });
     expect(shaLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
 
-    const titleLink = screen.getByRole("link", { name: sampleCommit.subject });
+    const titleLink = screen.getByRole("link", {
+      name: "Feat add commit sha action group",
+    });
     expect(titleLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
 
     const copyBtn = screen.getByRole("button", { name: "Copy full SHA" });

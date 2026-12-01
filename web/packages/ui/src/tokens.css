@@ -75,6 +75,41 @@
   --color-heatmap-3: #2A9D8F;
   --color-heatmap-4: #64C5B9;
   --color-heatmap-border: rgba(255, 255, 255, 0.05);
+
+  /* Conventional Commit Type Pill Tokens (Dark defaults) */
+  --cc-fix-bg: rgba(244, 63, 94, 0.16);
+  --cc-fix-border: rgba(244, 63, 94, 0.45);
+  --cc-fix-fg: #FDA4AF;
+  --cc-feat-bg: rgba(16, 185, 129, 0.16);
+  --cc-feat-border: rgba(16, 185, 129, 0.45);
+  --cc-feat-fg: #6EE7B7;
+  --cc-docs-bg: rgba(56, 189, 248, 0.16);
+  --cc-docs-border: rgba(56, 189, 248, 0.45);
+  --cc-docs-fg: #7DD3FC;
+  --cc-refactor-bg: rgba(167, 139, 250, 0.16);
+  --cc-refactor-border: rgba(167, 139, 250, 0.45);
+  --cc-refactor-fg: #C4B5FD;
+  --cc-perf-bg: rgba(245, 158, 11, 0.16);
+  --cc-perf-border: rgba(245, 158, 11, 0.45);
+  --cc-perf-fg: #FCD34D;
+  --cc-test-bg: rgba(45, 212, 191, 0.16);
+  --cc-test-border: rgba(45, 212, 191, 0.45);
+  --cc-test-fg: #5EEAD4;
+  --cc-ci-bg: rgba(129, 140, 248, 0.16);
+  --cc-ci-border: rgba(129, 140, 248, 0.45);
+  --cc-ci-fg: #A5B4FC;
+  --cc-build-bg: rgba(96, 165, 250, 0.16);
+  --cc-build-border: rgba(96, 165, 250, 0.45);
+  --cc-build-fg: #93C5FD;
+  --cc-chore-bg: rgba(148, 163, 184, 0.15);
+  --cc-chore-border: rgba(148, 163, 184, 0.38);
+  --cc-chore-fg: #CBD5E1;
+  --cc-style-bg: rgba(232, 121, 249, 0.15);
+  --cc-style-border: rgba(232, 121, 249, 0.42);
+  --cc-style-fg: #F0ABFC;
+  --cc-revert-bg: rgba(251, 146, 60, 0.16);
+  --cc-revert-border: rgba(251, 146, 60, 0.45);
+  --cc-revert-fg: #FDBA74;
 }
 
 /* Light mode tokens — aligned to Zensical default scheme (extra.css) */
@@ -101,6 +136,41 @@
   --color-heatmap-3: #2A9D8F;
   --color-heatmap-4: #1C6E66;
   --color-heatmap-border: rgba(20, 24, 31, 0.08);
+
+  /* Conventional Commit Type Pill Tokens (Light mode) */
+  --cc-fix-bg: rgba(225, 29, 72, 0.10);
+  --cc-fix-border: rgba(225, 29, 72, 0.35);
+  --cc-fix-fg: #BE123C;
+  --cc-feat-bg: rgba(5, 150, 105, 0.10);
+  --cc-feat-border: rgba(5, 150, 105, 0.35);
+  --cc-feat-fg: #047857;
+  --cc-docs-bg: rgba(2, 132, 199, 0.10);
+  --cc-docs-border: rgba(2, 132, 199, 0.35);
+  --cc-docs-fg: #0369A1;
+  --cc-refactor-bg: rgba(124, 58, 237, 0.10);
+  --cc-refactor-border: rgba(124, 58, 237, 0.35);
+  --cc-refactor-fg: #6D28D9;
+  --cc-perf-bg: rgba(217, 119, 6, 0.11);
+  --cc-perf-border: rgba(217, 119, 6, 0.38);
+  --cc-perf-fg: #B45309;
+  --cc-test-bg: rgba(13, 148, 136, 0.10);
+  --cc-test-border: rgba(13, 148, 136, 0.35);
+  --cc-test-fg: #0F766E;
+  --cc-ci-bg: rgba(79, 70, 229, 0.10);
+  --cc-ci-border: rgba(79, 70, 229, 0.35);
+  --cc-ci-fg: #4338CA;
+  --cc-build-bg: rgba(37, 99, 235, 0.10);
+  --cc-build-border: rgba(37, 99, 235, 0.35);
+  --cc-build-fg: #1D4ED8;
+  --cc-chore-bg: rgba(100, 116, 139, 0.10);
+  --cc-chore-border: rgba(100, 116, 139, 0.32);
+  --cc-chore-fg: #475569;
+  --cc-style-bg: rgba(192, 38, 211, 0.10);
+  --cc-style-border: rgba(192, 38, 211, 0.35);
+  --cc-style-fg: #A21CAF;
+  --cc-revert-bg: rgba(234, 88, 12, 0.10);
+  --cc-revert-border: rgba(234, 88, 12, 0.35);
+  --cc-revert-fg: #C2410C;
 }
 
 /* Pre-paint system light preference before JS hydrates data-theme */
@@ -128,6 +198,40 @@
     --color-heatmap-3: #2A9D8F;
     --color-heatmap-4: #1C6E66;
     --color-heatmap-border: rgba(20, 24, 31, 0.08);
+
+    --cc-fix-bg: rgba(225, 29, 72, 0.10);
+    --cc-fix-border: rgba(225, 29, 72, 0.35);
+    --cc-fix-fg: #BE123C;
+    --cc-feat-bg: rgba(5, 150, 105, 0.10);
+    --cc-feat-border: rgba(5, 150, 105, 0.35);
+    --cc-feat-fg: #047857;
+    --cc-docs-bg: rgba(2, 132, 199, 0.10);
+    --cc-docs-border: rgba(2, 132, 199, 0.35);
+    --cc-docs-fg: #0369A1;
+    --cc-refactor-bg: rgba(124, 58, 237, 0.10);
+    --cc-refactor-border: rgba(124, 58, 237, 0.35);
+    --cc-refactor-fg: #6D28D9;
+    --cc-perf-bg: rgba(217, 119, 6, 0.11);
+    --cc-perf-border: rgba(217, 119, 6, 0.38);
+    --cc-perf-fg: #B45309;
+    --cc-test-bg: rgba(13, 148, 136, 0.10);
+    --cc-test-border: rgba(13, 148, 136, 0.35);
+    --cc-test-fg: #0F766E;
+    --cc-ci-bg: rgba(79, 70, 229, 0.10);
+    --cc-ci-border: rgba(79, 70, 229, 0.35);
+    --cc-ci-fg: #4338CA;
+    --cc-build-bg: rgba(37, 99, 235, 0.10);
+    --cc-build-border: rgba(37, 99, 235, 0.35);
+    --cc-build-fg: #1D4ED8;
+    --cc-chore-bg: rgba(100, 116, 139, 0.10);
+    --cc-chore-border: rgba(100, 116, 139, 0.32);
+    --cc-chore-fg: #475569;
+    --cc-style-bg: rgba(192, 38, 211, 0.10);
+    --cc-style-border: rgba(192, 38, 211, 0.35);
+    --cc-style-fg: #A21CAF;
+    --cc-revert-bg: rgba(234, 88, 12, 0.10);
+    --cc-revert-border: rgba(234, 88, 12, 0.35);
+    --cc-revert-fg: #C2410C;
   }
 }
 

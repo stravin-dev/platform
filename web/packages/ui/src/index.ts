@@ -202,6 +202,14 @@ export {
 } from "./components";
 
 export {
+  ConventionalTitle,
+  parseConventionalCommitTitle,
+  type ConventionalCommitType,
+  type ConventionalTitleProps,
+  type ParsedConventionalCommitTitle,
+} from "./ConventionalTitle";
+
+export {
   NotificationBell,
   type NotificationBellProps,
 } from "./notifications";

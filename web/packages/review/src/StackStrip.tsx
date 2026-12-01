@@ -1,4 +1,9 @@
-import { Badge, type PullRequest, type StackMergeMode } from "@stravin/ui";
+import {
+  Badge,
+  ConventionalTitle,
+  type PullRequest,
+  type StackMergeMode,
+} from "@stravin/ui";
 
 export interface StackStripProps {
   currentPr: PullRequest;
@@ -70,7 +75,7 @@ export function StackStrip({
                   </span>
                   <span className="font-semibold">#{member.number}</span>
                   <span className="max-w-[11rem] truncate font-sans">
-                    {member.title}
+                    <ConventionalTitle text={member.title} />
                   </span>
                   <span className="text-[10px] opacity-80">
                     {isCurrent ? "Current" : STATE_LABEL[member.state]}

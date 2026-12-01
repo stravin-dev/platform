@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   Button,
+  ConventionalTitle,
   EmptyState,
   Panel,
   SelectMenu,
@@ -803,7 +804,7 @@ export function ActionsPage({
                             onClick={(e) => handleRunLinkClick(e, run.id)}
                             className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
                           >
-                            {title}
+                            <ConventionalTitle text={title} />
                           </a>
                         ) : (
                           <button
@@ -811,7 +812,7 @@ export function ActionsPage({
                             onClick={() => selectRun(run.id)}
                             className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary hover:text-link"
                           >
-                            {title}
+                            <ConventionalTitle text={title} />
                           </button>
                         )}
                         <p className="mt-0.5 truncate text-xs text-text-muted">

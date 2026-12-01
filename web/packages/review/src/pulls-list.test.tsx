@@ -366,7 +366,7 @@ describe("PullsPage layout upgrade (#179)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("feat: open PR by alice")).toBeInTheDocument();
+    expect(await screen.findByText("open PR by alice")).toBeInTheDocument();
 
     // Zero native <select> elements
     expect(container.querySelectorAll("select")).toHaveLength(0);
@@ -387,15 +387,15 @@ describe("PullsPage layout upgrade (#179)", () => {
     // Click "Authored by me" -> shows only alice's open PR
     fireEvent.click(within(sidebar).getByRole("button", { name: /Authored by me/i }));
     expect(screen.getByRole("heading", { name: "Authored by me" })).toBeInTheDocument();
-    expect(screen.getByText("feat: open PR by alice")).toBeInTheDocument();
-    expect(screen.queryByText("feat: open PR needing review")).not.toBeInTheDocument();
+    expect(screen.getByText("open PR by alice")).toBeInTheDocument();
+    expect(screen.queryByText("open PR needing review")).not.toBeInTheDocument();
     expect(screen.queryByText("wip: draft PR by bob")).not.toBeInTheDocument();
 
     // Click "Review requests" -> shows open PR authored by someone else (carol)
     fireEvent.click(within(sidebar).getByRole("button", { name: /Review requests/i }));
     expect(screen.getByRole("heading", { name: "Review requests" })).toBeInTheDocument();
-    expect(screen.getByText("feat: open PR needing review")).toBeInTheDocument();
-    expect(screen.queryByText("feat: open PR by alice")).not.toBeInTheDocument();
+    expect(screen.getByText("open PR needing review")).toBeInTheDocument();
+    expect(screen.queryByText("open PR by alice")).not.toBeInTheDocument();
 
     // Back to "Pull requests" and switch to "All" state to verify all 4 status icons
     fireEvent.click(within(sidebar).getByRole("button", { name: /Pull requests/i }));
@@ -422,7 +422,7 @@ describe("PullsPage layout upgrade (#179)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("feat: open PR by alice")).toBeInTheDocument();
+    expect(await screen.findByText("open PR by alice")).toBeInTheDocument();
 
     const row10 = screen.getByTestId("pr-row-10");
     // Latest-commit-only checks: 2/2 (older commit failure excluded)
@@ -461,7 +461,7 @@ describe("PullsPage layout upgrade (#179)", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("feat: open PR by alice")).toBeInTheDocument();
+    expect(await screen.findByText("open PR by alice")).toBeInTheDocument();
 
     // Default sort is Updated (pr-9 updated at 15:00, pr-10 at 12:00, pr-11 at 09:00)
     const getRowTitles = () =>
@@ -482,5 +482,40 @@ describe("PullsPage layout upgrade (#179)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Filter by author/i }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: /^alice$/i }));
     expect(getRowTitles()).toEqual(["pr-row-10"]);
+  });
+
+  it("renders conventional PR titles with type pill, scope, and description while preserving non-conventional titles (#188)", async () => {
+    const prs: PullRequest[] = [
+      {
+        ...samplePrs[0]!,
+        id: "pr-cc-1",
+        number: 201,
+        title: "fix(code,web): viewport-height scrollable and resizable file viewer tree",
+      },
+      {
+        ...samplePrs[2]!,
+        id: "pr-plain-1",
+        number: 202,
+        title: "Update onboarding documentation",
+      },
+    ];
+    const client = createPullsListClient(prs, []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" />
+      </AuthProvider>,
+    );
+
+    const ccRow = await screen.findByTestId("pr-row-201");
+    expect(within(ccRow).getByTestId("conventional-type-pill")).toHaveTextContent("Fix");
+    expect(within(ccRow).getByTestId("conventional-scope")).toHaveTextContent("code,web:");
+    expect(within(ccRow).getByTestId("conventional-description")).toHaveTextContent(
+      "viewport-height scrollable and resizable file viewer tree",
+    );
+
+    const plainRow = screen.getByTestId("pr-row-202");
+    expect(within(plainRow).getByText("Update onboarding documentation")).toBeInTheDocument();
+    expect(within(plainRow).queryByTestId("conventional-type-pill")).not.toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ import {
   Avatar,
   Badge,
   Button,
+  ConventionalTitle,
   EmptyState,
   Panel,
   ResponsiveDrawer,
@@ -771,7 +772,7 @@ export function PRDetailView({
             />
           </div>
           <h1 className="font-display text-xl font-semibold text-text-primary">
-            {pr.title}{" "}
+            <ConventionalTitle text={pr.title} />{" "}
             <span className="font-mono text-base font-normal text-text-muted">
               #{pr.number}
             </span>
@@ -977,7 +978,7 @@ export function PRDetailView({
                                   )}
                                 </div>
                                 <p className="truncate text-sm font-medium text-text-primary">
-                                  {c.subject || shortOid}
+                                  <ConventionalTitle text={c.subject || shortOid} />
                                 </p>
                               </div>
                             </div>
@@ -1240,7 +1241,7 @@ export function PRDetailView({
                                     }}
                                     className="transition-colors hover:text-link hover:underline"
                                   >
-                                    {c.subject || shortOid}
+                                    <ConventionalTitle text={c.subject || shortOid} />
                                   </a>
                                 </p>
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
