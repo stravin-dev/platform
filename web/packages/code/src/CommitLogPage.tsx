@@ -14,6 +14,7 @@ import {
   buildCommitPath,
   encodePathSegments,
   isMergeCommit,
+  resolveCommitDisplayMessage,
   shortenRefName,
   type RepoCommitsResponse,
   type StravinApiClient,
@@ -241,6 +242,7 @@ export function CommitLogPage({
               const shortOid = commit.short_oid || commit.oid.slice(0, 7);
               const isExpanded = Boolean(expandedBodies[commit.oid]);
               const mergeCommit = isMergeCommit(commit);
+              const display = resolveCommitDisplayMessage(commit);
               return (
                 <li
                   key={commit.oid}
@@ -255,9 +257,9 @@ export function CommitLogPage({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-sm text-text-primary">
                         {mergeCommit && <MergeCommitIcon className="mr-1.5" />}
-                        <ConventionalTitle text={commit.subject} />
+                        <ConventionalTitle text={display.title} />
                       </span>
-                      {commit.body && (
+                      {display.body && (
                         <button
                           type="button"
                           aria-expanded={isExpanded}
@@ -270,9 +272,9 @@ export function CommitLogPage({
                       )}
                     </div>
 
-                    {isExpanded && commit.body && (
+                    {isExpanded && display.body && (
                       <pre className="whitespace-pre-wrap rounded-md border border-border-subtle bg-canvas p-2.5 font-mono text-xs text-text-muted">
-                        {commit.body}
+                        {display.body}
                       </pre>
                     )}
 

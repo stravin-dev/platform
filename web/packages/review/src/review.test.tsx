@@ -967,6 +967,83 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     expect(dialog.querySelectorAll('[data-testid="merge-commit-icon"]')).toHaveLength(1);
   });
 
+  it("promotes boilerplate merge commit body title directly with ConventionalTitle across PR Commits tab, Overview timeline, commit selector, and single-commit banner (#205)", async () => {
+    const mergeCommit: VerifiedCommit = {
+      ...sampleCommits[2]!,
+      oid: "ffffffffffffffffffffffffffffffffffffffff",
+      short_oid: "fffffff",
+      parent_oids: [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      ],
+      subject: "Merge pull request #2 from feat/foo",
+      body: "feat(code): add widget",
+      author_time: "2026-11-29T09:15:00Z",
+      committer_time: "2026-11-29T09:15:00Z",
+    };
+    const client = createDetailClient({
+      commits: [mergeCommit],
+      reviews: [],
+      comments: [],
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    // 1. PR Commits tab
+    fireEvent.click(await screen.findByRole("tab", { name: /^Commits/i }));
+    const commitsTitle = await screen.findByText("add widget");
+    const commitsRow = commitsTitle.closest("li");
+    expect(commitsRow).toHaveAttribute("data-merge-commit", "true");
+    expect(commitsRow?.className).toContain("opacity-65");
+    expect(commitsRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+    expect(commitsRow?.querySelector('[data-testid="conventional-type-pill"]')?.textContent).toBe(
+      "Feat",
+    );
+    expect(commitsRow?.querySelector('[data-testid="conventional-scope"]')?.textContent).toBe(
+      "code:",
+    );
+    expect(commitsRow?.textContent).not.toContain("Merge pull request #2 from feat/foo");
+
+    // 2. PR Overview timeline
+    fireEvent.click(screen.getByRole("tab", { name: /^Overview/i }));
+    const timelineRow = (await screen.findByText("add widget")).closest("li");
+    expect(timelineRow).toHaveAttribute("data-merge-commit", "true");
+    expect(timelineRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+    expect(timelineRow?.querySelector('[data-testid="conventional-type-pill"]')?.textContent).toBe(
+      "Feat",
+    );
+
+    // 3. Files Changed commit selector & single-commit context banner
+    fireEvent.click(screen.getByRole("tab", { name: /^Files Changed/i }));
+    fireEvent.click(await screen.findByTestId("commit-scope-trigger"));
+    const dialog = await screen.findByTestId("commit-scope-dialog");
+    const selectorMergeLabel = dialog.querySelector('label[data-merge-commit="true"]');
+    expect(selectorMergeLabel).not.toBeNull();
+    expect(selectorMergeLabel?.textContent).toContain("add widget");
+    expect(selectorMergeLabel?.textContent).not.toContain("Merge pull request #2 from feat/foo");
+
+    const checkbox = selectorMergeLabel?.querySelector('input[type="checkbox"]');
+    expect(checkbox).not.toBeNull();
+    fireEvent.click(checkbox!);
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    const banner = await screen.findByTestId("single-commit-banner");
+    expect(banner.querySelector('[data-testid="conventional-type-pill"]')?.textContent).toBe(
+      "Feat",
+    );
+    expect(banner.textContent).toContain("add widget");
+    expect(banner.textContent).toContain("Merge pull request #2 from feat/foo");
+  });
+
   it("displays resolved author_username and reviewer_username instead of raw usr_<uuid> across list, header, timeline, reviews, and comments", async () => {
     const rawAuthorId = "usr_01a2234b-9101-7634-83f7-392bd3c0018d";
     const rawReviewerId = "usr_01a2234b-9101-7634-83f7-392bd3c00999";

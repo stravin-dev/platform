@@ -22,6 +22,7 @@ import {
   VerifiedBadge,
   buildCodePath,
   isMergeCommit,
+  resolveCommitDisplayMessage,
   shortenRefName,
   useAuth,
   type CommitSignature,
@@ -1023,6 +1024,7 @@ export function PRDetailView({
                         const shortOid = c.short_oid || c.oid.slice(0, 7);
                         const ts = commitTimestamp(c);
                         const mergeCommit = isMergeCommit(c);
+                        const display = resolveCommitDisplayMessage(c);
                         return (
                           <li
                             key={item.id}
@@ -1058,7 +1060,7 @@ export function PRDetailView({
                                 </div>
                                 <p className="truncate text-sm font-medium text-text-primary">
                                   {mergeCommit && <MergeCommitIcon className="mr-1.5" />}
-                                  <ConventionalTitle text={c.subject || shortOid} />
+                                  <ConventionalTitle text={display.title || shortOid} />
                                 </p>
                               </div>
                             </div>
@@ -1305,6 +1307,7 @@ export function PRDetailView({
                           const openCommitDiff = () =>
                             applyDiffScope({ kind: "commit", oid: c.oid });
                           const mergeCommit = isMergeCommit(c);
+                          const display = resolveCommitDisplayMessage(c);
                           return (
                             <li
                               key={c.oid}
@@ -1335,7 +1338,7 @@ export function PRDetailView({
                                     }}
                                     className="transition-colors hover:text-link hover:underline"
                                   >
-                                    <ConventionalTitle text={c.subject || shortOid} />
+                                    <ConventionalTitle text={display.title || shortOid} />
                                   </a>
                                 </p>
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">

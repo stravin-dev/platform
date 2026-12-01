@@ -20,6 +20,7 @@ import {
   buildCodePath,
   buildCommitPath,
   encodePathSegments,
+  resolveCommitDisplayMessage,
   resolveRefAndPath,
   shortenRefName,
   useOptionalAuth,
@@ -1217,7 +1218,7 @@ export function RepoOverviewPage({
                       {treeCommit.author_name}
                     </span>
                     <span className="truncate text-text-primary">
-                      <ConventionalTitle text={treeCommit.subject} />
+                      <ConventionalTitle text={resolveCommitDisplayMessage(treeCommit).title} />
                     </span>
                   </div>
 
