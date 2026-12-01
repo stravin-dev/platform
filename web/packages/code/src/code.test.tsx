@@ -873,6 +873,47 @@ describe("RepoOverviewPage", () => {
 
     expect(within(card).queryByRole("img", { name: "olivia avatar" })).not.toBeInTheDocument();
   });
+
+  it("renders folder and folded-corner document SVG icons with no bullet markers (#214)", async () => {
+    const { client } = createMockClient();
+
+    render(<RepoOverviewPage org="stravin-dev" repo="core" client={client} />);
+
+    const treeSection = await screen.findByLabelText("Repository file tree");
+
+    // Folder row (`cmd`) renders folder SVG icon and no bullet/triangle marker
+    const cmdBtn = within(treeSection).getByRole("button", { name: "cmd" });
+    const cmdRow = cmdBtn.parentElement!;
+    const folderIcon = within(cmdRow).getByTestId("repo-entry-icon-folder");
+    expect(folderIcon.tagName.toLowerCase()).toBe("svg");
+    expect(folderIcon).toHaveAttribute("aria-hidden", "true");
+    expect(folderIcon).toHaveAttribute("width", "16");
+    expect(folderIcon).toHaveAttribute("height", "16");
+    expect(folderIcon.getAttribute("class")).toContain("shrink-0");
+    expect(within(cmdRow).queryByTestId("repo-entry-icon-file")).not.toBeInTheDocument();
+    expect(cmdRow.textContent).not.toMatch(/[•◦▸]/);
+
+    // File rows (`README.md`, `icon.svg`) render folded-corner document SVG icon and no bullet marker
+    for (const fileName of ["README.md", "icon.svg"]) {
+      const fileBtn = within(treeSection).getByRole("button", { name: fileName });
+      const fileRow = fileBtn.parentElement!;
+      const fileIcon = within(fileRow).getByTestId("repo-entry-icon-file");
+      expect(fileIcon.tagName.toLowerCase()).toBe("svg");
+      expect(fileIcon).toHaveAttribute("aria-hidden", "true");
+      expect(fileIcon).toHaveAttribute("width", "16");
+      expect(fileIcon).toHaveAttribute("height", "16");
+      expect(fileIcon.getAttribute("class")).toContain("shrink-0");
+      expect(within(fileRow).queryByTestId("repo-entry-icon-folder")).not.toBeInTheDocument();
+      expect(fileRow.textContent).not.toMatch(/[•◦▸]/);
+    }
+
+    // Drill into `cmd` and confirm parent `..` row and nested file row have no bullet markers
+    fireEvent.click(cmdBtn);
+    const parentBtn = await within(treeSection).findByRole("button", { name: ".." });
+    expect(parentBtn.parentElement?.textContent).not.toMatch(/[•◦▸]/);
+    const mainGoBtn = within(treeSection).getByRole("button", { name: "main.go" });
+    expect(within(mainGoBtn.parentElement!).getByTestId("repo-entry-icon-file")).toBeInTheDocument();
+  });
 });
 
 describe("CodeBlobViewer & language detection (#55)", () => {
