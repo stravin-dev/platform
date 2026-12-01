@@ -885,6 +885,88 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     ]);
   });
 
+  it("styles merge commits with dimmed rows and inline merge icon in PR Commits tab, Overview timeline, and commit selector (#193)", async () => {
+    const mergeCommit: VerifiedCommit = {
+      ...sampleCommits[2]!,
+      oid: "dddddddddddddddddddddddddddddddddddddddd",
+      short_oid: "ddddddd",
+      parent_oids: [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      ],
+      subject: "feat(review): merge main into feature branch",
+      author_time: "2026-11-29T09:00:00Z",
+      committer_time: "2026-11-29T09:00:00Z",
+    };
+    const normalCommit: VerifiedCommit = {
+      ...sampleCommits[1]!,
+      oid: "cccccccccccccccccccccccccccccccccccccccc",
+      short_oid: "ccccccc",
+      parent_oids: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+      subject: "fix: edge case handling",
+      author_time: "2026-11-29T07:30:00Z",
+      committer_time: "2026-11-29T07:30:00Z",
+    };
+    const client = createDetailClient({
+      commits: [mergeCommit, normalCommit],
+      reviews: [],
+      comments: [],
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    // 1. PR Commits tab
+    fireEvent.click(await screen.findByRole("tab", { name: /^Commits/i }));
+    const mergeTitle = await screen.findByText("merge main into feature branch");
+    const mergeRow = mergeTitle.closest("li");
+    expect(mergeRow).not.toBeNull();
+    expect(mergeRow).toHaveAttribute("data-merge-commit", "true");
+    expect(mergeRow?.className).toContain("opacity-65");
+    expect(mergeRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+    expect(mergeRow?.textContent).toContain("ddddddd");
+
+    const normalTitle = screen.getByText("edge case handling");
+    const normalRow = normalTitle.closest("li");
+    expect(normalRow).not.toBeNull();
+    expect(normalRow).not.toHaveAttribute("data-merge-commit");
+    expect(normalRow?.className).not.toContain("opacity-65");
+    expect(normalRow?.querySelector('[data-testid="merge-commit-icon"]')).toBeNull();
+
+    // 2. PR Overview timeline
+    fireEvent.click(screen.getByRole("tab", { name: /^Overview/i }));
+    const timelineMergeRow = (
+      await screen.findByText("merge main into feature branch")
+    ).closest("li");
+    expect(timelineMergeRow).toHaveAttribute("data-merge-commit", "true");
+    expect(timelineMergeRow?.className).toContain("opacity-65");
+    expect(timelineMergeRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+
+    const timelineNormalRow = screen.getByText("edge case handling").closest("li");
+    expect(timelineNormalRow).not.toHaveAttribute("data-merge-commit");
+    expect(timelineNormalRow?.querySelector('[data-testid="merge-commit-icon"]')).toBeNull();
+
+    // 3. Files Changed commit selector dialog
+    fireEvent.click(screen.getByRole("tab", { name: /^Files Changed/i }));
+    fireEvent.click(await screen.findByTestId("commit-scope-trigger"));
+    const dialog = await screen.findByTestId("commit-scope-dialog");
+    const selectorMergeLabel = dialog.querySelector('label[data-merge-commit="true"]');
+    expect(selectorMergeLabel).not.toBeNull();
+    expect(selectorMergeLabel?.className).toContain("opacity-65");
+    expect(
+      selectorMergeLabel?.querySelector('[data-testid="merge-commit-icon"]'),
+    ).not.toBeNull();
+    expect(dialog.querySelectorAll('[data-testid="merge-commit-icon"]')).toHaveLength(1);
+  });
+
   it("displays resolved author_username and reviewer_username instead of raw usr_<uuid> across list, header, timeline, reviews, and comments", async () => {
     const rawAuthorId = "usr_01a2234b-9101-7634-83f7-392bd3c0018d";
     const rawReviewerId = "usr_01a2234b-9101-7634-83f7-392bd3c00999";

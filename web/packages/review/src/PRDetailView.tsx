@@ -15,10 +15,12 @@ import {
   Button,
   ConventionalTitle,
   EmptyState,
+  MergeCommitIcon,
   Panel,
   ResponsiveDrawer,
   VerifiedBadge,
   buildCodePath,
+  isMergeCommit,
   useAuth,
   type CommitSignature,
   type InlineComment,
@@ -967,12 +969,16 @@ export function PRDetailView({
                         const c = item.commit;
                         const shortOid = c.short_oid || c.oid.slice(0, 7);
                         const ts = commitTimestamp(c);
+                        const mergeCommit = isMergeCommit(c);
                         return (
                           <li
                             key={item.id}
                             data-testid="pr-timeline-item"
                             data-activity-id={item.id}
-                            className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                            data-merge-commit={mergeCommit ? "true" : undefined}
+                            className={`flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0${
+                              mergeCommit ? " opacity-65 transition-opacity hover:opacity-90" : ""
+                            }`}
                           >
                             <div className="flex min-w-0 flex-1 items-start gap-2.5">
                               <Avatar
@@ -998,6 +1004,7 @@ export function PRDetailView({
                                   )}
                                 </div>
                                 <p className="truncate text-sm font-medium text-text-primary">
+                                  {mergeCommit && <MergeCommitIcon className="mr-1.5" />}
                                   <ConventionalTitle text={c.subject || shortOid} />
                                 </p>
                               </div>
@@ -1237,13 +1244,20 @@ export function PRDetailView({
                           const commitDiffHref = resolveCommitDiffUrl(c.oid);
                           const openCommitDiff = () =>
                             applyDiffScope({ kind: "commit", oid: c.oid });
+                          const mergeCommit = isMergeCommit(c);
                           return (
                             <li
                               key={c.oid}
-                              className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-surface-elevated/35 sm:flex-row sm:items-center sm:justify-between"
+                              data-merge-commit={mergeCommit ? "true" : undefined}
+                              className={`flex flex-col gap-2 px-4 py-3 hover:bg-surface-elevated/35 sm:flex-row sm:items-center sm:justify-between ${
+                                mergeCommit
+                                  ? "opacity-65 transition-[background-color,opacity] hover:opacity-90"
+                                  : "transition-colors"
+                              }`}
                             >
                               <div className="min-w-0 flex-1 space-y-1">
                                 <p className="truncate text-sm font-medium text-text-primary">
+                                  {mergeCommit && <MergeCommitIcon className="mr-1.5" />}
                                   <a
                                     href={commitDiffHref}
                                     onClick={(e) => {

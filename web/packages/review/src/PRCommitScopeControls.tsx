@@ -3,7 +3,9 @@ import {
   Avatar,
   Button,
   ConventionalTitle,
+  MergeCommitIcon,
   buildCodePath,
+  isMergeCommit,
   type ReviewItem,
   type SessionUser,
   type VerifiedCommit,
@@ -392,10 +394,16 @@ export function CommitScopeSelector({
                 const ts = commitTimestamp(c);
                 const checked =
                   draftRange !== null && idx >= draftRange[0] && idx <= draftRange[1];
+                const mergeCommit = isMergeCommit(c);
                 return (
                   <label
                     key={c.oid}
-                    className="flex cursor-pointer items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-surface-elevated/50"
+                    data-merge-commit={mergeCommit ? "true" : undefined}
+                    className={`flex cursor-pointer items-start justify-between gap-3 px-4 py-2.5 hover:bg-surface-elevated/50 ${
+                      mergeCommit
+                        ? "opacity-65 transition-[background-color,opacity] hover:opacity-90"
+                        : "transition-colors"
+                    }`}
                   >
                     <span className="flex min-w-0 flex-1 items-start gap-2.5">
                       <input
@@ -406,6 +414,7 @@ export function CommitScopeSelector({
                       />
                       <span className="min-w-0">
                         <span className="block line-clamp-2 text-xs font-semibold text-text-primary">
+                          {mergeCommit && <MergeCommitIcon size={13} className="mr-1" />}
                           <ConventionalTitle text={c.subject || shortOid} />
                         </span>
                         <span className="mt-0.5 block text-[11px] text-text-muted">

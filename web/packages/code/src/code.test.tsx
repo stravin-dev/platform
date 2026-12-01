@@ -1193,6 +1193,72 @@ describe("CommitLogPage (#53)", () => {
     expect(screen.getByText("Initial commit")).toBeInTheDocument();
     expect(screen.getAllByTestId("conventional-type-pill")).toHaveLength(1);
   });
+
+  it("styles merge commits with dimmed row and inline merge icon while keeping normal commits crisp (#193)", async () => {
+    const mergePayload: RepoCommitsResponse = {
+      ref: "main",
+      total_commits: 2,
+      has_more: false,
+      commits: [
+        {
+          oid: "1111111111111111111111111111111111111111",
+          short_oid: "1111111",
+          tree_oid: "t1",
+          parent_oids: [
+            "2222222222222222222222222222222222222222",
+            "3333333333333333333333333333333333333333",
+          ],
+          author_name: "benwart",
+          author_email: "benwart@stravin.dev",
+          author_time: "2026-11-30T10:00:00Z",
+          committer_name: "benwart",
+          committer_email: "benwart@stravin.dev",
+          committer_time: "2026-11-30T10:00:00Z",
+          subject: "feat(review,run): upgrade PR Checks tab (#191) (#192)",
+          verified: true,
+          verification_status: "VERIFIED",
+          verification_reason: "valid",
+        },
+        {
+          oid: "2222222222222222222222222222222222222222",
+          short_oid: "2222222",
+          tree_oid: "t2",
+          parent_oids: ["0000000000000000000000000000000000000000"],
+          author_name: "benwart",
+          author_email: "benwart@stravin.dev",
+          author_time: "2026-11-30T09:55:00Z",
+          committer_name: "benwart",
+          committer_email: "benwart@stravin.dev",
+          committer_time: "2026-11-30T09:55:00Z",
+          subject: "feat(review,run): upgrade PR Checks tab (#191)",
+          verified: true,
+          verification_status: "VERIFIED",
+          verification_reason: "valid",
+        },
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(mergePayload));
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<CommitLogPage org="stravin-dev" repo="platform" initialRef="main" client={client} />);
+
+    const mergeDesc = await screen.findByText("upgrade PR Checks tab (#191) (#192)");
+    const mergeRow = mergeDesc.closest("li");
+    expect(mergeRow).not.toBeNull();
+    expect(mergeRow).toHaveAttribute("data-merge-commit", "true");
+    expect(mergeRow?.className).toContain("opacity-65");
+    expect(mergeRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+    expect(mergeRow?.textContent).toContain("1111111");
+    expect(mergeRow?.textContent).toContain("Browse");
+
+    const normalDesc = screen.getByText("upgrade PR Checks tab (#191)");
+    const normalRow = normalDesc.closest("li");
+    expect(normalRow).not.toBeNull();
+    expect(normalRow).not.toHaveAttribute("data-merge-commit");
+    expect(normalRow?.className).not.toContain("opacity-65");
+    expect(normalRow?.querySelector('[data-testid="merge-commit-icon"]')).toBeNull();
+    expect(screen.getAllByTestId("merge-commit-icon")).toHaveLength(1);
+  });
 });
 
 describe("commitAuthorAvatarUrl (#92)", () => {

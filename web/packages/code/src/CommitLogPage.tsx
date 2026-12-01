@@ -6,10 +6,12 @@ import {
   Button,
   ConventionalTitle,
   EmptyState,
+  MergeCommitIcon,
   VerifiedBadge,
   apiClient,
   buildCodePath,
   encodePathSegments,
+  isMergeCommit,
   shortenRefName,
   type RepoCommitsResponse,
   type StravinApiClient,
@@ -249,14 +251,21 @@ export function CommitLogPage({
             {commits.map((commit) => {
               const shortOid = commit.short_oid || commit.oid.slice(0, 7);
               const isExpanded = Boolean(expandedBodies[commit.oid]);
+              const mergeCommit = isMergeCommit(commit);
               return (
                 <li
                   key={commit.oid}
-                  className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-surface-elevated/35 sm:flex-row sm:items-start sm:justify-between"
+                  data-merge-commit={mergeCommit ? "true" : undefined}
+                  className={`flex flex-col gap-2 px-4 py-3 hover:bg-surface-elevated/35 sm:flex-row sm:items-start sm:justify-between ${
+                    mergeCommit
+                      ? "opacity-65 transition-[background-color,opacity] hover:opacity-90"
+                      : "transition-colors"
+                  }`}
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-sm text-text-primary">
+                        {mergeCommit && <MergeCommitIcon className="mr-1.5" />}
                         <ConventionalTitle text={commit.subject} />
                       </span>
                       {commit.body && (
