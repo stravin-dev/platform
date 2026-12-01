@@ -328,4 +328,24 @@ describe("PRDetailView header metadata (#199)", () => {
       expect(within(signaturePanel).getByText("Verified")).toBeInTheDocument();
     }
   });
+
+  it("applies symmetric vertical spacing between the back/status row and PR title (#221)", async () => {
+    const { client, pr } = createClient({ repoId: "acme/platform" });
+
+    render(
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
+    );
+
+    const heading = await screen.findByRole("heading", { level: 1 });
+    const headerColumn = heading.parentElement!;
+    const metadataRow = heading.nextElementSibling as HTMLElement;
+
+    expect(headerColumn).not.toHaveClass("space-y-2");
+    expect(heading).toHaveClass("mt-5");
+    expect(metadataRow).toHaveClass("mt-2");
+  });
 });

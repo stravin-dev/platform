@@ -792,7 +792,7 @@ export function PRDetailView({
   return (
     <div className="w-full space-y-4 pb-16 md:pb-4">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
-        <div className="min-w-0 space-y-2">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="ghost" onClick={onBack}>
               ← Pull Requests
@@ -809,13 +809,13 @@ export function PRDetailView({
               {pr.state}
             </Badge>
           </div>
-          <h1 className="font-display text-xl font-semibold text-text-primary">
+          <h1 className="mt-5 font-display text-xl font-semibold text-text-primary">
             <ConventionalTitle text={pr.title} />{" "}
             <span className="font-mono text-base font-normal text-text-muted">
               #{pr.number}
             </span>
           </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
             <span className="inline-flex items-center gap-1.5">
               <Avatar
                 kind="user"
