@@ -54,6 +54,8 @@ const (
 	DefaultCommitLogLimit uint32 = 30
 	// MaxCommitLogLimit caps commit log page size per request.
 	MaxCommitLogLimit uint32 = 100
+	// MaxDirCompactionDepth bounds recursive single-child directory compaction in tree listings.
+	MaxDirCompactionDepth = 10
 )
 
 var reRepoSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
@@ -801,7 +803,7 @@ func (s *Service) GetRepoOverview(ctx context.Context, ownerSlug, name, ref stri
 		return nil, err
 	}
 	if treeResp != nil {
-		out.Entries = joinAndSortTreeEntries(treeResp.Entries, pathCommits)
+		out.Entries = s.compactAndJoinTreeEntries(coreCtx, coreTenant, coreRepo, commitOID, "", treeResp.Entries, pathCommits)
 		if readmeEntry := findReadmeEntry(treeResp.Entries); readmeEntry != nil {
 			out.Readme = ReadmeHint{
 				Present:   true,
@@ -880,7 +882,7 @@ func (s *Service) GetRepoTree(ctx context.Context, ownerSlug, name, ref, repoPat
 	treeOID := ""
 	if treeResp != nil {
 		treeOID = treeResp.TreeOID
-		entries = joinAndSortTreeEntries(treeResp.Entries, pathCommits)
+		entries = s.compactAndJoinTreeEntries(coreCtx, coreTenant, coreRepo, commitOID, cleanPath, treeResp.Entries, pathCommits)
 	}
 	return &RepoTreeResponse{
 		Ref:          cleanRef,
@@ -1162,22 +1164,86 @@ func verificationReasonForStatus(st SignatureStatus) string {
 	}
 }
 
-func joinAndSortTreeEntries(entries []TreeEntry, pathCommits map[string]CommitSummary) []TreeEntryWithCommit {
+func isTreeEntryDir(e TreeEntry) bool {
+	switch strings.ToLower(strings.TrimSpace(e.Type)) {
+	case "tree", "dir":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) compactSingleChildDir(coreCtx context.Context, coreTenant, coreRepo, commitOID, parentPath string, entry TreeEntry) TreeEntry {
+	if !isTreeEntryDir(entry) || s.gitData == nil {
+		return entry
+	}
+	curPath := joinTreeEntryPath(parentPath, entry.Path, entry.Name)
+	curName := strings.Trim(strings.TrimSpace(entry.Name), "/")
+	if curName == "" && curPath != "" {
+		curName = path.Base(curPath)
+	}
+	if curPath == "" || curName == "" {
+		return entry
+	}
+	cur := entry
+	cur.Name = curName
+	cur.Path = curPath
+
+	for depth := 0; depth < MaxDirCompactionDepth; depth++ {
+		childResp, err := s.gitData.ListTree(coreCtx, &ListTreeRequest{
+			TenantID:  coreTenant,
+			RepoID:    coreRepo,
+			CommitOID: commitOID,
+			Path:      cur.Path,
+		})
+		if err != nil || childResp == nil || len(childResp.Entries) != 1 {
+			break
+		}
+		only := childResp.Entries[0]
+		if !isTreeEntryDir(only) {
+			break
+		}
+		nextPath := joinTreeEntryPath(cur.Path, only.Path, only.Name)
+		nextName := strings.Trim(strings.TrimSpace(only.Name), "/")
+		if nextName == "" && nextPath != "" {
+			nextName = path.Base(nextPath)
+		}
+		if nextPath == "" || nextName == "" || nextPath == cur.Path {
+			break
+		}
+		cur.Name = cur.Name + "/" + nextName
+		cur.Path = nextPath
+		cur.OID = only.OID
+		if only.Mode != "" {
+			cur.Mode = only.Mode
+		}
+		if only.Type != "" {
+			cur.Type = only.Type
+		}
+	}
+	return cur
+}
+
+func (s *Service) compactAndJoinTreeEntries(coreCtx context.Context, coreTenant, coreRepo, commitOID, parentPath string, entries []TreeEntry, pathCommits map[string]CommitSummary) []TreeEntryWithCommit {
 	out := make([]TreeEntryWithCommit, 0, len(entries))
-	for _, e := range entries {
+	for _, orig := range entries {
+		compacted := s.compactSingleChildDir(coreCtx, coreTenant, coreRepo, commitOID, parentPath, orig)
 		item := TreeEntryWithCommit{
-			Name:      e.Name,
-			Path:      e.Path,
-			Mode:      e.Mode,
-			Type:      e.Type,
-			OID:       e.OID,
-			SizeBytes: e.SizeBytes,
+			Name:      compacted.Name,
+			Path:      compacted.Path,
+			Mode:      compacted.Mode,
+			Type:      compacted.Type,
+			OID:       compacted.OID,
+			SizeBytes: compacted.SizeBytes,
 		}
 		if pathCommits != nil {
-			if summary, ok := pathCommits[e.Path]; ok {
+			if summary, ok := pathCommits[compacted.Path]; ok {
 				cp := summary
 				item.LastCommit = &cp
-			} else if summary, ok := pathCommits[e.Name]; ok {
+			} else if summary, ok := pathCommits[orig.Path]; ok {
+				cp := summary
+				item.LastCommit = &cp
+			} else if summary, ok := pathCommits[orig.Name]; ok {
 				cp := summary
 				item.LastCommit = &cp
 			}
@@ -1186,8 +1252,8 @@ func joinAndSortTreeEntries(entries []TreeEntry, pathCommits map[string]CommitSu
 	}
 	// Directories ("tree") first, then files ("blob"), sorted alphabetically by name.
 	sort.Slice(out, func(i, j int) bool {
-		iDir := out[i].Type == "tree"
-		jDir := out[j].Type == "tree"
+		iDir := out[i].Type == "tree" || out[i].Type == "dir"
+		jDir := out[j].Type == "tree" || out[j].Type == "dir"
 		if iDir != jDir {
 			return iDir
 		}

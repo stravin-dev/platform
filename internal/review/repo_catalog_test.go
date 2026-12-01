@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -530,5 +531,245 @@ func TestGetRepoCommits_VerifiesSignaturesAndValidatesInputs(t *testing.T) {
 	h.ServeHTTP(badLimitRec, badLimitReq)
 	if badLimitRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for limit=0, got %d", badLimitRec.Code)
+	}
+}
+
+func TestRepoCatalog_CompactSingleChildDirs(t *testing.T) {
+	store := NewMemoryStore()
+	gitData := &stubBrowserGitData{
+		refsResp: &ListRefsResponse{
+			DefaultBranch: "main",
+			HeadOID:       "1111111111111111111111111111111111111111",
+			BranchCount:   1,
+		},
+		commitLogResp: &GetCommitLogResponse{
+			TotalCommits: 3,
+			Commits: []CommitEntry{
+				{
+					OID:     "1111111111111111111111111111111111111111",
+					Subject: "chore: latest",
+				},
+			},
+			TreePathCommits: map[string]CommitSummary{
+				".github": {OID: "aaaa1111", ShortOID: "aaaa111", Subject: "fix(ci): unblock release"},
+				"a":       {OID: "bbbb2222", ShortOID: "bbbb222", Subject: "feat: nested a/b/c"},
+				"docs":    {OID: "cccc3333", ShortOID: "cccc333", Subject: "docs: add index"},
+				"pkg":     {OID: "dddd4444", ShortOID: "dddd444", Subject: "feat: pkg"},
+			},
+		},
+		trees: map[string]*ListTreeResponse{
+			"": {
+				TreeOID: "tree_root",
+				Entries: []TreeEntry{
+					{Name: ".github", Path: ".github", Mode: "040000", Type: "tree", OID: "tree_github"},
+					{Name: "a", Path: "a", Mode: "040000", Type: "tree", OID: "tree_a"},
+					{Name: "docs", Path: "docs", Mode: "040000", Type: "tree", OID: "tree_docs"},
+					{Name: "pkg", Path: "pkg", Mode: "040000", Type: "tree", OID: "tree_pkg"},
+					{Name: "empty", Path: "empty", Mode: "040000", Type: "tree", OID: "tree_empty"},
+					{Name: "README.md", Path: "README.md", Mode: "100644", Type: "blob", OID: "blob_readme", SizeBytes: 42},
+				},
+			},
+			".github": {
+				TreeOID: "tree_github",
+				Entries: []TreeEntry{
+					{Name: "workflows", Path: ".github/workflows", Mode: "040000", Type: "tree", OID: "tree_workflows"},
+				},
+			},
+			".github/workflows": {
+				TreeOID: "tree_workflows",
+				Entries: []TreeEntry{
+					{Name: "docs.yml", Path: ".github/workflows/docs.yml", Mode: "100644", Type: "blob", OID: "blob_docs_yml"},
+					{Name: "release.yml", Path: ".github/workflows/release.yml", Mode: "100644", Type: "blob", OID: "blob_release_yml"},
+				},
+			},
+			"a": {
+				TreeOID: "tree_a",
+				Entries: []TreeEntry{
+					{Name: "b", Path: "a/b", Mode: "040000", Type: "tree", OID: "tree_b"},
+				},
+			},
+			"a/b": {
+				TreeOID: "tree_b",
+				Entries: []TreeEntry{
+					{Name: "c", Path: "a/b/c", Mode: "040000", Type: "tree", OID: "tree_c"},
+				},
+			},
+			"a/b/c": {
+				TreeOID: "tree_c",
+				Entries: []TreeEntry{
+					{Name: "main.go", Path: "a/b/c/main.go", Mode: "100644", Type: "blob", OID: "blob_main"},
+				},
+			},
+			"docs": {
+				TreeOID: "tree_docs",
+				Entries: []TreeEntry{
+					{Name: "index.md", Path: "docs/index.md", Mode: "100644", Type: "blob", OID: "blob_index"},
+				},
+			},
+			"pkg": {
+				TreeOID: "tree_pkg",
+				Entries: []TreeEntry{
+					{Name: "sub", Path: "pkg/sub", Mode: "040000", Type: "tree", OID: "tree_pkg_sub"},
+					{Name: "util.go", Path: "pkg/util.go", Mode: "100644", Type: "blob", OID: "blob_util"},
+				},
+			},
+			"empty": {
+				TreeOID: "tree_empty",
+				Entries: []TreeEntry{},
+			},
+		},
+	}
+
+	svc := NewService(store, WithGitDataClient(gitData))
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := svc.UpsertRepository(ctx, UpsertRepositoryInput{
+		OwnerType:     RepoOwnerTypeOrg,
+		OwnerSlug:     "stravin-dev",
+		Name:          "core",
+		Visibility:    RepoVisibilityPublic,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertRepository: %v", err)
+	}
+
+	assertRootEntries := func(t *testing.T, entries []TreeEntryWithCommit) {
+		t.Helper()
+		byPath := make(map[string]TreeEntryWithCommit, len(entries))
+		for _, e := range entries {
+			byPath[e.Path] = e
+		}
+		if len(entries) != 6 {
+			t.Fatalf("expected 6 root entries, got %d: %+v", len(entries), entries)
+		}
+
+		// 1-dir chain compacted + commit preserved + deepest OID used
+		gh, ok := byPath[".github/workflows"]
+		if !ok || gh.Name != ".github/workflows" || gh.OID != "tree_workflows" || gh.Type != "tree" {
+			t.Fatalf("expected .github compacted to .github/workflows, got %+v (all=%+v)", gh, entries)
+		}
+		if gh.LastCommit == nil || gh.LastCommit.Subject != "fix(ci): unblock release" {
+			t.Fatalf("expected .github/workflows to preserve last_commit, got %+v", gh.LastCommit)
+		}
+
+		// Multi-level a/b/c compacted
+		abc, ok := byPath["a/b/c"]
+		if !ok || abc.Name != "a/b/c" || abc.OID != "tree_c" {
+			t.Fatalf("expected a compacted to a/b/c, got %+v", abc)
+		}
+		if abc.LastCommit == nil || abc.LastCommit.Subject != "feat: nested a/b/c" {
+			t.Fatalf("expected a/b/c to preserve last_commit, got %+v", abc.LastCommit)
+		}
+
+		// Single-file dir NOT compacted
+		docs, ok := byPath["docs"]
+		if !ok || docs.Name != "docs" || docs.OID != "tree_docs" {
+			t.Fatalf("expected single-file dir docs to remain uncompacted, got %+v", docs)
+		}
+
+		// Multi-entry dir NOT compacted
+		pkg, ok := byPath["pkg"]
+		if !ok || pkg.Name != "pkg" || pkg.OID != "tree_pkg" {
+			t.Fatalf("expected multi-entry dir pkg to remain uncompacted, got %+v", pkg)
+		}
+
+		// Empty dir NOT compacted
+		emptyDir, ok := byPath["empty"]
+		if !ok || emptyDir.Name != "empty" || emptyDir.OID != "tree_empty" {
+			t.Fatalf("expected empty dir to remain uncompacted, got %+v", emptyDir)
+		}
+	}
+
+	overview, err := svc.GetRepoOverview(ctx, "stravin-dev", "core", "")
+	if err != nil {
+		t.Fatalf("GetRepoOverview: %v", err)
+	}
+	assertRootEntries(t, overview.Entries)
+
+	rootTree, err := svc.GetRepoTree(ctx, "stravin-dev", "core", "main", "")
+	if err != nil {
+		t.Fatalf("GetRepoTree root: %v", err)
+	}
+	assertRootEntries(t, rootTree.Entries)
+
+	// Intermediate path /tree?path=.github still works and returns workflows
+	ghTree, err := svc.GetRepoTree(ctx, "stravin-dev", "core", "main", ".github")
+	if err != nil {
+		t.Fatalf("GetRepoTree .github: %v", err)
+	}
+	if len(ghTree.Entries) != 1 || ghTree.Entries[0].Name != "workflows" || ghTree.Entries[0].Path != ".github/workflows" {
+		t.Fatalf("expected .github tree to contain workflows, got %+v", ghTree.Entries)
+	}
+
+	// Intermediate path /tree?path=a compacts b -> b/c with relative name and full path
+	aTree, err := svc.GetRepoTree(ctx, "stravin-dev", "core", "main", "a")
+	if err != nil {
+		t.Fatalf("GetRepoTree a: %v", err)
+	}
+	if len(aTree.Entries) != 1 || aTree.Entries[0].Name != "b/c" || aTree.Entries[0].Path != "a/b/c" || aTree.Entries[0].OID != "tree_c" {
+		t.Fatalf("expected a tree to compact to Name=b/c Path=a/b/c, got %+v", aTree.Entries)
+	}
+}
+
+func TestRepoCatalog_CompactSingleChildDirs_DepthGuard(t *testing.T) {
+	store := NewMemoryStore()
+	trees := map[string]*ListTreeResponse{
+		"": {
+			TreeOID: "tree_root",
+			Entries: []TreeEntry{
+				{Name: "d0", Path: "d0", Mode: "040000", Type: "tree", OID: "oid_d0"},
+			},
+		},
+	}
+	cur := "d0"
+	for i := 1; i <= MaxDirCompactionDepth+3; i++ {
+		nextSeg := fmt.Sprintf("d%d", i)
+		nextPath := cur + "/" + nextSeg
+		trees[cur] = &ListTreeResponse{
+			TreeOID: "oid_" + cur,
+			Entries: []TreeEntry{
+				{Name: nextSeg, Path: nextPath, Mode: "040000", Type: "tree", OID: "oid_" + nextSeg},
+			},
+		}
+		cur = nextPath
+	}
+	trees[cur] = &ListTreeResponse{
+		TreeOID: "oid_leaf",
+		Entries: []TreeEntry{
+			{Name: "leaf.txt", Path: cur + "/leaf.txt", Mode: "100644", Type: "blob", OID: "blob_leaf"},
+		},
+	}
+
+	gitData := &stubBrowserGitData{
+		refsResp:      &ListRefsResponse{DefaultBranch: "main", HeadOID: "1111111111111111111111111111111111111111"},
+		commitLogResp: &GetCommitLogResponse{TotalCommits: 1, Commits: []CommitEntry{{OID: "1111111111111111111111111111111111111111"}}},
+		trees:         trees,
+	}
+
+	svc := NewService(store, WithGitDataClient(gitData))
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := svc.UpsertRepository(ctx, UpsertRepositoryInput{
+		OwnerType:     RepoOwnerTypeOrg,
+		OwnerSlug:     "stravin-dev",
+		Name:          "deep",
+		Visibility:    RepoVisibilityPublic,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("UpsertRepository: %v", err)
+	}
+
+	resp, err := svc.GetRepoTree(ctx, "stravin-dev", "deep", "main", "")
+	if err != nil {
+		t.Fatalf("GetRepoTree: %v", err)
+	}
+	if len(resp.Entries) != 1 {
+		t.Fatalf("expected 1 entry, got %+v", resp.Entries)
+	}
+	wantParts := make([]string, 0, MaxDirCompactionDepth+1)
+	for i := 0; i <= MaxDirCompactionDepth; i++ {
+		wantParts = append(wantParts, fmt.Sprintf("d%d", i))
+	}
+	wantPath := strings.Join(wantParts, "/")
+	if resp.Entries[0].Path != wantPath || resp.Entries[0].Name != wantPath {
+		t.Fatalf("expected depth-capped path %q, got Name=%q Path=%q", wantPath, resp.Entries[0].Name, resp.Entries[0].Path)
 	}
 }

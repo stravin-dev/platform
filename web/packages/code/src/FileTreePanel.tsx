@@ -266,7 +266,7 @@ export function FileTreePanel({
     paths: initialPaths,
     initialExpandedPaths,
     initialSelectedPaths: currentPath && currentPathKind === "file" ? [currentPath] : [],
-    flattenEmptyDirectories: false,
+    flattenEmptyDirectories: true,
     search: true,
     unsafeCSS: FILE_TREE_SEARCH_UNSAFE_CSS,
     onSelectionChange: handleSelectionChange,
