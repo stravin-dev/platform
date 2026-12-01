@@ -314,6 +314,9 @@ importers:
 
   packages/profiles:
     dependencies:
+      '@stravin/review':
+        specifier: workspace:*
+        version: link:../review
       '@stravin/ui':
         specifier: workspace:*
         version: link:../ui

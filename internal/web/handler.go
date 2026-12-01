@@ -266,6 +266,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/orgs/{org}/teams/{team}/bindings", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("DELETE /api/v1/orgs/{org}/teams/{team}/bindings/{id}", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/repos", h.handleListOwnerRepos("org", "org"))
+	mux.HandleFunc("GET /api/v1/orgs/{org}/pulls", h.handleListOrgPulls)
 	mux.HandleFunc("POST /api/v1/orgs/{org}/repos", h.handleCreateOrgRepo)
 	mux.HandleFunc("DELETE /api/v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
 	mux.HandleFunc("POST /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)

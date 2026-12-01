@@ -646,10 +646,14 @@ func (h *Handler) handleListRecentPullRequests(w http.ResponseWriter, r *http.Re
 		}
 	}
 
+	includeAllStates := strings.EqualFold(strings.TrimSpace(q.Get("include_all_states")), "true") ||
+		strings.EqualFold(strings.TrimSpace(q.Get("state")), "all")
+
 	prs, err := h.svc.ListRecentPullRequests(r.Context(), ListRecentPRsFilter{
-		RepoIDs:    repoIDs,
-		PublicOnly: publicOnly,
-		Limit:      limit,
+		RepoIDs:          repoIDs,
+		PublicOnly:       publicOnly,
+		IncludeAllStates: includeAllStates,
+		Limit:            limit,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -697,11 +701,12 @@ func (h *Handler) handleListOwnerRepos(ownerType RepoOwnerType, pathParam string
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		filter := ListReposFilter{
-			OwnerType: ownerType,
-			OwnerSlug: r.PathValue(pathParam),
-			Query:     q.Get("q"),
-			Language:  q.Get("language"),
-			Sort:      q.Get("sort"),
+			OwnerType:      ownerType,
+			OwnerSlug:      r.PathValue(pathParam),
+			IncludeSubOrgs: ownerType == RepoOwnerTypeOrg && strings.EqualFold(strings.TrimSpace(q.Get("include_suborgs")), "true"),
+			Query:          q.Get("q"),
+			Language:       q.Get("language"),
+			Sort:           q.Get("sort"),
 		}
 		switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
 		case "public":

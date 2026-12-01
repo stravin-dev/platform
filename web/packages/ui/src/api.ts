@@ -2166,6 +2166,13 @@ export class StravinApiClient {
     return res.repositories ?? [];
   }
 
+  async listOrgPullRequests(org: string): Promise<RecentPullRequest[]> {
+    const res = await this.request<{ pull_requests: RecentPullRequest[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/pulls`,
+    );
+    return res.pull_requests ?? [];
+  }
+
   createRepo(
     org: string,
     payload: CreateRepositoryInput,

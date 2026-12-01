@@ -37,7 +37,12 @@ export interface PullsPageProps {
 type SidebarView = "all" | "authored" | "involves" | "review_requests";
 type StateTab = "OPEN" | "CLOSED" | "MERGED" | "ALL";
 type ReviewFilter = "ALL" | "READY" | "DRAFT" | "VERIFIED" | "NEEDS_REBASE";
-type SortOrder = "updated_desc" | "created_desc" | "created_asc";
+type SortOrder =
+  | "updated_desc"
+  | "created_desc"
+  | "created_asc"
+  | "title_asc"
+  | "title_desc";
 
 interface SidebarViewDef {
   id: SidebarView;
@@ -64,6 +69,8 @@ const SORT_OPTIONS: readonly SelectMenuOption<SortOrder>[] = [
   { value: "updated_desc", label: "Updated" },
   { value: "created_desc", label: "Newest" },
   { value: "created_asc", label: "Oldest" },
+  { value: "title_asc", label: "Title (A-Z)" },
+  { value: "title_desc", label: "Title (Z-A)" },
 ];
 
 function splitRepoId(
@@ -429,6 +436,20 @@ export function PullsPage({
       if (sortOrder === "created_asc") {
         const diff = parseTimestampMs(a.created_at) - parseTimestampMs(b.created_at);
         return diff !== 0 ? diff : a.number - b.number;
+      }
+      if (sortOrder === "title_asc") {
+        const diff = a.title.localeCompare(b.title, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+        return diff !== 0 ? diff : a.number - b.number;
+      }
+      if (sortOrder === "title_desc") {
+        const diff = b.title.localeCompare(a.title, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+        return diff !== 0 ? diff : b.number - a.number;
       }
       const diff =
         parseTimestampMs(b.updated_at || b.created_at) -
