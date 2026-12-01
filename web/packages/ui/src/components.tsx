@@ -156,9 +156,9 @@ export type ButtonSize = "sm" | "md";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-btn-primary-bg text-btn-primary-fg font-semibold hover:bg-btn-primary-hover-bg hover:text-btn-primary-hover-fg focus-visible:ring-2 focus-visible:ring-link",
+    "border border-transparent bg-btn-primary-bg text-btn-primary-fg font-semibold hover:bg-btn-primary-hover-bg hover:text-btn-primary-hover-fg focus-visible:ring-2 focus-visible:ring-link",
   secondary:
-    "bg-strata-teal text-limestone-50 font-medium hover:bg-abyss-teal focus-visible:ring-2 focus-visible:ring-link",
+    "border border-transparent bg-strata-teal text-limestone-50 font-medium hover:bg-abyss-teal focus-visible:ring-2 focus-visible:ring-link",
   ghost:
     "border border-border-subtle bg-surface text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-link",
   danger:
@@ -166,8 +166,8 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
-  sm: "px-2.5 py-1 text-xs",
-  md: "px-3.5 py-2 text-sm",
+  sm: "h-8 px-2.5 py-0 text-xs",
+  md: "h-9 px-3.5 py-0 text-sm",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -185,7 +185,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
+      className={`box-border inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${className}`}
       {...rest}
     />
   );

@@ -168,8 +168,8 @@ export function SelectMenu<T extends string = string>({
         onClick={() => {
           if (!disabled) setOpen((prev) => !prev);
         }}
-        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-60 ${
-          fullWidth ? "w-full justify-between py-2" : ""
+        className={`box-border inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-border-subtle bg-canvas px-2.5 py-0 text-xs text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-60 ${
+          fullWidth ? "h-9 w-full justify-between" : "h-8"
         }`.trim()}
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 truncate">

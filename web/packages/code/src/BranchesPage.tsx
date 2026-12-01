@@ -117,7 +117,7 @@ export function BranchesPage({
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter branches…"
-          className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
+          className="box-border h-8 w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-0 text-xs text-text-primary outline-none focus:border-link"
         />
       </div>
 

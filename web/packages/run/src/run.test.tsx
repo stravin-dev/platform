@@ -769,4 +769,31 @@ describe("@stravin/run", () => {
       screen.queryByRole("link", { name: "Browse repository at this commit" }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders Run workflow button with unified h-8 toolbar height (#219)", async () => {
+    const client = new StravinApiClient({
+      baseUrl: "",
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify({ runs: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" />
+      </AuthProvider>,
+    );
+
+    const runWorkflowBtn = await screen.findByRole("button", { name: "Run workflow" });
+    expect(runWorkflowBtn).toHaveClass(
+      "h-8",
+      "box-border",
+      "inline-flex",
+      "items-center",
+      "border",
+    );
+  });
 });
