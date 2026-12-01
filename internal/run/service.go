@@ -439,6 +439,255 @@ func (s *Service) ListWorkflowRuns(ctx context.Context, filter ListRunsFilter) (
 	return s.store.ListRuns(ctx, tenantID, filter)
 }
 
+// RerunRunInput holds parameters to re-run an existing workflow run.
+type RerunRunInput struct {
+	ActorID    string `json:"actor_id,omitempty"`
+	ActorName  string `json:"actor_name,omitempty"`
+	FailedOnly bool   `json:"failed_only,omitempty"`
+}
+
+func isFailedOrCancelledJob(j WorkflowJob) bool {
+	if j.Status == JobStatusCancelled {
+		return true
+	}
+	switch j.Conclusion {
+	case ConclusionFailure,
+		ConclusionTimedOut,
+		ConclusionInfraError,
+		ConclusionExternalInfraError,
+		ConclusionCancelled:
+		return true
+	}
+	return j.Status == JobStatusCompleted && j.Conclusion != ConclusionSuccess
+}
+
+func computeRerunJobKeys(srcJobs []WorkflowJob, failedOnly bool) map[string]bool {
+	rerunKeys := make(map[string]bool, len(srcJobs))
+	if !failedOnly {
+		for _, j := range srcJobs {
+			rerunKeys[j.JobKey] = true
+		}
+		return rerunKeys
+	}
+	for _, j := range srcJobs {
+		if isFailedOrCancelledJob(j) {
+			rerunKeys[j.JobKey] = true
+		}
+	}
+	// If no jobs failed/cancelled, fall back to re-running all jobs in the run.
+	if len(rerunKeys) == 0 {
+		for _, j := range srcJobs {
+			rerunKeys[j.JobKey] = true
+		}
+		return rerunKeys
+	}
+	// Propagate re-run to any downstream job that transitively depends on a re-run job.
+	changed := true
+	for changed {
+		changed = false
+		for _, j := range srcJobs {
+			if rerunKeys[j.JobKey] {
+				continue
+			}
+			for _, dep := range j.Needs {
+				if rerunKeys[dep] {
+					rerunKeys[j.JobKey] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return rerunKeys
+}
+
+// RerunWorkflowRun creates a new WorkflowRun from an existing run with an incremented run_number,
+// re-enqueueing failed/cancelled jobs (or all jobs when FailedOnly is false).
+func (s *Service) RerunWorkflowRun(ctx context.Context, runID string, in RerunRunInput) (WorkflowRun, []WorkflowJob, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return WorkflowRun{}, nil, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	srcRun, err := s.store.GetRun(ctx, tenantID, runID)
+	if err != nil {
+		return WorkflowRun{}, nil, err
+	}
+	srcJobs, err := s.store.ListJobsByRun(ctx, tenantID, runID)
+	if err != nil {
+		return WorkflowRun{}, nil, err
+	}
+
+	actorID := strings.TrimSpace(in.ActorID)
+	if actorID == "" {
+		actorID = srcRun.ActorID
+	}
+	actorName := strings.TrimSpace(in.ActorName)
+	if actorName == "" {
+		actorName = srcRun.ActorName
+	}
+
+	runUUID, err := id.NewID()
+	if err != nil {
+		return WorkflowRun{}, nil, err
+	}
+	now := time.Now().UTC()
+	var specCopy *workflow.WorkflowIR
+	if srcRun.Spec != nil {
+		sc := *srcRun.Spec
+		specCopy = &sc
+	}
+	newRun := WorkflowRun{
+		ID:             "run_" + runUUID,
+		TenantID:       tenantID,
+		RepoID:         srcRun.RepoID,
+		CoreTenantID:   srcRun.CoreTenantID,
+		CoreRepoID:     srcRun.CoreRepoID,
+		WorkflowPath:   srcRun.WorkflowPath,
+		WorkflowName:   srcRun.WorkflowName,
+		TriggerEvent:   srcRun.TriggerEvent,
+		RefName:        srcRun.RefName,
+		BaseRefName:    srcRun.BaseRefName,
+		DefaultRefName: srcRun.DefaultRefName,
+		CommitOID:      srcRun.CommitOID,
+		TreeOID:        srcRun.TreeOID,
+		AppID:          srcRun.AppID,
+		PolicyVersion:  srcRun.PolicyVersion,
+		Status:         RunStatusQueued,
+		ActorID:        actorID,
+		CommitTitle:    srcRun.CommitTitle,
+		ActorName:      actorName,
+		Spec:           specCopy,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	newJobs := make([]WorkflowJob, 0, len(srcJobs))
+	if len(srcJobs) > 0 {
+		rerunKeys := computeRerunJobKeys(srcJobs, in.FailedOnly)
+		for _, j := range srcJobs {
+			placement, pErr := s.ResolvePlacement(tenantID, srcRun.RepoID, j.RunnerPool, j.Labels)
+			if pErr != nil {
+				return WorkflowRun{}, nil, pErr
+			}
+			jobUUID, jErr := id.NewID()
+			if jErr != nil {
+				return WorkflowRun{}, nil, jErr
+			}
+			var jobSpecCopy *workflow.JobIR
+			if j.Spec != nil {
+				js := *j.Spec
+				jobSpecCopy = &js
+			}
+			cloned := WorkflowJob{
+				ID:         "job_" + jobUUID,
+				TenantID:   tenantID,
+				RunID:      newRun.ID,
+				RepoID:     srcRun.RepoID,
+				JobKey:     j.JobKey,
+				Name:       j.Name,
+				RunnerPool: j.RunnerPool,
+				Region:     placement.Region,
+				Labels:     slices.Clone(j.Labels),
+				Needs:      slices.Clone(j.Needs),
+				Matrix:     j.Matrix,
+				Status:     JobStatusQueued,
+				Attempt:    1,
+				Spec:       jobSpecCopy,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			}
+			if !rerunKeys[j.JobKey] && j.Status == JobStatusCompleted && j.Conclusion == ConclusionSuccess {
+				cloned.Status = JobStatusCompleted
+				cloned.Conclusion = ConclusionSuccess
+				cloned.CompletedAt = &now
+			}
+			newJobs = append(newJobs, cloned)
+		}
+	} else if specCopy != nil && len(specCopy.Jobs) > 0 {
+		nodes, dErr := ExpandWorkflowDAG(*specCopy)
+		if dErr != nil {
+			return WorkflowRun{}, nil, dErr
+		}
+		for _, n := range nodes {
+			placement, pErr := s.ResolvePlacement(tenantID, srcRun.RepoID, n.RunnerPool, n.Labels)
+			if pErr != nil {
+				return WorkflowRun{}, nil, pErr
+			}
+			jobUUID, jErr := id.NewID()
+			if jErr != nil {
+				return WorkflowRun{}, nil, jErr
+			}
+			jobSpec := n.Spec
+			newJobs = append(newJobs, WorkflowJob{
+				ID:         "job_" + jobUUID,
+				TenantID:   tenantID,
+				RunID:      newRun.ID,
+				RepoID:     srcRun.RepoID,
+				JobKey:     n.JobKey,
+				Name:       n.Name,
+				RunnerPool: n.RunnerPool,
+				Region:     placement.Region,
+				Labels:     n.Labels,
+				Needs:      n.Needs,
+				Matrix:     n.Matrix,
+				Status:     JobStatusQueued,
+				Attempt:    1,
+				Spec:       &jobSpec,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			})
+		}
+	}
+
+	createdRun, err := s.store.CreateRun(ctx, newRun)
+	if err != nil {
+		return WorkflowRun{}, nil, err
+	}
+	newRun = createdRun
+	if len(newJobs) > 0 {
+		if err := s.store.CreateJobs(ctx, newJobs); err != nil {
+			return WorkflowRun{}, nil, err
+		}
+	}
+
+	for _, j := range newJobs {
+		if j.Status != JobStatusQueued {
+			continue
+		}
+		evtID, _ := id.NewID()
+		_ = s.events.Publish(ctx, EventJobQueued, "evt_"+evtID, tenantID, newRun.RepoID, actorID, JobQueuedPayload{
+			RunID:      newRun.ID,
+			JobID:      j.ID,
+			AttemptID:  fmt.Sprintf("att_%02d", j.Attempt),
+			RunnerPool: j.RunnerPool,
+			Labels:     j.Labels,
+			Region:     j.Region,
+		})
+	}
+
+	if s.orchestrator != nil && specCopy != nil {
+		wfID, tRunID, err := s.orchestrator.StartWorkflow(ctx, WorkflowExecutionInput{
+			TenantID:      tenantID,
+			RepoID:        newRun.RepoID,
+			RunID:         newRun.ID,
+			CommitOID:     newRun.CommitOID,
+			TreeOID:       newRun.TreeOID,
+			AppID:         newRun.AppID,
+			PolicyVersion: newRun.PolicyVersion,
+			Spec:          *specCopy,
+		})
+		if err != nil {
+			return WorkflowRun{}, nil, err
+		}
+		updated, err := s.store.UpdateRunStatus(ctx, tenantID, newRun.ID, RunStatusQueued, ConclusionNone, wfID, tRunID)
+		if err == nil {
+			newRun = updated
+		}
+	}
+
+	return newRun, newJobs, nil
+}
+
 // CancelWorkflowRun immediately marks active leases cancelled and revokes their JWT JTIs (<200ms SLA),
 // cancels queued/running jobs, and notifies Temporal.
 func (s *Service) CancelWorkflowRun(ctx context.Context, runID, reason string) (WorkflowRun, error) {

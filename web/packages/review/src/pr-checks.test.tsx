@@ -5,7 +5,7 @@ import {
   AuthProvider,
   StravinApiClient,
   type PullRequest,
-  type WorkflowJob,
+  type VerifiedCommit,
   type WorkflowRun,
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
@@ -19,17 +19,20 @@ const authedSession = {
   tenant_id: "acme",
 };
 
+const HEAD_OID = "1111111111111111111111111111111111111111";
+const OLDER_OID = "2222222222222222222222222222222222222222";
+
 const basePr: PullRequest = {
-  id: "pr-152",
+  id: "pr-191",
   tenant_id: "acme",
   repo_id: "acme/widgets",
-  number: 152,
-  title: "feat: show workflow checks on PR Checks tab",
-  description: "Displays stravin-run workflow runs and jobs on the Checks tab.",
+  number: 191,
+  title: "feat: upgrade PR Checks tab to Actions-style list",
+  description: "Shows Actions-style runs per commit with re-run controls.",
   author_id: "alice",
   source_branch: "feat/pr-checks",
   target_branch: "main",
-  head_commit_oid: "1111111111111111111111111111111111111111",
+  head_commit_oid: HEAD_OID,
   base_commit_oid: "0000000000000000000000000000000000000000",
   object_format: "sha1",
   state: "OPEN",
@@ -40,6 +43,41 @@ const basePr: PullRequest = {
   updated_at: "2026-11-29T10:00:00Z",
 };
 
+const baseCommits: VerifiedCommit[] = [
+  {
+    oid: HEAD_OID,
+    short_oid: HEAD_OID.slice(0, 7),
+    tree_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    parent_oids: [OLDER_OID],
+    subject: "feat(review): add commit selector to checks",
+    author_name: "alice",
+    author_email: "alice@acme.dev",
+    author_time: "2026-11-30T10:00:00Z",
+    committer_name: "alice",
+    committer_email: "alice@acme.dev",
+    committer_time: "2026-11-30T10:00:00Z",
+    verified: true,
+    verification_status: "VERIFIED",
+    verification_reason: "valid signature",
+  },
+  {
+    oid: OLDER_OID,
+    short_oid: OLDER_OID.slice(0, 7),
+    tree_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    parent_oids: ["0000000000000000000000000000000000000000"],
+    subject: "chore: initial checks scaffold",
+    author_name: "alice",
+    author_email: "alice@acme.dev",
+    author_time: "2026-11-29T09:00:00Z",
+    committer_name: "alice",
+    committer_email: "alice@acme.dev",
+    committer_time: "2026-11-29T09:00:00Z",
+    verified: true,
+    verification_status: "VERIFIED",
+    verification_reason: "valid signature",
+  },
+];
+
 function makeRun(overrides: Partial<WorkflowRun>): WorkflowRun {
   return {
     id: "run-1",
@@ -49,53 +87,61 @@ function makeRun(overrides: Partial<WorkflowRun>): WorkflowRun {
     workflow_name: "CI",
     trigger_event: "push",
     ref_name: "refs/heads/feat/pr-checks",
-    commit_oid: basePr.head_commit_oid,
+    commit_oid: HEAD_OID,
+    commit_title: "feat(review): add commit selector to checks",
     tree_oid: "tttttttttttttttttttttttttttttttttttttttt",
     status: "COMPLETED",
     conclusion: "SUCCESS",
     temporal_workflow_id: "wf-1",
     temporal_run_id: "tr-1",
-    actor_id: "alice",
-    created_at: "2026-11-29T09:00:00Z",
-    started_at: "2026-11-29T09:00:05Z",
-    completed_at: "2026-11-29T09:01:20Z",
-    updated_at: "2026-11-29T09:01:20Z",
-    ...overrides,
-  };
-}
-
-function makeJob(overrides: Partial<WorkflowJob>): WorkflowJob {
-  return {
-    id: "job-1",
-    tenant_id: "acme",
-    run_id: "run-1",
-    repo_id: "acme/widgets",
-    job_key: "test",
-    name: "Unit Tests",
-    runner_pool: "hosted-default",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
-    attempt: 1,
-    created_at: "2026-11-29T09:00:05Z",
-    started_at: "2026-11-29T09:00:10Z",
-    completed_at: "2026-11-29T09:01:15Z",
-    updated_at: "2026-11-29T09:01:15Z",
+    actor_id: "user-alice",
+    actor_name: "alice",
+    run_number: 1,
+    created_at: "2026-11-30T10:05:00Z",
+    started_at: "2026-11-30T10:05:05Z",
+    completed_at: "2026-11-30T10:06:20Z",
+    updated_at: "2026-11-30T10:06:20Z",
     ...overrides,
   };
 }
 
 function createPRChecksClient(opts: {
   pr?: PullRequest;
+  commits?: VerifiedCommit[];
   runs?: WorkflowRun[];
-  jobsByRunId?: Record<string, WorkflowJob[]>;
   failRuns?: boolean;
+  onRerun?: (runId: string, body: { failed_only?: boolean }) => WorkflowRun;
 }) {
   const pr = opts.pr ?? basePr;
-  const runs = opts.runs ?? [];
-  const jobsByRunId = opts.jobsByRunId ?? {};
+  const commits = opts.commits ?? baseCommits;
+  const mutableRuns = [...(opts.runs ?? [])];
+  const rerunCalls: Array<{ runId: string; failedOnly: boolean }> = [];
 
-  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
+    const method = (init?.method ?? "GET").toUpperCase();
+
+    const rerunMatch = url.match(/\/api\/v1\/run\/runs\/([^/?]+)\/rerun$/);
+    if (rerunMatch && method === "POST") {
+      const runId = decodeURIComponent(rerunMatch[1]!);
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as { failed_only?: boolean }) : {};
+      const failedOnly = Boolean(parsedBody.failed_only);
+      rerunCalls.push({ runId, failedOnly });
+      const created = opts.onRerun
+        ? opts.onRerun(runId, parsedBody)
+        : makeRun({
+            id: `rerun-${rerunCalls.length}`,
+            run_number: 100 + rerunCalls.length,
+            status: "QUEUED",
+            conclusion: "",
+            created_at: new Date(Date.parse("2026-11-30T12:00:00Z") + rerunCalls.length * 1000).toISOString(),
+          });
+      mutableRuns.unshift(created);
+      return new Response(JSON.stringify({ run: created, jobs: [] }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     if (url.includes("/api/v1/run/runs?")) {
       if (opts.failRuns) {
@@ -104,7 +150,7 @@ function createPRChecksClient(opts: {
           headers: { "Content-Type": "application/json" },
         });
       }
-      return new Response(JSON.stringify({ runs }), {
+      return new Response(JSON.stringify({ runs: mutableRuns }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -113,11 +159,11 @@ function createPRChecksClient(opts: {
     const runDetailMatch = url.match(/\/api\/v1\/run\/runs\/([^/?]+)$/);
     if (runDetailMatch) {
       const runId = decodeURIComponent(runDetailMatch[1]!);
-      const run = runs.find((r) => r.id === runId);
-      return new Response(
-        JSON.stringify({ run, jobs: jobsByRunId[runId] ?? [] }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      const run = mutableRuns.find((r) => r.id === runId);
+      return new Response(JSON.stringify({ run, jobs: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
     if (url.includes("/diff")) {
@@ -128,7 +174,12 @@ function createPRChecksClient(opts: {
     }
     if (url.includes("/commits") && !url.includes("/signature")) {
       return new Response(
-        JSON.stringify({ ref: pr.source_branch, total_commits: 0, commits: [], has_more: false }),
+        JSON.stringify({
+          ref: pr.source_branch,
+          total_commits: commits.length,
+          commits,
+          has_more: false,
+        }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -162,91 +213,68 @@ function createPRChecksClient(opts: {
     });
   });
 
-  return new StravinApiClient({ baseUrl: "", fetchImpl });
+  return {
+    client: new StravinApiClient({ baseUrl: "", fetchImpl }),
+    rerunCalls,
+  };
 }
 
-describe("PRDetailView Workflow Checks tab (#152)", () => {
-  it("matches runs by head_commit_oid and head branch ref, sorts newest-first, ignores unrelated runs, and shows count on Checks tab", async () => {
+describe("PRDetailView Workflow Checks tab (#191)", () => {
+  it("defaults to latest commit, shows all re-runs in execution order with date grouping and no Actions filters, and switches commits", async () => {
     const runs: WorkflowRun[] = [
       makeRun({
-        id: "run-by-bare-branch",
-        workflow_name: "Lint Workflow",
-        workflow_path: ".stravin/workflows/lint.cue",
-        ref_name: "feat/pr-checks",
-        commit_oid: "2222222222222222222222222222222222222222",
-        status: "COMPLETED",
-        conclusion: "FAILURE",
-        created_at: "2026-11-29T09:05:00Z",
-      }),
-      makeRun({
-        id: "run-by-commit",
-        workflow_name: "CI Build",
-        workflow_path: ".stravin/workflows/ci.cue",
-        ref_name: "refs/heads/some-other-ref",
-        commit_oid: basePr.head_commit_oid,
+        id: "run-head-2",
+        workflow_name: "CI",
+        run_number: 12,
+        commit_oid: HEAD_OID,
+        commit_title: "feat(review): add commit selector to checks",
         status: "COMPLETED",
         conclusion: "SUCCESS",
-        created_at: "2026-11-29T09:15:00Z",
+        created_at: "2026-11-30T11:00:00Z",
+        started_at: "2026-11-30T11:00:05Z",
+        completed_at: "2026-11-30T11:01:20Z",
       }),
       makeRun({
-        id: "run-by-refs-heads",
-        workflow_name: "Security Scan",
-        workflow_path: ".stravin/workflows/security.cue",
-        ref_name: "refs/heads/feat/pr-checks",
-        commit_oid: "3333333333333333333333333333333333333333",
-        status: "IN_PROGRESS",
-        conclusion: "",
-        created_at: "2026-11-29T09:20:00Z",
+        id: "run-head-1",
+        workflow_name: "CI",
+        run_number: 11,
+        commit_oid: HEAD_OID,
+        commit_title: "feat(review): add commit selector to checks",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        created_at: "2026-11-29T18:00:00Z",
+        started_at: "2026-11-29T18:00:02Z",
+        completed_at: "2026-11-29T18:00:45Z",
+      }),
+      makeRun({
+        id: "run-older-1",
+        workflow_name: "Lint",
+        workflow_path: ".stravin/workflows/lint.cue",
+        run_number: 9,
+        commit_oid: OLDER_OID,
+        commit_title: "chore: initial checks scaffold",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        created_at: "2026-11-29T09:10:00Z",
+        started_at: "2026-11-29T09:10:02Z",
+        completed_at: "2026-11-29T09:10:30Z",
       }),
       makeRun({
         id: "run-unrelated",
-        workflow_name: "Unrelated Main Deploy",
-        workflow_path: ".stravin/workflows/deploy.cue",
+        workflow_name: "Main Deploy",
         ref_name: "refs/heads/main",
         commit_oid: "9999999999999999999999999999999999999999",
-        status: "COMPLETED",
-        conclusion: "SUCCESS",
-        created_at: "2026-11-29T09:30:00Z",
+        created_at: "2026-11-30T12:00:00Z",
       }),
     ];
 
-    const jobsByRunId: Record<string, WorkflowJob[]> = {
-      "run-by-commit": [
-        makeJob({
-          id: "job-build",
-          run_id: "run-by-commit",
-          name: "Build & Test",
-          status: "COMPLETED",
-          conclusion: "SUCCESS",
-        }),
-      ],
-      "run-by-bare-branch": [
-        makeJob({
-          id: "job-lint",
-          run_id: "run-by-bare-branch",
-          name: "ESLint",
-          status: "COMPLETED",
-          conclusion: "FAILURE",
-        }),
-      ],
-      "run-by-refs-heads": [
-        makeJob({
-          id: "job-sec",
-          run_id: "run-by-refs-heads",
-          name: "Dependency Audit",
-          status: "IN_PROGRESS",
-          conclusion: "",
-        }),
-      ],
-    };
-
-    const client = createPRChecksClient({ runs, jobsByRunId });
+    const { client } = createPRChecksClient({ runs });
 
     render(
       <AuthProvider client={client} initialSession={authedSession}>
         <PRDetailView
           repoId="acme/widgets"
-          prId="pr-152"
+          prId="pr-191"
           onBack={vi.fn()}
           onSelectPr={vi.fn()}
         />
@@ -256,134 +284,149 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     const checksTab = await screen.findByRole("tab", { name: "Checks (3)" });
     fireEvent.click(checksTab);
 
-    expect(await screen.findByText("Workflow Checks")).toBeInTheDocument();
-    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+    // Latest commit is selected by default; both re-runs for HEAD_OID render in execution order.
+    const commitSelect = await screen.findByRole("button", { name: "Select commit" });
+    expect(commitSelect).toHaveTextContent("1111111 · feat(review): add commit selector to checks");
 
-    // Unrelated run must not be shown
-    expect(screen.queryByText("Unrelated Main Deploy")).not.toBeInTheDocument();
-
-    // Verify newest-first ordering
     const runItems = screen.getAllByTestId("pr-workflow-run");
-    expect(runItems).toHaveLength(3);
-    expect(runItems[0]).toHaveTextContent("Security Scan");
-    expect(runItems[0]).toHaveTextContent("RUNNING");
-    expect(runItems[1]).toHaveTextContent("CI Build");
-    expect(runItems[1]).toHaveTextContent("SUCCEEDED");
-    expect(runItems[2]).toHaveTextContent("Lint Workflow");
-    expect(runItems[2]).toHaveTextContent("FAILED");
+    expect(runItems).toHaveLength(2);
+    expect(runItems[0]).toHaveTextContent("CI #12");
+    expect(runItems[1]).toHaveTextContent("CI #11");
+    expect(screen.queryByText("Main Deploy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Lint #9")).not.toBeInTheDocument();
 
-    // Verify jobs are displayed
-    await waitFor(() => {
-      expect(screen.getByText("Build & Test")).toBeInTheDocument();
-      expect(screen.getByText("ESLint")).toBeInTheDocument();
-      expect(screen.getByText("Dependency Audit")).toBeInTheDocument();
+    // Two distinct dates -> two date groups.
+    expect(screen.getAllByTestId("checks-date-group")).toHaveLength(2);
+
+    // No Actions page filter controls rendered.
+    expect(screen.queryByLabelText("Search runs")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by workflow" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by event" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by status" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by branch" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by actor" })).not.toBeInTheDocument();
+
+    // All runs on HEAD_OID succeeded -> re-run controls must be hidden.
+    expect(screen.queryByTestId("pr-checks-rerun-controls")).not.toBeInTheDocument();
+
+    // Per-run deep links point to each specific run.
+    const firstLink = within(runItems[0]!).getByRole("link");
+    expect(firstLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-2");
+    const secondLink = within(runItems[1]!).getByRole("link");
+    expect(secondLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-1");
+
+    // Switch to the earlier commit via SelectMenu.
+    fireEvent.click(commitSelect);
+    const olderOption = await screen.findByRole("menuitemradio", {
+      name: /2222222 · chore: initial checks scaffold/i,
     });
+    fireEvent.click(olderOption);
 
-    // Verify link to repo Actions tab
-    const actionsLink = screen.getByRole("link", { name: /Actions/i });
-    expect(actionsLink).toHaveAttribute("href", "/acme/widgets/actions");
+    const olderItems = screen.getAllByTestId("pr-workflow-run");
+    expect(olderItems).toHaveLength(1);
+    expect(olderItems[0]).toHaveTextContent("Lint #9");
+    expect(within(olderItems[0]!).getByRole("link")).toHaveAttribute(
+      "href",
+      "/acme/widgets/actions/runs/run-older-1",
+    );
 
-    // Verify per-run links point to each specific Action run detail page
-    expect(within(runItems[0]!).getByRole("link", { name: "Details" })).toHaveAttribute(
-      "href",
-      "/acme/widgets/actions/runs/run-by-refs-heads",
-    );
-    expect(within(runItems[0]!).getByRole("link", { name: "Security Scan" })).toHaveAttribute(
-      "href",
-      "/acme/widgets/actions/runs/run-by-refs-heads",
-    );
-    expect(within(runItems[1]!).getByRole("link", { name: "Details" })).toHaveAttribute(
-      "href",
-      "/acme/widgets/actions/runs/run-by-commit",
-    );
-    expect(within(runItems[2]!).getByRole("link", { name: "Details" })).toHaveAttribute(
-      "href",
-      "/acme/widgets/actions/runs/run-by-bare-branch",
-    );
+    // Earlier commit has a failed run -> re-run controls appear.
+    expect(screen.getByTestId("pr-checks-rerun-controls")).toBeInTheDocument();
   });
 
-  it("renders QUEUED runs, nested org Actions links, and expandable job log previews", async () => {
-    const nestedPr: PullRequest = {
-      ...basePr,
-      repo_id: "acme/platform/widgets",
-    };
+  it("triggers Re-run failed jobs and Re-run all jobs and refreshes the list immediately", async () => {
     const runs: WorkflowRun[] = [
       makeRun({
-        id: "run-queued",
-        repo_id: "acme/platform/widgets",
-        workflow_name: "Release Check",
-        workflow_path: ".stravin/workflows/release.cue",
-        status: "QUEUED",
-        conclusion: "",
+        id: "run-ci-pass",
+        workflow_name: "CI",
+        run_number: 5,
+        commit_oid: HEAD_OID,
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        created_at: "2026-11-30T10:10:00Z",
+      }),
+      makeRun({
+        id: "run-lint-fail-2",
+        workflow_name: "Lint",
+        workflow_path: ".stravin/workflows/lint.cue",
+        run_number: 4,
+        commit_oid: HEAD_OID,
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        created_at: "2026-11-30T10:08:00Z",
+      }),
+      makeRun({
+        id: "run-lint-fail-1",
+        workflow_name: "Lint",
+        workflow_path: ".stravin/workflows/lint.cue",
+        run_number: 3,
+        commit_oid: HEAD_OID,
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        created_at: "2026-11-30T10:05:00Z",
       }),
     ];
-    const jobsByRunId: Record<string, WorkflowJob[]> = {
-      "run-queued": [
-        makeJob({
-          id: "job-release",
-          run_id: "run-queued",
-          repo_id: "acme/platform/widgets",
-          name: "Package Check",
+
+    const { client, rerunCalls } = createPRChecksClient({
+      runs,
+      onRerun: (runId, body) =>
+        makeRun({
+          id: `rerun-${runId}-${body.failed_only ? "failed" : "all"}`,
+          workflow_name: runId.includes("lint") ? "Lint" : "CI",
+          run_number: runId.includes("lint") ? 6 : 7,
+          commit_oid: HEAD_OID,
           status: "QUEUED",
           conclusion: "",
+          created_at: "2026-11-30T11:30:00Z",
         }),
-      ],
-    };
-
-    const client = createPRChecksClient({ pr: nestedPr, runs, jobsByRunId });
+    });
 
     render(
       <AuthProvider client={client} initialSession={authedSession}>
         <PRDetailView
-          repoId="acme/platform/widgets"
-          prId="pr-152"
+          repoId="acme/widgets"
+          prId="pr-191"
           onBack={vi.fn()}
           onSelectPr={vi.fn()}
         />
       </AuthProvider>,
     );
 
-    const checksTab = await screen.findByRole("tab", { name: "Checks (1)" });
+    const checksTab = await screen.findByRole("tab", { name: "Checks (3)" });
     fireEvent.click(checksTab);
 
-    expect(await screen.findByText("Release Check")).toBeInTheDocument();
-    expect(screen.getAllByText("QUEUED").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole("link", { name: /Actions/i })).toHaveAttribute(
-      "href",
-      "/acme/platform/widgets/-/actions",
-    );
-    const queuedRunItem = screen.getByTestId("pr-workflow-run");
-    expect(within(queuedRunItem).getByRole("link", { name: "Details" })).toHaveAttribute(
-      "href",
-      "/acme/platform/widgets/-/actions/runs/run-queued",
-    );
-    expect(within(queuedRunItem).getByRole("link", { name: "Release Check" })).toHaveAttribute(
-      "href",
-      "/acme/platform/widgets/-/actions/runs/run-queued",
-    );
+    const rerunFailedBtn = await screen.findByRole("button", { name: "Re-run failed jobs" });
+    fireEvent.click(rerunFailedBtn);
 
-    const logsButton = await screen.findByRole("button", { name: "Logs" });
-    fireEvent.click(logsButton);
+    await waitFor(() => {
+      expect(rerunCalls).toEqual([{ runId: "run-lint-fail-2", failedOnly: true }]);
+    });
 
-    const preview = await screen.findByTestId("job-log-preview");
-    expect(preview).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Raw logs" })).toHaveAttribute(
-      "href",
-      "/api/v1/run/jobs/job-release/logs/stream",
-    );
+    // List refreshes and shows the new queued execution alongside prior runs (now 4 runs).
+    await waitFor(() => {
+      expect(screen.getAllByTestId("pr-workflow-run")).toHaveLength(4);
+    });
+    expect(screen.getAllByTestId("pr-workflow-run")[0]).toHaveTextContent("Lint #6");
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide logs" }));
-    expect(screen.queryByTestId("job-log-preview")).not.toBeInTheDocument();
+    // Now click Re-run all jobs -> triggers latest run of each workflow (Lint + CI) with failedOnly: false.
+    rerunCalls.length = 0;
+    const rerunAllBtn = screen.getByRole("button", { name: "Re-run all jobs" });
+    fireEvent.click(rerunAllBtn);
+
+    await waitFor(() => {
+      expect(rerunCalls).toHaveLength(2);
+      expect(rerunCalls.every((c) => c.failedOnly === false)).toBe(true);
+    });
   });
 
-  it("renders a clean empty hint and plain Checks tab label when no matching runs exist", async () => {
-    const client = createPRChecksClient({ runs: [] });
+  it("hides re-run controls when runs are pending or empty, and shows empty state cleanly", async () => {
+    const { client } = createPRChecksClient({ runs: [] });
 
     render(
       <AuthProvider client={client} initialSession={authedSession}>
         <PRDetailView
           repoId="acme/widgets"
-          prId="pr-152"
+          prId="pr-191"
           onBack={vi.fn()}
           onSelectPr={vi.fn()}
         />
@@ -393,20 +436,19 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     const checksTab = await screen.findByRole("tab", { name: "Checks" });
     fireEvent.click(checksTab);
 
-    expect(
-      await screen.findByText(/No workflow checks have run for this branch yet/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/No workflow runs for this commit/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-checks-rerun-controls")).not.toBeInTheDocument();
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
   });
 
   it("degrades gracefully when listWorkflowRuns fails or is absent on a mock client", async () => {
-    const failingClient = createPRChecksClient({ failRuns: true });
+    const { client: failingClient } = createPRChecksClient({ failRuns: true });
 
     const { unmount } = render(
       <AuthProvider client={failingClient} initialSession={authedSession}>
         <PRDetailView
           repoId="acme/widgets"
-          prId="pr-152"
+          prId="pr-191"
           onBack={vi.fn()}
           onSelectPr={vi.fn()}
         />
@@ -414,13 +456,12 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     );
 
     expect(
-      await screen.findByText("show workflow checks on PR Checks tab"),
+      await screen.findByText("upgrade PR Checks tab to Actions-style list"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
     unmount();
 
-    // Client without listWorkflowRuns method
     const minimalClient = {
       getPullRequest: vi.fn().mockResolvedValue({ pull_request: basePr, stack_members: [basePr] }),
       getPullRequestDiff: vi.fn().mockResolvedValue({ base_oid: "", head_oid: "", files: [] }),
@@ -433,7 +474,7 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
       <AuthProvider client={minimalClient} initialSession={authedSession}>
         <PRDetailView
           repoId="acme/widgets"
-          prId="pr-152"
+          prId="pr-191"
           onBack={vi.fn()}
           onSelectPr={vi.fn()}
         />
@@ -441,7 +482,7 @@ describe("PRDetailView Workflow Checks tab (#152)", () => {
     );
 
     expect(
-      await screen.findByText("show workflow checks on PR Checks tab"),
+      await screen.findByText("upgrade PR Checks tab to Actions-style list"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
     expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
@@ -469,13 +510,19 @@ describe("buildRepoActionRunPath (#172)", () => {
   });
 });
 
-describe("PRWorkflowChecksPanel per-run deep links (#172)", () => {
-  it("links per-run details and title to /hello/bar/actions/runs/run_123 while keeping header link on /hello/bar/actions", () => {
+describe("PRWorkflowChecksPanel per-run deep links (#172, #191)", () => {
+  it("links run title to /hello/bar/actions/runs/run_123 while keeping header link on /hello/bar/actions", () => {
     render(
       <PRWorkflowChecksPanel
         repoId="hello/bar"
-        runs={[makeRun({ id: "run_123", repo_id: "hello/bar", workflow_name: "CI" })]}
-        jobsByRunId={{}}
+        runs={[
+          makeRun({
+            id: "run_123",
+            repo_id: "hello/bar",
+            workflow_name: "CI",
+            commit_title: "",
+          }),
+        ]}
       />,
     );
 
@@ -488,18 +535,20 @@ describe("PRWorkflowChecksPanel per-run deep links (#172)", () => {
       "href",
       "/hello/bar/actions/runs/run_123",
     );
-    expect(within(runItem).getByRole("link", { name: "Details" })).toHaveAttribute(
-      "href",
-      "/hello/bar/actions/runs/run_123",
-    );
   });
 
-  it("links per-run details and title to /hello/world/bar/-/actions/runs/run_123 for nested orgs", () => {
+  it("links run title to /hello/world/bar/-/actions/runs/run_123 for nested orgs", () => {
     render(
       <PRWorkflowChecksPanel
         repoId="hello/world/bar"
-        runs={[makeRun({ id: "run_123", repo_id: "hello/world/bar", workflow_name: "CI" })]}
-        jobsByRunId={{}}
+        runs={[
+          makeRun({
+            id: "run_123",
+            repo_id: "hello/world/bar",
+            workflow_name: "CI",
+            commit_title: "",
+          }),
+        ]}
       />,
     );
 
@@ -509,10 +558,6 @@ describe("PRWorkflowChecksPanel per-run deep links (#172)", () => {
     );
     const runItem = screen.getByTestId("pr-workflow-run");
     expect(within(runItem).getByRole("link", { name: "CI" })).toHaveAttribute(
-      "href",
-      "/hello/world/bar/-/actions/runs/run_123",
-    );
-    expect(within(runItem).getByRole("link", { name: "Details" })).toHaveAttribute(
       "href",
       "/hello/world/bar/-/actions/runs/run_123",
     );
