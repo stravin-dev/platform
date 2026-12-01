@@ -7,6 +7,7 @@ import {
   MergeCommitIcon,
   buildCodePath,
   isMergeCommit,
+  resolveCommitDisplayMessage,
   splitRepoSlug,
   type ReviewItem,
   type SessionUser,
@@ -390,6 +391,7 @@ export function CommitScopeSelector({
                 const checked =
                   draftRange !== null && idx >= draftRange[0] && idx <= draftRange[1];
                 const mergeCommit = isMergeCommit(c);
+                const display = resolveCommitDisplayMessage(c);
                 return (
                   <label
                     key={c.oid}
@@ -410,7 +412,7 @@ export function CommitScopeSelector({
                       <span className="min-w-0">
                         <span className="block line-clamp-2 text-xs font-semibold text-text-primary">
                           {mergeCommit && <MergeCommitIcon size={13} className="mr-1" />}
-                          <ConventionalTitle text={c.subject || shortOid} />
+                          <ConventionalTitle text={display.title || shortOid} />
                         </span>
                         <span className="mt-0.5 block text-[11px] text-text-muted">
                           {c.author_name || "Unknown author"} committed{" "}
@@ -508,6 +510,7 @@ export function CommitContextBanner({
 
   const commitIdx = commits.findIndex((c) => c.oid === scope.oid);
   const commit = commitIdx >= 0 ? commits[commitIdx] : undefined;
+  const commitDisplay = commit ? resolveCommitDisplayMessage(commit) : null;
   const shortOid = commit?.short_oid || scope.oid.slice(0, 7);
   const ts = commit ? commitTimestamp(commit) : "";
   const authorName = commit?.author_name || "Unknown author";
@@ -529,10 +532,10 @@ export function CommitContextBanner({
       <div className="space-y-3 px-4 py-3">
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-text-primary">
-            <ConventionalTitle text={commit?.subject || `Commit ${shortOid}`} />
+            <ConventionalTitle text={commitDisplay?.title || `Commit ${shortOid}`} />
           </h3>
-          {commit?.body && (
-            <p className="whitespace-pre-wrap text-xs text-text-muted">{commit.body}</p>
+          {commitDisplay?.body && (
+            <p className="whitespace-pre-wrap text-xs text-text-muted">{commitDisplay.body}</p>
           )}
         </div>
 

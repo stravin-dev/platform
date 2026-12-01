@@ -1283,6 +1283,60 @@ describe("CommitLogPage (#53)", () => {
     expect(normalRow?.querySelector('[data-testid="merge-commit-icon"]')).toBeNull();
     expect(screen.getAllByTestId("merge-commit-icon")).toHaveLength(1);
   });
+
+  it("promotes boilerplate merge commit body title directly with ConventionalTitle styling and keeps merge subject under expand toggle (#205)", async () => {
+    const mergePayload: RepoCommitsResponse = {
+      ref: "main",
+      total_commits: 1,
+      has_more: false,
+      commits: [
+        {
+          oid: "4444444444444444444444444444444444444444",
+          short_oid: "4444444",
+          tree_oid: "t4",
+          parent_oids: [
+            "5555555555555555555555555555555555555555",
+            "6666666666666666666666666666666666666666",
+          ],
+          author_name: "benwart",
+          author_email: "benwart@stravin.dev",
+          author_time: "2026-11-30T10:05:00Z",
+          committer_name: "benwart",
+          committer_email: "benwart@stravin.dev",
+          committer_time: "2026-11-30T10:05:00Z",
+          subject: "Merge pull request #2 from feat/foo",
+          body: "feat(code): add widget",
+          verified: true,
+          verification_status: "VERIFIED",
+          verification_reason: "valid",
+        },
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(mergePayload));
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(<CommitLogPage org="stravin-dev" repo="platform" initialRef="main" client={client} />);
+
+    const desc = await screen.findByText("add widget");
+    const mergeRow = desc.closest("li");
+    expect(mergeRow).not.toBeNull();
+    expect(mergeRow).toHaveAttribute("data-merge-commit", "true");
+    expect(mergeRow?.className).toContain("opacity-65");
+    expect(mergeRow?.querySelector('[data-testid="merge-commit-icon"]')).not.toBeNull();
+    expect(mergeRow?.querySelector('[data-testid="conventional-type-pill"]')?.textContent).toBe(
+      "Feat",
+    );
+    expect(mergeRow?.querySelector('[data-testid="conventional-scope"]')?.textContent).toBe(
+      "code:",
+    );
+    expect(screen.queryByText("Merge pull request #2 from feat/foo")).toBeNull();
+
+    const toggle = screen.getByRole("button", {
+      name: /Toggle commit message body for 4444444/i,
+    });
+    fireEvent.click(toggle);
+    expect(screen.getByText("Merge pull request #2 from feat/foo")).toBeInTheDocument();
+  });
 });
 
 describe("commitAuthorAvatarUrl (#92)", () => {

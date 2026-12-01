@@ -218,6 +218,9 @@ export {
 export {
   MergeCommitIcon,
   isMergeCommit,
+  resolveCommitDisplayMessage,
+  type CommitDisplayMessage,
+  type CommitDisplayMessageInput,
   type MergeCommitIconProps,
   type MergeCommitLike,
 } from "./MergeCommitIcon";
