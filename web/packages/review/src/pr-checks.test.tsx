@@ -309,10 +309,27 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
     // All runs on HEAD_OID succeeded -> re-run controls must be hidden.
     expect(screen.queryByTestId("pr-checks-rerun-controls")).not.toBeInTheDocument();
 
-    // Per-run deep links point to each specific run with PR return context (#194).
-    const firstLink = within(runItems[0]!).getByRole("link");
+    // Per-run deep links point to each specific run with PR return context (#194),
+    // and each row renders a CommitShaActions pill linking to the PR commit-scoped diff.
+    const firstLink = within(runItems[0]!).getByRole("link", {
+      name: /add commit selector to checks/i,
+    });
     expect(firstLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-2?pr=191");
-    const secondLink = within(runItems[1]!).getByRole("link");
+    const firstShaLink = within(runItems[0]!).getByRole("link", { name: HEAD_OID.slice(0, 7) });
+    expect(firstShaLink).toHaveAttribute(
+      "href",
+      `/acme/widgets/pulls/pr-191/commits/${HEAD_OID}`,
+    );
+    expect(
+      within(runItems[0]!).getByRole("button", { name: "Copy full commit SHA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(runItems[0]!).queryByRole("link", { name: "Browse repository at this commit" }),
+    ).not.toBeInTheDocument();
+
+    const secondLink = within(runItems[1]!).getByRole("link", {
+      name: /add commit selector to checks/i,
+    });
     expect(secondLink).toHaveAttribute("href", "/acme/widgets/actions/runs/run-head-1?pr=191");
 
     // Switch to the earlier commit via SelectMenu.
@@ -325,10 +342,12 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
     const olderItems = screen.getAllByTestId("pr-workflow-run");
     expect(olderItems).toHaveLength(1);
     expect(olderItems[0]).toHaveTextContent("Lint #9");
-    expect(within(olderItems[0]!).getByRole("link")).toHaveAttribute(
-      "href",
-      "/acme/widgets/actions/runs/run-older-1?pr=191",
-    );
+    expect(
+      within(olderItems[0]!).getByRole("link", { name: /initial checks scaffold/i }),
+    ).toHaveAttribute("href", "/acme/widgets/actions/runs/run-older-1?pr=191");
+    expect(
+      within(olderItems[0]!).getByRole("link", { name: OLDER_OID.slice(0, 7) }),
+    ).toHaveAttribute("href", `/acme/widgets/pulls/pr-191/commits/${OLDER_OID}`);
 
     // Earlier commit has a failed run -> re-run controls appear.
     expect(screen.getByTestId("pr-checks-rerun-controls")).toBeInTheDocument();

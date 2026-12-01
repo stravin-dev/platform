@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
+  CommitShaActions,
   ConventionalTitle,
   EmptyState,
   SelectMenu,
@@ -9,6 +10,7 @@ import {
   type WorkflowJob,
   type WorkflowRun,
 } from "@stravin/ui";
+import { buildPRCommitDiffUrl } from "./PRCommitScopeControls";
 import {
   buildRepoActionRunPath,
   buildRepoActionsPath,
@@ -27,6 +29,8 @@ export interface PRWorkflowChecksPanelProps {
   getJobLogStreamUrl?: (jobId: string) => string;
   onRerunRun?: (runId: string, opts?: { failedOnly?: boolean }) => Promise<WorkflowRun>;
   onRunsChanged?: () => Promise<void> | void;
+  buildCommitDiffUrl?: (oid: string) => string;
+  onSelectCommit?: (oid: string) => void;
 }
 
 type NormalizedStatus = "success" | "failure" | "in_progress" | "queued" | "cancelled";
@@ -332,6 +336,8 @@ export function PRWorkflowChecksPanel({
   headCommitOid,
   onRerunRun,
   onRunsChanged,
+  buildCommitDiffUrl,
+  onSelectCommit,
 }: PRWorkflowChecksPanelProps) {
   const actionsPath = buildRepoActionsPath(repoId);
 
@@ -470,7 +476,14 @@ export function PRWorkflowChecksPanel({
                   {group.runs.map((run) => {
                     const wfLabel = runWorkflowLabel(run);
                     const title = run.commit_title || wfLabel;
-                    const shortSha = (run.commit_oid ?? "").slice(0, 7);
+                    const commitOid = (run.commit_oid ?? "").trim();
+                    const commitDiffHref = commitOid
+                      ? buildCommitDiffUrl
+                        ? buildCommitDiffUrl(commitOid)
+                        : prNumber !== undefined
+                          ? buildPRCommitDiffUrl(repoId, String(prNumber), commitOid)
+                          : undefined
+                      : undefined;
                     const branch = stripBranchPrefix(run.ref_name);
                     const actor = runActor(run);
                     const runPath = buildRepoActionRunPath(repoId, run.id, prNumber);
@@ -492,14 +505,25 @@ export function PRWorkflowChecksPanel({
                             >
                               <ConventionalTitle text={title} />
                             </a>
-                            <p className="mt-0.5 truncate text-xs text-text-muted">
-                              {wfLabel}
-                              {run.run_number ? ` #${run.run_number}` : ""}: Commit{" "}
-                              <code className="font-mono text-[11px] text-text-primary">
-                                {shortSha}
-                              </code>{" "}
-                              {eventVerb(run.trigger_event)} by {actor}
-                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                              <span>
+                                {wfLabel}
+                                {run.run_number ? ` #${run.run_number}` : ""}: Commit
+                              </span>
+                              {commitOid && (
+                                <CommitShaActions
+                                  repoId={repoId}
+                                  oid={commitOid}
+                                  commitHref={commitDiffHref}
+                                  onCommitClick={
+                                    onSelectCommit ? () => onSelectCommit(commitOid) : undefined
+                                  }
+                                />
+                              )}
+                              <span>
+                                {eventVerb(run.trigger_event)} by {actor}
+                              </span>
+                            </div>
                           </div>
                         </div>
 

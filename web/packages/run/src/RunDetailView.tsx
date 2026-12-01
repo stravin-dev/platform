@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Badge,
   Button,
+  CommitShaActions,
   EmptyState,
   useAuth,
   type LogChunk,
@@ -15,6 +16,7 @@ import { ArtifactsPanel } from "./ArtifactsPanel";
 
 export interface RunDetailViewProps {
   runId: string;
+  repoId?: string;
   onBack: () => void;
   backLabel?: string;
   emptyBackLabel?: string;
@@ -26,6 +28,7 @@ export interface RunDetailViewProps {
 
 export function RunDetailView({
   runId,
+  repoId,
   onBack,
   backLabel = "← Actions",
   emptyBackLabel = "← Back to Actions",
@@ -133,11 +136,21 @@ export function RunDetailView({
               {run.id.slice(0, 12)}
             </span>
           </h1>
-          <p className="font-mono text-xs text-text-muted">
-            Triggered by {run.actor_id || "system"} on {run.trigger_event} ·{" "}
-            <span className="text-link">{run.ref_name}</span> ·{" "}
-            {run.commit_oid.slice(0, 8)}
-          </p>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-text-muted">
+            <span>
+              Triggered by {run.actor_id || "system"} on {run.trigger_event} ·{" "}
+              <span className="text-link">{run.ref_name}</span>
+            </span>
+            {run.commit_oid && (
+              <>
+                <span>·</span>
+                <CommitShaActions
+                  repoId={repoId ?? run.repo_id}
+                  oid={run.commit_oid}
+                />
+              </>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">

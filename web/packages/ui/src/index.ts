@@ -153,7 +153,13 @@ export {
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
+  splitRepoSlug,
 } from "./refUrl";
+
+export {
+  CommitShaActions,
+  type CommitShaActionsProps,
+} from "./CommitShaActions";
 
 export {
   ALLOWED_AVATAR_MIME_TYPES,

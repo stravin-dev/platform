@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -140,24 +140,22 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
       </AuthProvider>,
     );
 
-    const shaLink = await screen.findByRole("link", { name: SHORT_SHA });
-    expect(shaLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
-
-    const titleLink = screen.getByRole("link", {
+    const titleLink = await screen.findByRole("link", {
       name: "Feat add commit sha action group",
     });
     expect(titleLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
 
-    const copyBtn = screen.getByRole("button", { name: "Copy full SHA" });
-    expect(copyBtn).toHaveAttribute("title", "Copy full SHA");
+    const commitRow = titleLink.closest("li")!;
+    const shaLink = within(commitRow).getByRole("link", { name: SHORT_SHA });
+    expect(shaLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
 
-    const browseLink = screen.getByRole("link", {
-      name: "Browse repository at this point in the history",
+    const copyBtn = within(commitRow).getByRole("button", { name: "Copy full commit SHA" });
+    expect(copyBtn).toHaveAttribute("title", "Copy full commit SHA");
+
+    const browseLink = within(commitRow).getByRole("link", {
+      name: "Browse repository at this commit",
     });
-    expect(browseLink).toHaveAttribute(
-      "title",
-      "Browse repository at this point in the history",
-    );
+    expect(browseLink).toHaveAttribute("title", "Browse repository at this commit");
     expect(browseLink).toHaveAttribute("href", `/acme/widgets/tree/${FULL_SHA}`);
   });
 
@@ -176,14 +174,19 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
       </AuthProvider>,
     );
 
-    const shaLink = await screen.findByRole("link", { name: SHORT_SHA });
+    const titleLink = await screen.findByRole("link", {
+      name: "Feat add commit sha action group",
+    });
+    const commitRow = titleLink.closest("li")!;
+
+    const shaLink = within(commitRow).getByRole("link", { name: SHORT_SHA });
     expect(shaLink).toHaveAttribute(
       "href",
       `/acme/eng/payments/ledger/-/pulls/pr-182/commits/${FULL_SHA}`,
     );
 
-    const browseLink = screen.getByRole("link", {
-      name: "Browse repository at this point in the history",
+    const browseLink = within(commitRow).getByRole("link", {
+      name: "Browse repository at this commit",
     });
     expect(browseLink).toHaveAttribute("href", `/acme/eng/payments/ledger/-/tree/${FULL_SHA}`);
   });
@@ -209,7 +212,12 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
       </AuthProvider>,
     );
 
-    const copyBtn = await screen.findByRole("button", { name: "Copy full SHA" });
+    const titleLink = await screen.findByRole("link", {
+      name: "Feat add commit sha action group",
+    });
+    const copyBtn = within(titleLink.closest("li")!).getByRole("button", {
+      name: "Copy full commit SHA",
+    });
     vi.useFakeTimers();
 
     await act(async () => {
@@ -227,6 +235,54 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     });
 
     expect(copyBtn).not.toHaveAttribute("data-copied", "true");
-    expect(copyBtn).toHaveAttribute("title", "Copy full SHA");
+    expect(copyBtn).toHaveAttribute("title", "Copy full commit SHA");
+  });
+
+  it("renders unified CommitShaActions in PR Overview timeline commits (with browse) and Commit Signature sidebar (without browse)", async () => {
+    const client = createClient("acme/widgets");
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-182"
+          activeTab="overview"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const timelineItems = await screen.findAllByTestId("pr-timeline-item");
+    const timelineItem = timelineItems.find((item) =>
+      item.textContent?.includes("add commit sha action group"),
+    )!;
+    expect(timelineItem).toBeDefined();
+    expect(within(timelineItem).getByRole("link", { name: SHORT_SHA })).toHaveAttribute(
+      "href",
+      `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`,
+    );
+    expect(
+      within(timelineItem).getByRole("button", { name: "Copy full commit SHA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(timelineItem).getByRole("link", { name: "Browse repository at this commit" }),
+    ).toHaveAttribute("href", `/acme/widgets/tree/${FULL_SHA}`);
+
+    // Commit Signature sidebar renders HEAD pill without browse link
+    const headLabel = screen.getAllByText("HEAD")[0]!;
+    const sidebarRow = headLabel.parentElement!;
+    expect(
+      within(sidebarRow).getByRole("link", { name: SHORT_SHA, hidden: true }),
+    ).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
+    expect(
+      within(sidebarRow).getByRole("button", { name: "Copy full commit SHA", hidden: true }),
+    ).toBeInTheDocument();
+    expect(
+      within(sidebarRow).queryByRole("link", {
+        name: "Browse repository at this commit",
+        hidden: true,
+      }),
+    ).not.toBeInTheDocument();
   });
 });

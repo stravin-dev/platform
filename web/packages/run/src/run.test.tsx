@@ -698,4 +698,75 @@ describe("@stravin/run", () => {
     fireEvent.click(emptyBackBtn);
     expect(onBackFromMissing).toHaveBeenCalledTimes(1);
   });
+
+  it("renders CommitShaActions pill in ActionsPage rows and RunDetailView without browse link (#202)", async () => {
+    const commitOid = "deadbeef1234567890abcdef1234567890abcdef";
+    const run: WorkflowRun = {
+      id: "run-sha-202",
+      tenant_id: "t1",
+      repo_id: "acme/demo",
+      workflow_path: ".stravin/workflows/ci.yml",
+      workflow_name: "CI",
+      trigger_event: "push",
+      ref_name: "refs/heads/main",
+      commit_oid: commitOid,
+      tree_oid: "tree-202",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      temporal_workflow_id: "wf-202",
+      temporal_run_id: "tr-202",
+      actor_id: "usr-alice",
+      created_at: "2026-11-30T10:00:00Z",
+      updated_at: "2026-11-30T10:01:00Z",
+    };
+
+    const client = new StravinApiClient({
+      baseUrl: "",
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify({ runs: [run] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    });
+
+    const onSelectRun = vi.fn();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" onSelectRun={onSelectRun} />
+      </AuthProvider>,
+    );
+
+    const shaLink = await screen.findByRole("link", { name: "deadbee" });
+    expect(shaLink).toHaveAttribute("href", `/acme/demo/commit/${commitOid}`);
+    const copyBtn = screen.getByRole("button", { name: "Copy full commit SHA" });
+    expect(
+      screen.queryByRole("link", { name: "Browse repository at this commit" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(copyBtn);
+    expect(onSelectRun).not.toHaveBeenCalled();
+    unmount();
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RunDetailView
+          runId={run.id}
+          repoId="acme/demo"
+          onBack={vi.fn()}
+          initialRun={run}
+          initialJobs={[]}
+        />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole("link", { name: "deadbee" })).toHaveAttribute(
+      "href",
+      `/acme/demo/commit/${commitOid}`,
+    );
+    expect(screen.getByRole("button", { name: "Copy full commit SHA" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Browse repository at this commit" }),
+    ).not.toBeInTheDocument();
+  });
 });

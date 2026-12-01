@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Badge,
   Button,
+  CommitShaActions,
   EmptyState,
   Panel,
   useAuth,
@@ -281,11 +282,14 @@ export function MergeQueuePage({
                       <Badge variant="review">{entry.stack_merge_mode}</Badge>
                     )}
                   </div>
-                  <p className="font-mono text-[11px] text-text-muted">
-                    commit {entry.head_commit_oid.slice(0, 8)}
-                    {entry.tree_oid ? ` · tree_oid ${entry.tree_oid.slice(0, 8)}` : ""}
-                    {entry.speculative_batch_id ? ` · batch ${entry.speculative_batch_id}` : ""}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-text-muted">
+                    <span>commit</span>
+                    <CommitShaActions repoId={repoId} oid={entry.head_commit_oid} />
+                    {entry.tree_oid && <span>· tree_oid {entry.tree_oid.slice(0, 8)}</span>}
+                    {entry.speculative_batch_id && (
+                      <span>· batch {entry.speculative_batch_id}</span>
+                    )}
+                  </div>
                 </div>
 
                 {(entry.state === "QUEUED" || entry.state === "TESTING") && (

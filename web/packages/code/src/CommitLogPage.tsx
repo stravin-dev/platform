@@ -4,12 +4,14 @@ import {
   Avatar,
   Badge,
   Button,
+  CommitShaActions,
   ConventionalTitle,
   EmptyState,
   MergeCommitIcon,
   VerifiedBadge,
   apiClient,
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   isMergeCommit,
   shortenRefName,
@@ -63,7 +65,6 @@ export function CommitLogPage({
   const [loadingMore, setLoadingMore] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copiedOid, setCopiedOid] = useState<string | null>(null);
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -130,18 +131,6 @@ export function CommitLogPage({
     setPathInput("");
     setLimit(COMMIT_PAGE_SIZE);
     setAppliedPath("");
-  };
-
-  const copyOid = async (oid: string) => {
-    try {
-      await navigator.clipboard?.writeText(oid);
-      setCopiedOid(oid);
-      setTimeout(() => {
-        setCopiedOid((prev) => (prev === oid ? null : prev));
-      }, 1800);
-    } catch {
-      setCopiedOid(null);
-    }
   };
 
   const toggleBody = (oid: string) => {
@@ -316,24 +305,23 @@ export function CommitLogPage({
                       signerEmail={commit.author_email}
                       compact
                     />
-                    <button
-                      type="button"
-                      onClick={() => void copyOid(commit.oid)}
-                      aria-label={`Copy commit SHA ${shortOid}`}
-                      title={commit.oid}
-                      className="cursor-pointer rounded border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-link transition-colors hover:border-link"
-                    >
-                      {copiedOid === commit.oid ? "Copied" : shortOid}
-                    </button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        navigateTo(buildCodePath(org, repo, "tree", commit.oid))
+                    <CommitShaActions
+                      org={org}
+                      repo={repo}
+                      oid={commit.oid}
+                      shortOid={commit.short_oid}
+                      showBrowse
+                      onCommitClick={
+                        onNavigate
+                          ? () => navigateTo(buildCommitPath(org, repo, commit.oid))
+                          : undefined
                       }
-                    >
-                      Browse
-                    </Button>
+                      onBrowseClick={
+                        onNavigate
+                          ? () => navigateTo(buildCodePath(org, repo, "tree", commit.oid))
+                          : undefined
+                      }
+                    />
                   </div>
                 </li>
               );

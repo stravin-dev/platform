@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
+  ThemeProvider,
   type PullRequest,
   type SessionUser,
   type VerifiedCommit,
@@ -157,9 +158,11 @@ describe("PRDetailView header metadata (#199)", () => {
     const { client, pr } = createClient({ repoId: "acme/platform" });
 
     render(
-      <AuthProvider initialSession={authedSession} client={client}>
-        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
-      </AuthProvider>,
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
     );
 
     const targetLink = await screen.findByRole("link", { name: "main" });
@@ -212,9 +215,11 @@ describe("PRDetailView header metadata (#199)", () => {
     });
 
     render(
-      <AuthProvider initialSession={authedSession} client={client}>
-        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
-      </AuthProvider>,
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
     );
 
     const targetLink = await screen.findByRole("link", { name: "main" });
@@ -240,9 +245,11 @@ describe("PRDetailView header metadata (#199)", () => {
     });
 
     render(
-      <AuthProvider initialSession={authedSession} client={client}>
-        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
-      </AuthProvider>,
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
     );
 
     const copyBtn = await screen.findByRole("button", { name: "Copy source branch name" });
@@ -272,9 +279,11 @@ describe("PRDetailView header metadata (#199)", () => {
     });
 
     render(
-      <AuthProvider initialSession={authedSession} client={client}>
-        <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
-      </AuthProvider>,
+      <ThemeProvider>
+        <AuthProvider initialSession={authedSession} client={client}>
+          <PRDetailView repoId={pr.repo_id} prId={pr.id} onBack={() => {}} onSelectPr={() => {}} />
+        </AuthProvider>
+      </ThemeProvider>,
     );
 
     const diffstat = await screen.findByTestId("pr-header-diffstat");
@@ -283,8 +292,8 @@ describe("PRDetailView header metadata (#199)", () => {
 
     // Switch to Commits tab and click commit SHA to scope diff to single commit.
     fireEvent.click(screen.getByRole("tab", { name: "Commits (1)" }));
-    const commitLink = await screen.findByRole("link", { name: sampleCommit.short_oid });
-    fireEvent.click(commitLink);
+    const commitLinks = await screen.findAllByRole("link", { name: sampleCommit.short_oid });
+    fireEvent.click(commitLinks[0]!);
 
     // Wait for single-commit banner to appear, confirming scoped diff loaded.
     await screen.findByTestId("single-commit-banner");

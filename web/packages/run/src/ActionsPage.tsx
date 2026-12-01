@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   Button,
+  CommitShaActions,
   ConventionalTitle,
   EmptyState,
   Panel,
@@ -519,6 +520,7 @@ export function ActionsPage({
       <RunDetailView
         key={activeRunId}
         runId={activeRunId}
+        repoId={repoId}
         backLabel={backLabel}
         emptyBackLabel={emptyBackLabel}
         onBack={() => {
@@ -793,7 +795,6 @@ export function ActionsPage({
               {filteredRuns.map((run) => {
                 const wfLabel = runWorkflowLabel(run);
                 const title = run.commit_title || wfLabel;
-                const shortSha = run.commit_oid.slice(0, 7);
                 const branch = stripBranchPrefix(run.ref_name);
                 const actor = runActor(run);
                 const isActive = run.status === "QUEUED" || run.status === "IN_PROGRESS";
@@ -827,14 +828,18 @@ export function ActionsPage({
                             <ConventionalTitle text={title} />
                           </button>
                         )}
-                        <p className="mt-0.5 truncate text-xs text-text-muted">
-                          {wfLabel}
-                          {run.run_number ? ` #${run.run_number}` : ""}: Commit{" "}
-                          <code className="font-mono text-[11px] text-text-primary">
-                            {shortSha}
-                          </code>{" "}
-                          {eventVerb(run.trigger_event)} by {actor}
-                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                          <span>
+                            {wfLabel}
+                            {run.run_number ? ` #${run.run_number}` : ""}: Commit
+                          </span>
+                          {run.commit_oid && (
+                            <CommitShaActions repoId={repoId} oid={run.commit_oid} />
+                          )}
+                          <span>
+                            {eventVerb(run.trigger_event)} by {actor}
+                          </span>
+                        </div>
                       </div>
                     </div>
 

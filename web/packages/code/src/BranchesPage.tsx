@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Button,
+  CommitShaActions,
   EmptyState,
   apiClient,
   buildCodePath,
+  buildCommitPath,
   encodePathSegments,
   useOptionalAuth,
   type RefEntry,
@@ -177,9 +179,22 @@ export function BranchesPage({
                     </button>
                     {isDefault && <Badge variant="neutral">default</Badge>}
                     {branch.target_oid && (
-                      <span className="rounded border border-border-subtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-text-muted">
-                        {branch.target_oid.slice(0, 7)}
-                      </span>
+                      <CommitShaActions
+                        org={org}
+                        repo={repo}
+                        oid={branch.target_oid}
+                        showBrowse
+                        onCommitClick={
+                          onNavigate
+                            ? () => navigateTo(buildCommitPath(org, repo, branch.target_oid))
+                            : undefined
+                        }
+                        onBrowseClick={
+                          onNavigate
+                            ? () => navigateTo(buildCodePath(org, repo, "tree", branch.target_oid))
+                            : undefined
+                        }
+                      />
                     )}
                   </div>
 
