@@ -12,6 +12,27 @@ export const MAX_FILE_TREE_WIDTH = 520;
 export const DEFAULT_FILE_TREE_WIDTH = 260;
 export const FILE_TREE_WIDTH_STORAGE_KEY = "stravin.fileTreeWidth";
 
+const FILE_TREE_SEARCH_UNSAFE_CSS = `
+:host {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+[data-file-tree-search-container] {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-inline: var(--trees-padding-inline);
+}
+[data-file-tree-search-input] {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+`;
+
 export function clampFileTreeWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_FILE_TREE_WIDTH;
   return Math.min(MAX_FILE_TREE_WIDTH, Math.max(MIN_FILE_TREE_WIDTH, Math.round(width)));
@@ -148,6 +169,7 @@ export function FileTreePanel({
     initialSelectedPaths: currentPath ? [currentPath] : [],
     flattenEmptyDirectories: false,
     search: true,
+    unsafeCSS: FILE_TREE_SEARCH_UNSAFE_CSS,
     onSelectionChange: handleSelectionChange,
   });
 
@@ -231,7 +253,9 @@ export function FileTreePanel({
       ({
         height: "100%",
         width: "100%",
+        minWidth: 0,
         colorScheme: resolvedTheme,
+        "--trees-padding-inline-override": "8px",
         "--trees-bg-override": "var(--color-surface)",
         "--trees-bg-muted-override": "var(--color-canvas)",
         "--trees-fg-override": "var(--color-text-primary)",
@@ -278,7 +302,7 @@ export function FileTreePanel({
         </header>
         <div
           data-testid="mobile-file-tree-scroll"
-          className="min-h-0 flex-1 overflow-y-auto p-1"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
         >
           <FileTree model={model} style={treeStyle} />
         </div>
@@ -340,7 +364,7 @@ export function FileTreePanel({
       </header>
       <div
         data-testid="file-tree-scroll"
-        className="min-h-0 flex-1 overflow-y-auto p-1"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
       >
         <FileTree model={model} style={treeStyle} />
       </div>
