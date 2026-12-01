@@ -1,5 +1,6 @@
 export { UserProfilePage, type UserProfilePageProps } from "./UserProfilePage";
 export { OrgProfilePage, type OrgProfilePageProps } from "./OrgProfilePage";
+export { OrgPullsTab, type OrgPullsTabProps } from "./OrgPullsTab";
 export {
   AcceptInvitationPage,
   CreateOrgPage,

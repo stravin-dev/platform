@@ -181,8 +181,8 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > 500 {
+		limit = 500
 	}
 
 	joinClause := "LEFT JOIN"
@@ -190,6 +190,10 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 	if filter.PublicOnly {
 		joinClause = "INNER JOIN"
 		visibilityClause = " AND r.visibility = 'public'"
+	}
+	stateClause := " AND pr.state IN ('OPEN', 'DRAFT')"
+	if filter.IncludeAllStates {
+		stateClause = ""
 	}
 
 	normalizedIDs := make([]string, 0, len(filter.RepoIDs))
@@ -215,14 +219,13 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 		%s review.repositories r
 		  ON r.tenant_id = pr.tenant_id
 		 AND (r.id = pr.repo_id OR LOWER(r.owner_slug || '/' || r.name) = LOWER(pr.repo_id))
-		WHERE pr.tenant_id = $1
-		  AND pr.state IN ('OPEN', 'DRAFT')%s
+		WHERE pr.tenant_id = $1%s%s
 		  AND (cardinality($2::text[]) = 0
 		       OR pr.repo_id = ANY($2::text[])
 		       OR r.id = ANY($2::text[])
 		       OR LOWER(r.owner_slug || '/' || r.name) = ANY($2::text[]))
 		ORDER BY pr.updated_at DESC, pr.number DESC
-		LIMIT $3`, joinClause, visibilityClause)
+		LIMIT $3`, joinClause, stateClause, visibilityClause)
 
 	rows, err := s.pool.Query(ctx, query, tenantID, normalizedIDs, limit)
 	if err != nil {
@@ -726,10 +729,10 @@ func (s *PostgresStore) ListRepositories(ctx context.Context, tenantID string, f
 		FROM review.repositories
 		WHERE tenant_id = $1
 		  AND ($2 = '' OR owner_type = $2)
-		  AND ($3 = '' OR owner_slug = $3)
+		  AND ($3 = '' OR owner_slug = $3 OR ($5 AND left(owner_slug, char_length($3) + 1) = $3 || '/'))
 		  AND ($4 = '' OR visibility = $4)
 		ORDER BY updated_at DESC, name ASC`,
-		tenantID, string(filter.OwnerType), strings.ToLower(filter.OwnerSlug), string(filter.Visibility),
+		tenantID, string(filter.OwnerType), strings.ToLower(filter.OwnerSlug), string(filter.Visibility), filter.IncludeSubOrgs,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list repositories: %w", err)

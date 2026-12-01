@@ -15,6 +15,7 @@ import {
   type OrgTeamView,
   type OrganizationView,
   type PermissionProvenanceEntry,
+  type RecentPullRequest,
   type RepositoryItem,
   type SelectMenuOption,
   type StravinApiClient,
@@ -33,6 +34,7 @@ import {
   validateOrgDisplayName,
   validateOrgSlug,
 } from "./OrgLifecycleModals";
+import { OrgPullsTab } from "./OrgPullsTab";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
 import {
   aggregateLanguages,
@@ -51,7 +53,7 @@ export interface OrgProfilePageProps {
   client?: StravinApiClient;
 }
 
-type OrgTab = "overview" | "repositories" | "people" | "teams" | "settings";
+type OrgTab = "overview" | "repositories" | "pulls" | "people" | "teams" | "settings";
 
 const MAX_SUBORG_DEPTH = 3;
 
@@ -77,6 +79,7 @@ export function OrgProfilePage({
   const [tab, setTab] = useState<OrgTab>(initialTab);
   const [profile, setProfile] = useState<OrganizationView | null>(null);
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
+  const [orgPulls, setOrgPulls] = useState<RecentPullRequest[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [teams, setTeams] = useState<OrgTeamView[]>([]);
   const [childOrgs, setChildOrgs] = useState<OrganizationView[]>([]);
@@ -146,8 +149,11 @@ export function OrgProfilePage({
       setEditDomain(orgProfile.verified_domain);
       setEditWebsite(orgProfile.website_url);
 
-      const [reposRes, membersRes, teamsRes, invitesRes, childrenRes] = await Promise.allSettled([
+      const [reposRes, pullsRes, membersRes, teamsRes, invitesRes, childrenRes] = await Promise.allSettled([
         client.listOrgRepos(org),
+        typeof client.listOrgPullRequests === "function"
+          ? client.listOrgPullRequests(org)
+          : Promise.resolve([] as RecentPullRequest[]),
         client.listOrgMembers(org),
         client.listOrgTeams(org),
         orgProfile.is_personal ? Promise.resolve([] as OrgInvitation[]) : client.listOrgInvitations(org),
@@ -157,6 +163,7 @@ export function OrgProfilePage({
       ]);
 
       setRepos(reposRes.status === "fulfilled" ? reposRes.value : []);
+      setOrgPulls(pullsRes.status === "fulfilled" ? pullsRes.value : []);
       const loadedMembers = membersRes.status === "fulfilled" ? membersRes.value : [];
       setMembers(loadedMembers);
       setInvitations(invitesRes.status === "fulfilled" ? invitesRes.value : []);
@@ -743,6 +750,11 @@ export function OrgProfilePage({
           [
             { id: "overview", label: "Overview" },
             { id: "repositories", label: "Repositories", count: repos.length },
+            {
+              id: "pulls",
+              label: "Pull Requests",
+              count: orgPulls.filter((pr) => pr.state === "OPEN" || pr.state === "DRAFT").length,
+            },
             { id: "people", label: "People", count: profile.member_count || members.length },
             { id: "teams", label: "Teams", count: profile.team_count || teams.length },
             ...(isAdmin ? [{ id: "settings" as const, label: "Settings" }] : []),
@@ -1122,6 +1134,16 @@ export function OrgProfilePage({
       )}
 
       {tab === "repositories" && renderRepoList()}
+
+      {tab === "pulls" && (
+        <OrgPullsTab
+          org={org}
+          pulls={orgPulls}
+          loading={loading}
+          client={client}
+          onNavigate={go}
+        />
+      )}
 
       {tab === "people" && (
         <div className="space-y-5">

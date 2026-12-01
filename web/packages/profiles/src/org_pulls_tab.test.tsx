@@ -1,0 +1,226 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AuthProvider,
+  type OrganizationView,
+  type RecentPullRequest,
+  type SessionUser,
+  type StravinApiClient,
+} from "@stravin/ui";
+import { OrgProfilePage } from "./OrgProfilePage";
+
+afterEach(() => {
+  cleanup();
+});
+
+const SESSION: SessionUser = {
+  authenticated: true,
+  tenant_id: "default",
+  user_id: "usr_alice",
+  username: "alice",
+  email: "alice@stravin.dev",
+  role: "admin",
+};
+
+const ROOT_ORG: OrganizationView = {
+  id: "org_acme",
+  tenant_id: "default",
+  depth: 0,
+  full_path: "acme",
+  ancestor_ids: [],
+  slug: "acme",
+  display_name: "Acme Corp",
+  description: "Root organization",
+  verified_domain: "acme.dev",
+  domain_verified: true,
+  location: "Seattle",
+  website_url: "https://acme.dev",
+  avatar_url: "",
+  pinned_repo_ids: [],
+  is_personal: false,
+  member_count: 2,
+  team_count: 1,
+  created_at: "2026-11-01T00:00:00Z",
+  updated_at: "2026-11-27T00:00:00Z",
+};
+
+function makeOrgPr(overrides: Partial<RecentPullRequest> = {}): RecentPullRequest {
+  return {
+    id: "pr-1",
+    tenant_id: "default",
+    repo_id: "acme/docs",
+    repo_full_name: "acme/docs",
+    owner_slug: "acme",
+    repo_name: "docs",
+    number: 1,
+    title: "feat(docs): publish quickstart",
+    description: "Quickstart guide. Closes #10.",
+    author_id: "usr_alice",
+    author_username: "alice",
+    source_branch: "feat/quickstart",
+    target_branch: "main",
+    head_commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    base_commit_oid: "0000000000000000000000000000000000000000",
+    object_format: "sha1",
+    state: "OPEN",
+    stack_merge_mode: "FULL_STACK_ATOMIC",
+    needs_rebase: false,
+    head_signature_status: "VERIFIED",
+    comment_count: 2,
+    created_at: "2026-11-28T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+    ...overrides,
+  };
+}
+
+const SAMPLE_ORG_PRS: RecentPullRequest[] = [
+  makeOrgPr({
+    id: "pr-root-1",
+    number: 11,
+    owner_slug: "acme",
+    repo_name: "docs",
+    repo_full_name: "acme/docs",
+    repo_id: "acme/docs",
+    title: "Zebra docs update",
+    author_id: "usr_alice",
+    author_username: "alice",
+    state: "OPEN",
+    comment_count: 1,
+    updated_at: "2026-11-29T12:00:00Z",
+  }),
+  makeOrgPr({
+    id: "pr-child-1",
+    number: 22,
+    owner_slug: "acme/eng",
+    repo_name: "api",
+    repo_full_name: "acme/eng/api",
+    repo_id: "acme/eng/api",
+    title: "Alpha API refactor",
+    author_id: "usr_bob",
+    author_username: "bob",
+    state: "OPEN",
+    comment_count: 7,
+    updated_at: "2026-11-29T11:00:00Z",
+  }),
+  makeOrgPr({
+    id: "pr-grandchild-1",
+    number: 33,
+    owner_slug: "acme/eng/core",
+    repo_name: "runtime",
+    repo_full_name: "acme/eng/core/runtime",
+    repo_id: "acme/eng/core/runtime",
+    title: "Middle runtime fix",
+    author_id: "usr_alice",
+    author_username: "alice",
+    state: "OPEN",
+    comment_count: 3,
+    updated_at: "2026-11-29T10:00:00Z",
+  }),
+  makeOrgPr({
+    id: "pr-child-merged",
+    number: 44,
+    owner_slug: "acme/eng",
+    repo_name: "cli",
+    repo_full_name: "acme/eng/cli",
+    repo_id: "acme/eng/cli",
+    title: "Merged CLI command",
+    author_id: "usr_bob",
+    author_username: "bob",
+    state: "MERGED",
+    comment_count: 0,
+    updated_at: "2026-11-29T09:00:00Z",
+  }),
+];
+
+function makeClient(pulls: RecentPullRequest[]): StravinApiClient {
+  return {
+    getOrgProfile: vi.fn().mockResolvedValue(ROOT_ORG),
+    listOrgRepos: vi.fn().mockResolvedValue([]),
+    listOrgPullRequests: vi.fn().mockResolvedValue(pulls),
+    listOrgMembers: vi.fn().mockResolvedValue([]),
+    listOrgTeams: vi.fn().mockResolvedValue([]),
+    listOrgInvitations: vi.fn().mockResolvedValue([]),
+    listOrgChildren: vi.fn().mockResolvedValue([]),
+    listWorkflowRuns: vi.fn().mockResolvedValue([]),
+  } as unknown as StravinApiClient;
+}
+
+describe("Organization Pull Requests tab (#223)", () => {
+  it("places Pull Requests tab directly between Repositories and People", async () => {
+    const client = makeClient(SAMPLE_ORG_PRS);
+    render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" client={client} />
+      </AuthProvider>,
+    );
+
+    const nav = await screen.findByRole("navigation", { name: "Organization sections" });
+    const tabLabels = within(nav)
+      .getAllByRole("button")
+      .map((btn) => btn.textContent?.replace(/\d+$/, "").trim());
+
+    expect(tabLabels.slice(0, 5)).toEqual([
+      "Overview",
+      "Repositories",
+      "Pull Requests",
+      "People",
+      "Teams",
+    ]);
+  });
+
+  it("displays recursive sub-org PRs with full org/repo labels, filters by Org & Repo, and sorts by Title", async () => {
+    const onNavigate = vi.fn();
+    const client = makeClient(SAMPLE_ORG_PRS);
+    render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" initialTab="pulls" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    // Wait for recursive open PRs to render with full org/repo labels
+    const rootRow = await screen.findByTestId("org-pr-row-11");
+    const childRow = screen.getByTestId("org-pr-row-22");
+    const grandchildRow = screen.getByTestId("org-pr-row-33");
+
+    expect(within(rootRow).getByText("acme/docs #11")).toBeInTheDocument();
+    expect(within(childRow).getByText("acme/eng/api #22")).toBeInTheDocument();
+    expect(within(grandchildRow).getByText("acme/eng/core/runtime #33")).toBeInTheDocument();
+
+    const getRowIds = () =>
+      screen
+        .getAllByTestId(/^org-pr-row-/)
+        .map((el) => el.getAttribute("data-testid"));
+
+    // Sort by Title (A-Z)
+    fireEvent.click(screen.getByRole("button", { name: /Sort pull requests/i }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Title (A-Z)" }));
+    expect(getRowIds()).toEqual(["org-pr-row-22", "org-pr-row-33", "org-pr-row-11"]);
+
+    // Sort by Title (Z-A)
+    fireEvent.click(screen.getByRole("button", { name: /Sort pull requests/i }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Title (Z-A)" }));
+    expect(getRowIds()).toEqual(["org-pr-row-11", "org-pr-row-33", "org-pr-row-22"]);
+
+    // Filter by Organization -> acme/eng
+    fireEvent.click(screen.getByRole("button", { name: /Filter by organization/i }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "acme/eng" }));
+    expect(getRowIds()).toEqual(["org-pr-row-22"]);
+
+    // Verify Repository filter options are narrowed to acme/eng repos
+    fireEvent.click(screen.getByRole("button", { name: /Filter by repository/i }));
+    const repoMenuItems = screen
+      .getAllByRole("menuitemradio")
+      .map((el) => el.textContent?.trim());
+    expect(repoMenuItems).toEqual(["All repositories", "acme/eng/api", "acme/eng/cli"]);
+
+    // Select acme/eng/cli and switch state to All to see merged PR
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "acme/eng/cli" }));
+    fireEvent.click(screen.getByRole("button", { name: /^All\s*1$/i }));
+    expect(getRowIds()).toEqual(["org-pr-row-44"]);
+
+    // Clicking a nested sub-org PR navigates using nested /-/pulls/{number} path
+    fireEvent.click(within(screen.getByTestId("org-pr-row-44")).getByRole("link", { name: /Merged CLI command/i }));
+    expect(onNavigate).toHaveBeenCalledWith("/acme/eng/cli/-/pulls/44");
+  });
+});

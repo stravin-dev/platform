@@ -151,14 +151,15 @@ func (r *Repository) PrimaryLanguage() string {
 
 // ListReposFilter filters repository catalog listings for users and organizations.
 type ListReposFilter struct {
-	OwnerType  RepoOwnerType
-	OwnerSlug  string
-	Query      string
-	Language   string
-	Visibility RepoVisibility // "" for all, "public", or "private"
-	Sort       string         // "updated" (default), "name", "stars"
-	Limit      int
-	Offset     int
+	OwnerType      RepoOwnerType
+	OwnerSlug      string
+	IncludeSubOrgs bool
+	Query          string
+	Language       string
+	Visibility     RepoVisibility // "" for all, "public", or "private"
+	Sort           string         // "updated" (default), "name", "stars"
+	Limit          int
+	Offset         int
 }
 
 // UpsertRepositoryInput creates or updates a repository catalog record.
@@ -575,7 +576,7 @@ func (s *Service) ListPublicRepositories(ctx context.Context, query string, limi
 	})
 }
 
-// ListRecentPullRequests returns recent open pull requests enriched with repository coordinates.
+// ListRecentPullRequests returns recent pull requests enriched with repository coordinates.
 func (s *Service) ListRecentPullRequests(ctx context.Context, filter ListRecentPRsFilter) ([]*RecentPullRequest, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -584,8 +585,8 @@ func (s *Service) ListRecentPullRequests(ctx context.Context, filter ListRecentP
 	if filter.Limit <= 0 {
 		filter.Limit = 20
 	}
-	if filter.Limit > 100 {
-		filter.Limit = 100
+	if filter.Limit > 500 {
+		filter.Limit = 500
 	}
 	prs, err := s.store.ListRecentPullRequests(ctx, tenantID, filter)
 	if err != nil {

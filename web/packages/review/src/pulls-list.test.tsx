@@ -531,4 +531,35 @@ describe("PullsPage layout upgrade (#179)", () => {
     const newPrBtn = await screen.findByRole("button", { name: "New pull request" });
     expect(newPrBtn).toHaveClass("h-8", "box-border", "inline-flex", "items-center", "border");
   });
+
+  it("sorts pull requests alphabetically by Title (A-Z) and Title (Z-A) (#223)", async () => {
+    const prs: PullRequest[] = [
+      makePr({ id: "pr-z", number: 1, title: "Zebra migration", updated_at: "2026-11-29T12:00:00Z" }),
+      makePr({ id: "pr-a", number: 2, title: "alpha cleanup", updated_at: "2026-11-29T11:00:00Z" }),
+      makePr({ id: "pr-m", number: 3, title: "Middle feature", updated_at: "2026-11-29T10:00:00Z" }),
+    ];
+    const client = createPullsListClient(prs, []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" />
+      </AuthProvider>,
+    );
+
+    await screen.findByTestId("pr-row-1");
+    const getRowIds = () =>
+      screen
+        .getAllByTestId(/^pr-row-/)
+        .map((el) => el.getAttribute("data-testid"));
+
+    // Sort by Title (A-Z)
+    fireEvent.click(screen.getByRole("button", { name: /Sort pull requests/i }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Title (A-Z)" }));
+    expect(getRowIds()).toEqual(["pr-row-2", "pr-row-3", "pr-row-1"]);
+
+    // Sort by Title (Z-A)
+    fireEvent.click(screen.getByRole("button", { name: /Sort pull requests/i }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Title (Z-A)" }));
+    expect(getRowIds()).toEqual(["pr-row-1", "pr-row-3", "pr-row-2"]);
+  });
 });

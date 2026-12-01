@@ -13,11 +13,12 @@ type ListPRFilter struct {
 	Offset int
 }
 
-// ListRecentPRsFilter filters recent open pull requests across repositories within a tenant.
+// ListRecentPRsFilter filters recent pull requests across repositories within a tenant.
 type ListRecentPRsFilter struct {
-	RepoIDs    []string
-	PublicOnly bool
-	Limit      int
+	RepoIDs          []string
+	PublicOnly       bool
+	IncludeAllStates bool
+	Limit            int
 }
 
 // Store defines the Geo-Ready persistence contract for stravin-review.

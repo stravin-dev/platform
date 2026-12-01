@@ -168,8 +168,8 @@ func (m *MemoryStore) ListRecentPullRequests(_ context.Context, tenantID string,
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > 500 {
+		limit = 500
 	}
 
 	byID := make(map[string]*Repository)
@@ -208,7 +208,10 @@ func (m *MemoryStore) ListRecentPullRequests(_ context.Context, tenantID string,
 
 	out := make([]*RecentPullRequest, 0)
 	for _, pr := range m.prs {
-		if pr.TenantID != tenantID || !pr.State.IsOpenLike() {
+		if pr.TenantID != tenantID {
+			continue
+		}
+		if !filter.IncludeAllStates && !pr.State.IsOpenLike() {
 			continue
 		}
 		repo := byID[pr.RepoID]
@@ -585,8 +588,15 @@ func (m *MemoryStore) ListRepositories(_ context.Context, tenantID string, filte
 		if filter.OwnerType != "" && r.OwnerType != filter.OwnerType {
 			continue
 		}
-		if ownerSlug != "" && strings.ToLower(r.OwnerSlug) != ownerSlug {
-			continue
+		if ownerSlug != "" {
+			rOwner := strings.ToLower(r.OwnerSlug)
+			if filter.IncludeSubOrgs {
+				if rOwner != ownerSlug && !strings.HasPrefix(rOwner, ownerSlug+"/") {
+					continue
+				}
+			} else if rOwner != ownerSlug {
+				continue
+			}
 		}
 		if filter.Visibility != "" && r.Visibility != filter.Visibility {
 			continue

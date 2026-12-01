@@ -11,7 +11,7 @@ export { buildCodePath, buildCommitPath, encodePathSegments, resolveRefAndPath, 
 
 export type RepoTabKind = "pulls" | "actions" | "queue" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
-export type OrgTabKind = "overview" | "repositories" | "people" | "teams" | "settings";
+export type OrgTabKind = "overview" | "repositories" | "pulls" | "people" | "teams" | "settings";
 export type UserTabKind = "overview" | "repositories" | "activity";
 
 export const MAX_ORG_DEPTH = 3;
@@ -91,6 +91,7 @@ export function parseOrgTab(raw: string | undefined): OrgTabKind | undefined {
   if (
     raw === "overview" ||
     raw === "repositories" ||
+    raw === "pulls" ||
     raw === "people" ||
     raw === "teams" ||
     raw === "settings"
@@ -299,6 +300,7 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       if (
         orgTab === "overview" ||
         orgTab === "repositories" ||
+        orgTab === "pulls" ||
         orgTab === "people" ||
         orgTab === "teams" ||
         orgTab === "settings"
