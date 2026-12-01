@@ -125,7 +125,7 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders short-SHA commit link, copy-full-SHA button, and browse-tree link for single-org repo", async () => {
+  it("renders PR commit-scoped short-SHA and title links, copy-full-SHA button, and browse-tree link for single-org repo", async () => {
     const client = createClient("acme/widgets");
 
     render(
@@ -141,7 +141,10 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     );
 
     const shaLink = await screen.findByRole("link", { name: SHORT_SHA });
-    expect(shaLink).toHaveAttribute("href", `/acme/widgets/commit/${FULL_SHA}`);
+    expect(shaLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
+
+    const titleLink = screen.getByRole("link", { name: sampleCommit.subject });
+    expect(titleLink).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
 
     const copyBtn = screen.getByRole("button", { name: "Copy full SHA" });
     expect(copyBtn).toHaveAttribute("title", "Copy full SHA");
@@ -156,7 +159,7 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     expect(browseLink).toHaveAttribute("href", `/acme/widgets/tree/${FULL_SHA}`);
   });
 
-  it("uses nested-org /-/ commit and tree URLs when repoId contains sub-organizations", async () => {
+  it("uses nested-org /-/ PR commit-diff and tree URLs when repoId contains sub-organizations", async () => {
     const client = createClient("acme/eng/payments/ledger");
 
     render(
@@ -172,7 +175,10 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     );
 
     const shaLink = await screen.findByRole("link", { name: SHORT_SHA });
-    expect(shaLink).toHaveAttribute("href", `/acme/eng/payments/ledger/-/commit/${FULL_SHA}`);
+    expect(shaLink).toHaveAttribute(
+      "href",
+      `/acme/eng/payments/ledger/-/pulls/pr-182/commits/${FULL_SHA}`,
+    );
 
     const browseLink = screen.getByRole("link", {
       name: "Browse repository at this point in the history",

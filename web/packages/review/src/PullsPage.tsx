@@ -29,6 +29,9 @@ export interface PullsPageProps {
   activePrTab?: PRDetailTab;
   onSelectPrTab?: (tab: PRDetailTab) => void;
   buildPrTabUrl?: (prId: string, tab: PRDetailTab) => string;
+  activePrCommitSha?: string | null;
+  onSelectPrCommitSha?: (sha: string | null) => void;
+  buildPrCommitUrl?: (prId: string, sha: string) => string;
 }
 
 type SidebarView = "all" | "authored" | "involves" | "review_requests";
@@ -159,6 +162,9 @@ export function PullsPage({
   activePrTab,
   onSelectPrTab,
   buildPrTabUrl,
+  activePrCommitSha,
+  onSelectPrCommitSha,
+  buildPrCommitUrl,
 }: PullsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [sidebarView, setSidebarView] = useState<SidebarView>("all");
@@ -487,6 +493,16 @@ export function PullsPage({
           onSelectPrTab?.(tab);
         }}
         buildTabUrl={buildPrTabUrl ? (tab) => buildPrTabUrl(selectedPrId, tab) : undefined}
+        selectedCommitSha={activePrCommitSha}
+        onSelectCommitSha={(sha) => {
+          if (sha) {
+            setLocalPrTab("files");
+          }
+          onSelectPrCommitSha?.(sha);
+        }}
+        buildCommitDiffUrl={
+          buildPrCommitUrl ? (sha) => buildPrCommitUrl(selectedPrId, sha) : undefined
+        }
         onBack={() => {
           selectPr(null);
           void loadPulls();

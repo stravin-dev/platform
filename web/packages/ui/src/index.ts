@@ -42,6 +42,7 @@ export {
   type Principal,
   type PullRequest,
   type PullRequestDetailResponse,
+  type PullRequestDiffOptions,
   type RecentPullRequest,
   type PublicOrganizationSummary,
   type PublicUserSummary,

@@ -651,6 +651,9 @@ func TestSPAServingFallbackAndEscapedOpenGraphMeta(t *testing.T) {
 			"/acme/eng/core/-/pulls/42/commits",
 			"/acme/eng/core/-/pulls/42/checks",
 			"/acme/eng/core/-/pulls/42/files",
+			"/acme/core/pulls/42/commits/3489f0b1234567890abcdef1234567890abcdef1",
+			"/acme/eng/core/pulls/42/commits/3489f0b1234567890abcdef1234567890abcdef1",
+			"/acme/eng/core/-/pulls/42/commits/3489f0b1234567890abcdef1234567890abcdef1",
 		}
 		for _, p := range paths {
 			req := httptest.NewRequest(http.MethodGet, p, nil)
@@ -1409,5 +1412,79 @@ func TestRunLogStreamEndToEndWithRealRunHandlerAndRBAC(t *testing.T) {
 	}
 	if !strings.Contains(body, "event: eof\ndata: {}\n\n") {
 		t.Fatalf("expected event: eof, got:\n%s", body)
+	}
+}
+
+func TestReviewPRDiffProxyForwardsCommitAndRangeQueryParams(t *testing.T) {
+	var capturedPath, capturedQuery string
+	reviewStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedPath = r.URL.Path
+		capturedQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"base_oid":"aaa","head_oid":"bbb","files":[]}`))
+	}))
+	t.Cleanup(reviewStub.Close)
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{
+		Store: auth.NewMemoryStore(),
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		ReviewUpstreamURL: reviewStub.URL,
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{authSvc: authSvc, bff: bff}
+	cookies, _, principalID := env.createUserAndLogin(t, "acme", "diffuser", "StravinPass!123")
+	if _, err := authSvc.SetRoleBinding(tenant.WithTenant(context.Background(), "acme"), principalID, "acme/widgets", auth.RoleRead); err != nil {
+		t.Fatalf("SetRoleBinding: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		query     string
+		wantQuery string
+	}{
+		{
+			name:      "single commit query",
+			query:     "commit=1111111111111111111111111111111111111111",
+			wantQuery: "commit=1111111111111111111111111111111111111111",
+		},
+		{
+			name:      "range query",
+			query:     "base_oid=0000000000000000000000000000000000000000&head_oid=2222222222222222222222222222222222222222",
+			wantQuery: "base_oid=0000000000000000000000000000000000000000&head_oid=2222222222222222222222222222222222222222",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			capturedPath, capturedQuery = "", ""
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/review/repos/acme%2Fwidgets/pulls/42/diff?"+tc.query, nil)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			rec := httptest.NewRecorder()
+			bff.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if capturedPath != "/v1/repos/acme/widgets/pulls/42/diff" {
+				t.Fatalf("upstream path=%q, want /v1/repos/acme/widgets/pulls/42/diff", capturedPath)
+			}
+			if capturedQuery != tc.wantQuery {
+				t.Fatalf("upstream query=%q, want %q", capturedQuery, tc.wantQuery)
+			}
+		})
 	}
 }

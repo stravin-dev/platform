@@ -257,6 +257,12 @@ export interface BackendDiffFile {
   patch_truncated?: boolean;
 }
 
+export interface PullRequestDiffOptions {
+  commit?: string;
+  baseOid?: string;
+  headOid?: string;
+}
+
 export interface BackendDiffResponse {
   base_oid: string;
   head_oid: string;
@@ -1413,9 +1419,22 @@ export class StravinApiClient {
     );
   }
 
-  getPullRequestDiff(repoId: string, prId: string): Promise<BackendDiffResponse> {
+  getPullRequestDiff(
+    repoId: string,
+    prId: string,
+    options?: PullRequestDiffOptions,
+  ): Promise<BackendDiffResponse> {
+    const params = new URLSearchParams();
+    if (options?.commit) {
+      params.set("commit", options.commit);
+    } else if (options?.baseOid && options?.headOid) {
+      params.set("base_oid", options.baseOid);
+      params.set("head_oid", options.headOid);
+    }
+    const query = params.toString();
+    const suffix = query ? `?${query}` : "";
     return this.request<BackendDiffResponse>(
-      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/diff`,
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/diff${suffix}`,
     );
   }
 
