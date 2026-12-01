@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
@@ -6,6 +6,7 @@ import {
   type RepoOverviewResponse,
   type SessionUser,
   type StravinApiClient,
+  type WorkflowRun,
 } from "@stravin/ui";
 import { App } from "./App";
 
@@ -434,5 +435,170 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     for (const href of links) {
       expect(href).not.toContain("/u/");
     }
+  });
+
+  it("renders repo-style PR rows with status icon, badges, author avatar, relative time, latest-commit checks, activity counts, and no repo filter controls (#185)", async () => {
+    window.history.replaceState(null, "", "/");
+    const client = createMockClient({ authenticated: true });
+    const dashboardData: DashboardResponse = {
+      ...AUTH_DASHBOARD,
+      pull_requests: [
+        {
+          ...AUTH_DASHBOARD.pull_requests[0]!,
+          id: "pr_priv_42",
+          repo_id: "acme/platform/private-core",
+          repo_full_name: "acme/platform/private-core",
+          owner_slug: "acme/platform",
+          repo_name: "private-core",
+          number: 42,
+          title: "Harden auth middleware",
+          description: "Closes #12, Fixes #34",
+          author_id: "u_alice",
+          author_username: "alice",
+          head_commit_oid: "head-sha-42",
+          state: "OPEN",
+          stack_id: "stack_1",
+          stack_position: 2,
+          needs_rebase: true,
+          comment_count: 5,
+          created_at: "2026-11-28T09:00:00Z",
+          updated_at: "2026-11-28T11:00:00Z",
+        },
+        {
+          ...PUBLIC_DASHBOARD.pull_requests[0]!,
+          id: "pr_pub_7",
+          repo_id: "acme/public-sdk",
+          repo_full_name: "acme/public-sdk",
+          owner_slug: "acme",
+          repo_name: "public-sdk",
+          number: 7,
+          title: "Draft streaming client",
+          description: "WIP without closing keywords",
+          author_id: "u_bob",
+          author_username: "bob",
+          head_commit_oid: "head-sha-7",
+          state: "DRAFT",
+          stack_id: undefined,
+          needs_rebase: false,
+          comment_count: 0,
+          created_at: "2026-11-29T09:00:00Z",
+          updated_at: "2026-11-29T10:00:00Z",
+        },
+      ],
+    };
+    (client.getDashboard as ReturnType<typeof vi.fn>).mockResolvedValue(dashboardData);
+
+    const makeRun = (overrides: Partial<WorkflowRun>): WorkflowRun => ({
+      id: "run-1",
+      tenant_id: "default",
+      repo_id: "acme/platform/private-core",
+      workflow_path: ".stravin/workflows/ci.cue",
+      workflow_name: "CI",
+      trigger_event: "push",
+      ref_name: "refs/heads/feat/stream",
+      commit_oid: "head-sha-42",
+      tree_oid: "tree-1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      temporal_workflow_id: "wf-1",
+      temporal_run_id: "tr-1",
+      actor_id: "u_alice",
+      created_at: "2026-11-28T10:00:00Z",
+      updated_at: "2026-11-28T10:01:00Z",
+      ...overrides,
+    });
+
+    const listWorkflowRuns = vi.fn(async (repoId: string): Promise<WorkflowRun[]> => {
+      if (repoId === "acme/platform/private-core") {
+        return [
+          // Older commit failure -- must be excluded from latest-commit check fraction
+          makeRun({
+            id: "old-fail",
+            workflow_name: "CI",
+            commit_oid: "older-sha-42",
+            conclusion: "FAILURE",
+            created_at: "2026-11-28T08:00:00Z",
+          }),
+          makeRun({
+            id: "latest-ci",
+            workflow_name: "CI",
+            commit_oid: "head-sha-42",
+            conclusion: "SUCCESS",
+            created_at: "2026-11-28T10:00:00Z",
+          }),
+          makeRun({
+            id: "latest-lint",
+            workflow_name: "Lint",
+            commit_oid: "head-sha-42",
+            conclusion: "SUCCESS",
+            created_at: "2026-11-28T10:01:00Z",
+          }),
+        ];
+      }
+      return [];
+    });
+    (client as unknown as { listWorkflowRuns: typeof listWorkflowRuns }).listWorkflowRuns =
+      listWorkflowRuns;
+
+    render(
+      <App
+        client={client}
+        initialSession={{ authenticated: true, user_id: "u_alice", username: "alice", role: "owner" }}
+      />,
+    );
+
+    const row42 = await screen.findByTestId("pr-row-42");
+    expect(within(row42).getByLabelText("Open pull request")).toBeInTheDocument();
+
+    const titleLink42 = within(row42).getByRole("link", { name: "Harden auth middleware" });
+    expect(titleLink42).toHaveAttribute("href", "/acme/platform/private-core/-/pulls/42");
+    expect(within(row42).getByText("Stack #2")).toBeInTheDocument();
+    expect(within(row42).getByText("Needs rebase")).toBeInTheDocument();
+
+    // Subtitle metadata: repo full name, #number, author avatar + display username, relative verb
+    expect(within(row42).getByText("acme/platform/private-core #42")).toBeInTheDocument();
+    expect(within(row42).getByText("alice")).toBeInTheDocument();
+    expect(within(row42).getByRole("img", { name: "alice avatar" })).toBeInTheDocument();
+    expect(within(row42).getByText(/^opened /)).toBeInTheDocument();
+
+    // Far-right linked issues and comment counts
+    expect(within(row42).getByLabelText("2 linked issues")).toHaveTextContent("2");
+    expect(within(row42).getByLabelText("5 comments")).toHaveTextContent("5");
+
+    // Latest-commit-only check fraction (2/2, excluding older-sha failure) links to /checks
+    const checksLink = await within(row42).findByRole("link", {
+      name: "Checks: 2 of 2 passed",
+    });
+    expect(checksLink).toHaveTextContent("2/2");
+    expect(checksLink).toHaveAttribute(
+      "href",
+      "/acme/platform/private-core/-/pulls/42/checks",
+    );
+
+    // Draft row #7: draft icon, drafted verb, zero activity counts, no check fraction
+    const row7 = screen.getByTestId("pr-row-7");
+    expect(within(row7).getByLabelText("Draft pull request")).toBeInTheDocument();
+    expect(within(row7).getByRole("link", { name: "Draft streaming client" })).toHaveAttribute(
+      "href",
+      "/acme/public-sdk/pulls/7",
+    );
+    expect(within(row7).getByText(/^drafted /)).toBeInTheDocument();
+    expect(within(row7).queryByLabelText(/linked issue/i)).not.toBeInTheDocument();
+    expect(within(row7).queryByLabelText(/comment/i)).not.toBeInTheDocument();
+    expect(within(row7).queryByRole("link", { name: /Checks:/i })).not.toBeInTheDocument();
+
+    // Confirm NO repo-page filter sidebar / search / state tabs / dropdown toolbar on dashboard
+    expect(
+      screen.queryByRole("complementary", { name: "Pull request views" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Search pull requests")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Filter by state" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Filter by author")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Filter by reviews")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Sort pull requests")).not.toBeInTheDocument();
+
+    // Clicking the check fraction navigates directly to the PR /checks URL
+    fireEvent.click(checksLink);
+    expect(window.location.pathname).toBe("/acme/platform/private-core/-/pulls/42/checks");
   });
 });

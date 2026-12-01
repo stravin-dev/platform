@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  Avatar,
-  Badge,
   Button,
   EmptyState,
   SelectMenu,
@@ -15,15 +13,13 @@ import {
 } from "@stravin/ui";
 import { PRDetailView, type PRDetailTab } from "./PRDetailView";
 import {
-  countLinkedIssues,
+  PullRequestListRow,
   summarizeLatestCommitChecks,
   type LatestCommitCheckSummary,
-} from "./prChecks";
+} from "./PullRequestListRow";
 import {
-  formatRelativeTime,
   parseTimestampMs,
   resolveDisplayUsername,
-  userAvatarUrl,
 } from "./prTimeline";
 
 export interface PullsPageProps {
@@ -154,180 +150,6 @@ function matchesStateTab(state: PRState, tab: StateTab): boolean {
   if (tab === "ALL") return true;
   if (tab === "OPEN") return state === "OPEN" || state === "DRAFT";
   return state === tab;
-}
-
-function prStateAction(pr: PullRequest): { verb: "opened" | "merged" | "closed"; iso: string } {
-  if (pr.state === "MERGED") {
-    return { verb: "merged", iso: pr.updated_at || pr.created_at };
-  }
-  if (pr.state === "CLOSED") {
-    return { verb: "closed", iso: pr.updated_at || pr.created_at };
-  }
-  return { verb: "opened", iso: pr.created_at };
-}
-
-function PRStatusIcon({ state }: { state: PRState }) {
-  if (state === "MERGED") {
-    return (
-      <svg
-        aria-label="Merged pull request"
-        viewBox="0 0 16 16"
-        fill="none"
-        className="h-4 w-4 shrink-0 text-accent-review"
-      >
-        <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="11.5" cy="11.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M4.5 5.25V10.75M4.5 5.25C4.5 8 7.5 8.5 9.75 10.6"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-
-  if (state === "CLOSED") {
-    return (
-      <svg
-        aria-label="Closed pull request"
-        viewBox="0 0 16 16"
-        fill="none"
-        className="h-4 w-4 shrink-0 text-rivet-terracotta"
-      >
-        <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="11.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M4.5 5.25V10.75M11.5 7.75V10.75M9.75 2.5L13.25 6M13.25 2.5L9.75 6"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-
-  if (state === "DRAFT") {
-    return (
-      <svg
-        aria-label="Draft pull request"
-        viewBox="0 0 16 16"
-        fill="none"
-        className="h-4 w-4 shrink-0 text-text-muted"
-      >
-        <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <circle cx="11.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M4.5 5.25V10.75M11.5 6.5V10.75"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeDasharray="2 2"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-
-  return (
-    <svg
-      aria-label="Open pull request"
-      viewBox="0 0 16 16"
-      fill="none"
-      className="h-4 w-4 shrink-0 text-glacier-mint"
-    >
-      <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-      <circle cx="11.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
-      <path
-        d="M4.5 5.25V10.75M11.5 10.75V6.25C11.5 4.75 10.25 3.5 8.75 3.5H7.5M9.25 2L7.5 3.5L9.25 5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function LatestChecksFraction({
-  summary,
-  onClick,
-}: {
-  summary: LatestCommitCheckSummary;
-  onClick: () => void;
-}) {
-  const colorClass =
-    summary.state === "success"
-      ? "text-glacier-mint"
-      : summary.state === "failure"
-        ? "text-rivet-terracotta"
-        : summary.state === "pending"
-          ? "text-accent-index"
-          : "text-text-muted";
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`Checks: ${summary.passed} of ${summary.total} passed`}
-      title={`Latest commit checks: ${summary.passed}/${summary.total} passed`}
-      className={`inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-mono text-[11px] font-medium transition-colors hover:bg-surface-elevated ${colorClass}`}
-    >
-      {summary.state === "success" ? (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
-          <path
-            d="M3.5 8.3L6.6 11.4L12.6 4.8"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      ) : summary.state === "failure" ? (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
-          <path
-            d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
-          <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="8" cy="8" r="2" fill="currentColor" />
-        </svg>
-      )}
-      <span>
-        {summary.passed}/{summary.total}
-      </span>
-    </button>
-  );
-}
-
-function LinkedIssuesIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
-      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="8" cy="8" r="1.6" fill="currentColor" />
-    </svg>
-  );
-}
-
-function CommentsIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-3.5 w-3.5 shrink-0">
-      <path
-        d="M2.5 3.75C2.5 3.06 3.06 2.5 3.75 2.5H12.25C12.94 2.5 13.5 3.06 13.5 3.75V9.75C13.5 10.44 12.94 11 12.25 11H6.5L3.5 13.5V11H3.75C3.06 11 2.5 10.44 2.5 9.75V3.75Z"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 export function PullsPage({
@@ -826,102 +648,15 @@ export function PullsPage({
             </div>
           ) : (
             <ul className="divide-y divide-border-subtle">
-              {visiblePrs.map((pr) => {
-                const authorLabel = resolveDisplayUsername(pr.author_username, pr.author_id, "");
-                const { verb, iso } = prStateAction(pr);
-                const relTime = formatRelativeTime(iso);
-                const checkSummary = checkSummaryByPrId.get(pr.id) ?? null;
-                const linkedIssues = countLinkedIssues(pr.description);
-                const commentCount = pr.comment_count ?? 0;
-
-                return (
-                  <li
-                    key={pr.id}
-                    data-testid={`pr-row-${pr.number}`}
-                    className="flex items-start justify-between gap-4 px-4 py-3 transition-colors hover:bg-surface-elevated/40"
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <div className="mt-0.5 shrink-0">
-                        <PRStatusIcon state={pr.state} />
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => selectPr(String(pr.number))}
-                            className="max-w-full cursor-pointer truncate text-left text-sm font-semibold text-text-primary transition-colors hover:text-link"
-                          >
-                            {pr.title}
-                          </button>
-                          {pr.stack_id && (
-                            <Badge variant="review">
-                              Stack {pr.stack_position ? `#${pr.stack_position}` : "linked"}
-                            </Badge>
-                          )}
-                          {pr.needs_rebase && <Badge variant="warning">Needs rebase</Badge>}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
-                          <span className="font-mono text-[11px]">#{pr.number}</span>
-                          {authorLabel && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1.5">
-                                <span>by</span>
-                                <Avatar
-                                  kind="user"
-                                  src={userAvatarUrl(authorLabel)}
-                                  name={authorLabel}
-                                  size="xs"
-                                />
-                                <span className="text-text-primary">{authorLabel}</span>
-                              </span>
-                            </>
-                          )}
-                          <span>
-                            {verb} {relTime}
-                          </span>
-                          {checkSummary && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <LatestChecksFraction
-                                summary={checkSummary}
-                                onClick={() => selectPr(String(pr.number), "checks")}
-                              />
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {(linkedIssues > 0 || commentCount > 0) && (
-                      <div className="flex shrink-0 items-center gap-3 pt-0.5 text-xs text-text-muted">
-                        {linkedIssues > 0 && (
-                          <span
-                            aria-label={`${linkedIssues} linked ${linkedIssues === 1 ? "issue" : "issues"}`}
-                            title={`${linkedIssues} linked ${linkedIssues === 1 ? "issue" : "issues"}`}
-                            className="inline-flex items-center gap-1 font-mono text-[11px]"
-                          >
-                            <LinkedIssuesIcon />
-                            <span>{linkedIssues}</span>
-                          </span>
-                        )}
-                        {commentCount > 0 && (
-                          <span
-                            aria-label={`${commentCount} ${commentCount === 1 ? "comment" : "comments"}`}
-                            title={`${commentCount} ${commentCount === 1 ? "comment" : "comments"}`}
-                            className="inline-flex items-center gap-1 font-mono text-[11px]"
-                          >
-                            <CommentsIcon />
-                            <span>{commentCount}</span>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
+              {visiblePrs.map((pr) => (
+                <PullRequestListRow
+                  key={pr.id}
+                  pr={pr}
+                  checkSummary={checkSummaryByPrId.get(pr.id) ?? null}
+                  onOpenPr={() => selectPr(String(pr.number))}
+                  onOpenChecks={() => selectPr(String(pr.number), "checks")}
+                />
+              ))}
             </ul>
           )}
         </section>

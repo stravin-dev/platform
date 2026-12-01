@@ -246,6 +246,7 @@ func (m *MemoryStore) ListRecentPullRequests(_ context.Context, tenantID string,
 		item := &RecentPullRequest{
 			PullRequest: *clonePR(pr),
 		}
+		item.CommentCount = m.countPRCommentsLocked(pr.TenantID, pr.ID)
 		if repo != nil {
 			item.OwnerSlug = repo.OwnerSlug
 			item.RepoName = repo.Name

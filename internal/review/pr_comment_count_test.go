@@ -2,6 +2,9 @@ package review
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"stravin.dev/platform/pkg/tenant"
@@ -90,5 +93,50 @@ func TestListPRsIncludesCommentCount(t *testing.T) {
 	}
 	if got := countsByID[pr2.ID]; got != 0 {
 		t.Fatalf("expected pr2 CommentCount=0, got %d", got)
+	}
+
+	// Also verify ListRecentPullRequests and GET /v1/catalog/pulls/recent populate comment_count.
+	recentPRs, err := svc.ListRecentPullRequests(ctx, ListRecentPRsFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListRecentPullRequests: %v", err)
+	}
+	recentCounts := make(map[string]int, len(recentPRs))
+	for _, pr := range recentPRs {
+		recentCounts[pr.ID] = pr.CommentCount
+	}
+	if got := recentCounts[pr1.ID]; got != 3 {
+		t.Fatalf("expected recent pr1 CommentCount=3, got %d", got)
+	}
+	if got := recentCounts[pr2.ID]; got != 0 {
+		t.Fatalf("expected recent pr2 CommentCount=0, got %d", got)
+	}
+
+	handler := NewHandler(svc)
+	req := httptest.NewRequest(http.MethodGet, "/v1/catalog/pulls/recent?limit=20", nil)
+	req.Header.Set(tenant.HeaderName, "tenant-a")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/catalog/pulls/recent status = %d, want 200", rec.Code)
+	}
+	var payload struct {
+		PullRequests []*RecentPullRequest `json:"pull_requests"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal recent pulls response: %v", err)
+	}
+	if len(payload.PullRequests) != 2 {
+		t.Fatalf("expected 2 recent PRs from HTTP, got %d", len(payload.PullRequests))
+	}
+	httpCounts := make(map[string]int, len(payload.PullRequests))
+	for _, pr := range payload.PullRequests {
+		httpCounts[pr.ID] = pr.CommentCount
+	}
+	if got := httpCounts[pr1.ID]; got != 3 {
+		t.Fatalf("expected HTTP recent pr1 comment_count=3, got %d", got)
+	}
+	if got := httpCounts[pr2.ID]; got != 0 {
+		t.Fatalf("expected HTTP recent pr2 comment_count=0, got %d", got)
 	}
 }

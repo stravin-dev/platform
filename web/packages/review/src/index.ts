@@ -1,4 +1,12 @@
 export { PullsPage, default, type PullsPageProps } from "./PullsPage";
+export {
+  CommentsIcon,
+  LatestChecksFraction,
+  LinkedIssuesIcon,
+  PRStatusIcon,
+  PullRequestListRow,
+  type PullRequestListRowProps,
+} from "./PullRequestListRow";
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
 export { StackStrip, type StackStripProps } from "./StackStrip";
 export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
