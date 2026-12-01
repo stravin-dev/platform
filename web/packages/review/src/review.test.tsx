@@ -1249,6 +1249,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     );
 
     expect(screen.getByRole("tab", { name: /^Checks/i })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+    expect(screen.getByText(/No workflow runs/i)).toBeInTheDocument();
+    expect(screen.queryByText("Readiness & Policy Checks")).not.toBeInTheDocument();
   });
 });

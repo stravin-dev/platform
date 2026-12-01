@@ -438,7 +438,7 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
 
     expect(await screen.findByText(/No workflow runs for this commit/i)).toBeInTheDocument();
     expect(screen.queryByTestId("pr-checks-rerun-controls")).not.toBeInTheDocument();
-    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+    expect(screen.queryByText("Readiness & Policy Checks")).not.toBeInTheDocument();
   });
 
   it("degrades gracefully when listWorkflowRuns fails or is absent on a mock client", async () => {
@@ -459,7 +459,8 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
       await screen.findByText("upgrade PR Checks tab to Actions-style list"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
-    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+    expect(await screen.findByText(/No workflow runs for this commit/i)).toBeInTheDocument();
+    expect(screen.queryByText("Readiness & Policy Checks")).not.toBeInTheDocument();
     unmount();
 
     const minimalClient = {
@@ -485,7 +486,8 @@ describe("PRDetailView Workflow Checks tab (#191)", () => {
       await screen.findByText("upgrade PR Checks tab to Actions-style list"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
-    expect(screen.getByText("Readiness & Policy Checks")).toBeInTheDocument();
+    expect(await screen.findByText(/No workflow runs for this commit/i)).toBeInTheDocument();
+    expect(screen.queryByText("Readiness & Policy Checks")).not.toBeInTheDocument();
   });
 });
 

@@ -1344,24 +1344,6 @@ export function PRDetailView({
                 }
                 onRunsChanged={refreshWorkflowRuns}
               />
-
-              <Panel title="Readiness & Policy Checks">
-                <ul className="space-y-2 text-xs">
-                  <li className="flex items-center justify-between">
-                    <span>Commit cryptographic signature</span>
-                    <VerifiedBadge
-                      status={signature?.status ?? pr.head_signature_status}
-                      compact
-                    />
-                  </li>
-                  <li className="flex items-center justify-between">
-                    <span>Stack rebase status</span>
-                    <Badge variant={pr.needs_rebase ? "warning" : "success"}>
-                      {pr.needs_rebase ? "Rebase required" : "Clean"}
-                    </Badge>
-                  </li>
-                </ul>
-              </Panel>
             </div>
           )}
 
