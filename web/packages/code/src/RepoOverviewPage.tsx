@@ -20,9 +20,13 @@ import {
   apiClient,
   buildCodePath,
   buildCommitPath,
+  buildCommitsPath,
+  clearPersistedRepoRef,
   encodePathSegments,
+  getPersistedRepoRef,
   resolveCommitDisplayMessage,
   resolveRefAndPath,
+  setPersistedRepoRef,
   shortenRefName,
   useOptionalAuth,
   type LanguageBreakdown,
@@ -228,7 +232,9 @@ export function RepoOverviewPage({
   const client = clientProp ?? auth?.client ?? apiClient;
   const isAuthenticated = auth?.session.authenticated ?? false;
   const [overview, setOverview] = useState<RepoOverviewResponse | null>(null);
-  const [activeRef, setActiveRef] = useState<string>(initialRef ?? "");
+  const [activeRef, setActiveRef] = useState<string>(
+    () => initialRef || getPersistedRepoRef(org, repo) || "",
+  );
   const [mode, setMode] = useState<"tree" | "blob">(initialMode);
   const [currentPath, setCurrentPath] = useState<string>(initialPath);
   const isSplitFileView = mode === "blob" || (mode === "tree" && currentPath !== "");
@@ -478,9 +484,10 @@ export function RepoOverviewPage({
 
   // Sync props when route changes from shell
   useEffect(() => {
-    let nextRef = initialRef ?? "";
+    let nextRef = initialRef || getPersistedRepoRef(org, repo) || "";
     let nextPath = initialPath;
     if (
+      initialRef &&
       nextRef &&
       !nextRef.includes("/") &&
       nextPath &&
@@ -545,9 +552,10 @@ export function RepoOverviewPage({
       setNotFound(false);
 
       try {
-        let targetRef = requestedRef ?? "";
+        const persistedRef = !requestedRef ? getPersistedRepoRef(org, repo) : undefined;
+        let targetRef = requestedRef || persistedRef || "";
         let targetPath = initialPath;
-        if (targetRef && !targetRef.includes("/") && targetPath) {
+        if (requestedRef && targetRef && !targetRef.includes("/") && targetPath) {
           const tail = `${targetRef}/${targetPath}`;
           const repoKey = `${org}/${repo}`;
           if (loadedRefsRef.current.key === repoKey && loadedRefsRef.current.refs.length > 0) {
@@ -578,10 +586,41 @@ export function RepoOverviewPage({
           }
         }
 
-        const data = await client.getRepoOverview(org, repo, targetRef || undefined);
+        let data: RepoOverviewResponse;
+        try {
+          data = await client.getRepoOverview(org, repo, targetRef || undefined);
+        } catch (overviewErr) {
+          const isStalePersistedRef =
+            Boolean(targetRef) &&
+            (Boolean(persistedRef) ||
+              shortenRefName(targetRef) === getPersistedRepoRef(org, repo));
+          if (
+            overviewErr instanceof ApiError &&
+            overviewErr.status === 404 &&
+            isStalePersistedRef
+          ) {
+            clearPersistedRepoRef(org, repo);
+            targetRef = "";
+            data = await client.getRepoOverview(org, repo, undefined);
+            if (requestedRef && typeof window !== "undefined") {
+              const fallbackUrl = buildCodePath(
+                org,
+                repo,
+                initialMode,
+                data.ref || data.default_branch,
+                targetPath,
+                data.default_branch,
+              );
+              window.history.replaceState(null, "", fallbackUrl);
+            }
+          } else {
+            throw overviewErr;
+          }
+        }
         setOverview(data);
         const resolvedRef = data.ref || targetRef || data.default_branch || "main";
         setActiveRef(resolvedRef);
+        setPersistedRepoRef(org, repo, resolvedRef, data.default_branch);
         setCurrentPath(targetPath);
         const nextRefs = data.refs ?? [];
         loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
@@ -686,6 +725,7 @@ export function RepoOverviewPage({
     setRefMenuOpen(false);
     setRefSearch("");
     setActiveRef(nextRef);
+    setPersistedRepoRef(org, repo, nextRef, overview?.default_branch);
     syncUrl(mode, nextRef, currentPath);
     setContentLoading(true);
     setError(null);
@@ -693,6 +733,7 @@ export function RepoOverviewPage({
     try {
       const data = await client.getRepoOverview(org, repo, nextRef);
       setOverview(data);
+      setPersistedRepoRef(org, repo, data.ref || nextRef, data.default_branch);
       const nextRefs = data.refs ?? [];
       loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
       setRefs(nextRefs);
@@ -2130,7 +2171,7 @@ export function RepoOverviewPage({
                     <button
                       type="button"
                       onClick={() => {
-                        const commitsUrl = `/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(displayRef)}`;
+                        const commitsUrl = buildCommitsPath(org, repo, displayRef);
                         if (onNavigate) {
                           onNavigate(commitsUrl);
                         } else if (typeof window !== "undefined") {

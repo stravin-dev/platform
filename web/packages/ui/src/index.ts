@@ -156,11 +156,22 @@ export {
 export {
   buildCodePath,
   buildCommitPath,
+  buildCommitsPath,
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
   splitRepoSlug,
 } from "./refUrl";
+
+export {
+  REPO_REF_STORAGE_KEY,
+  clearPersistedRepoRef,
+  clearPersistedRepoRefs,
+  getPersistedRepoRef,
+  setPersistedRepoRef,
+  subscribePersistedRepoRefs,
+  usePersistedRepoRef,
+} from "./repoRefStore";
 
 export {
   CommitShaActions,

@@ -1,13 +1,21 @@
 import {
   buildCodePath,
   buildCommitPath,
+  buildCommitsPath,
   encodePathSegments,
   resolveRefAndPath,
   shortenRefName,
   type SearchCategory,
 } from "@stravin/ui";
 
-export { buildCodePath, buildCommitPath, encodePathSegments, resolveRefAndPath, shortenRefName };
+export {
+  buildCodePath,
+  buildCommitPath,
+  buildCommitsPath,
+  encodePathSegments,
+  resolveRefAndPath,
+  shortenRefName,
+};
 
 export type RepoTabKind = "pulls" | "actions" | "queue" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";

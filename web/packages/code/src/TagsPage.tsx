@@ -7,8 +7,13 @@ import {
   apiClient,
   buildCodePath,
   buildCommitPath,
+  clearPersistedRepoRef,
   encodePathSegments,
+  getPersistedRepoRef,
+  setPersistedRepoRef,
+  shortenRefName,
   useOptionalAuth,
+  usePersistedRepoRef,
   type RefEntry,
   type StravinApiClient,
 } from "@stravin/ui";
@@ -80,6 +85,9 @@ export function TagsPage({
     try {
       await client.deleteRepoTag(`${org}/${repo}`, tagName);
       setTags((prev) => prev.filter((t) => t.short_name !== tagName));
+      if (getPersistedRepoRef(org, repo) === shortenRefName(tagName)) {
+        clearPersistedRepoRef(org, repo);
+      }
       setConfirmingTag(null);
       setNotice(`Deleted tag ${tagName}.`);
     } catch (err) {
@@ -90,13 +98,17 @@ export function TagsPage({
     }
   };
 
+  const persistedRef = usePersistedRepoRef(org, repo);
   const repoBaseUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`;
+  const backToCodeUrl = persistedRef
+    ? buildCodePath(org, repo, "tree", persistedRef)
+    : repoBaseUrl;
 
   return (
     <div className="w-full space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
         <div className="flex items-center gap-2.5">
-          <Button size="sm" variant="ghost" onClick={() => navigateTo(repoBaseUrl)}>
+          <Button size="sm" variant="ghost" onClick={() => navigateTo(backToCodeUrl)}>
             ← {org}/{repo}
           </Button>
           <h1 className="font-display text-lg font-semibold text-text-primary">Tags</h1>
@@ -161,7 +173,10 @@ export function TagsPage({
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => navigateTo(tagTreeUrl)}
+                      onClick={() => {
+                        setPersistedRepoRef(org, repo, tag.short_name || tag.name);
+                        navigateTo(tagTreeUrl);
+                      }}
                       className="cursor-pointer truncate font-mono font-semibold text-link hover:underline"
                     >
                       {tag.short_name}

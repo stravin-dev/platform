@@ -19,7 +19,10 @@ import {
   StravinMark,
   ThemeProvider,
   ThemeToggle,
+  buildCodePath,
+  setPersistedRepoRef,
   useAuth,
+  usePersistedRepoRef,
   type RepoVisibility,
   type RepositoryItem,
   type SessionUser,
@@ -505,12 +508,47 @@ function ShellLayout() {
     };
   }, [client, locationPath, parsed]);
 
+  const persistedRepoRef = usePersistedRepoRef(activeOrg, activeRepo);
+
+  useEffect(() => {
+    if (effectiveRoute.kind === "code" && effectiveRoute.ref && !effectiveRoute.path) {
+      setPersistedRepoRef(
+        effectiveRoute.org,
+        effectiveRoute.repo,
+        effectiveRoute.ref,
+        matchedOwnerRepo?.default_branch,
+      );
+    } else if (effectiveRoute.kind === "commits" && effectiveRoute.ref) {
+      const isSingleCommitUrl =
+        locationPath.includes("/commit/") && !locationPath.includes("/commits/");
+      if (!isSingleCommitUrl) {
+        setPersistedRepoRef(
+          effectiveRoute.org,
+          effectiveRoute.repo,
+          effectiveRoute.ref,
+          matchedOwnerRepo?.default_branch,
+        );
+      }
+    }
+  }, [effectiveRoute, locationPath, matchedOwnerRepo?.default_branch]);
+
   const navigateRepoTab = (tab: "code" | RepoTabKind) => {
     if (!activeOrg || !activeRepo) return;
     const orgUrl = encodePathSegments(activeOrg);
     const repoUrl = encodeURIComponent(activeRepo);
     if (tab === "code") {
-      navigate(`/${orgUrl}/${repoUrl}`);
+      navigate(
+        persistedRepoRef
+          ? buildCodePath(
+              activeOrg,
+              activeRepo,
+              "tree",
+              persistedRepoRef,
+              "",
+              matchedOwnerRepo?.default_branch,
+            )
+          : `/${orgUrl}/${repoUrl}`,
+      );
     } else if (activeOrg.includes("/")) {
       navigate(`/${orgUrl}/${repoUrl}/-/${tab}`);
     } else {

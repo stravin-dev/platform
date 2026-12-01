@@ -78,6 +78,20 @@ export function buildCommitPath(org: string, repo: string, oid: string): string 
 }
 
 /**
+ * Builds a commit history URL for a repository ref, preserving nested-org "/-/" rules.
+ */
+export function buildCommitsPath(org: string, repo: string, ref?: string): string {
+  const orgUrl = encodePathSegments(org);
+  const repoUrl = encodeURIComponent(repo);
+  const sep = org.includes("/") ? "/-/" : "/";
+  const shortRef = shortenRefName(ref ?? "");
+  if (shortRef) {
+    return `/${orgUrl}/${repoUrl}${sep}commits/${encodePathSegments(shortRef)}`;
+  }
+  return `/${orgUrl}/${repoUrl}${sep}commits`;
+}
+
+/**
  * Splits an unencoded "<ref>/<path...>" tail against known repository refs
  * using longest-prefix matching on "/" segment boundaries.
  */
