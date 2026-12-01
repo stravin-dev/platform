@@ -58,6 +58,7 @@ export type ParsedRoute =
       tab: RepoTabKind;
       prId?: string;
       prTab?: PRTabKind;
+      prCommitSha?: string;
       runId?: string;
     };
 
@@ -126,6 +127,7 @@ export function buildPullsPath(
   repo: string,
   prId?: string,
   prTab?: PRTabKind,
+  commitSha?: string,
 ): string {
   const orgUrl = encodePathSegments(org);
   const repoUrl = encodeURIComponent(repo);
@@ -134,6 +136,9 @@ export function buildPullsPath(
     : `/${orgUrl}/${repoUrl}/pulls`;
   if (!prId) return base;
   const prBase = `${base}/${encodeURIComponent(prId)}`;
+  if (commitSha) {
+    return `${prBase}/commits/${encodeURIComponent(commitSha)}`;
+  }
   return prTab && prTab !== "overview" ? `${prBase}/${prTab}` : prBase;
 }
 
@@ -256,6 +261,17 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       }
       if (isRepoTab(action)) {
         if (action === "pulls" && rest[1]) {
+          if (rest[2] === "commits" && rest[3]) {
+            return {
+              kind: "repo-tab",
+              org,
+              repo,
+              tab: "pulls",
+              prId: rest[1],
+              prTab: "files",
+              prCommitSha: rest[3],
+            };
+          }
           const prTab = parsePRTab(rest[2]);
           return {
             kind: "repo-tab",
@@ -321,6 +337,17 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (isRepoTab(third)) {
     if (third === "pulls" && segments[3]) {
+      if (segments[4] === "commits" && segments[5]) {
+        return {
+          kind: "repo-tab",
+          org,
+          repo,
+          tab: "pulls",
+          prId: segments[3],
+          prTab: "files",
+          prCommitSha: segments[5],
+        };
+      }
       const prTab = parsePRTab(segments[4]);
       return {
         kind: "repo-tab",
@@ -404,6 +431,28 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       repo: prefix[prefix.length - 1] ?? "",
       tab: "pulls",
       prId: segments[segments.length - 1]!,
+    };
+  }
+
+  // Nested org PR commit-scoped diff deep-link without /-/:
+  // /{org}/{suborg...}/{repo}/pulls/{prId}/commits/{sha} (org depth 1..3 -> 7..9 total segments)
+  if (
+    segments.length >= 7 &&
+    segments.length <= MAX_ORG_SEGMENTS + 5 &&
+    segments[segments.length - 4] === "pulls" &&
+    segments[segments.length - 3] &&
+    segments[segments.length - 2] === "commits" &&
+    segments[segments.length - 1]
+  ) {
+    const prefix = segments.slice(0, -4);
+    return {
+      kind: "repo-tab",
+      org: prefix.slice(0, -1).join("/"),
+      repo: prefix[prefix.length - 1] ?? "",
+      tab: "pulls",
+      prId: segments[segments.length - 3]!,
+      prTab: "files",
+      prCommitSha: segments[segments.length - 1]!,
     };
   }
 

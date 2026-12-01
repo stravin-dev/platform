@@ -1231,9 +1231,36 @@ func (s *Service) resolvePRCommitOIDs(ctx context.Context, tenantID string, pr *
 	return baseOID, headOID
 }
 
+// PRDiffOptions scopes a pull request diff to a single commit or an explicit commit range within the PR.
+type PRDiffOptions struct {
+	CommitOID string
+	BaseOID   string
+	HeadOID   string
+}
+
+func isValidGitOID(oid string) bool {
+	if len(oid) != 40 && len(oid) != 64 {
+		return false
+	}
+	for i := 0; i < len(oid); i++ {
+		c := oid[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
 // GetPRDiff fetches the incremental diff for a PR from Core's GitData gRPC service.
 // When stacked, base_oid is automatically the parent PR's head_commit_oid.
 func (s *Service) GetPRDiff(ctx context.Context, prID string) (*GetDiffResponse, error) {
+	return s.GetPRDiffWithOptions(ctx, prID, PRDiffOptions{})
+}
+
+// GetPRDiffWithOptions fetches either the full PR diff or a commit/range-scoped diff
+// validated against the PR's actual commit list.
+func (s *Service) GetPRDiffWithOptions(ctx context.Context, prID string, opts PRDiffOptions) (*GetDiffResponse, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -1241,18 +1268,127 @@ func (s *Service) GetPRDiff(ctx context.Context, prID string) (*GetDiffResponse,
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
 	}
+
+	commitOID := strings.ToLower(strings.TrimSpace(opts.CommitOID))
+	reqBaseOID := strings.ToLower(strings.TrimSpace(opts.BaseOID))
+	reqHeadOID := strings.ToLower(strings.TrimSpace(opts.HeadOID))
+
+	if commitOID != "" && (reqBaseOID != "" || reqHeadOID != "") {
+		return nil, fmt.Errorf("%w: commit cannot be combined with base_oid or head_oid", ErrInvalidArgument)
+	}
+	if (reqBaseOID != "" && reqHeadOID == "") || (reqBaseOID == "" && reqHeadOID != "") {
+		return nil, fmt.Errorf("%w: base_oid and head_oid must both be provided", ErrInvalidArgument)
+	}
+	if commitOID != "" && !isValidGitOID(commitOID) {
+		return nil, fmt.Errorf("%w: invalid commit OID", ErrInvalidArgument)
+	}
+	if reqBaseOID != "" && (!isValidGitOID(reqBaseOID) || !isValidGitOID(reqHeadOID)) {
+		return nil, fmt.Errorf("%w: invalid base_oid or head_oid", ErrInvalidArgument)
+	}
+
 	pr, err := s.store.GetPullRequest(ctx, tenantID, prID)
 	if err != nil {
 		return nil, err
 	}
 	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, pr.RepoID)
-	baseOID, headOID := s.resolvePRCommitOIDs(ctx, tenantID, pr, coreTenant, coreRepo)
-	return s.gitData.GetDiff(tenant.WithTenant(ctx, coreTenant), &GetDiffRequest{
+	prBaseOID, prHeadOID := s.resolvePRCommitOIDs(ctx, tenantID, pr, coreTenant, coreRepo)
+	coreCtx := tenant.WithTenant(ctx, coreTenant)
+
+	// Unscoped full PR diff.
+	if commitOID == "" && reqBaseOID == "" && reqHeadOID == "" {
+		return s.gitData.GetDiff(coreCtx, &GetDiffRequest{
+			TenantID: coreTenant,
+			RepoID:   coreRepo,
+			BaseOID:  prBaseOID,
+			HeadOID:  prHeadOID,
+			ThreeDot: true,
+		})
+	}
+
+	// Fetch the PR's commit list to validate requested OID(s) belong to this PR.
+	ref := prHeadOID
+	if ref == "" {
+		ref = pr.SourceBranch
+	}
+	logResp, err := s.gitData.GetCommitLog(coreCtx, &GetCommitLogRequest{
 		TenantID: coreTenant,
 		RepoID:   coreRepo,
-		BaseOID:  baseOID,
-		HeadOID:  headOID,
-		ThreeDot: true,
+		Ref:      ref,
+		Limit:    MaxCommitLogLimit,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	prCommits := make([]CommitEntry, 0)
+	prCommitIndex := make(map[string]int)
+	if logResp != nil {
+		for i := range logResp.Commits {
+			c := logResp.Commits[i]
+			if prBaseOID != "" && strings.EqualFold(c.OID, prBaseOID) {
+				break
+			}
+			prCommitIndex[strings.ToLower(c.OID)] = len(prCommits)
+			prCommits = append(prCommits, c)
+		}
+	}
+
+	if commitOID != "" {
+		idx, ok := prCommitIndex[commitOID]
+		if !ok {
+			return nil, fmt.Errorf("%w: commit %s does not belong to pull request", ErrNotFound, commitOID)
+		}
+		target := prCommits[idx]
+		var diffBase string
+		switch {
+		case len(target.ParentOIDs) > 0 && strings.TrimSpace(target.ParentOIDs[0]) != "":
+			diffBase = target.ParentOIDs[0]
+		case idx+1 < len(prCommits):
+			diffBase = prCommits[idx+1].OID
+		default:
+			diffBase = prBaseOID
+		}
+		return s.gitData.GetDiff(coreCtx, &GetDiffRequest{
+			TenantID: coreTenant,
+			RepoID:   coreRepo,
+			BaseOID:  diffBase,
+			HeadOID:  target.OID,
+			ThreeDot: false,
+		})
+	}
+
+	// Range diff: base_oid..head_oid.
+	headIdx, headOK := prCommitIndex[reqHeadOID]
+	if !headOK {
+		return nil, fmt.Errorf("%w: head_oid %s does not belong to pull request", ErrNotFound, reqHeadOID)
+	}
+	resolvedHead := prCommits[headIdx].OID
+
+	var resolvedBase string
+	if prBaseOID != "" && strings.EqualFold(reqBaseOID, prBaseOID) {
+		resolvedBase = prBaseOID
+	} else if baseIdx, baseOK := prCommitIndex[reqBaseOID]; baseOK {
+		// prCommits is newest-first, so base must be strictly older (higher index) than head.
+		if baseIdx <= headIdx {
+			return nil, fmt.Errorf("%w: base_oid must precede head_oid in pull request history", ErrInvalidArgument)
+		}
+		resolvedBase = prCommits[baseIdx].OID
+	} else if len(prCommits) > 0 {
+		oldest := prCommits[len(prCommits)-1]
+		if len(oldest.ParentOIDs) > 0 && strings.EqualFold(strings.TrimSpace(oldest.ParentOIDs[0]), reqBaseOID) {
+			resolvedBase = strings.TrimSpace(oldest.ParentOIDs[0])
+		}
+	}
+	if resolvedBase == "" {
+		return nil, fmt.Errorf("%w: base_oid %s does not belong to pull request", ErrNotFound, reqBaseOID)
+	}
+
+	return s.gitData.GetDiff(coreCtx, &GetDiffRequest{
+		TenantID: coreTenant,
+		RepoID:   coreRepo,
+		BaseOID:  resolvedBase,
+		HeadOID:  resolvedHead,
+		ThreeDot: false,
 	})
 }
 

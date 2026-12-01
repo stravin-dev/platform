@@ -360,7 +360,12 @@ func (h *Handler) handleGetPRDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	diff, err := h.svc.GetPRDiff(r.Context(), prID)
+	q := r.URL.Query()
+	diff, err := h.svc.GetPRDiffWithOptions(r.Context(), prID, PRDiffOptions{
+		CommitOID: q.Get("commit"),
+		BaseOID:   q.Get("base_oid"),
+		HeadOID:   q.Get("head_oid"),
+	})
 	if err != nil {
 		writeError(w, err)
 		return

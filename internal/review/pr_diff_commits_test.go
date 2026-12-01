@@ -347,3 +347,168 @@ func TestPRDiffAndCommits_NestedSubOrgCatalogCoreKeys_HTTP(t *testing.T) {
 		t.Fatalf("ListTree got (%+v, %v)", tree, err)
 	}
 }
+
+func TestPRDiffCommitAndRangeScoping_HTTP(t *testing.T) {
+	store := NewMemoryStore()
+	git := newSpyGitDataClient()
+	svc := NewService(store, WithGitDataClient(git))
+	h := NewHandler(svc)
+	ctx := tenant.WithTenant(context.Background(), "default")
+
+	const (
+		coreTenant = "default"
+		coreRepo   = "repo_scoped_186"
+		coreKey    = coreTenant + "/" + coreRepo
+		baseOID    = "0000000000000000000000000000000000000000"
+		commit1OID = "1111111111111111111111111111111111111111"
+		commit2OID = "2222222222222222222222222222222222222222"
+		commit3OID = "3333333333333333333333333333333333333333"
+		foreignOID = "9999999999999999999999999999999999999999"
+	)
+
+	if err := store.CreateRepository(ctx, &Repository{
+		ID:            coreRepo,
+		TenantID:      "default",
+		OwnerType:     RepoOwnerTypeOrg,
+		OwnerSlug:     "acme",
+		Name:          "widgets",
+		FullName:      "acme/widgets",
+		CoreTenantID:  coreTenant,
+		CoreRepoID:    coreRepo,
+		Visibility:    RepoVisibilityPrivate,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("CreateRepository: %v", err)
+	}
+
+	git.refsByKey[coreKey] = []RefEntry{
+		{Name: "refs/heads/main", ShortName: "main", TargetOID: baseOID, Kind: "branch", IsDefault: true},
+		{Name: "refs/heads/feat/scoped", ShortName: "feat/scoped", TargetOID: commit3OID, Kind: "branch"},
+	}
+	git.logByKey[coreKey] = map[string][]CommitEntry{
+		commit3OID: {
+			{OID: commit3OID, ShortOID: commit3OID[:7], ParentOIDs: []string{commit2OID}, Subject: "commit 3"},
+			{OID: commit2OID, ShortOID: commit2OID[:7], ParentOIDs: []string{commit1OID}, Subject: "commit 2"},
+			{OID: commit1OID, ShortOID: commit1OID[:7], ParentOIDs: []string{baseOID}, Subject: "commit 1"},
+			{OID: baseOID, ShortOID: baseOID[:7], Subject: "base"},
+		},
+	}
+	git.diffByKey[coreKey] = map[string]*GetDiffResponse{
+		baseOID + ".." + commit3OID: {
+			BaseOID: baseOID,
+			HeadOID: commit3OID,
+			Files:   []DiffFileEntry{{Path: "all.go", ChangeKind: "modify", Additions: 30, Deletions: 5}},
+		},
+		commit1OID + ".." + commit2OID: {
+			BaseOID: commit1OID,
+			HeadOID: commit2OID,
+			Files:   []DiffFileEntry{{Path: "two.go", ChangeKind: "add", Additions: 12, Deletions: 0}},
+		},
+		baseOID + ".." + commit1OID: {
+			BaseOID: baseOID,
+			HeadOID: commit1OID,
+			Files:   []DiffFileEntry{{Path: "one.go", ChangeKind: "add", Additions: 5, Deletions: 0}},
+		},
+		commit1OID + ".." + commit3OID: {
+			BaseOID: commit1OID,
+			HeadOID: commit3OID,
+			Files: []DiffFileEntry{
+				{Path: "two.go", ChangeKind: "add", Additions: 12, Deletions: 0},
+				{Path: "three.go", ChangeKind: "modify", Additions: 7, Deletions: 2},
+			},
+		},
+	}
+
+	pr, err := svc.OpenPR(ctx, OpenPRInput{
+		RepoID:       "acme/widgets",
+		Title:        "Scoped diff PR",
+		AuthorID:     "usr_alice",
+		SourceBranch: "feat/scoped",
+		TargetBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+
+	escapedRepo := url.PathEscape("acme/widgets")
+	doGet := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		target := "/v1/repos/" + escapedRepo + "/pulls/" + pr.ID + "/diff"
+		if query != "" {
+			target += "?" + query
+		}
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set(tenant.HeaderName, "default")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Single commit diff (commit 2 against parent commit 1).
+	rec := doGet("commit=" + commit2OID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("single commit diff status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var singleOut GetDiffResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &singleOut); err != nil {
+		t.Fatalf("unmarshal single diff: %v", err)
+	}
+	if singleOut.BaseOID != commit1OID || singleOut.HeadOID != commit2OID || len(singleOut.Files) != 1 || singleOut.Files[0].Path != "two.go" {
+		t.Fatalf("unexpected single commit diff: %+v", singleOut)
+	}
+	if last := git.diffCalls[len(git.diffCalls)-1]; last.ThreeDot {
+		t.Fatalf("expected ThreeDot=false for single commit diff, got %+v", last)
+	}
+
+	// 2. Oldest commit in PR diffed against PR base.
+	rec = doGet("commit=" + commit1OID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first commit diff status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var firstOut GetDiffResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &firstOut); err != nil {
+		t.Fatalf("unmarshal first commit diff: %v", err)
+	}
+	if firstOut.BaseOID != baseOID || firstOut.HeadOID != commit1OID || len(firstOut.Files) != 1 || firstOut.Files[0].Path != "one.go" {
+		t.Fatalf("unexpected first commit diff: %+v", firstOut)
+	}
+
+	// 3. Contiguous range diff (commit1..commit3).
+	rec = doGet("base_oid=" + commit1OID + "&head_oid=" + commit3OID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("range diff status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rangeOut GetDiffResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &rangeOut); err != nil {
+		t.Fatalf("unmarshal range diff: %v", err)
+	}
+	if rangeOut.BaseOID != commit1OID || rangeOut.HeadOID != commit3OID || len(rangeOut.Files) != 2 {
+		t.Fatalf("unexpected range diff: %+v", rangeOut)
+	}
+
+	// 4. Security & validation rejections.
+	badCases := []struct {
+		name       string
+		query      string
+		wantStatus int
+	}{
+		{"foreign commit OID", "commit=" + foreignOID, http.StatusNotFound},
+		{"foreign head_oid", "base_oid=" + baseOID + "&head_oid=" + foreignOID, http.StatusNotFound},
+		{"foreign base_oid", "base_oid=" + foreignOID + "&head_oid=" + commit3OID, http.StatusNotFound},
+		{"invalid commit format", "commit=not-a-valid-sha", http.StatusBadRequest},
+		{"invalid base_oid format", "base_oid=../etc&head_oid=" + commit3OID, http.StatusBadRequest},
+		{"commit combined with base_oid", "commit=" + commit2OID + "&base_oid=" + baseOID, http.StatusBadRequest},
+		{"missing head_oid", "base_oid=" + baseOID, http.StatusBadRequest},
+		{"missing base_oid", "head_oid=" + commit2OID, http.StatusBadRequest},
+		{"reversed range order", "base_oid=" + commit3OID + "&head_oid=" + commit1OID, http.StatusBadRequest},
+		{"identical base and head", "base_oid=" + commit2OID + "&head_oid=" + commit2OID, http.StatusBadRequest},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doGet(tc.query)
+			if resp.Code != tc.wantStatus {
+				t.Fatalf("query %q: status=%d, want %d (body=%s)", tc.query, resp.Code, tc.wantStatus, resp.Body.String())
+			}
+		})
+	}
+}

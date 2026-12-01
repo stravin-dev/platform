@@ -863,6 +863,7 @@ function ShellLayout() {
               repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
               initialPrId={effectiveRoute.prId ?? null}
               activePrTab={effectiveRoute.prId ? (effectiveRoute.prTab ?? "overview") : undefined}
+              activePrCommitSha={effectiveRoute.prCommitSha ?? null}
               onSelectPr={(prId) =>
                 navigate(
                   buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId ?? undefined),
@@ -876,6 +877,28 @@ function ShellLayout() {
               }}
               buildPrTabUrl={(prId, tab) =>
                 buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId, tab)
+              }
+              onSelectPrCommitSha={(sha) => {
+                if (!effectiveRoute.prId) return;
+                navigate(
+                  sha
+                    ? buildPullsPath(
+                        effectiveRoute.org,
+                        effectiveRoute.repo,
+                        effectiveRoute.prId,
+                        "files",
+                        sha,
+                      )
+                    : buildPullsPath(
+                        effectiveRoute.org,
+                        effectiveRoute.repo,
+                        effectiveRoute.prId,
+                        "files",
+                      ),
+                );
+              }}
+              buildPrCommitUrl={(prId, sha) =>
+                buildPullsPath(effectiveRoute.org, effectiveRoute.repo, prId, "files", sha)
               }
             />
           ) : effectiveRoute.tab === "actions" ? (

@@ -86,17 +86,18 @@ func isPRTabSegment(seg string) bool {
 	return seg == "overview" || seg == "commits" || seg == "checks" || seg == "files"
 }
 
-// parsePRRoute matches legacy /{tenant}/{repo}/pulls/{id}[/{tab}],
-// nested-org /{org_path}/{repo}/pulls/{id}[/{tab}], and bounded nested-org
-// /{org_path}/{repo}/-/pulls/{id}[/{tab}] routes.
+// parsePRRoute matches legacy /{tenant}/{repo}/pulls/{id}[/{tab}|/commits/{sha}],
+// nested-org /{org_path}/{repo}/pulls/{id}[/{tab}|/commits/{sha}], and bounded nested-org
+// /{org_path}/{repo}/-/pulls/{id}[/{tab}|/commits/{sha}] routes.
 func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 	trimmed := strings.Trim(path.Clean("/"+urlPath), "/")
 	parts := strings.Split(trimmed, "/")
 	for i, seg := range parts {
 		if seg == "-" {
-			// /{org_path...}/{repo}/-/pulls/{id}[/{tab}]
+			// /{org_path...}/{repo}/-/pulls/{id}[/{tab}|/commits/{sha}]
 			hasTab := len(parts) == i+4 && isPRTabSegment(parts[i+3])
-			if i >= 2 && i <= 6 && (len(parts) == i+3 || hasTab) && parts[i+1] == "pulls" {
+			hasCommitScope := len(parts) == i+5 && parts[i+3] == "commits" && isSafePathSegment(parts[i+4])
+			if i >= 2 && i <= 6 && (len(parts) == i+3 || hasTab || hasCommitScope) && parts[i+1] == "pulls" {
 				for _, p := range parts[:i] {
 					if !isSafePathSegment(p) {
 						return "", "", "", false
@@ -111,7 +112,9 @@ func parsePRRoute(urlPath string) (tenantID, repoID, prID string, ok bool) {
 		}
 	}
 	effective := parts
-	if len(parts) >= 5 && len(parts) <= 8 && parts[len(parts)-3] == "pulls" && isPRTabSegment(parts[len(parts)-1]) {
+	if len(parts) >= 6 && len(parts) <= 9 && parts[len(parts)-4] == "pulls" && parts[len(parts)-2] == "commits" && isSafePathSegment(parts[len(parts)-1]) {
+		effective = parts[:len(parts)-2]
+	} else if len(parts) >= 5 && len(parts) <= 8 && parts[len(parts)-3] == "pulls" && isPRTabSegment(parts[len(parts)-1]) {
 		effective = parts[:len(parts)-1]
 	}
 	if len(effective) < 4 || len(effective) > 7 || effective[len(effective)-2] != "pulls" {

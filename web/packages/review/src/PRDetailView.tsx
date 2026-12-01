@@ -18,11 +18,11 @@ import {
   ResponsiveDrawer,
   VerifiedBadge,
   buildCodePath,
-  buildCommitPath,
   useAuth,
   type CommitSignature,
   type InlineComment,
   type PullRequest,
+  type PullRequestDiffOptions,
   type ReviewDecision,
   type ReviewItem,
   type StackMergeMode,
@@ -32,6 +32,14 @@ import {
 } from "@stravin/ui";
 import { StackStrip } from "./StackStrip";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
+import {
+  CommitContextBanner,
+  CommitScopeSelector,
+  buildPRCommitDiffUrl,
+  resolveRangeBaseOid,
+  splitRepoSlug,
+  type PRDiffScope,
+} from "./PRCommitScopeControls";
 import { matchWorkflowRunsForPR } from "./prChecks";
 import { MergeQueueBox } from "@stravin/gate";
 import { SymbolHoverPopover } from "@stravin/index-client";
@@ -80,21 +88,19 @@ function groupThreads(comments: InlineComment[]): Map<string, InlineComment[]> {
   return map;
 }
 
-function splitRepoId(repoId: string): { org: string; repo: string } | null {
-  const segments = repoId.split("/").filter(Boolean);
-  if (segments.length < 2) return null;
-  return {
-    org: segments.slice(0, -1).join("/"),
-    repo: segments[segments.length - 1]!,
-  };
-}
-
 interface CommitShaActionsProps {
   repoId: string;
   oid: string;
+  commitDiffHref: string;
+  onSelectCommit?: () => void;
 }
 
-function CommitShaActions({ repoId, oid }: CommitShaActionsProps) {
+function CommitShaActions({
+  repoId,
+  oid,
+  commitDiffHref,
+  onSelectCommit,
+}: CommitShaActionsProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -107,10 +113,7 @@ function CommitShaActions({ repoId, oid }: CommitShaActionsProps) {
   }, []);
 
   const shortOid = oid.slice(0, 7);
-  const parsedRepo = splitRepoId(repoId);
-  const commitDetailHref = parsedRepo
-    ? buildCommitPath(parsedRepo.org, parsedRepo.repo, oid)
-    : `#commit-${encodeURIComponent(oid)}`;
+  const parsedRepo = splitRepoSlug(repoId);
   const browseTreeHref = parsedRepo
     ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", oid)
     : `#tree-${encodeURIComponent(oid)}`;
@@ -134,8 +137,22 @@ function CommitShaActions({ repoId, oid }: CommitShaActionsProps) {
   return (
     <div className="inline-flex shrink-0 items-center overflow-hidden rounded-md border border-border-subtle bg-canvas">
       <a
-        href={commitDetailHref}
+        href={commitDiffHref}
         title={oid}
+        onClick={(e) => {
+          if (
+            !onSelectCommit ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.shiftKey ||
+            e.altKey ||
+            e.button !== 0
+          ) {
+            return;
+          }
+          e.preventDefault();
+          onSelectCommit();
+        }}
         className="inline-flex h-7 items-center px-2 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
       >
         {shortOid}
@@ -213,6 +230,9 @@ export interface PRDetailViewProps {
   activeTab?: PRDetailTab;
   onTabChange?: (tab: PRDetailTab) => void;
   buildTabUrl?: (tab: PRDetailTab) => string;
+  selectedCommitSha?: string | null;
+  onSelectCommitSha?: (sha: string | null) => void;
+  buildCommitDiffUrl?: (sha: string) => string;
 }
 
 export function PRDetailView({
@@ -223,6 +243,9 @@ export function PRDetailView({
   activeTab,
   onTabChange,
   buildTabUrl,
+  selectedCommitSha,
+  onSelectCommitSha,
+  buildCommitDiffUrl,
 }: PRDetailViewProps) {
   const { session, client } = useAuth();
   const [pr, setPr] = useState<PullRequest | null>(null);
@@ -235,7 +258,9 @@ export function PRDetailView({
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [runJobsById, setRunJobsById] = useState<Record<string, WorkflowJob[]>>({});
 
-  const [internalTab, setInternalTab] = useState<PRDetailTab>(activeTab ?? "overview");
+  const [internalTab, setInternalTab] = useState<PRDetailTab>(
+    activeTab ?? (selectedCommitSha ? "files" : "overview"),
+  );
   const tab = activeTab ?? internalTab;
   const selectTab = useCallback(
     (nextTab: PRDetailTab) => {
@@ -246,6 +271,10 @@ export function PRDetailView({
     },
     [activeTab, onTabChange],
   );
+  const [diffScope, setDiffScope] = useState<PRDiffScope>(() =>
+    selectedCommitSha ? { kind: "commit", oid: selectedCommitSha } : { kind: "all" },
+  );
+  const [diffLoading, setDiffLoading] = useState(false);
   const [viewMode, setViewMode] = useState<"split" | "unified">(() =>
     typeof window !== "undefined" && window.innerWidth < 1024 ? "unified" : "split",
   );
@@ -276,9 +305,8 @@ export function PRDetailView({
     setLoading(true);
     setError(null);
     try {
-      const [detail, diffRes, commitsRes, reviewList, commentList, allRuns] = await Promise.all([
+      const [detail, commitsRes, reviewList, commentList, allRuns] = await Promise.all([
         client.getPullRequest(repoId, prId),
-        client.getPullRequestDiff(repoId, prId).catch(() => ({ base_oid: "", head_oid: "", files: [] })),
         (typeof client.listPullRequestCommits === "function"
           ? client.listPullRequestCommits(repoId, prId)
           : Promise.resolve({ ref: "", total_commits: 0, commits: [], has_more: false })
@@ -293,7 +321,6 @@ export function PRDetailView({
       setPr(detail.pull_request);
       setStackMembers(detail.stack_members ?? []);
       setMergeMode(detail.pull_request.stack_merge_mode || "FULL_STACK_ATOMIC");
-      setFiles((diffRes.files ?? []).map(toDiffFileDescriptor));
       setCommits(commitsRes.commits ?? []);
       setReviews(reviewList);
       setComments(commentList);
@@ -334,14 +361,89 @@ export function PRDetailView({
 
   useEffect(() => {
     if (activeTab === undefined) {
-      setInternalTab("overview");
+      setInternalTab(selectedCommitSha ? "files" : "overview");
     }
     setDeleteSourceBranch(false);
-  }, [activeTab, repoId, prId]);
+    setSelectedFile(null);
+  }, [activeTab, repoId, prId, selectedCommitSha]);
+
+  useEffect(() => {
+    if (selectedCommitSha) {
+      setDiffScope({ kind: "commit", oid: selectedCommitSha });
+    } else if (selectedCommitSha === null) {
+      setDiffScope((prev) => (prev.kind === "commit" ? { kind: "all" } : prev));
+    }
+  }, [selectedCommitSha]);
+
+  useEffect(() => {
+    if (selectedCommitSha === undefined) {
+      setDiffScope({ kind: "all" });
+    }
+  }, [repoId, prId, selectedCommitSha]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const diffQueryOptions = useMemo<PullRequestDiffOptions | undefined>(() => {
+    if (diffScope.kind === "commit") {
+      return { commit: diffScope.oid };
+    }
+    if (diffScope.kind === "range") {
+      const baseOid = resolveRangeBaseOid(commits, diffScope.startOid, pr?.base_commit_oid ?? "");
+      if (baseOid && diffScope.endOid) {
+        return { baseOid, headOid: diffScope.endOid };
+      }
+    }
+    return undefined;
+  }, [commits, diffScope, pr?.base_commit_oid]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDiffLoading(true);
+    void client
+      .getPullRequestDiff(repoId, prId, diffQueryOptions)
+      .catch(() => ({ base_oid: "", head_oid: "", files: [] }))
+      .then((diffRes) => {
+        if (cancelled) return;
+        setFiles((diffRes.files ?? []).map(toDiffFileDescriptor));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setDiffLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, repoId, prId, diffQueryOptions]);
+
+  const resolveCommitDiffUrl = useCallback(
+    (sha: string) => {
+      if (buildCommitDiffUrl) return buildCommitDiffUrl(sha);
+      return buildPRCommitDiffUrl(repoId, prId, sha);
+    },
+    [buildCommitDiffUrl, prId, repoId],
+  );
+
+  const applyDiffScope = useCallback(
+    (nextScope: PRDiffScope) => {
+      setDiffScope(nextScope);
+      setSelectedFile(null);
+      if (nextScope.kind === "commit") {
+        if (onSelectCommitSha) {
+          onSelectCommitSha(nextScope.oid);
+        } else {
+          selectTab("files");
+        }
+        return;
+      }
+      if (selectedCommitSha && onSelectCommitSha) {
+        onSelectCommitSha(null);
+      }
+    },
+    [onSelectCommitSha, selectTab, selectedCommitSha],
+  );
 
   const threadsByFile = useMemo(() => {
     const byFile = new Map<string, Map<string, InlineComment[]>>();
@@ -1111,6 +1213,9 @@ export function PRDetailView({
                         {group.commits.map((c) => {
                           const shortOid = c.short_oid || c.oid.slice(0, 7);
                           const ts = commitTimestamp(c);
+                          const commitDiffHref = resolveCommitDiffUrl(c.oid);
+                          const openCommitDiff = () =>
+                            applyDiffScope({ kind: "commit", oid: c.oid });
                           return (
                             <li
                               key={c.oid}
@@ -1118,7 +1223,25 @@ export function PRDetailView({
                             >
                               <div className="min-w-0 flex-1 space-y-1">
                                 <p className="truncate text-sm font-medium text-text-primary">
-                                  {c.subject || shortOid}
+                                  <a
+                                    href={commitDiffHref}
+                                    onClick={(e) => {
+                                      if (
+                                        e.metaKey ||
+                                        e.ctrlKey ||
+                                        e.shiftKey ||
+                                        e.altKey ||
+                                        e.button !== 0
+                                      ) {
+                                        return;
+                                      }
+                                      e.preventDefault();
+                                      openCommitDiff();
+                                    }}
+                                    className="transition-colors hover:text-link hover:underline"
+                                  >
+                                    {c.subject || shortOid}
+                                  </a>
                                 </p>
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
                                   <Avatar
@@ -1148,7 +1271,12 @@ export function PRDetailView({
                                   signerEmail={c.author_email}
                                   compact
                                 />
-                                <CommitShaActions repoId={repoId} oid={c.oid} />
+                                <CommitShaActions
+                                  repoId={repoId}
+                                  oid={c.oid}
+                                  commitDiffHref={commitDiffHref}
+                                  onSelectCommit={openCommitDiff}
+                                />
                               </div>
                             </li>
                           );
@@ -1197,8 +1325,19 @@ export function PRDetailView({
           {tab === "files" && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-text-muted">
-                  <span>{files.length} changed files</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                  <CommitScopeSelector
+                    commits={commits}
+                    reviews={reviews}
+                    session={session}
+                    scope={diffScope}
+                    onApplyScope={applyDiffScope}
+                  />
+                  <span>
+                    {diffLoading
+                      ? "Loading diff…"
+                      : `${files.length} changed ${files.length === 1 ? "file" : "files"}`}
+                  </span>
                   {selectedFile && (
                     <Button size="sm" variant="ghost" onClick={() => setSelectedFile(null)}>
                       Show all files
@@ -1236,6 +1375,15 @@ export function PRDetailView({
                   </button>
                 </div>
               </div>
+
+              <CommitContextBanner
+                repoId={repoId}
+                scope={diffScope}
+                commits={commits}
+                files={files}
+                onSelectCommit={(oid) => applyDiffScope({ kind: "commit", oid })}
+                onShowAllChanges={() => applyDiffScope({ kind: "all" })}
+              />
 
               {activeAnchor && (
                 <Panel

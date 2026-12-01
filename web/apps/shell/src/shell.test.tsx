@@ -938,5 +938,22 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       expect(await screen.findByRole("tab", { name: tc.tabName })).toHaveAttribute("aria-selected", "true");
       unmountCase();
     }
+
+    // 4. Direct mount on PR commit-scoped deep-link opens Files Changed scoped to that commit,
+    //    and popstate transitions cleanly back to unscoped Files Changed.
+    const commitSha = "3489f0b1234567890abcdef1234567890abcdef1";
+    window.history.pushState(null, "", `/acme/widgets/pulls/42/commits/${commitSha}`);
+    const { unmount: unmountCommit } = render(<App client={client} initialSession={authedSession} />);
+    expect(await screen.findByRole("tab", { name: /^Files Changed/i })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("commit-scope-trigger")).toHaveTextContent("Commit 3489f0b");
+
+    act(() => {
+      window.history.pushState(null, "", "/acme/widgets/pulls/42/files");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("commit-scope-trigger")).toHaveTextContent("All commits");
+    });
+    unmountCommit();
   });
 });
