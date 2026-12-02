@@ -260,4 +260,89 @@ describe("Organization Pull Requests tab (#223)", () => {
     expect(reposMainColumn?.className).toBe(pullsMainClass);
     expect(reposHeaderRow.className).toBe(pullsHeaderClass);
   });
+
+  it("renders PR label pills and filters org PRs with multi-select OR semantics (#311)", async () => {
+    const labeledPrs: RecentPullRequest[] = [
+      makeOrgPr({
+        id: "pr-org-bug",
+        number: 101,
+        owner_slug: "acme",
+        repo_name: "docs",
+        repo_full_name: "acme/docs",
+        repo_id: "acme/docs",
+        title: "fix(docs): broken link",
+        state: "OPEN",
+        labels: [{ name: "bug", color: "#d73a4a" }],
+        updated_at: "2026-11-29T12:00:00Z",
+      }),
+      makeOrgPr({
+        id: "pr-org-enh",
+        number: 102,
+        owner_slug: "acme/eng",
+        repo_name: "api",
+        repo_full_name: "acme/eng/api",
+        repo_id: "acme/eng/api",
+        title: "feat(api): add metrics",
+        state: "OPEN",
+        labels: [{ name: "enhancement", color: "#a2eeef" }],
+        updated_at: "2026-11-29T11:00:00Z",
+      }),
+      makeOrgPr({
+        id: "pr-org-unlabeled",
+        number: 103,
+        owner_slug: "acme/eng/core",
+        repo_name: "runtime",
+        repo_full_name: "acme/eng/core/runtime",
+        repo_id: "acme/eng/core/runtime",
+        title: "chore(runtime): tidy deps",
+        state: "OPEN",
+        labels: [],
+        updated_at: "2026-11-29T10:00:00Z",
+      }),
+    ];
+
+    const client = makeClient(labeledPrs);
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" initialTab="pulls" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const bugRow = await screen.findByTestId("org-pr-row-101");
+    expect(within(bugRow).getByRole("button", { name: "bug" })).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("org-pr-row-102")).getByRole("button", { name: "enhancement" }),
+    ).toBeInTheDocument();
+
+    const getRowIds = () =>
+      screen.getAllByTestId(/^org-pr-row-/).map((el) => el.getAttribute("data-testid"));
+    expect(getRowIds()).toEqual(["org-pr-row-101", "org-pr-row-102", "org-pr-row-103"]);
+
+    // Select 1 label -> filters to PR #101
+    const labelsTrigger = screen.getByRole("button", { name: /Filter by labels/i });
+    fireEvent.click(labelsTrigger);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "bug" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:bug");
+    expect(getRowIds()).toEqual(["org-pr-row-101"]);
+
+    // Select 2nd label -> OR semantics shows PR #101 and PR #102, hides PR #103
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "enhancement" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:2 selected");
+    expect(getRowIds()).toEqual(["org-pr-row-101", "org-pr-row-102"]);
+
+    // Clear filters resets selection
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:All");
+    expect(getRowIds()).toEqual(["org-pr-row-101", "org-pr-row-102", "org-pr-row-103"]);
+
+    // Clicking a label pill on an org PR row toggles the filter without navigating
+    fireEvent.click(
+      within(screen.getByTestId("org-pr-row-102")).getByRole("button", { name: "enhancement" }),
+    );
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(labelsTrigger).toHaveTextContent("Labels:enhancement");
+    expect(getRowIds()).toEqual(["org-pr-row-102"]);
+  });
 });

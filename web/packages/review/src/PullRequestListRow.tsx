@@ -3,6 +3,7 @@ import {
   Avatar,
   Badge,
   ConventionalTitle,
+  LabelPill,
   type PRState,
   type PullRequest,
 } from "@stravin/ui";
@@ -30,6 +31,10 @@ export interface PullRequestListRowProps {
   /** When set, the checks fraction renders as an `<a>` link; otherwise a `<button>`. */
   checksHref?: string;
   onOpenChecks?: (event: ReactMouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void;
+  /** Currently active label filter names (case-insensitive) for highlighting selected label pills. */
+  activeLabels?: readonly string[];
+  /** When set, clicking a label pill toggles that label in the active filter without opening the PR. */
+  onToggleLabel?: (labelName: string) => void;
   testId?: string;
 }
 
@@ -250,6 +255,8 @@ export function PullRequestListRow({
   onOpenPr,
   checksHref,
   onOpenChecks,
+  activeLabels,
+  onToggleLabel,
   testId,
 }: PullRequestListRowProps) {
   const authorLabel = resolveDisplayUsername(pr.author_username, pr.author_id, "");
@@ -257,6 +264,10 @@ export function PullRequestListRow({
   const relTime = formatRelativeTime(iso);
   const linkedIssues = countLinkedIssues(pr.description);
   const commentCount = pr.comment_count ?? 0;
+  const activeLabelSet = activeLabels?.length
+    ? new Set(activeLabels.map((name) => name.trim().toLowerCase()))
+    : null;
+  const labels = pr.labels ?? [];
 
   return (
     <li
@@ -279,6 +290,21 @@ export function PullRequestListRow({
                 <ConventionalTitle text={pr.title} />
               </button>
             )}
+            {labels.map((lbl) => (
+              <LabelPill
+                key={lbl.name.toLowerCase()}
+                label={lbl}
+                selected={activeLabelSet?.has(lbl.name.trim().toLowerCase()) ?? false}
+                onClick={
+                  onToggleLabel
+                    ? (event) => {
+                        event.stopPropagation();
+                        onToggleLabel(lbl.name);
+                      }
+                    : undefined
+                }
+              />
+            ))}
             {pr.stack_id && (
               <Badge variant="review">
                 Stack {pr.stack_position ? `#${pr.stack_position}` : "linked"}

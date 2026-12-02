@@ -282,6 +282,19 @@ export {
 } from "./SelectMenu";
 
 export {
+  LabelPill,
+  LabelsFilterMenu,
+  collectUniqueLabels,
+  isHexLabelColor,
+  labelPillStyle,
+  matchesAnyLabel,
+  safeLabelColor,
+  toggleLabelSelection,
+  type LabelPillProps,
+  type LabelsFilterMenuProps,
+} from "./LabelsFilterMenu";
+
+export {
   THEME_STORAGE_KEY,
   ThemeProvider,
   ThemeToggle,

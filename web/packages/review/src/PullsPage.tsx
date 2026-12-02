@@ -2,13 +2,18 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import {
   Button,
   EmptyState,
+  LabelsFilterMenu,
   SelectMenu,
+  collectUniqueLabels,
   formatDocumentTitle,
+  matchesAnyLabel,
+  toggleLabelSelection,
   useAuth,
   useDocumentTitle,
   type PRState,
   type PullRequest,
   type RefEntry,
+  type RepoLabel,
   type SelectMenuOption,
   type SessionUser,
   type WorkflowRun,
@@ -179,10 +184,12 @@ export function PullsPage({
   const [sidebarView, setSidebarView] = useState<SidebarView>("all");
   const [stateTab, setStateTab] = useState<StateTab>("OPEN");
   const [authorFilter, setAuthorFilter] = useState<string>("ALL");
+  const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("ALL");
   const [sortOrder, setSortOrder] = useState<SortOrder>("updated_desc");
   const [query, setQuery] = useState("");
   const [prs, setPrs] = useState<PullRequest[]>([]);
+  const [repoLabels, setRepoLabels] = useState<RepoLabel[]>([]);
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(() => initialPrId ?? null);
   useDocumentTitle(selectedPrId ? null : formatDocumentTitle(repoId, "Pull Requests"));
@@ -311,15 +318,31 @@ export function PullsPage({
     }
   }, [client, repoId, session.authenticated]);
 
+  const loadRepoLabels = useCallback(async () => {
+    if (!session.authenticated || typeof client.listRepoLabels !== "function") return;
+    try {
+      const res = await client.listRepoLabels(repoId);
+      setRepoLabels(res.labels ?? []);
+    } catch {
+      // Non-fatal: label filter still collects labels present on loaded PRs.
+      setRepoLabels([]);
+    }
+  }, [client, repoId, session.authenticated]);
+
   useEffect(() => {
     setSelectedPrId(initialPrId ?? null);
     setLocalPrTab(undefined);
   }, [repoId, initialPrId]);
 
   useEffect(() => {
+    setSelectedLabels([]);
+  }, [repoId]);
+
+  useEffect(() => {
     void loadPulls();
     void loadWorkflowRuns();
-  }, [loadPulls, loadWorkflowRuns]);
+    void loadRepoLabels();
+  }, [loadPulls, loadRepoLabels, loadWorkflowRuns]);
 
   const selectPr = useCallback(
     (nextPrId: string | null, tab?: PRDetailTab) => {
@@ -391,6 +414,15 @@ export function PullsPage({
     ];
   }, [prs]);
 
+  const availableLabels = useMemo(
+    () => collectUniqueLabels(prs, repoLabels),
+    [prs, repoLabels],
+  );
+
+  const handleToggleLabel = useCallback((labelName: string) => {
+    setSelectedLabels((prev) => toggleLabelSelection(prev, labelName));
+  }, []);
+
   const scopedPrs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return prs.filter((pr) => {
@@ -398,6 +430,8 @@ export function PullsPage({
 
       const authorLabel = resolveDisplayUsername(pr.author_username, pr.author_id, "");
       if (authorFilter !== "ALL" && authorLabel !== authorFilter) return false;
+
+      if (!matchesAnyLabel(pr.labels, selectedLabels)) return false;
 
       if (reviewFilter === "READY" && pr.state !== "OPEN") return false;
       if (reviewFilter === "DRAFT" && pr.state !== "DRAFT") return false;
@@ -415,7 +449,7 @@ export function PullsPage({
         String(pr.number) === q
       );
     });
-  }, [authorFilter, prs, query, reviewFilter, session, sidebarView]);
+  }, [authorFilter, prs, query, reviewFilter, selectedLabels, session, sidebarView]);
 
   const stateCounts = useMemo(() => {
     let open = 0;
@@ -476,6 +510,7 @@ export function PullsPage({
   const hasActiveFilters =
     sidebarView !== "all" ||
     authorFilter !== "ALL" ||
+    selectedLabels.length > 0 ||
     reviewFilter !== "ALL" ||
     query.trim() !== "";
 
@@ -483,6 +518,7 @@ export function PullsPage({
     setSidebarView("all");
     setStateTab("OPEN");
     setAuthorFilter("ALL");
+    setSelectedLabels([]);
     setReviewFilter("ALL");
     setQuery("");
   };
@@ -570,9 +606,16 @@ export function PullsPage({
           <h2 className="font-display text-lg font-semibold text-text-primary">
             {activeViewDef.heading}
           </h2>
-          <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-            New pull request
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {hasActiveFilters && (
+              <Button size="sm" variant="ghost" onClick={resetFilters}>
+                Clear filters
+              </Button>
+            )}
+            <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+              New pull request
+            </Button>
+          </div>
         </header>
 
         <div>
@@ -639,6 +682,12 @@ export function PullsPage({
                 onChange={setAuthorFilter}
               />
 
+              <LabelsFilterMenu
+                labels={availableLabels}
+                selected={selectedLabels}
+                onChange={setSelectedLabels}
+              />
+
               <SelectMenu
                 ariaLabel="Filter by reviews"
                 prefix="Reviews"
@@ -693,6 +742,8 @@ export function PullsPage({
                   key={pr.id}
                   pr={pr}
                   checkSummary={checkSummaryByPrId.get(pr.id) ?? null}
+                  activeLabels={selectedLabels}
+                  onToggleLabel={handleToggleLabel}
                   onOpenPr={() => selectPr(String(pr.number))}
                   onOpenChecks={() => selectPr(String(pr.number), "checks")}
                 />

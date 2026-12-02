@@ -562,4 +562,72 @@ describe("PullsPage layout upgrade (#179)", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Title (Z-A)" }));
     expect(getRowIds()).toEqual(["pr-row-1", "pr-row-3", "pr-row-2"]);
   });
+
+  it("renders PR label pills, filters with multi-select OR semantics, and toggles via pill click (#311)", async () => {
+    const onSelectPr = vi.fn();
+    const prs: PullRequest[] = [
+      makePr({
+        id: "pr-bug",
+        number: 10,
+        title: "fix: null pointer",
+        labels: [{ name: "bug", color: "#d73a4a", description: "Something isn't working" }],
+      }),
+      makePr({
+        id: "pr-docs",
+        number: 11,
+        title: "docs: update README",
+        labels: [{ name: "documentation", color: "#0075ca" }],
+      }),
+      makePr({
+        id: "pr-none",
+        number: 12,
+        title: "chore: cleanup",
+        labels: [],
+      }),
+    ];
+    const client = createPullsListClient(prs, []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" onSelectPr={onSelectPr} />
+      </AuthProvider>,
+    );
+
+    const bugRow = await screen.findByTestId("pr-row-10");
+    const docsRow = screen.getByTestId("pr-row-11");
+    expect(within(bugRow).getByRole("button", { name: "bug" })).toBeInTheDocument();
+    expect(within(docsRow).getByRole("button", { name: "documentation" })).toBeInTheDocument();
+
+    const getRowIds = () =>
+      screen.getAllByTestId(/^pr-row-/).map((el) => el.getAttribute("data-testid"));
+    expect(getRowIds()).toEqual(["pr-row-12", "pr-row-11", "pr-row-10"]);
+
+    // Select 1 label from Labels dropdown -> only PR #10 matches
+    const labelsTrigger = screen.getByRole("button", { name: /Filter by labels/i });
+    fireEvent.click(labelsTrigger);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "bug" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:bug");
+    expect(getRowIds()).toEqual(["pr-row-10"]);
+
+    // Select 2nd label -> OR semantics shows PR #10 AND PR #11, hides PR #12
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "documentation" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:2 selected");
+    expect(getRowIds()).toEqual(["pr-row-11", "pr-row-10"]);
+
+    // Clear via Clear filters button resets label filter
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:All");
+    expect(getRowIds()).toEqual(["pr-row-12", "pr-row-11", "pr-row-10"]);
+
+    // Clicking a label pill on a PR row toggles that label filter without opening the PR
+    fireEvent.click(within(screen.getByTestId("pr-row-10")).getByRole("button", { name: "bug" }));
+    expect(onSelectPr).not.toHaveBeenCalled();
+    expect(labelsTrigger).toHaveTextContent("Labels:bug");
+    expect(getRowIds()).toEqual(["pr-row-10"]);
+
+    // Clicking the active label pill again removes the filter
+    fireEvent.click(within(screen.getByTestId("pr-row-10")).getByRole("button", { name: "bug" }));
+    expect(labelsTrigger).toHaveTextContent("Labels:All");
+    expect(getRowIds()).toEqual(["pr-row-12", "pr-row-11", "pr-row-10"]);
+  });
 });

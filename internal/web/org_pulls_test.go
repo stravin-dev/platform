@@ -130,6 +130,16 @@ func TestOrgPullRequestsRecursiveAndFailClosedRBAC(t *testing.T) {
 	}
 
 	openRootPR := mustOpenPR(rootPub, "feat(docs): public guide", "feat/guide")
+	rootLabels := []review.RepoLabel{
+		{Name: "documentation", Color: "#0075ca", Description: "Docs updates"},
+		{Name: "enhancement", Color: "#a2eeef"},
+	}
+	if _, err := reviewSvc.UpdatePR(ctx, openRootPR.ID, review.UpdatePRInput{
+		ActorID: alice.ID,
+		Labels:  &rootLabels,
+	}); err != nil {
+		t.Fatalf("update openRootPR labels: %v", err)
+	}
 	closedRootPR := mustOpenPR(rootPub, "chore(docs): old draft", "chore/old")
 	if _, err := reviewSvc.ClosePR(ctx, closedRootPR.ID, alice.ID); err != nil {
 		t.Fatalf("close PR: %v", err)
@@ -188,6 +198,18 @@ func TestOrgPullRequestsRecursiveAndFailClosedRBAC(t *testing.T) {
 		}
 		if len(resp.PullRequests) != 3 {
 			t.Fatalf("expected 3 public PRs (excluding acme-other and private repo), got %d", len(resp.PullRequests))
+		}
+		var foundLabeled bool
+		for _, pr := range resp.PullRequests {
+			if pr.ID == openRootPR.ID {
+				foundLabeled = true
+				if len(pr.Labels) != 2 || pr.Labels[0].Name != "documentation" || pr.Labels[0].Color != "#0075ca" {
+					t.Fatalf("expected org PR %q to preserve labels, got %+v", pr.Title, pr.Labels)
+				}
+			}
+		}
+		if !foundLabeled {
+			t.Fatalf("openRootPR not returned in org pulls response")
 		}
 	})
 
