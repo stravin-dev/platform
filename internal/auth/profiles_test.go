@@ -520,3 +520,79 @@ func TestOrganizationSlashDisallowed(t *testing.T) {
 		t.Fatalf("UpdateOrganization with slash in display_name: expected ErrInvalidInput, got %v", err)
 	}
 }
+
+func TestOrganizationPinnedReposPatchAndSubOrg(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	svc, handler := newProfileTestHarness(t, now)
+	_, ownerTok := createUserAndSession(t, svc, "acme", "owner")
+
+	// Create root org and nested sub-org
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs", "acme", ownerTok, map[string]any{
+		"slug":         "acme",
+		"display_name": "Acme",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("create root org = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs", "acme", ownerTok, map[string]any{
+		"slug":         "payments",
+		"parent_path":  "acme",
+		"display_name": "Payments",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("create sub-org = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Update root org pinned_repo_ids, then clear to empty slice []
+	rec := doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/acme", "acme", ownerTok, map[string]any{
+		"pinned_repo_ids": []string{"repo-1", "repo-2"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch root pinned = %d: %s", rec.Code, rec.Body.String())
+	}
+	var view OrganizationView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.PinnedRepoIDs) != 2 || view.PinnedRepoIDs[0] != "repo-1" || view.PinnedRepoIDs[1] != "repo-2" {
+		t.Fatalf("unexpected root pinned_repo_ids: %+v", view.PinnedRepoIDs)
+	}
+
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/acme", "acme", ownerTok, map[string]any{
+		"pinned_repo_ids": []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear root pinned = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.PinnedRepoIDs) != 0 {
+		t.Fatalf("expected empty root pinned_repo_ids after clear, got %+v", view.PinnedRepoIDs)
+	}
+
+	// Update and clear nested sub-org pinned_repo_ids via URL-encoded full_path
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/acme%2Fpayments", "acme", ownerTok, map[string]any{
+		"pinned_repo_ids": []string{"repo-sub-1"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch sub-org pinned = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.PinnedRepoIDs) != 1 || view.PinnedRepoIDs[0] != "repo-sub-1" {
+		t.Fatalf("unexpected sub-org pinned_repo_ids: %+v", view.PinnedRepoIDs)
+	}
+
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/acme%2Fpayments", "acme", ownerTok, map[string]any{
+		"pinned_repo_ids": []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear sub-org pinned = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.PinnedRepoIDs) != 0 {
+		t.Fatalf("expected empty sub-org pinned_repo_ids after clear, got %+v", view.PinnedRepoIDs)
+	}
+}

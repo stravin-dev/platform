@@ -1307,6 +1307,217 @@ describe("CreateOrgPage slash blocking", () => {
     expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
   });
 
+  it("lets org admins pin and unpin repos via right-most icon button and updates Org Overview pinned list (#318)", async () => {
+    const extraRepo: RepositoryItem = {
+      ...SAMPLE_REPOS[1]!,
+      id: "repo-docs",
+      name: "docs",
+      full_name: "stravin-dev/docs",
+      description: "Platform documentation.",
+    };
+    const orgRepos: RepositoryItem[] = [SAMPLE_REPOS[0]!, SAMPLE_REPOS[1]!, extraRepo];
+    let currentPinned = ["repo-core"];
+    const patchBodies: Array<{ pinned_repo_ids?: string[] }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { pinned_repo_ids?: string[] };
+        patchBodies.push(body);
+        currentPinned = body.pinned_repo_ids ?? [];
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: currentPinned });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: currentPinned });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: orgRepos });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage
+          org="stravin-dev"
+          initialTab="overview"
+          client={client}
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    const repoSection = await screen.findByRole("region", { name: "Organization repositories" });
+    const pinnedSection = screen.getByRole("region", { name: "Pinned Repositories" });
+    expect(within(pinnedSection).getByText("1 pinned")).toBeInTheDocument();
+    expect(within(pinnedSection).getByRole("button", { name: "core" })).toBeInTheDocument();
+    expect(within(pinnedSection).queryByRole("button", { name: "docs" })).toBeNull();
+
+    // Pinned repo has filled pin icon on the far right; unpinned repos have outline pin icon
+    const coreRow = within(repoSection).getByTestId("repo-row-core");
+    const corePinBtn = within(coreRow).getByRole("button", { name: "Unpin core" });
+    expect(corePinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(within(corePinBtn).getByTestId("pin-icon-filled")).toBeInTheDocument();
+    expect(coreRow.lastElementChild?.lastElementChild).toBe(corePinBtn);
+
+    const docsRow = within(repoSection).getByTestId("repo-row-docs");
+    const docsPinBtn = within(docsRow).getByRole("button", { name: "Pin docs" });
+    expect(docsPinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(within(docsPinBtn).getByTestId("pin-icon-outline")).toBeInTheDocument();
+    expect(docsRow.lastElementChild?.lastElementChild).toBe(docsPinBtn);
+
+    // Pin docs -> calls PATCH updateOrgProfile, does not navigate, updates icon & Overview pinned list
+    fireEvent.click(docsPinBtn);
+    await waitFor(() => {
+      expect(patchBodies).toEqual([{ pinned_repo_ids: ["repo-core", "repo-docs"] }]);
+    });
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(within(docsRow).getByRole("button", { name: "Unpin docs" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(pinnedSection).getByText("2 pinned")).toBeInTheDocument();
+    expect(within(pinnedSection).getByRole("button", { name: "docs" })).toBeInTheDocument();
+
+    // Unpin core -> calls PATCH updateOrgProfile and removes core from Overview pinned list
+    fireEvent.click(within(coreRow).getByRole("button", { name: "Unpin core" }));
+    await waitFor(() => {
+      expect(patchBodies).toEqual([
+        { pinned_repo_ids: ["repo-core", "repo-docs"] },
+        { pinned_repo_ids: ["repo-docs"] },
+      ]);
+    });
+    expect(within(coreRow).getByRole("button", { name: "Pin core" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(pinnedSection).getByText("1 pinned")).toBeInTheDocument();
+    expect(within(pinnedSection).queryByRole("button", { name: "core" })).toBeNull();
+  });
+
+  it("hides pin controls from non-admin viewers and caps pinned repositories at 4 (#318)", async () => {
+    const fiveRepos: RepositoryItem[] = [1, 2, 3, 4, 5].map((n) => ({
+      ...SAMPLE_REPOS[0]!,
+      id: `repo-${n}`,
+      name: `repo-${n}`,
+      full_name: `stravin-dev/repo-${n}`,
+    }));
+
+    // 1. Non-admin viewer (write role) sees no pin buttons
+    const viewerFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "elena", role: "member" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: ["repo-1"] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: fiveRepos });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const viewerClient = new StravinApiClient({ fetchImpl: viewerFetch });
+    const { unmount } = render(
+      <AuthProvider client={viewerClient}>
+        <OrgProfilePage org="stravin-dev" initialTab="repositories" client={viewerClient} />
+      </AuthProvider>,
+    );
+
+    const viewerSection = await screen.findByRole("region", { name: "Organization repositories" });
+    expect(within(viewerSection).queryByTestId("repo-pin-toggle-repo-1")).toBeNull();
+    expect(within(viewerSection).queryByRole("button", { name: /Pin|Unpin/ })).toBeNull();
+    unmount();
+
+    // 2. Org admin with 4 pinned repos has 5th unpinned repo disabled with cap tooltip
+    const adminFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev") && method === "PATCH") {
+        return jsonResponse({ error: "server failure" }, 500);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({
+          ...SAMPLE_ORG,
+          pinned_repo_ids: ["repo-1", "repo-2", "repo-3", "repo-4"],
+        });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: fiveRepos });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const adminClient = new StravinApiClient({ fetchImpl: adminFetch });
+    render(
+      <AuthProvider client={adminClient}>
+        <OrgProfilePage org="stravin-dev" initialTab="repositories" client={adminClient} />
+      </AuthProvider>,
+    );
+
+    const adminSection = await screen.findByRole("region", { name: "Organization repositories" });
+    const fifthPinBtn = within(adminSection).getByRole("button", { name: "Pin repo-5" });
+    expect(fifthPinBtn).toBeDisabled();
+    expect(fifthPinBtn).toHaveAttribute("title", "Up to 4 repositories can be pinned");
+
+    // Clicking an already pinned repo when PATCH fails reverts optimistic state and shows alert
+    const firstPinBtn = within(adminSection).getByRole("button", { name: "Unpin repo-1" });
+    expect(firstPinBtn).toBeEnabled();
+    fireEvent.click(firstPinBtn);
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(within(adminSection).getByRole("button", { name: "Unpin repo-1" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
   it("renders trimmed repository description below title/visibility row and omits empty or whitespace descriptions (#316)", () => {
     const baseRepo = SAMPLE_REPOS[0]!;
     const repos: RepositoryItem[] = [

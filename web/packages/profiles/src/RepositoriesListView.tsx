@@ -32,8 +32,13 @@ export interface RepositoriesListViewProps {
   canCreateRepo?: boolean;
   canAdmin?: boolean;
   showSidebar?: boolean;
+  pinnedRepoIds?: readonly string[];
+  canPinRepos?: boolean;
+  pinningRepoId?: string | null;
+  maxPinnedRepos?: number;
   onSelectRepo: (repo: RepositoryItem) => void;
   onCreateRepo?: () => void;
+  onTogglePin?: (repo: RepositoryItem, nextPinned: boolean) => void | Promise<void>;
 }
 
 interface SidebarFilterDef {
@@ -279,6 +284,54 @@ function RepoFilterIcon({ filter }: { filter: RepoSidebarFilter }) {
   }
 }
 
+const DEFAULT_MAX_PINNED_REPOS = 4;
+
+function isRepoPinned(repo: RepositoryItem, pinnedSet: ReadonlySet<string>): boolean {
+  return (
+    pinnedSet.has(repo.id) ||
+    pinnedSet.has(repo.full_name) ||
+    pinnedSet.has(repo.name)
+  );
+}
+
+function PinIcon({ pinned }: { pinned: boolean }) {
+  if (pinned) {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        aria-hidden="true"
+        data-testid="pin-icon-filled"
+        className="h-4 w-4 shrink-0"
+      >
+        <path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a5.927 5.927 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707-.195-.195.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a5.922 5.922 0 0 1 1.013.16l3.134-3.133a2.772 2.772 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      data-testid="pin-icon-outline"
+      className="h-4 w-4 shrink-0"
+    >
+      <path
+        d="M9.75 1.75L14.25 6.25C13.6 6.75 12.9 6.85 12.25 6.7L9.3 9.65C9.6 10.45 9.45 11.4 8.75 12.1L3.9 7.25C4.6 6.55 5.55 6.4 6.35 6.7L9.3 3.75C9.15 3.1 9.25 2.4 9.75 1.75Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.3 9.7L2.5 13.5"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function RepositoriesListView({
   repos,
   sectionLabel = "Repositories",
@@ -287,14 +340,23 @@ export function RepositoriesListView({
   canCreateRepo = false,
   canAdmin = false,
   showSidebar = true,
+  pinnedRepoIds,
+  canPinRepos = false,
+  pinningRepoId = null,
+  maxPinnedRepos = DEFAULT_MAX_PINNED_REPOS,
   onSelectRepo,
   onCreateRepo,
+  onTogglePin,
 }: RepositoriesListViewProps) {
   const { session } = useAuth();
   const [sidebarFilter, setSidebarFilter] = useState<RepoSidebarFilter>("all");
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLang, setRepoLang] = useState("");
   const [repoSort, setRepoSort] = useState<RepoSortOrder>("updated");
+
+  const pinnedSet = useMemo(() => new Set(pinnedRepoIds ?? []), [pinnedRepoIds]);
+  const pinnedCount = pinnedRepoIds?.length ?? 0;
+  const showPinControls = Boolean(canPinRepos && onTogglePin);
 
   const availableLanguages = useMemo(() => {
     const set = new Set<string>();
@@ -476,6 +538,14 @@ export function RepositoriesListView({
                   : repo.visibility === "internal"
                     ? "Internal"
                     : "Public";
+              const isPinned = isRepoPinned(repo, pinnedSet);
+              const isPinning = pinningRepoId === repo.id;
+              const pinLimitReached = !isPinned && pinnedCount >= maxPinnedRepos;
+              const pinTitle = pinLimitReached
+                ? `Up to ${maxPinnedRepos} repositories can be pinned`
+                : isPinned
+                  ? "Unpin from organization overview"
+                  : "Pin to organization overview";
               return (
                 <li
                   key={repo.id}
@@ -546,6 +616,27 @@ export function RepositoriesListView({
                     )}
                     {repo.ci_status === "failing" && (
                       <Badge variant="danger">Run: Failing</Badge>
+                    )}
+                    {showPinControls && onTogglePin && (
+                      <button
+                        type="button"
+                        data-testid={`repo-pin-toggle-${repo.name}`}
+                        aria-pressed={isPinned}
+                        aria-label={isPinned ? `Unpin ${repo.name}` : `Pin ${repo.name}`}
+                        title={pinTitle}
+                        disabled={isPinning || pinLimitReached}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onTogglePin(repo, !isPinned);
+                        }}
+                        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link ${
+                          isPinned
+                            ? "cursor-pointer border-accent-fg/40 bg-accent-fg-subtle/60 text-accent-fg hover:bg-accent-fg-subtle disabled:cursor-not-allowed disabled:opacity-50"
+                            : "cursor-pointer border-transparent text-text-muted hover:border-border-subtle hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+                        }`}
+                      >
+                        <PinIcon pinned={isPinned} />
+                      </button>
                     )}
                   </div>
                 </li>
