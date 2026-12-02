@@ -251,6 +251,7 @@ describe("UserProfilePage", () => {
 
     expect(await screen.findByText("Ben Wart")).toBeInTheDocument();
     expect(screen.getByText("@benwart")).toBeInTheDocument();
+    expect(screen.queryByText(/Pronouns/i)).not.toBeInTheDocument();
     expect(screen.getByText("GPG & SSH Commit Signing")).toBeInTheDocument();
     expect(screen.getByText("stravin-dev/core")).toBeInTheDocument();
     expect(screen.getByText(/1,428 contributions in the last year/i)).toBeInTheDocument();
@@ -329,6 +330,7 @@ describe("UserProfilePage", () => {
     fireEvent.click(editBtn);
 
     const bioInput = await screen.findByLabelText("Bio");
+    expect(screen.queryByLabelText(/Pronouns/i)).not.toBeInTheDocument();
     fireEvent.change(bioInput, { target: { value: "Updated principal bio" } });
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
 

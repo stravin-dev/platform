@@ -320,4 +320,12 @@ describe("UserSettingsPage", () => {
     expect(accountBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
     expect(profileBtn).not.toHaveClass("bg-accent-fg-subtle");
   });
+
+  it("does not render a Pronouns setting on the Public profile form (#294)", async () => {
+    renderUserSettings();
+
+    expect(await screen.findByDisplayValue("Ben Wart")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Pronouns/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pronouns/i)).not.toBeInTheDocument();
+  });
 });

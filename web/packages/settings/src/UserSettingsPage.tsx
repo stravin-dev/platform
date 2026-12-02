@@ -104,19 +104,10 @@ const PAT_SCOPES = [
   "admin",
 ] as const;
 
-const PRONOUN_OPTIONS = [
-  "Don't specify",
-  "they/them",
-  "she/her",
-  "he/him",
-  "Custom",
-] as const;
-
 interface ProfileFormState {
   displayName: string;
   publicEmail: string;
   bio: string;
-  pronouns: string;
   websiteUrl: string;
   socialAccounts: [string, string, string, string];
   company: string;
@@ -159,7 +150,6 @@ function defaultProfileForm(profile?: UserProfileView | null): ProfileFormState 
     displayName: profile?.display_name ?? "",
     publicEmail: "",
     bio: profile?.bio ?? "",
-    pronouns: "Don't specify",
     websiteUrl: profile?.website_url ?? "",
     socialAccounts: ["", "", "", ""],
     company: profile?.company ?? "",
@@ -1084,26 +1074,6 @@ export function UserSettingsPage({
                     placeholder="Tell us a little bit about yourself"
                     className="mt-1.5 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
                   />
-                </div>
-
-                <div>
-                  <label htmlFor="profile-pronouns" className="block text-xs font-semibold text-text-primary">
-                    Pronouns
-                  </label>
-                  <select
-                    id="profile-pronouns"
-                    value={profileForm.pronouns}
-                    onChange={(e) =>
-                      setProfileForm((prev) => ({ ...prev, pronouns: e.target.value }))
-                    }
-                    className="mt-1.5 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                  >
-                    {PRONOUN_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
                 </div>
 
                 <div>
