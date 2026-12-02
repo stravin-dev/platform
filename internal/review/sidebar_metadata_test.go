@@ -251,6 +251,40 @@ func TestPRSidebarMetadata_AssignableLabelsAndPersistence(t *testing.T) {
 		t.Fatalf("GET PR did not persist sidebar metadata: %+v", detail.PullRequest)
 	}
 
+	// 9b. Repo PR list (GET /v1/repos/{repo_id}/pulls) and ListRecentPullRequests include persisted labels.
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/repos/"+encodedRepo+"/pulls", nil)
+	listReq.Header.Set(tenant.HeaderName, "acme")
+	listReq.Header.Set(rbac.ActorHeaderName, "usr_reader")
+	listRec := httptest.NewRecorder()
+	h.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET repo pulls expected 200, got %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listPayload struct {
+		PullRequests []review.PullRequest `json:"pull_requests"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listPayload); err != nil {
+		t.Fatalf("unmarshal repo pulls: %v", err)
+	}
+	if len(listPayload.PullRequests) != 1 || len(listPayload.PullRequests[0].Labels) != 2 {
+		t.Fatalf("expected repo PR list to include 2 labels, got %+v", listPayload.PullRequests)
+	}
+	if listPayload.PullRequests[0].Labels[0].Name != "bug" || listPayload.PullRequests[0].Labels[0].Color != "#d73a4a" {
+		t.Fatalf("unexpected repo PR list label[0]: %+v", listPayload.PullRequests[0].Labels[0])
+	}
+
+	recentPRs, err := svc.ListRecentPullRequests(ctx, review.ListRecentPRsFilter{
+		RepoIDs:          []string{repoID},
+		IncludeAllStates: true,
+		Limit:            10,
+	})
+	if err != nil {
+		t.Fatalf("ListRecentPullRequests: %v", err)
+	}
+	if len(recentPRs) != 1 || len(recentPRs[0].Labels) != 2 || recentPRs[0].Labels[0].Name != "bug" {
+		t.Fatalf("expected ListRecentPullRequests to include 2 labels, got %+v", recentPRs)
+	}
+
 	// 10. Clearing with empty slices persists empty state.
 	clearBody, _ := json.Marshal(map[string]any{
 		"reviewers": []review.PRReviewer{},

@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   Button,
   EmptyState,
+  LabelsFilterMenu,
   SelectMenu,
+  collectUniqueLabels,
+  matchesAnyLabel,
+  toggleLabelSelection,
   useAuth,
   type PRState,
   type RecentPullRequest,
@@ -191,6 +195,7 @@ export function OrgPullsTab({
   const [orgFilter, setOrgFilter] = useState<string>("ALL");
   const [repoFilter, setRepoFilter] = useState<string>("ALL");
   const [authorFilter, setAuthorFilter] = useState<string>("ALL");
+  const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("ALL");
   const [sortOrder, setSortOrder] = useState<OrgPullSortOrder>("updated_desc");
   const [query, setQuery] = useState("");
@@ -203,6 +208,7 @@ export function OrgPullsTab({
     setOrgFilter("ALL");
     setRepoFilter("ALL");
     setAuthorFilter("ALL");
+    setSelectedLabels([]);
     setReviewFilter("ALL");
     setSortOrder("updated_desc");
     setQuery("");
@@ -332,6 +338,12 @@ export function OrgPullsTab({
     return counts;
   }, [pulls, session]);
 
+  const availableLabels = useMemo(() => collectUniqueLabels(pulls), [pulls]);
+
+  const handleToggleLabel = useCallback((labelName: string) => {
+    setSelectedLabels((prev) => toggleLabelSelection(prev, labelName));
+  }, []);
+
   const scopedPrs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return pulls.filter((pr) => {
@@ -345,6 +357,8 @@ export function OrgPullsTab({
 
       const authorLabel = resolveAuthorLabel(pr);
       if (authorFilter !== "ALL" && authorLabel !== authorFilter) return false;
+
+      if (!matchesAnyLabel(pr.labels, selectedLabels)) return false;
 
       if (reviewFilter === "READY" && pr.state !== "OPEN") return false;
       if (reviewFilter === "DRAFT" && pr.state !== "DRAFT") return false;
@@ -363,7 +377,7 @@ export function OrgPullsTab({
         String(pr.number) === q
       );
     });
-  }, [authorFilter, orgFilter, pulls, query, repoFilter, reviewFilter, session, sidebarView]);
+  }, [authorFilter, orgFilter, pulls, query, repoFilter, reviewFilter, selectedLabels, session, sidebarView]);
 
   const stateCounts = useMemo(() => {
     let open = 0;
@@ -434,6 +448,7 @@ export function OrgPullsTab({
     orgFilter !== "ALL" ||
     repoFilter !== "ALL" ||
     authorFilter !== "ALL" ||
+    selectedLabels.length > 0 ||
     reviewFilter !== "ALL" ||
     query.trim() !== "";
 
@@ -443,6 +458,7 @@ export function OrgPullsTab({
     setOrgFilter("ALL");
     setRepoFilter("ALL");
     setAuthorFilter("ALL");
+    setSelectedLabels([]);
     setReviewFilter("ALL");
     setQuery("");
   };
@@ -575,6 +591,12 @@ export function OrgPullsTab({
                 onChange={setAuthorFilter}
               />
 
+              <LabelsFilterMenu
+                labels={availableLabels}
+                selected={selectedLabels}
+                onChange={setSelectedLabels}
+              />
+
               <SelectMenu
                 ariaLabel="Filter by reviews"
                 prefix="Reviews"
@@ -630,6 +652,8 @@ export function OrgPullsTab({
                     pr={pr}
                     repoLabel={fullName}
                     checkSummary={checkSummaryByPrId.get(pr.id) ?? null}
+                    activeLabels={selectedLabels}
+                    onToggleLabel={handleToggleLabel}
                     href={prHref}
                     onOpenPr={(event) => {
                       if (isModifiedClick(event)) return;
