@@ -1,4 +1,104 @@
 import { createElement, Fragment, useMemo, type ReactNode } from "react";
+import {
+  MarkdownAlert,
+  matchMarkdownAlertMarker,
+  type MarkdownAlertType,
+} from "@stravin/ui";
+
+const ALERT_CLASS_MAP: Record<string, MarkdownAlertType> = {
+  "markdown-alert-note": "note",
+  "markdown-alert-tip": "tip",
+  "markdown-alert-important": "important",
+  "markdown-alert-warning": "warning",
+  "markdown-alert-caution": "caution",
+};
+
+function detectAlertClass(el: Element): MarkdownAlertType | null {
+  const cls = el.getAttribute("class");
+  if (!cls) return null;
+  const tokens = cls.trim().split(/\s+/);
+  if (!tokens.includes("markdown-alert")) return null;
+  for (const token of tokens) {
+    const mapped = ALERT_CLASS_MAP[token.toLowerCase()];
+    if (mapped) return mapped;
+  }
+  return null;
+}
+
+function tryConvertBlockquoteAlert(el: Element, key: string): ReactNode | null {
+  const childNodes = Array.from(el.childNodes);
+  let firstElemIdx = -1;
+  for (let i = 0; i < childNodes.length; i++) {
+    const child = childNodes[i];
+    if (child?.nodeType === 3 && (child.textContent ?? "").trim() === "") {
+      continue;
+    }
+    if (child?.nodeType === 1) {
+      firstElemIdx = i;
+    }
+    break;
+  }
+  if (firstElemIdx < 0) return null;
+
+  const firstEl = childNodes[firstElemIdx] as Element;
+  if (firstEl.tagName.toLowerCase() !== "p") return null;
+
+  const firstPChildren = Array.from(firstEl.childNodes);
+  let firstTextIdx = -1;
+  for (let i = 0; i < firstPChildren.length; i++) {
+    const node = firstPChildren[i];
+    if (node?.nodeType === 3) {
+      if ((node.textContent ?? "").trim() === "") continue;
+      firstTextIdx = i;
+    }
+    break;
+  }
+  if (firstTextIdx < 0) return null;
+
+  const firstTextNode = firstPChildren[firstTextIdx]!;
+  const matched = matchMarkdownAlertMarker(firstTextNode.textContent ?? "");
+  if (!matched) return null;
+
+  const remainingFirstP: ReactNode[] = [];
+  if (matched.remainder) {
+    remainingFirstP.push(matched.remainder);
+  }
+  let skipLeadingBr = matched.remainder === "";
+  for (let i = firstTextIdx + 1; i < firstPChildren.length; i++) {
+    const child = firstPChildren[i]!;
+    if (
+      skipLeadingBr &&
+      child.nodeType === 1 &&
+      (child as Element).tagName.toLowerCase() === "br"
+    ) {
+      skipLeadingBr = false;
+      continue;
+    }
+    if (skipLeadingBr && child.nodeType === 3 && (child.textContent ?? "").trim() === "") {
+      continue;
+    }
+    skipLeadingBr = false;
+    const rendered = convertDomNode(child, `${key}-p0-${i}`);
+    if (rendered !== null && rendered !== "") {
+      remainingFirstP.push(rendered);
+    }
+  }
+
+  const alertBody: ReactNode[] = [];
+  if (remainingFirstP.length > 0) {
+    alertBody.push(
+      createElement("p", { key: `${key}-p0`, className: TAG_CLASSES.p }, ...remainingFirstP),
+    );
+  }
+  for (let i = firstElemIdx + 1; i < childNodes.length; i++) {
+    const rendered = convertDomNode(childNodes[i]!, `${key}-b-${i}`);
+    if (rendered !== null && rendered !== "") {
+      alertBody.push(rendered);
+    }
+  }
+
+  return createElement(MarkdownAlert, { key, type: matched.type }, ...alertBody);
+}
 
 const ALLOWED_TAGS = new Set([
   "h1",
@@ -131,6 +231,13 @@ function convertDomNode(node: ChildNode, key: string): ReactNode {
     return null;
   }
 
+  if (tag === "blockquote") {
+    const alertNode = tryConvertBlockquoteAlert(el, key);
+    if (alertNode !== null) {
+      return alertNode;
+    }
+  }
+
   const children: ReactNode[] = [];
   if (!VOID_TAGS.has(tag)) {
     el.childNodes.forEach((child, idx) => {
@@ -139,6 +246,13 @@ function convertDomNode(node: ChildNode, key: string): ReactNode {
         children.push(rendered);
       }
     });
+  }
+
+  if (tag === "div") {
+    const alertType = detectAlertClass(el);
+    if (alertType) {
+      return createElement(MarkdownAlert, { key, type: alertType }, ...children);
+    }
   }
 
   if (!ALLOWED_TAGS.has(tag)) {

@@ -306,6 +306,44 @@ describe("SafeHtmlRenderer (zero XSS sinks)", () => {
     expect(goodLink).toHaveAttribute("href", "https://stravin.dev/docs");
     expect(goodLink).toHaveAttribute("rel", "noopener noreferrer");
   });
+
+  it("renders GitHub alert divs and [!TYPE] blockquotes as MarkdownAlert callouts with zero XSS sinks", () => {
+    const alertHtml = [
+      '<div class="markdown-alert markdown-alert-note"><p>Note from BFF.</p></div>',
+      '<div class="markdown-alert markdown-alert-tip"><p>Tip from BFF.</p></div>',
+      '<div class="markdown-alert markdown-alert-important"><p>Important from BFF.</p></div>',
+      '<div class="markdown-alert markdown-alert-warning"><p>Warning from BFF.</p></div>',
+      '<div class="markdown-alert markdown-alert-caution"><p>Caution from BFF.</p><script>alert(1)</script></div>',
+      '<blockquote><p>[!note]<br />Blockquote fallback note with <a href="javascript:alert(2)">bad link</a>.</p><p>Second paragraph.</p></blockquote>',
+      '<blockquote><p>[!UNKNOWN]<br />Unknown stays blockquote.</p></blockquote>',
+      '<blockquote><p>Regular quote.</p></blockquote>',
+    ].join("");
+
+    const { container } = render(<SafeHtmlRenderer html={alertHtml} />);
+
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelectorAll('[data-markdown-alert="note"]')).toHaveLength(2);
+    expect(container.querySelector('[data-markdown-alert="tip"]')).not.toBeNull();
+    expect(container.querySelector('[data-markdown-alert="important"]')).not.toBeNull();
+    expect(container.querySelector('[data-markdown-alert="warning"]')).not.toBeNull();
+    expect(container.querySelector('[data-markdown-alert="caution"]')).not.toBeNull();
+
+    expect(screen.getByText("Note from BFF.")).toBeInTheDocument();
+    expect(screen.getByText("Tip from BFF.")).toBeInTheDocument();
+    expect(screen.getByText("Important from BFF.")).toBeInTheDocument();
+    expect(screen.getByText("Warning from BFF.")).toBeInTheDocument();
+    expect(screen.getByText("Caution from BFF.")).toBeInTheDocument();
+    expect(screen.getByText("Second paragraph.")).toBeInTheDocument();
+
+    // javascript: link inside blockquote alert is still downgraded to plain span
+    const badLink = screen.getByText("bad link");
+    expect(badLink.tagName.toLowerCase()).toBe("span");
+    expect(badLink.getAttribute("href")).toBeNull();
+
+    // Normal blockquote and [!UNKNOWN] remain standard blockquotes
+    expect(container.querySelectorAll("blockquote")).toHaveLength(2);
+    expect(screen.getByText("Regular quote.")).toBeInTheDocument();
+  });
 });
 
 describe("sortTreeEntries", () => {

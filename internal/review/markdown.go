@@ -22,7 +22,17 @@ var (
 	reMDStrike  = regexp.MustCompile(`~~([^~]+)~~`)
 	reMDCode    = regexp.MustCompile("`([^`]+)`")
 	reOrderedLi = regexp.MustCompile(`^\d+\.\s+(.*)$`)
+	reAlertType = regexp.MustCompile(`(?i)^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$`)
 )
+
+// allowedAlertClasses restricts div class attributes in sanitized HTML to the 5 GFM alert callout types.
+var allowedAlertClasses = map[string]bool{
+	"markdown-alert markdown-alert-note":      true,
+	"markdown-alert markdown-alert-tip":       true,
+	"markdown-alert markdown-alert-important": true,
+	"markdown-alert markdown-alert-warning":   true,
+	"markdown-alert markdown-alert-caution":   true,
+}
 
 // allowedHTMLTags defines the strict allowlist of safe structural and inline tags for rendered Markdown.
 var allowedHTMLTags = map[string]bool{
@@ -181,6 +191,13 @@ func sanitizeAttributes(tag string, rawAttrs []html.Attribute) []html.Attribute 
 					out = append(out, html.Attribute{Key: "align", Val: strings.ToLower(val)})
 				}
 			}
+		case "div":
+			if key == "class" {
+				normalized := strings.ToLower(strings.Join(strings.Fields(val), " "))
+				if allowedAlertClasses[normalized] {
+					out = append(out, html.Attribute{Key: "class", Val: normalized})
+				}
+			}
 		case "h1", "h2", "h3", "h4", "h5", "h6":
 			if key == "id" && reSafeID.MatchString(val) {
 				out = append(out, html.Attribute{Key: "id", Val: val})
@@ -247,7 +264,22 @@ func sanitizeURL(raw string, allowMailtoAndAnchor bool) (string, bool) {
 	}
 }
 
+const maxMarkdownBlockquoteDepth = 8
+
+func stripQuotePrefix(line string) string {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, ">") {
+		return line
+	}
+	after := trimmed[1:]
+	return strings.TrimPrefix(after, " ")
+}
+
 func renderMarkdownBlocks(md string) string {
+	return renderMarkdownBlocksWithDepth(md, 0)
+}
+
+func renderMarkdownBlocksWithDepth(md string, depth int) string {
 	normalized := strings.ReplaceAll(md, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
@@ -257,6 +289,7 @@ func renderMarkdownBlocks(md string) string {
 	var fenceLines []string
 	var listType string // "ul" or "ol"
 	var paraLines []string
+	var quoteLines []string
 
 	flushPara := func() {
 		if len(paraLines) == 0 {
@@ -267,6 +300,44 @@ func renderMarkdownBlocks(md string) string {
 		out.WriteString(renderInlineMarkdown(joined))
 		out.WriteString("</p>\n")
 		paraLines = nil
+	}
+
+	flushQuote := func() {
+		if len(quoteLines) == 0 {
+			return
+		}
+		firstIdx := -1
+		for i, ql := range quoteLines {
+			if strings.TrimSpace(ql) != "" {
+				firstIdx = i
+				break
+			}
+		}
+		if firstIdx >= 0 {
+			if m := reAlertType.FindStringSubmatch(strings.TrimSpace(quoteLines[firstIdx])); m != nil {
+				alertType := strings.ToLower(m[1])
+				bodyMD := strings.Join(quoteLines[firstIdx+1:], "\n")
+				out.WriteString(`<div class="markdown-alert markdown-alert-`)
+				out.WriteString(alertType)
+				out.WriteString("\">\n")
+				if depth < maxMarkdownBlockquoteDepth {
+					out.WriteString(renderMarkdownBlocksWithDepth(bodyMD, depth+1))
+				}
+				out.WriteString("</div>\n")
+				quoteLines = nil
+				return
+			}
+		}
+		out.WriteString("<blockquote>\n")
+		if depth < maxMarkdownBlockquoteDepth {
+			out.WriteString(renderMarkdownBlocksWithDepth(strings.Join(quoteLines, "\n"), depth+1))
+		} else {
+			out.WriteString("<p>")
+			out.WriteString(renderInlineMarkdown(strings.Join(quoteLines, " ")))
+			out.WriteString("</p>\n")
+		}
+		out.WriteString("</blockquote>\n")
+		quoteLines = nil
 	}
 
 	closeList := func() {
@@ -301,6 +372,15 @@ func renderMarkdownBlocks(md string) string {
 			continue
 		}
 
+		// Blockquote (collect consecutive lines so multi-paragraph quotes and GFM alerts stay grouped)
+		if strings.HasPrefix(trimmed, ">") {
+			flushPara()
+			closeList()
+			quoteLines = append(quoteLines, stripQuotePrefix(line))
+			continue
+		}
+		flushQuote()
+
 		if strings.HasPrefix(trimmed, "```") {
 			flushPara()
 			closeList()
@@ -328,17 +408,6 @@ func renderMarkdownBlocks(md string) string {
 			flushPara()
 			closeList()
 			fmt.Fprintf(&out, "<h%d>%s</h%d>\n", level, renderInlineMarkdown(text), level)
-			continue
-		}
-
-		// Blockquote
-		if strings.HasPrefix(trimmed, "> ") || trimmed == ">" {
-			flushPara()
-			closeList()
-			quoteText := strings.TrimPrefix(strings.TrimPrefix(trimmed, "> "), ">")
-			out.WriteString("<blockquote><p>")
-			out.WriteString(renderInlineMarkdown(quoteText))
-			out.WriteString("</p></blockquote>\n")
 			continue
 		}
 
@@ -388,6 +457,7 @@ func renderMarkdownBlocks(md string) string {
 		out.WriteString(stdhtml.EscapeString(strings.Join(fenceLines, "\n")))
 		out.WriteString("</code></pre>\n")
 	}
+	flushQuote()
 	flushPara()
 	closeList()
 	return out.String()
