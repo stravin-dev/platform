@@ -337,6 +337,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/reviews", h.handleReviewRepoProxy(auth.RoleRead))
 	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments", h.handleReviewRepoProxy(auth.RoleWrite))
 	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("PATCH /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments/{comment_id}", h.handleReviewRepoProxy(auth.RoleWrite))
+	mux.HandleFunc("DELETE /api/v1/review/repos/{repo_id}/pulls/{pr_id}/comments/{comment_id}", h.handleReviewRepoProxy(auth.RoleWrite))
 	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.handleReviewPRAuthorOrWriteProxy)
 	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.handleReviewPRAuthorOrWriteProxy)
 	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/tree", h.handleReviewRepoProxy(auth.RoleRead))

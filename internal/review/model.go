@@ -176,12 +176,14 @@ type InlineComment struct {
 	LineNumber         int32      `json:"line_number"`
 	CommitOID          string     `json:"commit_oid"`
 	Body               string     `json:"body"`
+	HiddenReason       string     `json:"hidden_reason,omitempty"`
 	Resolved           bool       `json:"resolved"`
 	ResolvedBy         string     `json:"resolved_by,omitempty"`
 	ResolvedByUsername string     `json:"resolved_by_username,omitempty"`
 	ResolvedAt         *time.Time `json:"resolved_at,omitempty"`
 	Outdated           bool       `json:"outdated"`
 	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
 }
 
 // ThreadResolutionResult describes the updated resolution state of a PR comment thread.
@@ -192,6 +194,28 @@ type ThreadResolutionResult struct {
 	ResolvedBy         string     `json:"resolved_by,omitempty"`
 	ResolvedByUsername string     `json:"resolved_by_username,omitempty"`
 	ResolvedAt         *time.Time `json:"resolved_at,omitempty"`
+}
+
+// validCommentHiddenReasons maps lower-case reason inputs to their canonical display labels.
+var validCommentHiddenReasons = map[string]string{
+	"spam":        "Spam",
+	"abuse":       "Abuse",
+	"off-topic":   "Off-topic",
+	"outdated":    "Outdated",
+	"duplicate":   "Duplicate",
+	"resolved":    "Resolved",
+	"low quality": "Low quality",
+}
+
+// NormalizeCommentHiddenReason validates and canonicalizes a comment hide reason.
+// An empty string clears the hidden state (unhide) and is valid.
+func NormalizeCommentHiddenReason(reason string) (string, bool) {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return "", true
+	}
+	canonical, ok := validCommentHiddenReasons[strings.ToLower(trimmed)]
+	return canonical, ok
 }
 
 // IsConversation reports whether the comment is a general PR conversation comment

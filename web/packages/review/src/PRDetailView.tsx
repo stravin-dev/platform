@@ -38,7 +38,8 @@ import {
   type WorkflowJob,
   type WorkflowRun,
 } from "@stravin/ui";
-import { MarkdownCommentBox } from "./MarkdownCommentBox";
+import { MarkdownCommentBox, type MarkdownCommentBoxHandle } from "./MarkdownCommentBox";
+import { StandardCommentCard } from "./StandardCommentCard";
 import { StackStrip } from "./StackStrip";
 import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
 import { PRSidebar } from "./PRSidebar";
@@ -422,6 +423,7 @@ export function PRDetailView({
 
   const [editingDescription, setEditingDescription] = useState(false);
   const [descriptionError, setDescriptionError] = useState<string | null>(null);
+  const commentComposerRef = useRef<MarkdownCommentBoxHandle | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -817,6 +819,29 @@ export function PRDetailView({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleUpdateConversationComment = async (
+    commentId: string,
+    input: { body?: string; hidden_reason?: string },
+  ) => {
+    if (!pr) return;
+    setError(null);
+    setNotice(null);
+    const updated = await client.updatePRComment(repoId, pr.id, commentId, input);
+    setComments((prev) => prev.map((c) => (c.id === commentId ? updated : c)));
+  };
+
+  const handleDeleteConversationComment = async (commentId: string) => {
+    if (!pr) return;
+    setError(null);
+    setNotice(null);
+    await client.deletePRComment(repoId, pr.id, commentId);
+    setComments((prev) => prev.filter((c) => c.id !== commentId));
+  };
+
+  const handleQuoteConversationComment = (quotedMarkdown: string) => {
+    commentComposerRef.current?.appendText(quotedMarkdown);
   };
 
   const handleStartTitleEdit = () => {
@@ -1268,6 +1293,7 @@ export function PRDetailView({
               <section aria-label="Comments" className="space-y-2.5">
                 <h2 className="text-sm font-semibold text-text-primary">Comments</h2>
                 <MarkdownCommentBox
+                  composerRef={commentComposerRef}
                   onSubmit={handleCreateConversationComment}
                   disabled={busy}
                   renderFooterActions={
@@ -1441,61 +1467,47 @@ export function PRDetailView({
                           "Author",
                         );
                         return (
-                          <li
+                          <StandardCommentCard
                             key={item.id}
-                            data-testid="pr-timeline-item"
-                            data-activity-id={item.id}
-                            className="space-y-2 py-3 first:pt-0 last:pb-0"
-                          >
-                            {resolved && (
-                              <ResolvedConversationBanner
-                                threadId={threadId}
-                                comment={comment}
-                                expanded={isExpanded}
-                                onToggleExpand={() => toggleResolvedThreadExpanded(threadId)}
-                              />
-                            )}
-                            {(!resolved || isExpanded) && (
-                              <div className="space-y-2 rounded-md border border-border-subtle bg-canvas/50 p-3">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 text-xs text-text-muted">
-                                    <Avatar
-                                      kind="user"
-                                      src={userAvatarUrl(commentAuthor)}
-                                      name={commentAuthor}
-                                      size="xs"
-                                    />
-                                    <span className="font-mono font-medium text-text-primary">
-                                      {commentAuthor}
-                                    </span>
-                                    <span>commented</span>
-                                  </div>
-                                  {comment.created_at && (
-                                    <time
-                                      dateTime={comment.created_at}
-                                      title={comment.created_at}
-                                      className="text-xs text-text-muted"
-                                    >
-                                      {formatRelativeTime(comment.created_at)}
-                                    </time>
-                                  )}
-                                </div>
-                                <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-                                  <MarkdownContent content={comment.body} />
-                                </div>
-                                <div className="flex items-center justify-end border-t border-border-subtle pt-2">
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={busy}
-                                    onClick={() => handleToggleThread(threadId, resolved)}
-                                  >
-                                    {resolved ? "Unresolve conversation" : "Resolve conversation"}
-                                  </Button>
-                                </div>
+                            comment={comment}
+                            activityId={item.id}
+                            authorLabel={commentAuthor}
+                            avatarSrc={userAvatarUrl(commentAuthor)}
+                            relativeTime={
+                              comment.created_at
+                                ? formatRelativeTime(comment.created_at)
+                                : undefined
+                            }
+                            canMutate={Boolean(session.authenticated)}
+                            disabled={busy}
+                            onUpdate={handleUpdateConversationComment}
+                            onDelete={handleDeleteConversationComment}
+                            onQuoteReply={handleQuoteConversationComment}
+                            onCopyLink={() => setNotice("Comment link copied to clipboard.")}
+                            resolvedBanner={
+                              resolved ? (
+                                <ResolvedConversationBanner
+                                  threadId={threadId}
+                                  comment={comment}
+                                  expanded={isExpanded}
+                                  onToggleExpand={() => toggleResolvedThreadExpanded(threadId)}
+                                />
+                              ) : undefined
+                            }
+                            collapsedByResolved={resolved && !isExpanded}
+                            footer={
+                              <div className="flex items-center justify-end border-t border-border-subtle pt-2">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onClick={() => handleToggleThread(threadId, resolved)}
+                                >
+                                  {resolved ? "Unresolve conversation" : "Resolve conversation"}
+                                </Button>
                               </div>
-                            )}
-                          </li>
+                            }
+                          />
                         );
                       }
 
