@@ -85,6 +85,9 @@ const RepoSettingsPage = lazy(() =>
 const UserSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.UserSettingsPage })),
 );
+const OrgSettingsPage = lazy(() =>
+  import("@stravin/settings").then((m) => ({ default: m.OrgSettingsPage })),
+);
 
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
@@ -1029,12 +1032,24 @@ function ShellLayout() {
               client={client}
               onNavigate={navigate}
             />
+          ) : effectiveRoute.kind === "org" && effectiveRoute.initialTab === "settings" ? (
+            <OrgSettingsPage
+              org={effectiveRoute.org}
+              onNavigate={navigate}
+            />
           ) : effectiveRoute.kind === "org" ? (
             <OrgProfilePage
               org={effectiveRoute.org}
               initialTab={effectiveRoute.initialTab}
               client={client}
               onNavigate={navigate}
+              onOpenSettings={() =>
+                navigate(
+                  effectiveRoute.org.includes("/")
+                    ? `/${encodePathSegments(effectiveRoute.org)}/-/org/settings`
+                    : `/${encodePathSegments(effectiveRoute.org)}/-/settings`,
+                )
+              }
             />
           ) : effectiveRoute.kind === "code" ? (
             <RepoOverviewPage

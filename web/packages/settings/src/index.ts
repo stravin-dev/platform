@@ -9,3 +9,8 @@ export {
   type UserSettingsPageProps,
   type UserSettingsSection,
 } from "./UserSettingsPage";
+export {
+  OrgSettingsPage,
+  type OrgSettingsPageProps,
+  type OrgSettingsSection,
+} from "./OrgSettingsPage";

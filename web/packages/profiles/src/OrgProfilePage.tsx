@@ -50,6 +50,7 @@ export interface OrgProfilePageProps {
   org: string;
   initialTab?: OrgTab;
   onNavigate?: (path: string) => void;
+  onOpenSettings?: () => void;
   client?: StravinApiClient;
 }
 
@@ -73,6 +74,7 @@ export function OrgProfilePage({
   org,
   initialTab = "overview",
   onNavigate,
+  onOpenSettings,
   client = apiClient,
 }: OrgProfilePageProps) {
   const { session } = useAuth();
@@ -733,7 +735,11 @@ export function OrgProfilePage({
               </Button>
             )}
             {isAdmin && (
-              <Button size="sm" variant="ghost" onClick={() => setTab("settings")}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => (onOpenSettings ? onOpenSettings() : setTab("settings"))}
+              >
                 Org settings
               </Button>
             )}
@@ -763,7 +769,13 @@ export function OrgProfilePage({
           <button
             key={item.id}
             type="button"
-            onClick={() => setTab(item.id)}
+            onClick={() => {
+              if (item.id === "settings" && onOpenSettings) {
+                onOpenSettings();
+              } else {
+                setTab(item.id);
+              }
+            }}
             aria-current={tab === item.id ? "page" : undefined}
             className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
               tab === item.id
