@@ -16,6 +16,7 @@ import {
   CommitShaActions,
   ConventionalTitle,
   EmptyState,
+  MarkdownContent,
   MergeCommitIcon,
   Panel,
   ResponsiveDrawer,
@@ -993,9 +994,11 @@ export function PRDetailView({
               />
 
               <Panel title="Description">
-                <p className="whitespace-pre-wrap text-sm text-text-primary">
-                  {pr.description || "No description provided."}
-                </p>
+                {pr.description ? (
+                  <MarkdownContent content={pr.description} />
+                ) : (
+                  <p className="text-sm text-text-muted">No description provided.</p>
+                )}
               </Panel>
 
               <section aria-label="Comments" className="space-y-2.5">
@@ -1128,9 +1131,9 @@ export function PRDetailView({
                               )}
                             </div>
                             {rev.summary && (
-                              <p className="whitespace-pre-wrap rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary">
-                                {rev.summary}
-                              </p>
+                              <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary">
+                                <MarkdownContent content={rev.summary} />
+                              </div>
                             )}
                           </li>
                         );
@@ -1241,9 +1244,9 @@ export function PRDetailView({
                                           </time>
                                         )}
                                       </div>
-                                      <p className="whitespace-pre-wrap pl-7 text-sm text-text-primary">
-                                        {comment.body}
-                                      </p>
+                                      <div className="pl-7 text-sm text-text-primary">
+                                        <MarkdownContent content={comment.body} />
+                                      </div>
                                     </li>
                                   );
                                 })}
@@ -1767,9 +1770,9 @@ export function PRDetailView({
                                               />
                                               <span>{commentAuthor}</span>
                                             </div>
-                                            <p className="whitespace-pre-wrap text-text-primary">
-                                              {item.body}
-                                            </p>
+                                            <div className="text-text-primary">
+                                              <MarkdownContent content={item.body} />
+                                            </div>
                                           </li>
                                         );
                                       })}
