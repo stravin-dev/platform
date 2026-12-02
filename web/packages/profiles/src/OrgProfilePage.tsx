@@ -74,6 +74,7 @@ const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
 };
 
 const MAX_SUBORG_DEPTH = 3;
+const MAX_PINNED_REPOS = 4;
 
 export function OrgProfilePage({
   org,
@@ -121,6 +122,7 @@ export function OrgProfilePage({
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pinningRepoId, setPinningRepoId] = useState<string | null>(null);
 
   // Settings form state
   const [editName, setEditName] = useState("");
@@ -226,9 +228,9 @@ export function OrgProfilePage({
       const matched = pinIds
         .map((id) => byKey.get(id))
         .filter((r): r is RepositoryItem => Boolean(r));
-      if (matched.length > 0) return matched.slice(0, 4);
+      if (matched.length > 0) return matched.slice(0, MAX_PINNED_REPOS);
     }
-    return repos.slice(0, 4);
+    return repos.slice(0, MAX_PINNED_REPOS);
   }, [profile, repos]);
 
   const topLanguages = useMemo(() => aggregateLanguages(repos).slice(0, 5), [repos]);
@@ -440,6 +442,41 @@ export function OrgProfilePage({
       ? `/${encodePathSegments(orgFullPath)}`
       : `/${encodePathSegments(orgFullPath)}?tab=${tab}`;
 
+  const handleTogglePin = async (repo: RepositoryItem, nextPinned: boolean) => {
+    if (!profile || pinningRepoId) return;
+    const currentIds = profile.pinned_repo_ids ?? [];
+    let nextPinnedIds: string[];
+    if (nextPinned) {
+      const alreadyPinned = currentIds.some(
+        (id) => id === repo.id || id === repo.full_name || id === repo.name,
+      );
+      if (alreadyPinned || currentIds.length >= MAX_PINNED_REPOS) return;
+      nextPinnedIds = [...currentIds, repo.id];
+    } else {
+      nextPinnedIds = currentIds.filter(
+        (id) => id !== repo.id && id !== repo.full_name && id !== repo.name,
+      );
+    }
+
+    const previousProfile = profile;
+    setPinningRepoId(repo.id);
+    setError(null);
+    setProfile({ ...profile, pinned_repo_ids: nextPinnedIds });
+    try {
+      const updated = await client.updateOrgProfile(orgFullPath, {
+        pinned_repo_ids: nextPinnedIds,
+      });
+      setProfile(updated);
+    } catch (err) {
+      setProfile(previousProfile);
+      setError(
+        err instanceof Error ? err.message : "Failed to update pinned repositories",
+      );
+    } finally {
+      setPinningRepoId(null);
+    }
+  };
+
   const renderRepoList = (showSidebar: boolean) => (
     <RepositoriesListView
       repos={repos}
@@ -449,12 +486,17 @@ export function OrgProfilePage({
       canCreateRepo={canCreateRepo}
       canAdmin={isAdmin}
       showSidebar={showSidebar}
+      pinnedRepoIds={profile.pinned_repo_ids ?? []}
+      canPinRepos={isAdmin}
+      pinningRepoId={pinningRepoId}
+      maxPinnedRepos={MAX_PINNED_REPOS}
       onSelectRepo={(repo) => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
       onCreateRepo={() =>
         go(
           `/new?owner=${encodeURIComponent(orgFullPath)}&returnTo=${encodeURIComponent(orgReturnPath)}`,
         )
       }
+      onTogglePin={handleTogglePin}
     />
   );
 
