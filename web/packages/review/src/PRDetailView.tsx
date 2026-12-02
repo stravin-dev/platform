@@ -70,6 +70,7 @@ import {
   resolveDisplayUsername,
   userAvatarUrl,
 } from "./prTimeline";
+import { PRActivityIcon, resolveReviewIconKind } from "./PRActivityIcons";
 
 export type PRDetailTab = "overview" | "commits" | "checks" | "files";
 
@@ -1323,6 +1324,7 @@ export function PRDetailView({
                             }`}
                           >
                             <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <PRActivityIcon kind="commit" className="mt-0.5" />
                               <Avatar
                                 kind="user"
                                 src={commitAuthorAvatarUrl(
@@ -1395,6 +1397,7 @@ export function PRDetailView({
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2 text-xs text-text-muted">
+                                <PRActivityIcon kind={resolveReviewIconKind(rev.decision)} />
                                 <Avatar
                                   kind="user"
                                   src={userAvatarUrl(reviewerName)}
@@ -1613,7 +1616,9 @@ export function PRDetailView({
                           ? { variant: "success" as const, text: "merged this pull request" }
                           : item.event === "closed"
                             ? { variant: "danger" as const, text: "closed this pull request" }
-                            : { variant: "review" as const, text: "opened this pull request" };
+                            : item.event === "reopened"
+                              ? { variant: "review" as const, text: "reopened this pull request" }
+                              : { variant: "review" as const, text: "opened this pull request" };
                       return (
                         <li
                           key={item.id}
@@ -1622,6 +1627,7 @@ export function PRDetailView({
                           className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-text-muted first:pt-0 last:pb-0"
                         >
                           <div className="flex flex-wrap items-center gap-2">
+                            <PRActivityIcon kind={item.event} />
                             <Avatar
                               kind="user"
                               src={userAvatarUrl(item.actor)}
