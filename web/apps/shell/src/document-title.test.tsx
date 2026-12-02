@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import {
   AuthProvider,
   StravinApiClient,
@@ -162,7 +162,7 @@ describe("dynamic document.title across routes and detail pages", () => {
       }),
     });
 
-    render(
+    const { rerender } = render(
       <AuthProvider client={client} initialSession={AUTH_SESSION}>
         <OrgProfilePage org="acme" client={client} />
       </AuthProvider>,
@@ -172,13 +172,20 @@ describe("dynamic document.title across routes and detail pages", () => {
       expect(document.title).toBe("Acme Corp · Organization · Stravin");
     });
 
-    const orgNav = screen.getByRole("navigation", { name: "Organization sections" });
-    fireEvent.click(within(orgNav).getByRole("button", { name: /Repositories/i }));
+    rerender(
+      <AuthProvider client={client} initialSession={AUTH_SESSION}>
+        <OrgProfilePage org="acme" initialTab="repositories" client={client} />
+      </AuthProvider>,
+    );
     await waitFor(() => {
       expect(document.title).toBe("Acme Corp · Repositories · Organization · Stravin");
     });
 
-    fireEvent.click(within(orgNav).getByRole("button", { name: /Teams/i }));
+    rerender(
+      <AuthProvider client={client} initialSession={AUTH_SESSION}>
+        <OrgProfilePage org="acme" initialTab="teams" client={client} />
+      </AuthProvider>,
+    );
     await waitFor(() => {
       expect(document.title).toBe("Acme Corp · Teams · Organization · Stravin");
     });

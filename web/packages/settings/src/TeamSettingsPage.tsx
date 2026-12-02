@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -168,13 +167,6 @@ function buildOrgUrl(org: string, tab?: string): string {
   return tab ? `${base}?tab=${encodeURIComponent(tab)}` : base;
 }
 
-function buildOrgSettingsUrl(org: string): string {
-  if (org.includes("/")) {
-    return `/${encodePathSegments(org)}/-/org/settings`;
-  }
-  return `/${encodeURIComponent(org)}/-/settings`;
-}
-
 function buildTeamSettingsUrl(org: string, teamSlug: string): string {
   return `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(teamSlug)}/settings`;
 }
@@ -255,169 +247,6 @@ function SectionIcon({ id }: { id: TeamSettingsSection }) {
         </svg>
       );
   }
-}
-
-interface TeamContextSwitcherProps {
-  org: string;
-  currentTeam: string;
-  teams: OrgTeamView[];
-  username: string;
-  onNavigate: (path: string) => void;
-}
-
-function TeamContextSwitcher({
-  org,
-  currentTeam,
-  teams,
-  username,
-  onNavigate,
-}: TeamContextSwitcherProps) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    inputRef.current?.focus();
-    const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  const normalizedQuery = query.trim().toLowerCase();
-
-  const otherTeams = useMemo(
-    () =>
-      teams.filter((t) => {
-        if (!normalizedQuery) return true;
-        return (
-          t.slug.toLowerCase().includes(normalizedQuery) ||
-          t.name.toLowerCase().includes(normalizedQuery)
-        );
-      }),
-    [normalizedQuery, teams],
-  );
-
-  const selectPath = (path: string) => {
-    setOpen(false);
-    setQuery("");
-    onNavigate(path);
-  };
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 text-xs font-medium text-text-primary transition-colors hover:border-accent-fg/60 hover:bg-surface-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link"
-      >
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.5}
-          aria-hidden="true"
-          className="h-3.5 w-3.5 shrink-0 text-text-muted"
-        >
-          <path d="M2.5 5.25h10.5M10.5 2.75l2.5 2.5-2.5 2.5M13.5 10.75H3M5.5 8.25 3 10.75l2.5 2.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span>Switch settings context</span>
-        <span aria-hidden="true" className="text-[10px] text-text-muted">
-          ▾
-        </span>
-      </button>
-
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Select settings context"
-          className="absolute right-0 z-40 mt-1.5 w-72 overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-xl"
-        >
-          <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2.5">
-            <span className="text-xs font-semibold text-text-primary">
-              Select settings context
-            </span>
-            <button
-              type="button"
-              aria-label="Close context switcher"
-              onClick={() => setOpen(false)}
-              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-surface-elevated hover:text-text-primary"
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="border-b border-border-subtle p-2.5">
-            <input
-              ref={inputRef}
-              type="search"
-              aria-label="Search settings contexts"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter contexts…"
-              className="w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-glacier-mint"
-            />
-          </div>
-
-          <ul className="max-h-64 overflow-y-auto p-1.5" role="list">
-            <li>
-              <button
-                type="button"
-                onClick={() => selectPath("/settings")}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-              >
-                <span className="truncate font-medium">{username || "Personal account"}</span>
-                <span className="text-[10px] text-text-muted">Personal</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                onClick={() => selectPath(buildOrgSettingsUrl(org))}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-              >
-                <span className="truncate font-medium">{org}</span>
-                <span className="text-[10px] text-text-muted">Organization</span>
-              </button>
-            </li>
-            {otherTeams.map((t) => {
-              const isCurrent = t.slug === currentTeam;
-              return (
-                <li key={t.id}>
-                  <button
-                    type="button"
-                    onClick={() => selectPath(buildTeamSettingsUrl(org, t.slug))}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated ${
-                      isCurrent ? "bg-surface-elevated/70 font-semibold" : ""
-                    }`}
-                  >
-                    <span className="truncate">
-                      {org} / {t.slug}
-                    </span>
-                    <span className="text-[10px] text-text-muted">Team</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function TeamSettingsPage({
@@ -907,14 +736,6 @@ export function TeamSettingsPage({
             </div>
           </div>
         </div>
-
-        <TeamContextSwitcher
-          org={org}
-          currentTeam={team}
-          teams={orgTeams}
-          username={session.username ?? ""}
-          onNavigate={navigate}
-        />
       </header>
 
       {/* Mobile section picker */}

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AuthProvider,
@@ -203,25 +203,21 @@ describe("PermissionProvenanceBadge", () => {
 });
 
 describe("OrgProfilePage nested organizations, provenance & team overlays", () => {
-  it("renders minimal sub-org header without redundant hierarchy breadcrumb, lists sub-organizations, and creates a new sub-org", async () => {
+  it("omits in-page sub-org header, lists sub-organizations, and creates a new sub-org", async () => {
     const client = makeMockClient();
     const onNavigate = vi.fn();
 
-    render(
+    const { container } = render(
       <AuthProvider client={client} initialSession={ADMIN_SESSION}>
         <OrgProfilePage org="acme/eng/payments" client={client} onNavigate={onNavigate} />
       </AuthProvider>,
     );
 
-    const heading = await screen.findByRole("heading", { name: "Payments Engineering" });
-    const header = heading.closest("header");
-    expect(header).not.toBeNull();
+    // Existing child sub-organization displayed without duplicate in-page header or tab bar
+    expect(await screen.findByText("Clearing Core")).toBeTruthy();
+    expect(container.querySelector("header")).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Organization hierarchy" })).toBeNull();
-    expect(within(header!).getByText("Organization")).toBeTruthy();
-    expect(within(header!).getByText("Ledger and settlement services")).toBeTruthy();
-
-    // Existing child sub-organization displayed
-    expect(screen.getByText("Clearing Core")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Organization sections" })).toBeNull();
 
     // Create a new sub-organization (depth 2 < 3)
     fireEvent.click(screen.getByRole("button", { name: "+ New Sub-Organization" }));
@@ -259,7 +255,7 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Clearing Core")).toBeTruthy();
+      expect(screen.queryByText(/Loading organization/i)).toBeNull();
     });
     expect(screen.queryByRole("button", { name: "+ New Sub-Organization" })).toBeNull();
   });
@@ -267,25 +263,24 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
   it("displays PermissionProvenanceBadge on member rows and manages team role bindings", async () => {
     const client = makeMockClient();
 
-    render(
+    const { rerender } = render(
       <AuthProvider client={client} initialSession={ADMIN_SESSION}>
-        <OrgProfilePage org="acme/eng/payments" client={client} />
+        <OrgProfilePage org="acme/eng/payments" initialTab="people" client={client} />
       </AuthProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByText("Payments Engineering")).toBeTruthy();
-    });
-
     // People tab: provenance badges
-    fireEvent.click(screen.getByRole("button", { name: /People/i }));
     await waitFor(() => {
       expect(screen.getByText("Inherited from acme/eng")).toBeTruthy();
       expect(screen.getByText("Via team infosec")).toBeTruthy();
     });
 
     // Teams tab: cross-cutting team role bindings manager
-    fireEvent.click(screen.getByRole("button", { name: /Teams/i }));
+    rerender(
+      <AuthProvider client={client} initialSession={ADMIN_SESSION}>
+        <OrgProfilePage org="acme/eng/payments" initialTab="teams" client={client} />
+      </AuthProvider>,
+    );
     await waitFor(() => {
       expect(screen.getByText("InfoSec Auditors")).toBeTruthy();
     });
