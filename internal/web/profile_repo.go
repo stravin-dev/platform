@@ -158,13 +158,22 @@ func (h *Handler) handleListOwnerRepos(ownerType, pathParam string) http.Handler
 		}
 
 		var upPath string
+		rawQuery := r.URL.RawQuery
+		includeSubOrgs := false
 		if ownerType == "user" {
 			upPath = "/v1/users/" + url.PathEscape(owner) + "/repos"
 		} else {
 			upPath = "/v1/orgs/" + url.PathEscape(owner) + "/repos"
+			q := r.URL.Query()
+			includeSubOrgs = strings.EqualFold(strings.TrimSpace(q.Get("recursive")), "true") ||
+				strings.EqualFold(strings.TrimSpace(q.Get("include_suborgs")), "true")
+			if includeSubOrgs {
+				q.Set("include_suborgs", "true")
+				rawQuery = q.Encode()
+			}
 		}
 
-		body, status, _, err := h.callReviewUpstream(r.Context(), tid, sess, upPath, r.URL.RawQuery)
+		body, status, _, err := h.callReviewUpstream(r.Context(), tid, sess, upPath, rawQuery)
 		if err != nil {
 			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
 			return
@@ -185,9 +194,23 @@ func (h *Handler) handleListOwnerRepos(ownerType, pathParam string) http.Handler
 		}
 
 		visible := make([]*review.Repository, 0, len(payload.Repositories))
+		seen := make(map[string]struct{}, len(payload.Repositories))
 		for _, repo := range payload.Repositories {
 			if repo == nil {
 				continue
+			}
+			if includeSubOrgs && !ownerInOrgSubtree(repo.OwnerSlug, owner) {
+				continue
+			}
+			dedupKey := strings.ToLower(strings.TrimSpace(repo.ID))
+			if dedupKey == "" {
+				dedupKey = strings.ToLower(repoFullName(repo))
+			}
+			if dedupKey != "" {
+				if _, dup := seen[dedupKey]; dup {
+					continue
+				}
+				seen[dedupKey] = struct{}{}
 			}
 			if h.canReadRepository(r.Context(), tid, sess, repo) {
 				visible = append(visible, repo)

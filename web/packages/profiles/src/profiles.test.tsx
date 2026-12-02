@@ -539,7 +539,7 @@ describe("OrgProfilePage", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -588,7 +588,7 @@ describe("OrgProfilePage", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -643,7 +643,7 @@ describe("OrgProfilePage", () => {
       if (url.endsWith("/api/v1/orgs/hello%2Fworld")) {
         return jsonResponse(nestedOrg);
       }
-      if (url.endsWith("/api/v1/orgs/hello%2Fworld/repos")) {
+      if (url.includes("/api/v1/orgs/hello%2Fworld/repos")) {
         return jsonResponse({ repositories: [] });
       }
       if (url.endsWith("/api/v1/orgs/hello%2Fworld/members")) {
@@ -701,7 +701,7 @@ describe("OrgProfilePage", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -805,7 +805,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -842,7 +842,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -981,7 +981,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse(SAMPLE_ORG);
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: richRepos });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1335,7 +1335,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: currentPinned });
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: orgRepos });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1432,7 +1432,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev")) {
         return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: ["repo-1"] });
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: fiveRepos });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1478,7 +1478,7 @@ describe("CreateOrgPage slash blocking", () => {
           pinned_repo_ids: ["repo-1", "repo-2", "repo-3", "repo-4"],
         });
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: fiveRepos });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1615,7 +1615,7 @@ describe("CreateOrgPage slash blocking", () => {
           if (url.includes("/api/v1/orgs/stravin-dev/children")) {
             return jsonResponse({ organizations: children });
           }
-          if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+          if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
             return jsonResponse({ repositories: SAMPLE_REPOS });
           }
           if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1721,7 +1721,7 @@ describe("CreateOrgPage slash blocking", () => {
       if (url.includes("/api/v1/orgs/stravin-dev/children")) {
         return jsonResponse({ organizations: subOrgs });
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({ repositories: SAMPLE_REPOS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
@@ -1792,5 +1792,152 @@ describe("CreateOrgPage slash blocking", () => {
       target: { value: "billing" },
     });
     expect(getRowOrder()).toEqual(["sub-org-row-payments"]);
+  });
+
+  it("toggles sub-org repositories, updates sidebar counts, navigates to full sub-org repo path, and omits Overview View all sub-orgs link (#327)", async () => {
+    const directRepo: RepositoryItem = {
+      ...SAMPLE_REPOS[0]!,
+      id: "repo-direct",
+      owner_slug: "stravin-dev",
+      name: "core",
+      full_name: "stravin-dev/core",
+      visibility: "public",
+      languages: { Go: 1200 },
+    };
+    const childRepo: RepositoryItem = {
+      ...SAMPLE_REPOS[0]!,
+      id: "repo-eng-gateway",
+      owner_slug: "stravin-dev/eng",
+      name: "gateway",
+      full_name: "stravin-dev/eng/gateway",
+      description: "Engineering API gateway",
+      visibility: "public",
+      languages: { Go: 800 },
+    };
+    const grandChildRepo: RepositoryItem = {
+      ...SAMPLE_REPOS[0]!,
+      id: "repo-payments-ledger",
+      owner_slug: "stravin-dev/eng/payments",
+      name: "ledger",
+      full_name: "stravin-dev/eng/payments/ledger",
+      description: "Payments ledger service",
+      visibility: "private",
+      languages: { Rust: 2400 },
+    };
+
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({
+          ...SAMPLE_ORG,
+          depth: 0,
+          full_path: "stravin-dev",
+          pinned_repo_ids: [],
+        });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({
+          repositories: url.includes("recursive=true")
+            ? [directRepo, childRepo, grandChildRepo]
+            : [directRepo],
+        });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const onNavigate = vi.fn();
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    // 1. Overview tab: no "View all" / "Show all sub-organizations" link next to New sub-organization
+    const { unmount } = render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="overview" onNavigate={onNavigate} client={client} />
+      </AuthProvider>,
+    );
+
+    const subOrgsSection = await screen.findByRole("region", { name: "Sub-organizations" });
+    expect(
+      within(subOrgsSection).getAllByRole("button", { name: "New sub-organization" }).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(subOrgsSection).getByLabelText("Show child-of-child orgs")).toBeInTheDocument();
+    expect(
+      within(subOrgsSection).queryByRole("button", { name: /view all|show all sub-organizations/i }),
+    ).toBeNull();
+    expect(
+      within(subOrgsSection).queryByRole("link", { name: /view all|show all sub-organizations/i }),
+    ).toBeNull();
+
+    // Pinned Repositories strip only includes direct repos, not sub-org repos
+    const pinnedSection = screen.getByRole("region", { name: "Pinned Repositories" });
+    expect(within(pinnedSection).getByRole("button", { name: "core" })).toBeInTheDocument();
+    expect(within(pinnedSection).queryByRole("button", { name: "ledger" })).toBeNull();
+    unmount();
+
+    // 2. Repositories tab: toggle shows/hides descendant repos, updates counts, navigates to full path
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage
+          org="stravin-dev"
+          initialTab="repositories"
+          onNavigate={onNavigate}
+          client={client}
+        />
+      </AuthProvider>,
+    );
+
+    const sidebar = await screen.findByTestId("repos-filter-sidebar");
+    expect(requestedUrls.some((u) => u.includes("/api/v1/orgs/stravin-dev/repos?recursive=true"))).toBe(true);
+
+    const toggle = screen.getByLabelText("Show sub-org repositories");
+    expect(toggle).toBeChecked();
+    expect(within(sidebar).getByRole("button", { name: /All\s*3/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /Private\s*1/i })).toBeInTheDocument();
+
+    expect(screen.getByTestId("repo-row-core")).toBeInTheDocument();
+    expect(screen.getByTestId("repo-row-gateway")).toBeInTheDocument();
+    expect(screen.getByTestId("repo-row-ledger")).toBeInTheDocument();
+    expect(screen.getByTestId("repo-suborg-path-gateway")).toHaveTextContent("eng");
+    expect(screen.getByTestId("repo-suborg-path-ledger")).toHaveTextContent("eng/payments");
+
+    // Pin button only appears for direct repos, not sub-org repos
+    expect(screen.getByTestId("repo-pin-toggle-core")).toBeInTheDocument();
+    expect(screen.queryByTestId("repo-pin-toggle-gateway")).toBeNull();
+    expect(screen.queryByTestId("repo-pin-toggle-ledger")).toBeNull();
+
+    // Clicking a sub-org repo navigates to its full sub-org path
+    fireEvent.click(within(screen.getByTestId("repo-row-ledger")).getByRole("button", { name: "ledger" }));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/eng/payments/ledger");
+
+    // Toggling off hides sub-org repos and updates sidebar counts
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(within(sidebar).getByRole("button", { name: /All\s*1/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /Private\s*0/i })).toBeInTheDocument();
+    expect(screen.getByTestId("repo-row-core")).toBeInTheDocument();
+    expect(screen.queryByTestId("repo-row-gateway")).toBeNull();
+    expect(screen.queryByTestId("repo-row-ledger")).toBeNull();
+
+    // Toggling back on restores sub-org repos
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(within(sidebar).getByRole("button", { name: /All\s*3/i })).toBeInTheDocument();
+    expect(screen.getByTestId("repo-row-ledger")).toBeInTheDocument();
   });
 });

@@ -859,10 +859,13 @@ func (h *Handler) handleGetRepositoryByCoreKeys(w http.ResponseWriter, r *http.R
 func (h *Handler) handleListOwnerRepos(ownerType RepoOwnerType, pathParam string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		includeSubOrgs := ownerType == RepoOwnerTypeOrg &&
+			(strings.EqualFold(strings.TrimSpace(q.Get("include_suborgs")), "true") ||
+				strings.EqualFold(strings.TrimSpace(q.Get("recursive")), "true"))
 		filter := ListReposFilter{
 			OwnerType:      ownerType,
 			OwnerSlug:      r.PathValue(pathParam),
-			IncludeSubOrgs: ownerType == RepoOwnerTypeOrg && strings.EqualFold(strings.TrimSpace(q.Get("include_suborgs")), "true"),
+			IncludeSubOrgs: includeSubOrgs,
 			Query:          q.Get("q"),
 			Language:       q.Get("language"),
 			Sort:           q.Get("sort"),
