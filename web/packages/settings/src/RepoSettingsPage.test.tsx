@@ -338,4 +338,92 @@ describe("RepoSettingsPage", () => {
     expect(branchesBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
     expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
   });
+
+  it("strips refs/heads/ and deduplicates default branch options using SelectMenu with zero native <select>", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/overview") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            repository: {
+              id: "repo-1",
+              tenant_id: "default",
+              owner_type: "org",
+              owner_slug: "acme",
+              name: "platform",
+              full_name: "acme/platform",
+              description: "Stravin core platform",
+              topics: [],
+              license_spdx: "Apache-2.0",
+              homepage_url: "",
+              visibility: "private",
+              default_branch: "refs/heads/main",
+              languages: {},
+              release_count: 0,
+              star_count: 0,
+              watch_count: 0,
+              open_pr_count: 0,
+              ci_status: "passing",
+              updated_at: "2026-12-01T00:00:00Z",
+              created_at: "2026-11-01T00:00:00Z",
+            },
+            ref: "refs/heads/main",
+            default_branch: "refs/heads/main",
+            branch_count: 3,
+            tag_count: 0,
+            refs: [
+              { name: "refs/heads/main", kind: "branch", oid: "abc123" },
+              { name: "main", kind: "branch", oid: "abc123" },
+              { name: "refs/heads/layer-1", kind: "branch", oid: "def456" },
+              { name: "refs/heads/layer2", kind: "branch", oid: "ghi789" },
+            ],
+            total_commits: 10,
+            entries: [],
+            languages: [],
+            readme: { present: false },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl: fetchMock });
+    const { container } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const branchTrigger = await waitFor(() => {
+      const btn = screen.getByRole("button", { name: "Default branch" });
+      expect(btn).toHaveTextContent("main");
+      return btn;
+    });
+
+    expect(branchTrigger).not.toHaveTextContent("refs/heads/");
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    fireEvent.click(branchTrigger);
+    const items = screen.getAllByRole("menuitemradio");
+    expect(items.map((el) => el.textContent?.trim())).toEqual([
+      "main",
+      "layer-1",
+      "layer2",
+    ]);
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "layer-1" }));
+    const saveDefaultBranchBtn = screen.getByRole("button", { name: "Save default branch" });
+    expect(saveDefaultBranchBtn).toBeEnabled();
+
+    fireEvent.click(saveDefaultBranchBtn);
+    expect(saveDefaultBranchBtn).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      'Default branch updated to "layer-1".',
+    );
+  });
 });

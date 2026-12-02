@@ -13,6 +13,7 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  SelectMenu,
   encodePathSegments,
   formatDocumentTitle,
   useAuth,
@@ -21,6 +22,7 @@ import {
   type OrgMemberView,
   type OrgRole,
   type OrganizationView,
+  type SelectMenuOption,
   type StravinApiClient,
 } from "@stravin/ui";
 import {
@@ -193,6 +195,49 @@ const ORG_ROLES: { role: OrgRole; summary: string }[] = [
   { role: "maintainer", summary: "Manage repositories and branches without destructive admin actions." },
   { role: "write", summary: "Push code, open and merge pull requests across accessible repos." },
   { role: "read", summary: "Clone and pull repositories, view pull requests and runs." },
+];
+
+const ORG_ROLE_SELECT_OPTIONS: readonly SelectMenuOption<OrgRole>[] = ORG_ROLES.map((r) => ({
+  value: r.role,
+  label: r.role,
+}));
+
+const MEMBER_VISIBILITY_OPTIONS: readonly SelectMenuOption<"private" | "public">[] = [
+  { value: "private", label: "Private" },
+  { value: "public", label: "Public" },
+];
+
+const REPO_BASE_PERMISSION_OPTIONS: readonly SelectMenuOption<
+  "none" | "read" | "triage" | "write" | "maintain"
+>[] = [
+  { value: "none", label: "No permission" },
+  { value: "read", label: "Read" },
+  { value: "triage", label: "Triage" },
+  { value: "write", label: "Write" },
+  { value: "maintain", label: "Maintain" },
+];
+
+const VISIBILITY_OPTIONS: readonly SelectMenuOption<"private" | "internal" | "public">[] = [
+  { value: "private", label: "Private" },
+  { value: "internal", label: "Internal" },
+  { value: "public", label: "Public" },
+];
+
+const ACTIONS_POLICY_OPTIONS: readonly SelectMenuOption<"all" | "local_only" | "disabled">[] = [
+  { value: "all", label: "Allow all actions and reusable workflows" },
+  { value: "local_only", label: "Allow local organization actions only" },
+  { value: "disabled", label: "Disable Actions across organization" },
+];
+
+const TOKEN_PERMISSION_OPTIONS: readonly SelectMenuOption<"read" | "write">[] = [
+  { value: "read", label: "Read repository contents and packages" },
+  { value: "write", label: "Read and write permissions" },
+];
+
+const SECRETS_ACCESS_POLICY_OPTIONS: readonly SelectMenuOption<"private" | "all" | "selected">[] = [
+  { value: "private", label: "Private repositories only" },
+  { value: "all", label: "All repositories" },
+  { value: "selected", label: "Selected repositories" },
 ];
 
 const INPUT_CLASS =
@@ -956,20 +1001,20 @@ export function OrgSettingsPage({
                       >
                         Default membership visibility
                       </label>
-                      <select
+                      <SelectMenu
                         id="policy-member-visibility"
                         value={policiesDraft.defaultMemberVisibility}
-                        onChange={(e) =>
+                        options={MEMBER_VISIBILITY_OPTIONS}
+                        onChange={(nextValue) =>
                           setPoliciesDraft((prev) => ({
                             ...prev,
-                            defaultMemberVisibility: e.target.value as "public" | "private",
+                            defaultMemberVisibility: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="private">Private</option>
-                        <option value="public">Public</option>
-                      </select>
+                        ariaLabel="Default membership visibility"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <label className="flex items-center gap-2 text-xs text-text-primary">
@@ -1054,23 +1099,20 @@ export function OrgSettingsPage({
                         >
                           Default role for new invitations
                         </label>
-                        <select
+                        <SelectMenu
                           id="org-default-invite-role"
                           value={orgRolesDraft.defaultInviteRole}
-                          onChange={(e) =>
+                          options={ORG_ROLE_SELECT_OPTIONS}
+                          onChange={(nextValue) =>
                             setOrgRolesDraft((prev) => ({
                               ...prev,
-                              defaultInviteRole: e.target.value as OrgRole,
+                              defaultInviteRole: nextValue,
                             }))
                           }
-                          className={`${INPUT_CLASS} max-w-xs`}
-                        >
-                          {ORG_ROLES.map((r) => (
-                            <option key={r.role} value={r.role}>
-                              {r.role}
-                            </option>
-                          ))}
-                        </select>
+                          ariaLabel="Default role for new invitations"
+                          fullWidth
+                          className="mt-1 max-w-xs"
+                        />
                       </div>
 
                       <label className="flex items-center gap-2 text-xs text-text-primary">
@@ -1120,23 +1162,20 @@ export function OrgSettingsPage({
                       >
                         Base permissions for organization members
                       </label>
-                      <select
+                      <SelectMenu
                         id="repo-base-permission"
                         value={repoRolesDraft.basePermission}
-                        onChange={(e) =>
+                        options={REPO_BASE_PERMISSION_OPTIONS}
+                        onChange={(nextValue) =>
                           setRepoRolesDraft((prev) => ({
                             ...prev,
-                            basePermission: e.target.value as RepoRolesFormState["basePermission"],
+                            basePermission: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="none">No permission</option>
-                        <option value="read">Read</option>
-                        <option value="triage">Triage</option>
-                        <option value="write">Write</option>
-                        <option value="maintain">Maintain</option>
-                      </select>
+                        ariaLabel="Base permissions for organization members"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <label className="flex items-center gap-2 text-xs text-text-primary">
@@ -1280,18 +1319,15 @@ export function OrgSettingsPage({
                         >
                           Role
                         </label>
-                        <select
+                        <SelectMenu
                           id="invite-member-role"
                           value={inviteRole}
-                          onChange={(e) => setInviteRole(e.target.value as OrgRole)}
-                          className={INPUT_CLASS}
-                        >
-                          {ORG_ROLES.map((r) => (
-                            <option key={r.role} value={r.role}>
-                              {r.role}
-                            </option>
-                          ))}
-                        </select>
+                          options={ORG_ROLE_SELECT_OPTIONS}
+                          onChange={setInviteRole}
+                          ariaLabel="Role"
+                          fullWidth
+                          className="mt-1"
+                        />
                       </div>
                       <Button
                         type="submit"
@@ -1332,24 +1368,16 @@ export function OrgSettingsPage({
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
-                              <select
-                                aria-label={`Role for ${member.username}`}
-                                value={member.role ?? "read"}
+                              <SelectMenu
+                                ariaLabel={`Role for ${member.username}`}
+                                value={(member.role ?? "read") as OrgRole}
+                                options={ORG_ROLE_SELECT_OPTIONS}
                                 disabled={memberBusyId === member.username}
-                                onChange={(e) =>
-                                  void handleUpdateMemberRole(
-                                    member.username,
-                                    e.target.value as OrgRole,
-                                  )
+                                onChange={(nextValue) =>
+                                  void handleUpdateMemberRole(member.username, nextValue)
                                 }
-                                className="rounded-md border border-border-subtle bg-canvas px-2 py-1 text-xs text-text-primary"
-                              >
-                                {ORG_ROLES.map((r) => (
-                                  <option key={r.role} value={r.role}>
-                                    {r.role}
-                                  </option>
-                                ))}
-                              </select>
+                                align="right"
+                              />
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -1438,22 +1466,20 @@ export function OrgSettingsPage({
                       >
                         Default repository visibility
                       </label>
-                      <select
+                      <SelectMenu
                         id="repo-default-visibility"
                         value={repoDefaultsDraft.defaultVisibility}
-                        onChange={(e) =>
+                        options={VISIBILITY_OPTIONS}
+                        onChange={(nextValue) =>
                           setRepoDefaultsDraft((prev) => ({
                             ...prev,
-                            defaultVisibility: e.target
-                              .value as RepoDefaultsFormState["defaultVisibility"],
+                            defaultVisibility: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="private">Private</option>
-                        <option value="internal">Internal</option>
-                        <option value="public">Public</option>
-                      </select>
+                        ariaLabel="Default repository visibility"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <label className="flex items-center gap-2 text-xs text-text-primary">
@@ -1516,22 +1542,20 @@ export function OrgSettingsPage({
                       >
                         Workflow execution policy
                       </label>
-                      <select
+                      <SelectMenu
                         id="actions-policy"
                         value={actionsDraft.actionsPolicy}
-                        onChange={(e) =>
+                        options={ACTIONS_POLICY_OPTIONS}
+                        onChange={(nextValue) =>
                           setActionsDraft((prev) => ({
                             ...prev,
-                            actionsPolicy: e.target
-                              .value as ActionsPolicyFormState["actionsPolicy"],
+                            actionsPolicy: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="all">Allow all actions and reusable workflows</option>
-                        <option value="local_only">Allow local organization actions only</option>
-                        <option value="disabled">Disable Actions across organization</option>
-                      </select>
+                        ariaLabel="Workflow execution policy"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <div>
@@ -1541,20 +1565,20 @@ export function OrgSettingsPage({
                       >
                         Default workflow token permissions
                       </label>
-                      <select
+                      <SelectMenu
                         id="actions-token-permissions"
                         value={actionsDraft.defaultTokenPermissions}
-                        onChange={(e) =>
+                        options={TOKEN_PERMISSION_OPTIONS}
+                        onChange={(nextValue) =>
                           setActionsDraft((prev) => ({
                             ...prev,
-                            defaultTokenPermissions: e.target.value as "read" | "write",
+                            defaultTokenPermissions: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="read">Read repository contents and packages</option>
-                        <option value="write">Read and write permissions</option>
-                      </select>
+                        ariaLabel="Default workflow token permissions"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <div>
@@ -1622,22 +1646,20 @@ export function OrgSettingsPage({
                       >
                         Default package visibility
                       </label>
-                      <select
+                      <SelectMenu
                         id="packages-default-visibility"
                         value={packagesDraft.defaultVisibility}
-                        onChange={(e) =>
+                        options={VISIBILITY_OPTIONS}
+                        onChange={(nextValue) =>
                           setPackagesDraft((prev) => ({
                             ...prev,
-                            defaultVisibility: e.target
-                              .value as PackagesPolicyFormState["defaultVisibility"],
+                            defaultVisibility: nextValue,
                           }))
                         }
-                        className={`${INPUT_CLASS} max-w-xs`}
-                      >
-                        <option value="private">Private</option>
-                        <option value="internal">Internal</option>
-                        <option value="public">Public</option>
-                      </select>
+                        ariaLabel="Default package visibility"
+                        fullWidth
+                        className="mt-1 max-w-xs"
+                      />
                     </div>
 
                     <label className="flex items-center gap-2 text-xs text-text-primary">
@@ -1798,22 +1820,20 @@ export function OrgSettingsPage({
                         >
                           Repository access policy
                         </label>
-                        <select
+                        <SelectMenu
                           id="secrets-access-policy"
                           value={secretsDraft.accessPolicy}
-                          onChange={(e) =>
+                          options={SECRETS_ACCESS_POLICY_OPTIONS}
+                          onChange={(nextValue) =>
                             setSecretsDraft((prev) => ({
                               ...prev,
-                              accessPolicy: e.target
-                                .value as SecretsPolicyFormState["accessPolicy"],
+                              accessPolicy: nextValue,
                             }))
                           }
-                          className={`${INPUT_CLASS} max-w-xs`}
-                        >
-                          <option value="private">Private repositories only</option>
-                          <option value="all">All repositories</option>
-                          <option value="selected">Selected repositories</option>
-                        </select>
+                          ariaLabel="Repository access policy"
+                          fullWidth
+                          className="mt-1 max-w-xs"
+                        />
                       </div>
 
                       <div className="grid gap-3 sm:grid-cols-2">

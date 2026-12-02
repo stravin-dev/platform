@@ -222,9 +222,8 @@ describe("TeamSettingsPage", () => {
     expect(saveButton).toBeEnabled();
 
     fireEvent.click(screen.getByLabelText(/Secret/i));
-    fireEvent.change(screen.getByLabelText("Parent team"), {
-      target: { value: "engineering" },
-    });
+    fireEvent.click(screen.getByLabelText("Parent team"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /engineering/i }));
 
     fireEvent.click(saveButton);
     expect(saveButton).toBeDisabled();
@@ -252,7 +251,8 @@ describe("TeamSettingsPage", () => {
     expect(addMemberBtn).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Member username"), { target: { value: "charlie" } });
-    fireEvent.change(screen.getByLabelText("Role"), { target: { value: "maintainer" } });
+    fireEvent.click(screen.getByLabelText("Role"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Maintainer" }));
     expect(addMemberBtn).toBeEnabled();
     fireEvent.click(addMemberBtn);
 
@@ -269,7 +269,8 @@ describe("TeamSettingsPage", () => {
     expect(addRepoBtn).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "acme/core" } });
-    fireEvent.change(screen.getByLabelText("Permission"), { target: { value: "admin" } });
+    fireEvent.click(screen.getByLabelText("Permission"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Admin" }));
     expect(addRepoBtn).toBeEnabled();
     fireEvent.click(addRepoBtn);
 
@@ -315,7 +316,8 @@ describe("TeamSettingsPage", () => {
     });
     expect(saveNotifications).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText("Digest cadence"), { target: { value: "daily" } });
+    fireEvent.click(screen.getByLabelText("Digest cadence"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Daily summary" }));
     expect(saveNotifications).toBeEnabled();
 
     fireEvent.click(saveNotifications);

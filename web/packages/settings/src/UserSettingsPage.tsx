@@ -16,6 +16,7 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  SelectMenu,
   encodePathSegments,
   formatDocumentTitle,
   hasCustomAvatarVersion,
@@ -1036,17 +1037,22 @@ export function UserSettingsPage({
                   <label htmlFor="profile-public-email" className="block text-xs font-semibold text-text-primary">
                     Public email
                   </label>
-                  <select
+                  <SelectMenu
                     id="profile-public-email"
                     value={profileForm.publicEmail}
-                    onChange={(e) =>
-                      setProfileForm((prev) => ({ ...prev, publicEmail: e.target.value }))
+                    options={[
+                      { value: "", label: "Select a verified email to display" },
+                      ...(session.email
+                        ? [{ value: session.email, label: session.email }]
+                        : []),
+                    ]}
+                    onChange={(nextValue) =>
+                      setProfileForm((prev) => ({ ...prev, publicEmail: nextValue }))
                     }
-                    className="mt-1.5 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                  >
-                    <option value="">Select a verified email to display</option>
-                    {session.email && <option value={session.email}>{session.email}</option>}
-                  </select>
+                    ariaLabel="Public email"
+                    fullWidth
+                    className="mt-1.5"
+                  />
                   <p className="mt-1 text-xs text-text-muted">
                     Manage email visibility in{" "}
                     <button
