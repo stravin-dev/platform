@@ -1805,19 +1805,60 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
     return new StravinApiClient({ baseUrl: "", fetchImpl });
   }
 
-  it("renders icon-only StravinMark home link without visible 'Stravin' text or leading '/' separator", () => {
+  it("shows 'Stravin' text beside StravinMark on dashboard and non-owner pages (#298)", () => {
     const client = createHeaderAvatarStubClient();
-    window.history.pushState(null, "", "/");
-    const { unmount } = render(<App client={client} initialSession={{ authenticated: false }} />);
+    for (const route of ["/", "/search", "/new", "/orgs/new"]) {
+      window.history.pushState(null, "", route);
+      const { unmount } = render(<App client={client} initialSession={{ authenticated: false }} />);
 
-    const header = screen.getByRole("banner");
-    const homeLink = within(header).getByRole("link", { name: "Stravin" });
-    expect(homeLink).toHaveAttribute("href", "/");
-    expect(homeLink.querySelector("svg")).not.toBeNull();
-    expect(homeLink.textContent?.trim()).toBe("");
-    expect(within(header).queryByText("Stravin")).not.toBeInTheDocument();
-    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
-    unmount();
+      const header = screen.getByRole("banner");
+      const homeLink = within(header).getByRole("link", { name: "Stravin" });
+      expect(homeLink).toHaveAttribute("href", "/");
+      expect(homeLink.querySelector("svg")).not.toBeNull();
+      expect(within(homeLink).getByText("Stravin")).toBeInTheDocument();
+      expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("keeps icon-only StravinMark home link without 'Stravin' text on org, repo, and user pages (#298)", async () => {
+    const client = createHeaderAvatarStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    // 1. Org page
+    window.history.pushState(null, "", "/acme");
+    const { unmount: unmountOrg } = render(<App client={client} initialSession={authedSession} />);
+    const orgHeader = screen.getByRole("banner");
+    expect(await within(orgHeader).findByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    const orgHomeLink = within(orgHeader).getByRole("link", { name: "Stravin" });
+    expect(orgHomeLink.querySelector("svg")).not.toBeNull();
+    expect(orgHomeLink.textContent?.trim()).toBe("");
+    expect(within(orgHeader).queryByText("Stravin")).not.toBeInTheDocument();
+    unmountOrg();
+
+    // 2. Repo page
+    window.history.pushState(null, "", "/acme/eng/api/-/pulls");
+    const { container: repoContainer, unmount: unmountRepo } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const repoHeader = repoContainer.querySelector("header") as HTMLElement;
+    expect(repoHeader).not.toBeNull();
+    const repoHomeLink = within(repoHeader).getByRole("link", { name: "Stravin" });
+    expect(repoHomeLink.querySelector("svg")).not.toBeNull();
+    expect(repoHomeLink.textContent?.trim()).toBe("");
+    expect(within(repoHeader).queryByText("Stravin")).not.toBeInTheDocument();
+    unmountRepo();
+
+    // 3. User page
+    window.history.pushState(null, "", "/alice");
+    const { unmount: unmountUser } = render(<App client={client} initialSession={authedSession} />);
+    const userHeader = screen.getByRole("banner");
+    expect(await within(userHeader).findByRole("link", { name: "alice" })).toHaveAttribute("href", "/alice");
+    const userHomeLink = within(userHeader).getByRole("link", { name: "Stravin" });
+    expect(userHomeLink.querySelector("svg")).not.toBeNull();
+    expect(userHomeLink.textContent?.trim()).toBe("");
+    expect(within(userHeader).queryByText("Stravin")).not.toBeInTheDocument();
+    unmountUser();
   });
 
   it("renders org avatar beside org name on org overview, org settings, and repo pages (including nested orgs)", async () => {

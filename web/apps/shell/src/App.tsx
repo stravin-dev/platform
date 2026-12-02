@@ -802,9 +802,14 @@ function ShellLayout() {
               href="/"
               onClick={(e) => handleLinkClick(e, "/")}
               aria-label="Stravin"
-              className="flex cursor-pointer items-center text-left"
+              className="flex cursor-pointer items-center gap-2 text-left"
             >
               <StravinMark className="h-6 w-6 shrink-0" />
+              {ownerSegments.length === 0 && (
+                <span className="font-display text-base font-semibold tracking-tight text-text-primary">
+                  Stravin
+                </span>
+              )}
             </a>
 
             {ownerSegments.map((seg, idx) => (
