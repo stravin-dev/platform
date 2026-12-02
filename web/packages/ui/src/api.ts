@@ -1038,6 +1038,11 @@ export interface CreateRepositoryInput {
   init_readme?: boolean;
 }
 
+export interface UpdateRepositoryInput {
+  description?: string;
+  visibility?: RepoVisibility;
+}
+
 export interface CloneURLs {
   https: string;
   ssh: string;
@@ -2380,6 +2385,20 @@ export class StravinApiClient {
       `/api/v1/orgs/${encodeURIComponent(org)}/repos`,
       {
         method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  updateRepo(
+    org: string,
+    repo: string,
+    payload: UpdateRepositoryInput,
+  ): Promise<RepositoryItem> {
+    return this.request<RepositoryItem>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(repo)}`,
+      {
+        method: "PATCH",
         body: payload,
       },
     );

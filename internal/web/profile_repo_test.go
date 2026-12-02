@@ -630,3 +630,128 @@ func TestBFF_RepoDirectoryArchiveDownloadAndRBAC(t *testing.T) {
 		t.Fatalf("workflows/nested/release.yml = %q", gotFiles["workflows/nested/release.yml"])
 	}
 }
+
+func TestBFF_RepoListEndpointsReturnDescriptions(t *testing.T) {
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	reviewSvc := review.NewService(
+		review.NewMemoryStore(),
+		review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authSrv.URL, Client: authSrv.Client()}),
+	)
+	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc))
+	t.Cleanup(reviewSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:   authSrv.URL,
+		ReviewUpstreamURL: reviewSrv.URL,
+		AllowedOrigins:    []string{"http://localhost:8080"},
+		DefaultTenantID:   "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+	env := &testEnv{
+		authSrv:   authSrv,
+		reviewSrv: reviewSrv,
+		bff:       bff,
+		authSvc:   authSvc,
+		reviewSvc: reviewSvc,
+	}
+
+	aliceCookies, aliceCSRF, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	if _, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "stravin-dev",
+		DisplayName: "Stravin",
+	}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if method != http.MethodGet {
+			req.Header.Set("Origin", "http://localhost:8080")
+			req.Header.Set("X-CSRF-Token", aliceCSRF)
+		}
+		for _, c := range aliceCookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create org repo and personal repo with descriptions.
+	if rec := doJSON(http.MethodPost, "/api/v1/orgs/stravin-dev/repos", `{"name":"core","visibility":"public","description":"Initial core engine"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST org repo = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(http.MethodPost, "/api/v1/orgs/alice/repos", `{"name":"dotfiles","visibility":"public","description":"Alice shell configs"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("POST user repo = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Update org repo description via PATCH /api/v1/orgs/{org}/repos/{repo}.
+	if rec := doJSON(http.MethodPatch, "/api/v1/orgs/stravin-dev/repos/core", `{"description":"Distributed Git engine"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH org repo = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. GET /api/v1/orgs/stravin-dev/repos includes updated description.
+	orgRec := doJSON(http.MethodGet, "/api/v1/orgs/stravin-dev/repos", "")
+	if orgRec.Code != http.StatusOK {
+		t.Fatalf("GET org repos = %d: %s", orgRec.Code, orgRec.Body.String())
+	}
+	var orgPayload struct {
+		Repositories []review.Repository `json:"repositories"`
+	}
+	if err := json.Unmarshal(orgRec.Body.Bytes(), &orgPayload); err != nil {
+		t.Fatalf("unmarshal org repos: %v", err)
+	}
+	if len(orgPayload.Repositories) != 1 || orgPayload.Repositories[0].Description != "Distributed Git engine" {
+		t.Fatalf("org repos description mismatch: %+v", orgPayload.Repositories)
+	}
+
+	// 2. GET /api/v1/users/alice/repos includes personal repo description.
+	userRec := doJSON(http.MethodGet, "/api/v1/users/alice/repos", "")
+	if userRec.Code != http.StatusOK {
+		t.Fatalf("GET user repos = %d: %s", userRec.Code, userRec.Body.String())
+	}
+	var userPayload struct {
+		Repositories []review.Repository `json:"repositories"`
+	}
+	if err := json.Unmarshal(userRec.Body.Bytes(), &userPayload); err != nil {
+		t.Fatalf("unmarshal user repos: %v", err)
+	}
+	if len(userPayload.Repositories) != 1 || userPayload.Repositories[0].Description != "Alice shell configs" {
+		t.Fatalf("user repos description mismatch: %+v", userPayload.Repositories)
+	}
+
+	// 3. GET /api/v1/dashboard includes descriptions for both repos.
+	dashRec := doJSON(http.MethodGet, "/api/v1/dashboard", "")
+	if dashRec.Code != http.StatusOK {
+		t.Fatalf("GET dashboard = %d: %s", dashRec.Code, dashRec.Body.String())
+	}
+	var dashPayload struct {
+		Repositories []review.Repository `json:"repositories"`
+	}
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dashPayload); err != nil {
+		t.Fatalf("unmarshal dashboard: %v", err)
+	}
+	descs := map[string]string{}
+	for _, r := range dashPayload.Repositories {
+		descs[r.FullName] = r.Description
+	}
+	if descs["stravin-dev/core"] != "Distributed Git engine" || descs["alice/dotfiles"] != "Alice shell configs" {
+		t.Fatalf("dashboard repo descriptions mismatch: %+v", descs)
+	}
+}

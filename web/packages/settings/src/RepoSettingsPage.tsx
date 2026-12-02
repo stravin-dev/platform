@@ -455,6 +455,7 @@ export function RepoSettingsPage({
   // General: Description & visibility
   const [savedDescription, setSavedDescription] = useState("");
   const [description, setDescription] = useState("");
+  const [savingDetails, setSavingDetails] = useState(false);
   const [savedVisibility, setSavedVisibility] = useState<RepoVisibility>("private");
   const [visibility, setVisibility] = useState<RepoVisibility>("private");
 
@@ -720,11 +721,34 @@ export function RepoSettingsPage({
     setStatusMsg(`Default branch updated to "${nextBranch}".`);
   };
 
-  const handleSaveDetails = (event: FormEvent) => {
+  const handleSaveDetails = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isDetailsDirty) return;
+    if (!isDetailsDirty || savingDetails) return;
     setError(null);
-    setSavedDescription(description);
+    const trimmedDesc = description.trim();
+    if (typeof client.updateRepo === "function" && org && repo) {
+      setSavingDetails(true);
+      try {
+        const updated = await client.updateRepo(org, repo, {
+          description: trimmedDesc,
+          visibility,
+        });
+        const nextDesc = updated?.description ?? trimmedDesc;
+        const nextVis = updated?.visibility ?? visibility;
+        setSavedDescription(nextDesc);
+        setDescription(nextDesc);
+        setSavedVisibility(nextVis);
+        setVisibility(nextVis);
+        setStatusMsg(`Saved repository description and ${nextVis} visibility.`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to save repository details.");
+      } finally {
+        setSavingDetails(false);
+      }
+      return;
+    }
+    setSavedDescription(trimmedDesc);
+    setDescription(trimmedDesc);
     setSavedVisibility(visibility);
     setStatusMsg(`Saved repository description and ${visibility} visibility.`);
   };
@@ -1231,7 +1255,12 @@ export function RepoSettingsPage({
                     Update repository summary metadata and control who can view this repository.
                   </p>
                 </div>
-                <form onSubmit={handleSaveDetails} className="space-y-3">
+                <form
+                  onSubmit={(e) => {
+                    void handleSaveDetails(e);
+                  }}
+                  className="space-y-3"
+                >
                   <div>
                     <label
                       htmlFor="repo-description"
@@ -1270,9 +1299,9 @@ export function RepoSettingsPage({
                       type="submit"
                       size="sm"
                       variant="primary"
-                      disabled={!isDetailsDirty}
+                      disabled={!isDetailsDirty || savingDetails}
                     >
-                      Save details
+                      {savingDetails ? "Saving…" : "Save details"}
                     </Button>
                   </div>
                 </form>

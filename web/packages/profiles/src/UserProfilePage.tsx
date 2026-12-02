@@ -659,7 +659,7 @@ export function UserProfilePage({
                               </Badge>
                             </div>
                             <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-text-muted">
-                              {repo.description || "No description provided."}
+                              {repo.description?.trim() || "No description provided."}
                             </p>
                           </div>
 

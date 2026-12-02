@@ -207,6 +207,38 @@ func (h *Handler) handleCreateOrgRepo(w http.ResponseWriter, r *http.Request) {
 	writeUpstreamResponse(w, status, respBody)
 }
 
+// handleUpdateOrgRepo proxies PATCH /api/v1/orgs/{org}/repos/{repo} to stravin-review.
+func (h *Handler) handleUpdateOrgRepo(w http.ResponseWriter, r *http.Request) {
+	if h.reviewUpstream == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	org := strings.TrimSpace(r.PathValue("org"))
+	repo := strings.TrimSpace(r.PathValue("repo"))
+	if !isSafeOrgPath(org) || !isSafePathSegment(repo) {
+		writeJSONError(w, http.StatusBadRequest, "invalid repository identifier")
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	reqBody, ok := h.readBoundedBody(w, r)
+	if !ok {
+		return
+	}
+	secret := h.sessionSecretFromRequest(r)
+
+	upPath := "/v1/orgs/" + url.PathEscape(org) + "/repos/" + url.PathEscape(repo)
+	respBody, status, err := h.callAuthenticatedUpstream(r.Context(), h.reviewUpstream, http.MethodPatch, upPath, sess, secret, reqBody)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	writeUpstreamResponse(w, status, respBody)
+}
+
 // handleDeleteOrgRepo proxies DELETE /api/v1/orgs/{org}/repos/{repo} to stravin-review.
 func (h *Handler) handleDeleteOrgRepo(w http.ResponseWriter, r *http.Request) {
 	if h.reviewUpstream == nil {
