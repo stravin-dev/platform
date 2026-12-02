@@ -523,7 +523,7 @@ describe("UserProfilePage", () => {
 });
 
 describe("OrgProfilePage", () => {
-  it("renders org header, Verified badge, pinned repos, filterable repo list, and right rail", async () => {
+  it("renders minimal org header, pinned repos, filterable repo list, and right rail", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/me")) {
@@ -553,9 +553,8 @@ describe("OrgProfilePage", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("Stravin")).toBeInTheDocument();
-    expect(screen.getByText("@stravin-dev")).toBeInTheDocument();
-    expect(screen.getByText("Verified")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Stravin" })).toBeInTheDocument();
+    expect(screen.getByText("Organization")).toBeInTheDocument();
     expect(screen.getByText("DNS Verified")).toBeInTheDocument();
     expect(screen.getByText("Top Languages")).toBeInTheDocument();
     expect(screen.getByText("Run: Passing")).toBeInTheDocument();
@@ -824,5 +823,100 @@ describe("CreateOrgPage slash blocking", () => {
     const memberAvatarBtn = await screen.findByTitle("Ben Wart (@benwart)");
     fireEvent.click(memberAvatarBtn);
     expect(onNavigate).toHaveBeenCalledWith("/benwart");
+  });
+
+  it("renders minimal unboxed header matching OrgSettingsPage without Switch settings context across org tabs (#282)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      if (url.includes("/pulls")) {
+        return jsonResponse({ pull_requests: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const heading = await screen.findByRole("heading", { name: "Stravin" });
+    const header = heading.closest("header");
+    expect(header).not.toBeNull();
+
+    // Minimal unboxed header: no boxy card border/surface wrapper and no action buttons inside <header>
+    expect(header!.className).not.toContain("rounded-xl");
+    expect(header!.className).not.toContain("bg-surface");
+    expect(within(header!).getByText("Organization")).toBeInTheDocument();
+    expect(within(header!).queryByRole("button")).toBeNull();
+
+    // Switch settings context must NOT render on non-settings org pages
+    expect(screen.queryByRole("button", { name: /Switch settings context/i })).toBeNull();
+
+    // Clean bottom-bordered tab bar matching OrgSettingsPage
+    const nav = screen.getByRole("navigation", { name: "Organization sections" });
+    const tabButtons = within(nav).getAllByRole("button");
+    expect(tabButtons.map((b) => b.textContent)).toEqual([
+      "Overview",
+      "Repositories",
+      "Pull Requests",
+      "People",
+      "Teams",
+      "Settings",
+    ]);
+    expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(nav).getByRole("button", { name: "Overview" }).className).toContain(
+      "border-strata-teal",
+    );
+
+    // + New Repository lives cleanly inside the Repositories section, not the top header
+    const repoSection = screen.getByRole("region", { name: "Organization repositories" });
+    const newRepoBtn = within(repoSection).getByRole("button", { name: "+ New Repository" });
+    fireEvent.click(newRepoBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
+
+    // Switching across non-settings tabs preserves minimal header and never renders Switch settings context
+    for (const tabLabel of ["Repositories", "Pull Requests", "People", "Teams"] as const) {
+      fireEvent.click(within(nav).getByRole("button", { name: tabLabel }));
+      expect(within(nav).getByRole("button", { name: tabLabel })).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+      expect(within(nav).getByRole("button", { name: tabLabel }).className).toContain(
+        "border-strata-teal",
+      );
+      expect(screen.queryByRole("button", { name: /Switch settings context/i })).toBeNull();
+    }
+
+    // Invite member remains cleanly accessible inside the People tab
+    fireEvent.click(within(nav).getByRole("button", { name: "People" }));
+    expect(screen.getByRole("button", { name: "Invite member" })).toBeInTheDocument();
   });
 });
