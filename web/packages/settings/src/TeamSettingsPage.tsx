@@ -770,7 +770,7 @@ export function TeamSettingsPage({
           {error && (
             <p
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </p>
@@ -1391,7 +1391,7 @@ export function TeamSettingsPage({
           {/* Danger Zone */}
           {section === "danger-zone" && (
             <div className="space-y-4">
-              <div className="rounded-lg border border-accent-fg/40 bg-surface">
+              <div className="rounded-lg border border-danger-fg/40 bg-surface">
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle p-4">
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold text-text-primary">Leave this team</h3>
@@ -1434,7 +1434,7 @@ export function TeamSettingsPage({
                       value={deleteConfirmInput}
                       onChange={(e) => setDeleteConfirmInput(e.target.value)}
                       placeholder={team}
-                      className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-sm text-text-primary outline-none focus:border-accent-fg"
+                      className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-sm text-text-primary outline-none focus:border-danger-fg"
                     />
                     <Button
                       type="submit"

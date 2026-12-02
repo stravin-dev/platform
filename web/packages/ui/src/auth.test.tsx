@@ -99,7 +99,7 @@ describe("AuthModal semantic theme tokens", () => {
     await waitFor(() => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("Invalid credentials");
-      expect(alert).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle", "text-accent-fg");
+      expect(alert).toHaveClass("border-danger-fg/40", "bg-danger-subtle", "text-danger-fg");
       expect(alert).not.toHaveClass("text-rivet-terracotta");
     });
   });

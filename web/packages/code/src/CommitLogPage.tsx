@@ -244,7 +244,7 @@ export function CommitLogPage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-rivet-terracotta/50 bg-rivet-terracotta/15 px-4 py-2.5 text-xs text-rivet-terracotta"
+          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
         >
           {error}
         </div>

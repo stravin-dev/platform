@@ -282,7 +282,7 @@ function ActionStatusIcon({ run }: { run: WorkflowRun }) {
     );
   }
   return (
-    <svg aria-label="Failure" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-accent-fg">
+    <svg aria-label="Failure" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-danger-fg">
       <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" />
       <path d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
@@ -1066,7 +1066,7 @@ export function SearchPage({
         {error && (
           <p
             role="alert"
-            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
           >
             {error}
           </p>

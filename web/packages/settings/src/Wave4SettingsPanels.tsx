@@ -300,7 +300,7 @@ export function WebhooksSettingsPanel({
                     <td className="py-2.5 pr-3 font-mono text-text-primary">
                       {entry.event_type}
                     </td>
-                    <td className="py-2.5 pr-3 text-accent-fg">
+                    <td className="py-2.5 pr-3 text-danger-fg">
                       {entry.failure_reason}
                     </td>
                     <td className="py-2.5 pr-3 font-mono text-text-muted">

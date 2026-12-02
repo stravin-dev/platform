@@ -1049,7 +1049,7 @@ export function RepoSettingsPage({
           {error && (
             <p
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </p>
@@ -1084,7 +1084,7 @@ export function RepoSettingsPage({
                     <Button
                       type="submit"
                       size="sm"
-                      variant="ghost"
+                      variant="primary"
                       disabled={!isRenameDirty}
                     >
                       Rename
@@ -1364,10 +1364,10 @@ export function RepoSettingsPage({
 
               {/* Danger Zone */}
               <section className="space-y-3">
-                <h2 className="font-display text-lg font-medium text-accent-fg">
+                <h2 className="font-display text-lg font-medium text-danger-fg">
                   Danger Zone
                 </h2>
-                <div className="divide-y divide-border-subtle rounded-lg border border-accent-fg/40 bg-surface">
+                <div className="divide-y divide-border-subtle rounded-lg border border-danger-fg/40 bg-surface">
                   <div className="flex flex-wrap items-center justify-between gap-3 p-4">
                     <div>
                       <p className="text-sm font-medium text-text-primary">
@@ -1402,7 +1402,7 @@ export function RepoSettingsPage({
                         value={deleteConfirmText}
                         onChange={(e) => setDeleteConfirmText(e.target.value)}
                         placeholder={deleteTarget}
-                        className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-accent-fg"
+                        className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-danger-fg"
                       />
                       <Button
                         type="submit"

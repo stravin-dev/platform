@@ -33,6 +33,8 @@ const cssContent = cssFiles
 // be present when Tailwind v4 @source "../../../packages" is working.
 const requiredClasses = [
   "bg-rivet-terracotta",
+  "bg-danger-subtle",
+  "text-danger-fg",
   "bg-slate-900",
   "border-border-subtle",
   "max-w-md",

@@ -224,7 +224,7 @@ export function InviteMemberModal({
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </div>
@@ -333,11 +333,11 @@ export function DeleteOrgModal({
       onClick={(event) => {
         if (event.target === dialogRef.current) onClose();
       }}
-      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-accent-fg/50 bg-surface p-0 text-text-primary shadow-2xl"
+      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-danger-fg/50 bg-surface p-0 text-text-primary shadow-2xl"
     >
       <form onSubmit={(e) => void handleDelete(e)} className="flex flex-col">
         <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-accent-fg">
+          <h2 id={titleId} className="font-display text-base font-semibold text-danger-fg">
             Delete organization @{orgSlug}
           </h2>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close delete organization">
@@ -346,8 +346,8 @@ export function DeleteOrgModal({
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <div className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-3 text-xs leading-relaxed text-text-primary">
-            <p className="font-semibold text-accent-fg">
+          <div className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-3 text-xs leading-relaxed text-text-primary">
+            <p className="font-semibold text-danger-fg">
               Permanent, irreversible deletion
             </p>
             <p className="mt-1">
@@ -361,7 +361,7 @@ export function DeleteOrgModal({
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </div>
@@ -378,7 +378,7 @@ export function DeleteOrgModal({
               onChange={(e) => setConfirmSlug(e.target.value)}
               placeholder={orgSlug}
               aria-label="Confirm organization slug"
-              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-accent-fg"
+              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-danger-fg"
             />
           </label>
         </div>
@@ -578,7 +578,7 @@ export function CreateRepoPage({
         {error && (
           <div
             role="alert"
-            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
+            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
           >
             {error}
           </div>
@@ -624,7 +624,7 @@ export function CreateRepoPage({
         </div>
 
         {nameError && (
-          <p className="text-xs text-accent-fg" role="status">
+          <p className="text-xs text-danger-fg" role="status">
             {nameError}
           </p>
         )}
@@ -845,7 +845,7 @@ export function CreateOrgPage({
         {error && (
           <div
             role="alert"
-            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
+            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
           >
             {error}
           </div>
@@ -874,7 +874,7 @@ export function CreateOrgPage({
         </label>
 
         {(slugSlashBlocked || slugError) && (
-          <p className="text-xs text-accent-fg" role="status">
+          <p className="text-xs text-danger-fg" role="status">
             {slugSlashBlocked ? ORG_SLASH_HINT : slugError}
           </p>
         )}
@@ -899,7 +899,7 @@ export function CreateOrgPage({
         </label>
 
         {(displayNameSlashBlocked || displayNameError) && (
-          <p className="text-xs text-accent-fg" role="status">
+          <p className="text-xs text-danger-fg" role="status">
             {displayNameSlashBlocked ? ORG_SLASH_HINT : displayNameError}
           </p>
         )}
@@ -1064,7 +1064,7 @@ export function AcceptInvitationPage({
             {error && (
               <div
                 role="alert"
-                className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3.5 py-2.5 text-xs text-accent-fg"
+                className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
               >
                 {error}
               </div>
