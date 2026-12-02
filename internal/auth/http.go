@@ -1412,7 +1412,15 @@ func (h *HTTPHandler) handleListOrgChildren(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	children, err := h.svc.ListChildOrganizations(r.Context(), r.PathValue("org"), caller.ID)
+	q := r.URL.Query()
+	recursive := strings.EqualFold(strings.TrimSpace(q.Get("recursive")), "true") ||
+		strings.EqualFold(strings.TrimSpace(q.Get("include_descendants")), "true")
+	var children []OrganizationView
+	if recursive {
+		children, err = h.svc.ListDescendantOrganizations(r.Context(), r.PathValue("org"), caller.ID)
+	} else {
+		children, err = h.svc.ListChildOrganizations(r.Context(), r.PathValue("org"), caller.ID)
+	}
 	if err != nil {
 		writeError(w, err)
 		return

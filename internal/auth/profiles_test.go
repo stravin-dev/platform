@@ -738,3 +738,112 @@ func TestSettingsPersistence_UserOrgAndTeamRoundTrip(t *testing.T) {
 		t.Fatalf("expected 0 teams after delete, got %d", len(teamsAfterDelete))
 	}
 }
+
+func TestListOrgChildrenRecursiveAndViewerRole(t *testing.T) {
+	store := NewMemoryStore()
+	svc, err := NewService(ServiceConfig{Store: store})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := tenant.WithTenant(context.Background(), "default")
+	alice, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@stravin.dev",
+		Password: "correct-horse-battery-staple",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal: %v", err)
+	}
+	login, err := svc.LoginWithPassword(ctx, "alice", "correct-horse-battery-staple", time.Hour)
+	if err != nil {
+		t.Fatalf("LoginWithPassword: %v", err)
+	}
+
+	root, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme Corp",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization root: %v", err)
+	}
+	eng, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "eng",
+		DisplayName: "Engineering",
+		ParentID:    root.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization eng: %v", err)
+	}
+	payments, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "payments",
+		DisplayName: "Payments",
+		ParentID:    eng.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization payments: %v", err)
+	}
+	clearing, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "clearing",
+		DisplayName: "Clearing",
+		ParentID:    payments.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization clearing: %v", err)
+	}
+
+	// Direct children only (default)
+	direct, err := svc.ListChildOrganizations(ctx, "acme", alice.ID)
+	if err != nil {
+		t.Fatalf("ListChildOrganizations: %v", err)
+	}
+	if len(direct) != 1 || direct[0].FullPath != "acme/eng" || direct[0].Depth != 1 {
+		t.Fatalf("expected only direct child acme/eng, got %+v", direct)
+	}
+	if direct[0].ViewerRole != RoleOwner {
+		t.Fatalf("expected inherited viewer_role=owner, got %q", direct[0].ViewerRole)
+	}
+
+	// Recursive descendants via service
+	descendants, err := svc.ListDescendantOrganizations(ctx, "acme", alice.ID)
+	if err != nil {
+		t.Fatalf("ListDescendantOrganizations: %v", err)
+	}
+	if len(descendants) != 3 {
+		t.Fatalf("expected 3 descendants, got %d: %+v", len(descendants), descendants)
+	}
+	if descendants[0].FullPath != "acme/eng" || descendants[0].Depth != 1 ||
+		descendants[1].FullPath != "acme/eng/payments" || descendants[1].Depth != 2 ||
+		descendants[2].FullPath != clearing.FullPath || descendants[2].Depth != 3 {
+		t.Fatalf("unexpected descendants order/depths: %+v", descendants)
+	}
+
+	// HTTP handler: default vs ?recursive=true vs ?include_descendants=true
+	h := NewHTTPHandler(svc, false)
+	doChildren := func(query string) []OrganizationView {
+		req := httptest.NewRequest(http.MethodGet, "/v1/orgs/acme/children"+query, nil)
+		req.Header.Set(tenant.HeaderName, "default")
+		req.Header.Set("Authorization", "Bearer "+login.SessionSecret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/orgs/acme/children%s: status=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Organizations []OrganizationView `json:"organizations"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp.Organizations
+	}
+
+	if got := doChildren(""); len(got) != 1 {
+		t.Fatalf("default children: expected 1, got %d", len(got))
+	}
+	if got := doChildren("?recursive=true"); len(got) != 3 {
+		t.Fatalf("recursive=true children: expected 3, got %d", len(got))
+	}
+	if got := doChildren("?include_descendants=true"); len(got) != 3 {
+		t.Fatalf("include_descendants=true children: expected 3, got %d", len(got))
+	}
+}

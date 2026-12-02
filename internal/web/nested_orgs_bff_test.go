@@ -237,3 +237,148 @@ func TestParsePRRoute_SupportsDashSeparatorAndLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestListOrgChildrenBFF_RecursiveAndRepoCommitEnrichment(t *testing.T) {
+	authStore := auth.NewMemoryStore()
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: authStore})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	ctx := tenant.WithTenant(context.Background(), "default")
+	alice, err := authSvc.CreatePrincipal(ctx, auth.CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@stravin.dev",
+		Password: "correct-horse-battery-staple",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal alice: %v", err)
+	}
+	loginRes, err := authSvc.LoginWithPassword(ctx, "alice", "correct-horse-battery-staple", time.Hour)
+	if err != nil {
+		t.Fatalf("LoginWithPassword: %v", err)
+	}
+
+	rootOrg, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme Corp",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization acme: %v", err)
+	}
+	engOrg, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
+		Slug:        "eng",
+		DisplayName: "Engineering",
+		ParentID:    rootOrg.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization eng: %v", err)
+	}
+	paymentsOrg, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
+		Slug:        "payments",
+		DisplayName: "Payments",
+		ParentID:    engOrg.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization payments: %v", err)
+	}
+	if _, err := authSvc.CreateOrganization(ctx, alice.ID, auth.CreateOrganizationRequest{
+		Slug:        "empty-sub",
+		DisplayName: "Empty Sub",
+		ParentID:    rootOrg.ID,
+	}); err != nil {
+		t.Fatalf("CreateOrganization empty-sub: %v", err)
+	}
+
+	authServer := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	defer authServer.Close()
+
+	reviewStore := review.NewMemoryStore()
+	tOld := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	tMid := time.Date(2026, 11, 20, 15, 30, 0, 0, time.UTC)
+	tNew := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+
+	seedRepo := func(id, owner, name string, vis review.RepoVisibility, updatedAt time.Time) {
+		if err := reviewStore.UpsertRepository(ctx, &review.Repository{
+			ID:         id,
+			TenantID:   "default",
+			OwnerType:  review.RepoOwnerTypeOrg,
+			OwnerSlug:  owner,
+			Name:       name,
+			FullName:   owner + "/" + name,
+			Visibility: vis,
+			UpdatedAt:  updatedAt,
+			CreatedAt:  updatedAt,
+		}); err != nil {
+			t.Fatalf("UpsertRepository %s: %v", name, err)
+		}
+	}
+	seedRepo("repo_1", "acme/eng", "core-api", review.RepoVisibilityPublic, tOld)
+	seedRepo("repo_2", "acme/eng", "secret-ops", review.RepoVisibilityPrivate, tNew)
+	seedRepo("repo_3", paymentsOrg.FullPath, "ledger", review.RepoVisibilityPublic, tMid)
+
+	reviewSvc := review.NewService(
+		reviewStore,
+		review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authServer.URL}),
+		review.WithRouteMapPublisher(review.NewMemoryRouteMapPublisher()),
+	)
+	reviewServer := httptest.NewServer(review.NewHandler(reviewSvc))
+	defer reviewServer.Close()
+
+	bff, err := NewHandler(Config{
+		AuthUpstreamURL:   authServer.URL,
+		ReviewUpstreamURL: reviewServer.URL,
+		DefaultTenantID:   "default",
+		AllowedOrigins:    []string{"http://localhost:8080"},
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	fetchChildren := func(path string, authed bool) []auth.OrganizationView {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if authed {
+			req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: loginRes.SessionSecret})
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s (authed=%v): expected 200, got %d: %s", path, authed, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Organizations []auth.OrganizationView `json:"organizations"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp.Organizations
+	}
+
+	// Authenticated recursive call: sees all 3 descendants, including private repo in acme/eng.
+	authedOrgs := fetchChildren("/api/v1/orgs/acme/children?recursive=true", true)
+	if len(authedOrgs) != 3 {
+		t.Fatalf("expected 3 recursive descendants, got %d: %+v", len(authedOrgs), authedOrgs)
+	}
+	byPath := make(map[string]auth.OrganizationView, len(authedOrgs))
+	for _, o := range authedOrgs {
+		byPath[o.FullPath] = o
+	}
+	if byPath["acme/eng"].RepoCount != 2 || byPath["acme/eng"].LastCommitAt == nil || !byPath["acme/eng"].LastCommitAt.Equal(tNew) {
+		t.Fatalf("expected acme/eng repo_count=2 last_commit_at=%v, got %+v", tNew, byPath["acme/eng"])
+	}
+	if byPath["acme/eng/payments"].RepoCount != 1 || byPath["acme/eng/payments"].LastCommitAt == nil || !byPath["acme/eng/payments"].LastCommitAt.Equal(tMid) {
+		t.Fatalf("expected acme/eng/payments repo_count=1 last_commit_at=%v, got %+v", tMid, byPath["acme/eng/payments"])
+	}
+	if byPath["acme/empty-sub"].RepoCount != 0 || byPath["acme/empty-sub"].LastCommitAt != nil {
+		t.Fatalf("expected acme/empty-sub repo_count=0 last_commit_at=nil, got %+v", byPath["acme/empty-sub"])
+	}
+
+	// Anonymous recursive call: private repo in acme/eng is excluded by RBAC, so repo_count=1 and last_commit_at=tOld.
+	anonOrgs := fetchChildren("/api/v1/orgs/acme/children?recursive=true", false)
+	anonByPath := make(map[string]auth.OrganizationView, len(anonOrgs))
+	for _, o := range anonOrgs {
+		anonByPath[o.FullPath] = o
+	}
+	if anonByPath["acme/eng"].RepoCount != 1 || anonByPath["acme/eng"].LastCommitAt == nil || !anonByPath["acme/eng"].LastCommitAt.Equal(tOld) {
+		t.Fatalf("expected anon acme/eng repo_count=1 last_commit_at=%v, got %+v", tOld, anonByPath["acme/eng"])
+	}
+}

@@ -20,7 +20,13 @@ export {
 
 export type RepoTabKind = "pulls" | "actions" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
-export type OrgTabKind = "overview" | "repositories" | "pulls" | "people" | "settings";
+export type OrgTabKind =
+  | "overview"
+  | "organizations"
+  | "repositories"
+  | "pulls"
+  | "people"
+  | "settings";
 export type UserTabKind = "overview" | "repositories" | "activity";
 
 export const MAX_ORG_DEPTH = 3;
@@ -99,6 +105,7 @@ export function parseUserTab(raw: string | undefined): UserTabKind | undefined {
 export function parseOrgTab(raw: string | undefined): OrgTabKind | undefined {
   if (
     raw === "overview" ||
+    raw === "organizations" ||
     raw === "repositories" ||
     raw === "pulls" ||
     raw === "people" ||
@@ -641,6 +648,7 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 }
 
 const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTabKind, "overview" | "settings">, string> = {
+  organizations: "Organizations",
   repositories: "Repositories",
   pulls: "Pull Requests",
   people: "People",

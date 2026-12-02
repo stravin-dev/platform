@@ -908,8 +908,11 @@ export interface OrganizationView {
   pinned_repo_ids: string[];
   settings?: Record<string, unknown>;
   is_personal?: boolean;
+  viewer_role?: string;
   member_count: number;
   team_count: number;
+  repo_count?: number;
+  last_commit_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -2591,9 +2594,13 @@ export class StravinApiClient {
     );
   }
 
-  async listOrgChildren(org: string): Promise<OrganizationView[]> {
+  async listOrgChildren(
+    org: string,
+    options?: { recursive?: boolean },
+  ): Promise<OrganizationView[]> {
+    const qs = options?.recursive ? "?recursive=true" : "";
     const res = await this.request<{ organizations: OrganizationView[] | null }>(
-      `/api/v1/orgs/${encodeURIComponent(org)}/children`,
+      `/api/v1/orgs/${encodeURIComponent(org)}/children${qs}`,
     );
     return res.organizations ?? [];
   }

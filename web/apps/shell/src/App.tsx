@@ -128,7 +128,7 @@ function ShellLayout() {
     visibility: RepoVisibility;
   } | null>(null);
   const [orgMetaCache, setOrgMetaCache] = useState<
-    Record<string, { displayName: string; avatarUrl: string; isPersonal: boolean }>
+    Record<string, { displayName: string; avatarUrl: string; isPersonal: boolean; depth?: number }>
   >({});
   const fetchedOrgsRef = useRef<Set<string>>(new Set());
   const [userMetaCache, setUserMetaCache] = useState<
@@ -342,8 +342,9 @@ function ShellLayout() {
           const displayName = org.display_name?.trim() || segmentLabel;
           const avatarUrl = org.avatar_url || "";
           const isPersonal = Boolean(org.is_personal);
+          const depth = typeof org.depth === "number" ? org.depth : undefined;
           fetchedOrgsRef.current.add(segmentPath);
-          if (!isPersonal && displayName === segmentLabel && !avatarUrl) {
+          if (!isPersonal && displayName === segmentLabel && !avatarUrl && depth === undefined) {
             return;
           }
           setOrgMetaCache((prev) => ({
@@ -352,6 +353,7 @@ function ShellLayout() {
               displayName,
               avatarUrl,
               isPersonal,
+              depth,
             },
           }));
         })
@@ -403,6 +405,25 @@ function ShellLayout() {
       !activeOrg.includes("/") &&
       (activeOrgMeta ? activeOrgMeta.isPersonal : isActiveOrgSessionUser),
   );
+  const activeOrgSegmentCount = activeOrg ? activeOrg.split("/").filter(Boolean).length : 0;
+  const activeOrgDepth =
+    activeOrgMeta?.depth ?? Math.max(0, activeOrgSegmentCount - 1);
+  const showOrganizationsTab = Boolean(
+    activeOrg &&
+      !isPersonalActiveOrg &&
+      activeOrgSegmentCount > 0 &&
+      activeOrgDepth < 3,
+  );
+  const orgNavTabs: Array<{ id: OrgTabKind; label: string; activeBorder: string }> = [
+    { id: "overview", label: "Overview", activeBorder: "border-strata-teal" },
+    ...(showOrganizationsTab
+      ? [{ id: "organizations" as const, label: "Organizations", activeBorder: "border-strata-teal" }]
+      : []),
+    { id: "repositories", label: "Repositories", activeBorder: "border-strata-teal" },
+    { id: "pulls", label: "Pull Requests", activeBorder: "border-accent-review" },
+    { id: "people", label: "People", activeBorder: "border-strata-teal" },
+    { id: "settings", label: "Settings", activeBorder: "border-strata-teal" },
+  ];
   const userAvatarTarget = activeUser || (isPersonalActiveOrg ? activeOrg : null);
 
   useEffect(() => {
@@ -1132,15 +1153,7 @@ function ShellLayout() {
             aria-label="Primary"
             className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
           >
-            {(
-              [
-                { id: "overview", label: "Overview", activeBorder: "border-strata-teal" },
-                { id: "repositories", label: "Repositories", activeBorder: "border-strata-teal" },
-                { id: "pulls", label: "Pull Requests", activeBorder: "border-accent-review" },
-                { id: "people", label: "People", activeBorder: "border-strata-teal" },
-                { id: "settings", label: "Settings", activeBorder: "border-strata-teal" },
-              ] as const
-            ).map((item) => (
+            {orgNavTabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -1273,15 +1286,7 @@ function ShellLayout() {
                   Organization
                 </div>
                 <div className="flex flex-col gap-1">
-                  {(
-                    [
-                      { id: "overview", label: "Overview" },
-                      { id: "repositories", label: "Repositories" },
-                      { id: "pulls", label: "Pull Requests" },
-                      { id: "people", label: "People" },
-                      { id: "settings", label: "Settings" },
-                    ] as const
-                  ).map((item) => (
+                  {orgNavTabs.map((item) => (
                     <Button
                       key={item.id}
                       variant={activeOrgTab === item.id ? "secondary" : "ghost"}

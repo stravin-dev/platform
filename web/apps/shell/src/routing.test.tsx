@@ -4,6 +4,7 @@ import {
   buildCodePath,
   buildPullsPath,
   buildTeamSettingsPath,
+  getRouteDocumentTitle,
   parseRoute,
   resolveRefAndPath,
   shortenRefName,
@@ -649,5 +650,35 @@ describe("Shell URL router", () => {
     expect(buildTeamSettingsPath("acme/eng", "core-eng")).toBe(
       "/acme/eng/-/teams/core-eng/settings",
     );
+  });
+
+  it("parses organizations tab on org routes and sets document title (#325)", () => {
+    expect(parseRoute("/o/acme?tab=organizations")).toEqual({
+      kind: "org",
+      org: "acme",
+      initialTab: "organizations",
+    });
+    expect(parseRoute("/o/acme/eng?tab=organizations")).toEqual({
+      kind: "org",
+      org: "acme/eng",
+      initialTab: "organizations",
+    });
+    expect(parseRoute("/acme/eng/-/org/organizations")).toEqual({
+      kind: "org",
+      org: "acme/eng",
+      initialTab: "organizations",
+    });
+    expect(parseRoute("/acme?tab=organizations")).toEqual({
+      kind: "resolve",
+      path: "acme",
+      tab: "organizations",
+    });
+    expect(
+      getRouteDocumentTitle({
+        kind: "org",
+        org: "acme/eng",
+        initialTab: "organizations",
+      }),
+    ).toBe("acme/eng · Organizations · Organization · Stravin");
   });
 });

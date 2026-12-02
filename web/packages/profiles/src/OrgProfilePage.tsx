@@ -37,6 +37,12 @@ import { OrgPullsTab } from "./OrgPullsTab";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
 import { RepositoriesListView } from "./RepositoriesListView";
 import {
+  SubOrgListContainer,
+  SubOrgsListView,
+  resolveSubOrgDepth,
+  sortSubOrgs,
+} from "./SubOrgsListView";
+import {
   aggregateLanguages,
   formatRoleLabel,
   languageColor,
@@ -51,11 +57,12 @@ export interface OrgProfilePageProps {
   client?: StravinApiClient;
 }
 
-type OrgTab = "overview" | "repositories" | "pulls" | "people" | "settings";
+type OrgTab = "overview" | "organizations" | "repositories" | "pulls" | "people" | "settings";
 
 function normalizeOrgTab(raw: OrgTab | string | undefined): OrgTab {
   if (
     raw === "overview" ||
+    raw === "organizations" ||
     raw === "repositories" ||
     raw === "pulls" ||
     raw === "people" ||
@@ -67,6 +74,7 @@ function normalizeOrgTab(raw: OrgTab | string | undefined): OrgTab {
 }
 
 const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
+  organizations: "Organizations",
   repositories: "Repositories",
   pulls: "Pull Requests",
   people: "People",
@@ -111,7 +119,7 @@ export function OrgProfilePage({
   const [subOrgNameSlashBlocked, setSubOrgNameSlashBlocked] = useState(false);
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
-  const [activeSubOrgTooltipId, setActiveSubOrgTooltipId] = useState<string | null>(null);
+  const [overviewShowNested, setOverviewShowNested] = useState(true);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -157,7 +165,7 @@ export function OrgProfilePage({
         client.listOrgTeams(org),
         orgProfile.is_personal ? Promise.resolve([] as OrgInvitation[]) : client.listOrgInvitations(org),
         typeof client.listOrgChildren === "function"
-          ? client.listOrgChildren(org)
+          ? client.listOrgChildren(org, { recursive: true })
           : Promise.resolve([] as OrganizationView[]),
       ]);
 
@@ -329,7 +337,17 @@ export function OrgProfilePage({
   const orgFullPath = profile.full_path || profile.slug;
   const orgPathSegments = orgFullPath.split("/").filter(Boolean);
   const orgDepth = profile.depth ?? Math.max(0, orgPathSegments.length - 1);
-  const canCreateSubOrg = isAdmin && !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
+  const supportsSubOrgs = !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
+  const canCreateSubOrg = isAdmin && supportsSubOrgs;
+  const effectiveTab: OrgTab =
+    tab === "organizations" && !supportsSubOrgs ? "overview" : tab;
+
+  const overviewSubOrgs = sortSubOrgs(
+    overviewShowNested
+      ? childOrgs
+      : childOrgs.filter((child) => resolveSubOrgDepth(child, orgDepth + 1) === orgDepth + 1),
+    "recent_commits",
+  );
 
   const selectTab = (next: OrgTab) => {
     setTab(next);
@@ -500,6 +518,94 @@ export function OrgProfilePage({
     />
   );
 
+  const renderCreateSubOrgForm = () => (
+    <form
+      onSubmit={(e) => void handleCreateSubOrg(e)}
+      className="space-y-2.5 rounded-md border border-border-subtle bg-canvas p-3"
+    >
+      {subOrgError && (
+        <div
+          role="alert"
+          className="rounded border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
+        >
+          {subOrgError}
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <label className="block">
+          <span className="text-xs font-medium text-text-muted">
+            Sub-org slug ({orgFullPath}/...)
+          </span>
+          <input
+            type="text"
+            required
+            value={subOrgSlug}
+            onKeyDown={(e) =>
+              blockSlashKeyDown(e, () => setSubOrgSlugSlashBlocked(true))
+            }
+            onChange={(e) => {
+              const { value, stripped } = stripOrgSlashes(e.target.value);
+              setSubOrgSlug(value);
+              setSubOrgSlugSlashBlocked(stripped);
+            }}
+            placeholder="payments"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
+          />
+          {subOrgSlugSlashBlocked && (
+            <span className="mt-1 block text-xs text-danger-fg" role="status">
+              {ORG_SLASH_HINT}
+            </span>
+          )}
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium text-text-muted">Display name</span>
+          <input
+            type="text"
+            value={subOrgName}
+            onKeyDown={(e) =>
+              blockSlashKeyDown(e, () => setSubOrgNameSlashBlocked(true))
+            }
+            onChange={(e) => {
+              const { value, stripped } = stripOrgSlashes(e.target.value);
+              setSubOrgName(value);
+              setSubOrgNameSlashBlocked(stripped);
+            }}
+            placeholder="Payments Engineering"
+            className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
+          />
+          {subOrgNameSlashBlocked && (
+            <span className="mt-1 block text-xs text-danger-fg" role="status">
+              {ORG_SLASH_HINT}
+            </span>
+          )}
+        </label>
+      </div>
+      <label className="block">
+        <span className="text-xs font-medium text-text-muted">Description</span>
+        <input
+          type="text"
+          value={subOrgDesc}
+          onChange={(e) => setSubOrgDesc(e.target.value)}
+          placeholder="Optional sub-organization description"
+          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
+        />
+      </label>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" variant="primary" disabled={subOrgBusy}>
+          {subOrgBusy ? "Creating…" : "Create sub-organization"}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => setSubOrgFormOpen(false)}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+
   return (
     <div className="w-full space-y-4">
       {error && (
@@ -511,209 +617,89 @@ export function OrgProfilePage({
         </div>
       )}
 
-      {tab === "overview" && (
+      {effectiveTab === "overview" && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_250px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
           {/* Left Main Column */}
           <div className="min-w-0 space-y-5">
-            {/* Sub-Organizations (Nested Org Hierarchy) */}
-            {!isPersonalOrg && (childOrgs.length > 0 || canCreateSubOrg) && (
-              <section
-                aria-label="Sub-organizations"
-                className="rounded-lg border border-border-subtle bg-surface p-4"
-              >
+            {/* Sub-Organizations (Nested Org Hierarchy — layers 1–3) */}
+            {supportsSubOrgs && (
+              <section aria-label="Sub-organizations" className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-display text-sm font-semibold text-text-primary">
-                      Sub-Organizations ({childOrgs.length})
+                      Sub-Organizations
                     </h2>
-                    <p className="text-xs text-text-muted">
-                      Nested organizations structure repository hierarchy and inherited administration (max depth {MAX_SUBORG_DEPTH}).
-                    </p>
+                    <span className="font-mono text-xs text-text-muted">
+                      ({overviewSubOrgs.length})
+                    </span>
                   </div>
-                  {canCreateSubOrg && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setSubOrgError(null);
-                        setSubOrgFormOpen((prev) => !prev);
-                      }}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => selectTab("organizations")}
+                      className="cursor-pointer text-xs text-glacier-mint hover:underline"
                     >
-                      + New Sub-Organization
-                    </Button>
-                  )}
+                      View all
+                    </button>
+                    {canCreateSubOrg && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setSubOrgError(null);
+                          setSubOrgFormOpen((prev) => !prev);
+                        }}
+                      >
+                        New sub-organization
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
-                {subOrgFormOpen && canCreateSubOrg && (
-                  <form
-                    onSubmit={(e) => void handleCreateSubOrg(e)}
-                    className="mt-3 space-y-2.5 rounded-md border border-border-subtle bg-canvas p-3"
-                  >
-                    {subOrgError && (
-                      <div
-                        role="alert"
-                        className="rounded border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
-                      >
-                        {subOrgError}
-                      </div>
-                    )}
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <label className="block">
-                        <span className="text-xs font-medium text-text-muted">
-                          Sub-org slug ({orgFullPath}/...)
-                        </span>
-                        <input
-                          type="text"
-                          required
-                          value={subOrgSlug}
-                          onKeyDown={(e) =>
-                            blockSlashKeyDown(e, () => setSubOrgSlugSlashBlocked(true))
-                          }
-                          onChange={(e) => {
-                            const { value, stripped } = stripOrgSlashes(e.target.value);
-                            setSubOrgSlug(value);
-                            setSubOrgSlugSlashBlocked(stripped);
-                          }}
-                          placeholder="payments"
-                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
-                        />
-                        {subOrgSlugSlashBlocked && (
-                          <span className="mt-1 block text-xs text-danger-fg" role="status">
-                            {ORG_SLASH_HINT}
-                          </span>
-                        )}
-                      </label>
-                      <label className="block">
-                        <span className="text-xs font-medium text-text-muted">Display name</span>
-                        <input
-                          type="text"
-                          value={subOrgName}
-                          onKeyDown={(e) =>
-                            blockSlashKeyDown(e, () => setSubOrgNameSlashBlocked(true))
-                          }
-                          onChange={(e) => {
-                            const { value, stripped } = stripOrgSlashes(e.target.value);
-                            setSubOrgName(value);
-                            setSubOrgNameSlashBlocked(stripped);
-                          }}
-                          placeholder="Payments Engineering"
-                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-                        />
-                        {subOrgNameSlashBlocked && (
-                          <span className="mt-1 block text-xs text-danger-fg" role="status">
-                            {ORG_SLASH_HINT}
-                          </span>
-                        )}
-                      </label>
-                    </div>
-                    <label className="block">
-                      <span className="text-xs font-medium text-text-muted">Description</span>
-                      <input
-                        type="text"
-                        value={subOrgDesc}
-                        onChange={(e) => setSubOrgDesc(e.target.value)}
-                        placeholder="Optional sub-organization description"
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-                      />
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <Button type="submit" size="sm" variant="primary" disabled={subOrgBusy}>
-                        {subOrgBusy ? "Creating…" : "Create sub-organization"}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setSubOrgFormOpen(false)}
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  </form>
-                )}
+                {subOrgFormOpen && canCreateSubOrg && renderCreateSubOrgForm()}
 
-                {childOrgs.length > 0 && (
-                  <div
-                    data-testid="sub-orgs-grid"
-                    className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),260px))] gap-3"
-                  >
-                    {childOrgs.map((child) => {
-                      const childName = child.display_name || child.slug;
-                      const childPath = child.full_path || `${orgFullPath}/${child.slug}`;
-                      const tooltipId = `sub-org-tooltip-${child.id}`;
-                      const isTooltipOpen = activeSubOrgTooltipId === child.id;
-                      return (
-                        <article
-                          key={child.id}
-                          onMouseEnter={() => setActiveSubOrgTooltipId(child.id)}
-                          onMouseLeave={() =>
-                            setActiveSubOrgTooltipId((prev) => (prev === child.id ? null : prev))
-                          }
-                          onFocus={() => setActiveSubOrgTooltipId(child.id)}
-                          onBlur={(e) => {
-                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                              setActiveSubOrgTooltipId((prev) =>
-                                prev === child.id ? null : prev,
-                              );
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              setActiveSubOrgTooltipId((prev) =>
-                                prev === child.id ? null : prev,
-                              );
-                            }
-                          }}
-                          className="relative flex min-w-0 flex-col justify-between rounded-md border border-border-subtle bg-canvas p-3 transition-colors hover:border-strata-teal/60"
-                        >
-                          <div className="flex min-w-0 items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => go(`/${childPath}`)}
-                              aria-describedby={isTooltipOpen ? tooltipId : undefined}
-                              title={`${childName} (@${childPath})`}
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left font-mono text-xs font-semibold text-glacier-mint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link"
-                            >
-                              <Avatar
-                                kind="org"
-                                src={child.avatar_url}
-                                seed={childPath}
-                                name={childName}
-                                size="xs"
-                              />
-                              <span className="min-w-0 truncate">{childName}</span>
-                            </button>
-                            <Badge variant="neutral" className="shrink-0 whitespace-nowrap">
-                              Depth {child.depth ?? orgDepth + 1}
-                            </Badge>
-                          </div>
-                          <div className="mt-1 min-w-0 truncate font-mono text-[11px] text-text-muted">
-                            @{childPath}
-                          </div>
-                          {child.description && (
-                            <p className="mt-1.5 line-clamp-2 text-xs text-text-muted">
-                              {child.description}
-                            </p>
-                          )}
-                          {isTooltipOpen && (
-                            <div
-                              id={tooltipId}
-                              role="tooltip"
-                              className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))] whitespace-normal break-words rounded-md border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-xs text-text-primary shadow-md"
-                            >
-                              <div className="font-mono font-semibold text-text-primary">
-                                {childName}
-                              </div>
-                              <div className="font-mono text-[11px] text-text-muted">
-                                @{childPath}
-                              </div>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
+                <SubOrgListContainer
+                  orgs={overviewSubOrgs}
+                  parentFullPath={orgFullPath}
+                  parentDepth={orgDepth}
+                  testId="overview-sub-orgs-list"
+                  header={
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+                      <span className="text-xs font-semibold text-text-primary">
+                        {overviewSubOrgs.length}{" "}
+                        {overviewSubOrgs.length === 1 ? "organization" : "organizations"}
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
+                        <input
+                          type="checkbox"
+                          checked={overviewShowNested}
+                          onChange={(e) => setOverviewShowNested(e.target.checked)}
+                          className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
+                        />
+                        <span>Show child-of-child orgs</span>
+                      </label>
+                    </div>
+                  }
+                  emptyTitle="No sub-organizations yet"
+                  emptyDescription="Create a sub-organization to organize teams and repositories under this organization."
+                  emptyAction={
+                    canCreateSubOrg ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setSubOrgError(null);
+                          setSubOrgFormOpen(true);
+                        }}
+                      >
+                        New sub-organization
+                      </Button>
+                    ) : undefined
+                  }
+                  onSelectOrg={(child) =>
+                    go(`/${child.full_path || `${orgFullPath}/${child.slug}`}`)
+                  }
+                />
               </section>
             )}
 
@@ -897,9 +883,30 @@ export function OrgProfilePage({
         </div>
       )}
 
-      {tab === "repositories" && renderRepoList(true)}
+      {effectiveTab === "organizations" && supportsSubOrgs && (
+        <SubOrgsListView
+          orgs={childOrgs}
+          parentFullPath={orgFullPath}
+          parentDepth={orgDepth}
+          sectionLabel="Sub-organizations"
+          searchPlaceholder={`Find an organization in ${profile.slug}…`}
+          emptyDescription="Create a sub-organization to organize teams and repositories under this organization."
+          canCreateSubOrg={canCreateSubOrg}
+          canAdmin={isAdmin}
+          createFormSlot={subOrgFormOpen && canCreateSubOrg ? renderCreateSubOrgForm() : undefined}
+          onSelectOrg={(child) =>
+            go(`/${child.full_path || `${orgFullPath}/${child.slug}`}`)
+          }
+          onCreateSubOrg={() => {
+            setSubOrgError(null);
+            setSubOrgFormOpen((prev) => !prev);
+          }}
+        />
+      )}
 
-      {tab === "pulls" && (
+      {effectiveTab === "repositories" && renderRepoList(true)}
+
+      {effectiveTab === "pulls" && (
         <OrgPullsTab
           org={org}
           pulls={orgPulls}
@@ -909,7 +916,7 @@ export function OrgProfilePage({
         />
       )}
 
-      {tab === "people" && (
+      {effectiveTab === "people" && (
         <div className="space-y-5">
           {memberError && (
             <div
@@ -1096,7 +1103,7 @@ export function OrgProfilePage({
         </div>
       )}
 
-      {tab === "settings" && (
+      {effectiveTab === "settings" && (
         <div className="space-y-5">
           {isAdmin && (
             <section className="rounded-lg border border-border-subtle bg-surface p-5">

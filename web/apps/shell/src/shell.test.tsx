@@ -1569,6 +1569,7 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
     expect(nav.className).toContain("border-t border-border-subtle/60");
     expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Overview",
+      "Organizations",
       "Repositories",
       "Pull Requests",
       "People",
@@ -2391,5 +2392,131 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
       expect(orgAvatar).toHaveAttribute("alt", "Acme Corp avatar");
     });
     unmountRegular();
+  });
+
+  it("shows Organizations tab between Overview and Repositories for layers 1-3 and hides it at layer 4 (#325)", async () => {
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/resolve?path=")) {
+        const pathParam = decodeURIComponent(url.split("path=")[1]?.split("&")[0] ?? "");
+        return new Response(
+          JSON.stringify({ kind: "org", org: pathParam, canonical_path: pathParam }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/orgs/resolve?path=")) {
+        const pathParam = decodeURIComponent(url.split("path=")[1]?.split("&")[0] ?? "");
+        return new Response(
+          JSON.stringify({ canonical_path: pathParam, redirect: false }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/children")) {
+        return new Response(JSON.stringify({ organizations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/teams")) {
+        return new Response(JSON.stringify({ teams: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/invitations")) {
+        return new Response(JSON.stringify({ invitations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/orgs/")) {
+        const encoded = url.split("/api/v1/orgs/")[1]?.split("?")[0] ?? "acme";
+        const fullPath = decodeURIComponent(encoded);
+        const parts = fullPath.split("/").filter(Boolean);
+        return new Response(
+          JSON.stringify({
+            id: `org_${parts.join("_")}`,
+            tenant_id: "default",
+            slug: parts[parts.length - 1] ?? fullPath,
+            full_path: fullPath,
+            depth: Math.max(0, parts.length - 1),
+            display_name: parts[parts.length - 1] ?? fullPath,
+            description: "",
+            verified_domain: "",
+            domain_verified: false,
+            location: "",
+            website_url: "",
+            avatar_url: "",
+            pinned_repo_ids: [],
+            is_personal: false,
+            member_count: 1,
+            team_count: 0,
+            created_at: "2026-11-01T00:00:00Z",
+            updated_at: "2026-11-27T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    // Layers 1, 2, 3 (depths 0, 1, 2) show Organizations between Overview and Repositories
+    for (const orgPath of ["/acme", "/acme/eng", "/acme/eng/payments"]) {
+      window.history.pushState(null, "", orgPath);
+      const { unmount } = render(<App client={client} initialSession={authedSession} />);
+      const header = screen.getByRole("banner");
+      await waitFor(() => {
+        const nav = within(header).getByRole("navigation", { name: "Primary" });
+        expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+          "Overview",
+          "Organizations",
+          "Repositories",
+          "Pull Requests",
+          "People",
+          "Settings",
+        ]);
+      });
+      unmount();
+    }
+
+    // Layer 4 (depth 3) hides Organizations tab
+    window.history.pushState(null, "", "/acme/eng/payments/clearing");
+    const { unmount: unmountL4 } = render(<App client={client} initialSession={authedSession} />);
+    const l4Header = screen.getByRole("banner");
+    await waitFor(() => {
+      const nav = within(l4Header).getByRole("navigation", { name: "Primary" });
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "Overview",
+        "Repositories",
+        "Pull Requests",
+        "People",
+        "Settings",
+      ]);
+    });
+    unmountL4();
   });
 });
