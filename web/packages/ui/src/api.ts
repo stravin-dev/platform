@@ -1106,6 +1106,18 @@ export interface RepositoryItem {
   ci_status: RepoCIStatus;
   updated_at: string;
   created_at: string;
+  is_fork?: boolean;
+  archived?: boolean;
+  is_template?: boolean;
+  role?: string;
+  permission?: string;
+  permissions?: {
+    admin?: boolean;
+    push?: boolean;
+    pull?: boolean;
+  };
+  contributed_by_me?: boolean;
+  contributors?: string[];
 }
 
 export interface LanguageBreakdown {

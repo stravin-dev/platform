@@ -6,7 +6,6 @@ import {
   Badge,
   Button,
   EmptyState,
-  SelectMenu,
   apiClient,
   encodePathSegments,
   formatDocumentTitle,
@@ -20,7 +19,6 @@ import {
   type PermissionProvenanceEntry,
   type RecentPullRequest,
   type RepositoryItem,
-  type SelectMenuOption,
   type StravinApiClient,
   type TeamRoleBinding,
   type TeamTargetType,
@@ -39,9 +37,9 @@ import {
 } from "./OrgLifecycleModals";
 import { OrgPullsTab } from "./OrgPullsTab";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
+import { RepositoriesListView } from "./RepositoriesListView";
 import {
   aggregateLanguages,
-  formatRelativeTime,
   formatRoleLabel,
   languageColor,
   primaryLanguageOf,
@@ -66,18 +64,6 @@ const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
 };
 
 const MAX_SUBORG_DEPTH = 3;
-
-const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [
-  { value: "", label: "All" },
-  { value: "public", label: "Public" },
-  { value: "private", label: "Private" },
-];
-
-const REPO_SORT_OPTIONS: readonly SelectMenuOption<"updated" | "name" | "stars">[] = [
-  { value: "updated", label: "Updated" },
-  { value: "name", label: "Name" },
-  { value: "stars", label: "Stars" },
-];
 
 export function OrgProfilePage({
   org,
@@ -135,12 +121,6 @@ export function OrgProfilePage({
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Filter controls
-  const [repoQuery, setRepoQuery] = useState("");
-  const [repoType, setRepoType] = useState<"" | "public" | "private">("");
-  const [repoLang, setRepoLang] = useState("");
-  const [repoSort, setRepoSort] = useState<"updated" | "name" | "stars">("updated");
 
   // Settings form state
   const [editName, setEditName] = useState("");
@@ -257,36 +237,6 @@ export function OrgProfilePage({
     }
     return repos.slice(0, 4);
   }, [profile, repos]);
-
-  const availableLanguages = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of repos) {
-      const lang = primaryLanguageOf(r);
-      if (lang) set.add(lang);
-    }
-    return Array.from(set).sort();
-  }, [repos]);
-
-  const filteredRepos = useMemo(() => {
-    const q = repoQuery.trim().toLowerCase();
-    const list = repos.filter((r) => {
-      if (repoType && r.visibility !== repoType) return false;
-      if (repoLang && primaryLanguageOf(r).toLowerCase() !== repoLang.toLowerCase()) {
-        return false;
-      }
-      if (q) {
-        const hay = `${r.name} ${r.full_name} ${r.description}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    return [...list].sort((a, b) => {
-      if (repoSort === "name") return a.name.localeCompare(b.name);
-      if (repoSort === "stars") return b.star_count - a.star_count;
-      return Date.parse(b.updated_at) - Date.parse(a.updated_at);
-    });
-  }, [repos, repoQuery, repoType, repoLang, repoSort]);
 
   const topLanguages = useMemo(() => aggregateLanguages(repos).slice(0, 5), [repos]);
 
@@ -557,124 +507,18 @@ export function OrgProfilePage({
     }
   };
 
-  const renderRepoList = () => (
-    <section aria-label="Organization repositories" className="rounded-lg border border-border-subtle bg-surface">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle p-3">
-        <input
-          type="search"
-          aria-label="Find a repository"
-          value={repoQuery}
-          onChange={(e) => setRepoQuery(e.target.value)}
-          placeholder={`Find a repository in ${profile.slug}…`}
-          className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-        />
-        <SelectMenu
-          ariaLabel="Filter by type"
-          prefix="Type"
-          menuTitle="Select type"
-          value={repoType}
-          options={REPO_TYPE_OPTIONS}
-          onChange={setRepoType}
-        />
-        <SelectMenu
-          ariaLabel="Filter by language"
-          prefix="Language"
-          menuTitle="Select language"
-          value={repoLang}
-          options={[
-            { value: "", label: "All" },
-            ...availableLanguages.map((lang) => ({ value: lang, label: lang })),
-          ]}
-          onChange={setRepoLang}
-        />
-        <SelectMenu
-          ariaLabel="Sort repositories"
-          prefix="Sort"
-          menuTitle="Select order"
-          align="right"
-          value={repoSort}
-          options={REPO_SORT_OPTIONS}
-          onChange={setRepoSort}
-        />
-        {canCreateRepo && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
-          >
-            + New Repository
-          </Button>
-        )}
-      </div>
-
-      {filteredRepos.length === 0 ? (
-        <div className="p-6">
-          <EmptyState
-            title="No repositories found"
-            description="No visible repositories match the current filters."
-          />
-        </div>
-      ) : (
-        <div className="divide-y divide-border-subtle">
-          {filteredRepos.map((repo) => {
-            const lang = primaryLanguageOf(repo);
-            return (
-              <article
-                key={repo.id}
-                className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
-                      className="cursor-pointer font-mono text-sm font-semibold text-glacier-mint hover:underline"
-                    >
-                      {repo.name}
-                    </button>
-                    <Badge variant="neutral">
-                      {repo.visibility === "private" ? "Private" : "Public"}
-                    </Badge>
-                  </div>
-                  {repo.description && (
-                    <p className="mt-1 text-xs text-text-muted">{repo.description}</p>
-                  )}
-                  <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-text-muted">
-                    {lang && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          aria-hidden="true"
-                          className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: languageColor(lang) }}
-                        />
-                        {lang}
-                      </span>
-                    )}
-                    {repo.license_spdx && <span>{repo.license_spdx}</span>}
-                    <span>Updated {formatRelativeTime(repo.updated_at)}</span>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  <Badge variant="review">
-                    {repo.open_pr_count} PR{repo.open_pr_count === 1 ? "" : "s"}
-                  </Badge>
-                  {repo.ci_status === "passing" && (
-                    <Badge variant="success">Run: Passing</Badge>
-                  )}
-                  {repo.ci_status === "running" && (
-                    <Badge variant="run">Run: Active</Badge>
-                  )}
-                  {repo.ci_status === "failing" && (
-                    <Badge variant="danger">Run: Failing</Badge>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
+  const renderRepoList = (showSidebar: boolean) => (
+    <RepositoriesListView
+      repos={repos}
+      sectionLabel="Organization repositories"
+      searchPlaceholder={`Find a repository in ${profile.slug}…`}
+      emptyDescription="Create a repository to get started in this organization."
+      canCreateRepo={canCreateRepo}
+      canAdmin={isAdmin}
+      showSidebar={showSidebar}
+      onSelectRepo={(repo) => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
+      onCreateRepo={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
+    />
   );
 
   return (
@@ -957,7 +801,7 @@ export function OrgProfilePage({
               )}
             </section>
 
-            {renderRepoList()}
+            {renderRepoList(false)}
           </div>
 
           {/* Right Metadata Rail */}
@@ -1074,7 +918,7 @@ export function OrgProfilePage({
         </div>
       )}
 
-      {tab === "repositories" && renderRepoList()}
+      {tab === "repositories" && renderRepoList(true)}
 
       {tab === "pulls" && (
         <OrgPullsTab

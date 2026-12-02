@@ -1,0 +1,598 @@
+import { useMemo, useState } from "react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  SelectMenu,
+  useAuth,
+  type RepositoryItem,
+  type SelectMenuOption,
+  type SessionUser,
+} from "@stravin/ui";
+import { formatRelativeTime, languageColor, primaryLanguageOf } from "./helpers";
+
+export type RepoSidebarFilter =
+  | "all"
+  | "contributed"
+  | "admin"
+  | "public"
+  | "private"
+  | "sources"
+  | "forks"
+  | "archived"
+  | "templates";
+
+export type RepoSortOrder = "updated" | "name" | "stars";
+
+export interface RepositoriesListViewProps {
+  repos: readonly RepositoryItem[];
+  sectionLabel?: string;
+  searchPlaceholder?: string;
+  emptyDescription?: string;
+  canCreateRepo?: boolean;
+  canAdmin?: boolean;
+  showSidebar?: boolean;
+  onSelectRepo: (repo: RepositoryItem) => void;
+  onCreateRepo?: () => void;
+}
+
+interface SidebarFilterDef {
+  id: RepoSidebarFilter;
+  label: string;
+}
+
+const SIDEBAR_FILTERS: readonly SidebarFilterDef[] = [
+  { id: "all", label: "All" },
+  { id: "contributed", label: "Contributed by me" },
+  { id: "admin", label: "Admin access" },
+  { id: "public", label: "Public" },
+  { id: "private", label: "Private" },
+  { id: "sources", label: "Sources" },
+  { id: "forks", label: "Forks" },
+  { id: "archived", label: "Archived" },
+  { id: "templates", label: "Templates" },
+];
+
+const REPO_SORT_OPTIONS: readonly SelectMenuOption<RepoSortOrder>[] = [
+  { value: "updated", label: "Last updated" },
+  { value: "name", label: "Name" },
+  { value: "stars", label: "Stars" },
+];
+
+function hasAdminAccess(
+  repo: RepositoryItem,
+  session: SessionUser,
+  canAdmin: boolean,
+): boolean {
+  if (repo.permissions?.admin !== undefined) {
+    return Boolean(repo.permissions.admin);
+  }
+  const explicitRole = (repo.role ?? repo.permission ?? "").trim().toLowerCase();
+  if (explicitRole) {
+    return explicitRole === "admin" || explicitRole === "owner";
+  }
+  if (canAdmin) return true;
+  if (!session.authenticated) return false;
+
+  const sessionRole = (session.role ?? "").trim().toLowerCase();
+  if (sessionRole === "admin" || sessionRole === "owner") {
+    return true;
+  }
+  const username = session.username?.trim().toLowerCase();
+  return Boolean(username && repo.owner_slug.trim().toLowerCase() === username);
+}
+
+function isContributedBySession(
+  repo: RepositoryItem,
+  session: SessionUser,
+): boolean {
+  if (repo.contributed_by_me !== undefined) {
+    return Boolean(repo.contributed_by_me);
+  }
+  if (!session.authenticated) return false;
+  const username = session.username?.trim().toLowerCase();
+  if (!username) return false;
+
+  if (Array.isArray(repo.contributors)) {
+    return repo.contributors.some((c) => c.trim().toLowerCase() === username);
+  }
+  return repo.owner_slug.trim().toLowerCase() === username;
+}
+
+function matchesRepoSidebarFilter(
+  repo: RepositoryItem,
+  filter: RepoSidebarFilter,
+  session: SessionUser,
+  canAdmin: boolean,
+): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "contributed":
+      return isContributedBySession(repo, session);
+    case "admin":
+      return hasAdminAccess(repo, session, canAdmin);
+    case "public":
+      return repo.visibility === "public";
+    case "private":
+      return repo.visibility === "private";
+    case "sources":
+      return !repo.is_fork;
+    case "forks":
+      return Boolean(repo.is_fork);
+    case "archived":
+      return Boolean(repo.archived);
+    case "templates":
+      return Boolean(repo.is_template);
+  }
+}
+
+function RepoFilterIcon({ filter }: { filter: RepoSidebarFilter }) {
+  const cls = "h-4 w-4 shrink-0";
+  switch (filter) {
+    case "all":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <path
+            d="M2.5 7.25L8 2.5L13.5 7.25V13.25H9.75V9.5H6.25V13.25H2.5V7.25Z"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "contributed":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="8" cy="5.25" r="2.75" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M3 13.5C3.4 10.9 5.45 9.5 8 9.5C10.55 9.5 12.6 10.9 13 13.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "admin":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="8" cy="8" r="2.25" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M8 2V3.5M8 12.5V14M2 8H3.5M12.5 8H14M3.76 3.76L4.82 4.82M11.18 11.18L12.24 12.24M12.24 3.76L11.18 4.82M4.82 11.18L3.76 12.24"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "public":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <path
+            d="M3.25 2.5H12.75V12.5H4.75C3.92 12.5 3.25 11.83 3.25 11V2.5Z"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M3.25 11C3.25 10.17 3.92 9.5 4.75 9.5H12.75M6 5.5H10"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "private":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <rect
+            x="3.25"
+            y="7.25"
+            width="9.5"
+            height="6.5"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+          />
+          <path
+            d="M5.5 7.25V5.25C5.5 3.87 6.62 2.75 8 2.75C9.38 2.75 10.5 3.87 10.5 5.25V7.25"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "sources":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <path
+            d="M6.5 9.5L9.5 6.5M5.25 10.75L4.1 11.9C3.16 12.84 3.16 14.36 4.1 15.3"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+          <path
+            d="M6.75 11.25L5.4 12.6C4.4 13.6 2.8 13.6 1.8 12.6C0.8 11.6 0.8 10 1.8 9L4.25 6.55C5.25 5.55 6.85 5.55 7.85 6.55M9.25 4.75L10.6 3.4C11.6 2.4 13.2 2.4 14.2 3.4C15.2 4.4 15.2 6 14.2 7L11.75 9.45C10.75 10.45 9.15 10.45 8.15 9.45"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "forks":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <circle cx="11.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <circle cx="8" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M4.5 5V6.75C4.5 7.85 5.4 8.75 6.5 8.75H9.5C10.6 8.75 11.5 7.85 11.5 6.75V5M8 8.75V11"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "archived":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <rect
+            x="2"
+            y="2.75"
+            width="12"
+            height="3"
+            rx="0.8"
+            stroke="currentColor"
+            strokeWidth="1.3"
+          />
+          <path
+            d="M3.25 5.75V12.5C3.25 13.05 3.7 13.5 4.25 13.5H11.75C12.3 13.5 12.75 13.05 12.75 12.5V5.75M6.5 8.75H9.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "templates":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <rect
+            x="2.5"
+            y="2.5"
+            width="11"
+            height="11"
+            rx="1.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeDasharray="2.5 2"
+          />
+          <path
+            d="M5.5 6H10.5M5.5 8.5H8.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+  }
+}
+
+export function RepositoriesListView({
+  repos,
+  sectionLabel = "Repositories",
+  searchPlaceholder = "Find a repository…",
+  emptyDescription = "Create a repository to get started.",
+  canCreateRepo = false,
+  canAdmin = false,
+  showSidebar = true,
+  onSelectRepo,
+  onCreateRepo,
+}: RepositoriesListViewProps) {
+  const { session } = useAuth();
+  const [sidebarFilter, setSidebarFilter] = useState<RepoSidebarFilter>("all");
+  const [repoQuery, setRepoQuery] = useState("");
+  const [repoLang, setRepoLang] = useState("");
+  const [repoSort, setRepoSort] = useState<RepoSortOrder>("updated");
+
+  const availableLanguages = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of repos) {
+      const lang = primaryLanguageOf(r);
+      if (lang) set.add(lang);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [repos]);
+
+  const sidebarCounts = useMemo<Record<RepoSidebarFilter, number>>(() => {
+    const counts: Record<RepoSidebarFilter, number> = {
+      all: repos.length,
+      contributed: 0,
+      admin: 0,
+      public: 0,
+      private: 0,
+      sources: 0,
+      forks: 0,
+      archived: 0,
+      templates: 0,
+    };
+    for (const repo of repos) {
+      if (matchesRepoSidebarFilter(repo, "contributed", session, canAdmin)) counts.contributed++;
+      if (matchesRepoSidebarFilter(repo, "admin", session, canAdmin)) counts.admin++;
+      if (matchesRepoSidebarFilter(repo, "public", session, canAdmin)) counts.public++;
+      if (matchesRepoSidebarFilter(repo, "private", session, canAdmin)) counts.private++;
+      if (matchesRepoSidebarFilter(repo, "sources", session, canAdmin)) counts.sources++;
+      if (matchesRepoSidebarFilter(repo, "forks", session, canAdmin)) counts.forks++;
+      if (matchesRepoSidebarFilter(repo, "archived", session, canAdmin)) counts.archived++;
+      if (matchesRepoSidebarFilter(repo, "templates", session, canAdmin)) counts.templates++;
+    }
+    return counts;
+  }, [canAdmin, repos, session]);
+
+  const filteredRepos = useMemo(() => {
+    const q = repoQuery.trim().toLowerCase();
+    const list = repos.filter((r) => {
+      if (showSidebar && !matchesRepoSidebarFilter(r, sidebarFilter, session, canAdmin)) {
+        return false;
+      }
+      if (repoLang && primaryLanguageOf(r).toLowerCase() !== repoLang.toLowerCase()) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.name} ${r.full_name} ${r.description}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (repoSort === "name") return a.name.localeCompare(b.name);
+      if (repoSort === "stars") return b.star_count - a.star_count;
+      return Date.parse(b.updated_at) - Date.parse(a.updated_at);
+    });
+  }, [canAdmin, repoLang, repoQuery, repoSort, repos, session, showSidebar, sidebarFilter]);
+
+  const hasActiveFilters =
+    (showSidebar && sidebarFilter !== "all") ||
+    repoQuery.trim() !== "" ||
+    repoLang !== "";
+
+  const resetFilters = () => {
+    setSidebarFilter("all");
+    setRepoQuery("");
+    setRepoLang("");
+  };
+
+  const repoCountLabel = hasActiveFilters
+    ? `${filteredRepos.length} of ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`
+    : `${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`;
+
+  const mainColumn = (
+    <div className="min-w-0 flex-1 space-y-4">
+      <div
+        data-testid="repos-toolbar"
+        className="flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <input
+            type="search"
+            aria-label="Find a repository"
+            value={repoQuery}
+            onChange={(e) => setRepoQuery(e.target.value)}
+            placeholder={searchPlaceholder}
+            className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <SelectMenu
+              ariaLabel="Filter by language"
+              prefix="Language"
+              menuTitle="Select language"
+              value={repoLang}
+              options={[
+                { value: "", label: "All" },
+                ...availableLanguages.map((lang) => ({ value: lang, label: lang })),
+              ]}
+              onChange={setRepoLang}
+            />
+            <SelectMenu
+              ariaLabel="Sort repositories"
+              prefix="Sort"
+              menuTitle="Select order"
+              align="right"
+              value={repoSort}
+              options={REPO_SORT_OPTIONS}
+              onChange={setRepoSort}
+            />
+          </div>
+        </div>
+        {canCreateRepo && onCreateRepo && (
+          <Button size="sm" variant="primary" onClick={onCreateRepo}>
+            New repository
+          </Button>
+        )}
+      </div>
+
+      <div
+        data-testid="repos-list-card"
+        className="overflow-hidden rounded-xl border border-border-subtle bg-surface"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+          <span className="text-xs font-semibold text-text-primary">
+            {repoCountLabel}
+          </span>
+          {hasActiveFilters && (
+            <Button size="sm" variant="ghost" onClick={resetFilters}>
+              Clear filters
+            </Button>
+          )}
+        </div>
+
+        {filteredRepos.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              title={hasActiveFilters ? "No matching repositories" : "No repositories yet"}
+              description={
+                hasActiveFilters
+                  ? "Try adjusting or clearing your search and filter selections."
+                  : emptyDescription
+              }
+              action={
+                hasActiveFilters ? (
+                  <Button size="sm" variant="ghost" onClick={resetFilters}>
+                    Clear filters
+                  </Button>
+                ) : canCreateRepo && onCreateRepo ? (
+                  <Button size="sm" variant="primary" onClick={onCreateRepo}>
+                    New repository
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : (
+          <ul className="divide-y divide-border-subtle">
+            {filteredRepos.map((repo) => {
+              const lang = primaryLanguageOf(repo);
+              const visibilityLabel =
+                repo.visibility === "private"
+                  ? "Private"
+                  : repo.visibility === "internal"
+                    ? "Internal"
+                    : "Public";
+              return (
+                <li
+                  key={repo.id}
+                  data-testid={`repo-row-${repo.name}`}
+                  className="flex flex-col justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-elevated/40 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectRepo(repo)}
+                        className="cursor-pointer font-mono text-sm font-semibold text-glacier-mint hover:underline"
+                      >
+                        {repo.name}
+                      </button>
+                      <Badge variant="neutral">{visibilityLabel}</Badge>
+                      {repo.is_template && <Badge variant="neutral">Template</Badge>}
+                      {repo.archived && <Badge variant="neutral">Archived</Badge>}
+                      {repo.is_fork && <Badge variant="neutral">Fork</Badge>}
+                    </div>
+                    {repo.description && (
+                      <p className="text-xs text-text-muted">{repo.description}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted">
+                      {lang && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: languageColor(lang) }}
+                          />
+                          {lang}
+                        </span>
+                      )}
+                      <span
+                        aria-label={`${repo.star_count} ${repo.star_count === 1 ? "star" : "stars"}`}
+                        className="inline-flex items-center gap-1 font-mono text-[11px]"
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0"
+                        >
+                          <path
+                            d="M8 2.25L9.75 5.8L13.65 6.37L10.82 9.12L11.49 13L8 11.17L4.51 13L5.18 9.12L2.35 6.37L6.25 5.8L8 2.25Z"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span>{repo.star_count}</span>
+                      </span>
+                      {repo.license_spdx && <span>{repo.license_spdx}</span>}
+                      <span>Updated {formatRelativeTime(repo.updated_at)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Badge variant="review">
+                      {repo.open_pr_count} PR{repo.open_pr_count === 1 ? "" : "s"}
+                    </Badge>
+                    {repo.ci_status === "passing" && (
+                      <Badge variant="success">Run: Passing</Badge>
+                    )}
+                    {repo.ci_status === "running" && (
+                      <Badge variant="run">Run: Active</Badge>
+                    )}
+                    {repo.ci_status === "failing" && (
+                      <Badge variant="danger">Run: Failing</Badge>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+
+  if (!showSidebar) {
+    return (
+      <section aria-label={sectionLabel} className="w-full">
+        {mainColumn}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-label={sectionLabel}
+      className="flex w-full flex-col gap-6 lg:flex-row lg:items-start"
+    >
+      <aside
+        aria-label="Repository filters"
+        data-testid="repos-filter-sidebar"
+        className="w-full shrink-0 lg:w-56 xl:w-60"
+      >
+        <nav className="flex flex-wrap gap-1 lg:flex-col lg:gap-0.5">
+          {SIDEBAR_FILTERS.map((item) => {
+            const active = sidebarFilter === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => setSidebarFilter(item.id)}
+                className={`relative flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
+                  active
+                    ? "bg-surface-elevated font-medium text-text-primary"
+                    : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-1 left-0 w-0.5 rounded-full bg-accent-fg"
+                  />
+                )}
+                <span className="flex min-w-0 items-center gap-2">
+                  <RepoFilterIcon filter={item.id} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="shrink-0 font-mono text-xs text-text-muted">
+                  {sidebarCounts[item.id]}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {mainColumn}
+    </section>
+  );
+}
