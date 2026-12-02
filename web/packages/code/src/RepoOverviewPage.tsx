@@ -16,6 +16,7 @@ import {
   CommitShaActions,
   ConventionalTitle,
   EmptyState,
+  MarkdownContent,
   VerifiedBadge,
   apiClient,
   buildCodePath,
@@ -33,6 +34,7 @@ import {
   useOptionalAuth,
   type LanguageBreakdown,
   type RefEntry,
+  type RepoBlameResponse,
   type RepoBlobResponse,
   type RepoOverviewResponse,
   type RepoReadmeResponse,
@@ -43,12 +45,14 @@ import {
 import { commitAuthorAvatarUrl } from "./commitAvatar";
 import { SafeHtmlRenderer } from "./SafeHtmlRenderer";
 import { CodeBlobViewer } from "./CodeBlobViewer";
+import { FileBlameViewer } from "./FileBlameViewer";
 import { FileOutlineSymbolsPanel } from "./FileOutlineSymbolsPanel";
 import {
   extractCodeSymbols,
   extractMarkdownHeadings,
   findSymbolReferences,
   getBlobPanelMode,
+  isMarkdownFile,
 } from "./fileSymbols";
 import {
   FileTreePanel,
@@ -300,6 +304,28 @@ export function RepoOverviewPage({
   const [activeBlobLine, setActiveBlobLine] = useState<number | null>(null);
   const [activeSymbolRefIndex, setActiveSymbolRefIndex] = useState(0);
 
+  // File viewer segmented mode (Preview | Code | Blame) & lazy blame state (#293)
+  const [fileViewOverride, setFileViewOverride] = useState<{
+    key: string;
+    mode: "preview" | "code" | "blame";
+  } | null>(null);
+  const [blameData, setBlameData] = useState<RepoBlameResponse | null>(null);
+  const [blameLoading, setBlameLoading] = useState(false);
+  const [blameError, setBlameError] = useState<string | null>(null);
+  const [blameReloadToken, setBlameReloadToken] = useState(0);
+
+  const isMarkdownBlob = Boolean(
+    blob && !blob.is_binary && !blob.is_svg && isMarkdownFile(blob.path),
+  );
+  const blobViewKey = blob ? `${activeRef}:${blob.path}:${blob.oid}` : "";
+  const defaultFileViewMode: "preview" | "code" = isMarkdownBlob ? "preview" : "code";
+  const activeFileViewMode: "preview" | "code" | "blame" =
+    fileViewOverride && fileViewOverride.key === blobViewKey
+      ? !isMarkdownBlob && fileViewOverride.mode === "preview"
+        ? "code"
+        : fileViewOverride.mode
+      : defaultFileViewMode;
+
   useEffect(() => {
     return () => {
       resizeCleanupRef.current?.();
@@ -327,7 +353,42 @@ export function RepoOverviewPage({
     setActiveSymbolRefIndex(0);
     setJumpToLineOpen(false);
     setJumpLineError(null);
+    setBlameData(null);
+    setBlameLoading(false);
+    setBlameError(null);
   }, [blob?.path, activeRef]);
+
+  useEffect(() => {
+    if (
+      mode !== "blob" ||
+      !blob ||
+      blob.is_binary ||
+      blob.is_svg ||
+      activeFileViewMode !== "blame"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setBlameLoading(true);
+    setBlameError(null);
+    client
+      .getFileBlame(org, repo, activeRef || blob.ref || undefined, blob.path)
+      .then((res) => {
+        if (!cancelled) {
+          setBlameData(res);
+          setBlameLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setBlameError(err instanceof Error ? err.message : "Failed to load blame");
+          setBlameLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, blob, activeFileViewMode, client, org, repo, activeRef, blameReloadToken]);
 
   useEffect(() => {
     if (pathCopyTimerRef.current !== null) {
@@ -941,6 +1002,9 @@ export function RepoOverviewPage({
 
   const handleSelectBlobLine = useCallback(
     (line: number) => {
+      if (blobViewKey) {
+        setFileViewOverride({ key: blobViewKey, mode: "code" });
+      }
       setActiveBlobLine(line);
       if (selectedSymbol && symbolReferences.length > 0) {
         const matchIdx = symbolReferences.findIndex((r) => r.line === line);
@@ -949,7 +1013,7 @@ export function RepoOverviewPage({
         }
       }
     },
-    [selectedSymbol, symbolReferences],
+    [blobViewKey, selectedSymbol, symbolReferences],
   );
 
   const { httpsUrl, sshUrl } = useMemo(() => buildCloneUrls(org, repo), [org, repo]);
@@ -1832,11 +1896,66 @@ export function RepoOverviewPage({
               {mode === "blob" && blob ? (
                 <section
                   aria-label={`File viewer for ${blob.path}`}
-                  className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
+                  className={`min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface ${
+                    activeFileViewMode === "blame" ? "overflow-visible" : "overflow-hidden"
+                  }`}
                 >
-                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
+                <header className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface px-4 py-2.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                     {mobileTreeToggleButton}
+                    {!blob.is_binary && !blob.is_svg && (
+                      <div
+                        role="group"
+                        aria-label="File view mode"
+                        data-testid="file-view-mode-toggle"
+                        className="inline-flex h-7 shrink-0 items-stretch overflow-hidden rounded-md border border-border-subtle bg-canvas p-0.5 text-xs"
+                      >
+                        {isMarkdownBlob && (
+                          <button
+                            type="button"
+                            aria-pressed={activeFileViewMode === "preview"}
+                            onClick={() =>
+                              setFileViewOverride({ key: blobViewKey, mode: "preview" })
+                            }
+                            className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
+                              activeFileViewMode === "preview"
+                                ? "bg-surface text-text-primary shadow-xs"
+                                : "text-text-muted hover:text-text-primary"
+                            }`}
+                          >
+                            Preview
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-pressed={activeFileViewMode === "code"}
+                          onClick={() =>
+                            setFileViewOverride({ key: blobViewKey, mode: "code" })
+                          }
+                          className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
+                            activeFileViewMode === "code"
+                              ? "bg-surface text-text-primary shadow-xs"
+                              : "text-text-muted hover:text-text-primary"
+                          }`}
+                        >
+                          Code
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={activeFileViewMode === "blame"}
+                          onClick={() =>
+                            setFileViewOverride({ key: blobViewKey, mode: "blame" })
+                          }
+                          className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
+                            activeFileViewMode === "blame"
+                              ? "bg-surface text-text-primary shadow-xs"
+                              : "text-text-muted hover:text-text-primary"
+                          }`}
+                        >
+                          Blame
+                        </button>
+                      </div>
+                    )}
                     <span className="truncate font-mono font-semibold text-text-primary">
                       {blob.path}
                     </span>
@@ -2003,6 +2122,26 @@ export function RepoOverviewPage({
 
                 {contentLoading ? (
                   <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
+                ) : activeFileViewMode === "preview" && isMarkdownBlob ? (
+                  <div
+                    data-testid="markdown-preview-viewer"
+                    className="bg-canvas px-6 py-5"
+                  >
+                    <MarkdownContent content={blob.content ?? ""} />
+                  </div>
+                ) : activeFileViewMode === "blame" && !blob.is_binary && !blob.is_svg ? (
+                  <FileBlameViewer
+                    org={org}
+                    repo={repo}
+                    blob={blob}
+                    blame={blameData}
+                    loading={blameLoading}
+                    error={blameError}
+                    wrapLines={viewOptions.wrapLines}
+                    resolvedTheme={resolvedTheme}
+                    onNavigate={onNavigate}
+                    onRetry={() => setBlameReloadToken((n) => n + 1)}
+                  />
                 ) : (
                   <CodeBlobViewer
                     blob={blob}

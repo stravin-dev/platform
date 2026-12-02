@@ -101,6 +101,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/tree", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoTree))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/archive", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoArchive))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blob", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoBlob))
+	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/blame", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoBlame))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/readme", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoReadme))
 	api.HandleFunc("GET /v1/catalog/repos/{org}/{repo}/commits", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoCommits))
 	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
@@ -1012,6 +1013,29 @@ func (h *Handler) handleGetRepoBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, meta)
+}
+
+func (h *Handler) handleGetRepoBlame(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	org := r.PathValue("org")
+	repo := r.PathValue("repo")
+	ref := q.Get("ref")
+	repoPath := q.Get("path")
+	if refPath := q.Get("ref_path"); refPath != "" {
+		resolved, err := h.svc.ResolveRepoRefPath(r.Context(), org, repo, refPath)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		ref = resolved.Ref
+		repoPath = resolved.Path
+	}
+	resp, err := h.svc.GetRepoBlame(r.Context(), org, repo, ref, repoPath)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleGetRepoReadme(w http.ResponseWriter, r *http.Request) {

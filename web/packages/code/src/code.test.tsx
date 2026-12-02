@@ -2768,7 +2768,7 @@ describe("Tags navigation and TagsPage (#147)", () => {
       expect(overviewSpy).toHaveBeenCalledWith("stravin-dev", "core", "feat/lsm-pack");
       expect(blobSpy).toHaveBeenCalledWith("stravin-dev", "core", "feat/lsm-pack", "README.md");
     });
-    expect(await screen.findByText(/# Slash branch ok/)).toBeInTheDocument();
+    expect(await screen.findByText(/Slash branch ok/)).toBeInTheDocument();
     unmount();
 
     // Legacy refs/heads/main URL displays short ref name and emits clean short URLs
