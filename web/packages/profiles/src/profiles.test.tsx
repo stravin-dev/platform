@@ -878,7 +878,7 @@ describe("CreateOrgPage slash blocking", () => {
     // New repository primary CTA lives cleanly inside the Repositories toolbar
     const newRepoBtn = within(repoSection).getByRole("button", { name: "New repository" });
     fireEvent.click(newRepoBtn);
-    expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
+    expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev&returnTo=%2Fstravin-dev");
 
     // Switching across tabs via initialTab never renders an in-page org header, duplicate tab bar, or context switcher
     for (const nextTab of ["repositories", "pulls", "people"] as const) {
@@ -1058,7 +1058,9 @@ describe("CreateOrgPage slash blocking", () => {
     const newRepoBtn = within(headerRow).getByRole("button", { name: "New repository" });
     expect(headerRow.lastElementChild).toBe(newRepoBtn);
     fireEvent.click(newRepoBtn);
-    expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
+    expect(onNavigate).toHaveBeenCalledWith(
+      "/new?owner=stravin-dev&returnTo=%2Fstravin-dev%3Ftab%3Drepositories",
+    );
 
     // Search bar row sits below heading row and above list container, with no dropdowns or CTA
     const toolbar = within(repoSection).getByTestId("repos-toolbar");
@@ -1255,7 +1257,7 @@ describe("CreateOrgPage slash blocking", () => {
     const newRepoBtn = within(headerRow).getByRole("button", { name: "New repository" });
     expect(headerRow.lastElementChild).toBe(newRepoBtn);
     fireEvent.click(newRepoBtn);
-    expect(onNavigate).toHaveBeenCalledWith("/new");
+    expect(onNavigate).toHaveBeenCalledWith("/new?returnTo=%2Fbenwart%3Ftab%3Drepositories");
 
     const listCard = within(repoSection).getByTestId("repos-list-card");
     expect(listCard).toHaveClass("rounded-lg", "border", "border-border-subtle", "bg-surface");

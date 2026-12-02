@@ -995,7 +995,13 @@ function ShellLayout() {
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => navigate("/new")}
+                        onClick={() =>
+                          navigate(
+                            effectiveRoute.kind === "new-repo"
+                              ? "/new"
+                              : `/new?returnTo=${encodeURIComponent(locationPath)}`,
+                          )
+                        }
                         className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-elevated"
                       >
                         New repository
@@ -1341,7 +1347,13 @@ function ShellLayout() {
                 </Button>
                 <Button
                   variant={effectiveRoute.kind === "new-repo" ? "secondary" : "ghost"}
-                  onClick={() => navigate("/new")}
+                  onClick={() =>
+                    navigate(
+                      effectiveRoute.kind === "new-repo"
+                        ? "/new"
+                        : `/new?returnTo=${encodeURIComponent(locationPath)}`,
+                    )
+                  }
                   className="justify-start"
                 >
                   + New Repository
@@ -1386,7 +1398,11 @@ function ShellLayout() {
           ) : effectiveRoute.kind === "settings" ? (
             <UserSettingsPage onNavigate={navigate} />
           ) : effectiveRoute.kind === "new-repo" ? (
-            <CreateRepoPage defaultOwner={effectiveRoute.defaultOwner} onNavigate={navigate} />
+            <CreateRepoPage
+              defaultOwner={effectiveRoute.defaultOwner}
+              returnTo={effectiveRoute.returnTo}
+              onNavigate={navigate}
+            />
           ) : effectiveRoute.kind === "new-org" ? (
             <CreateOrgPage onNavigate={navigate} />
           ) : effectiveRoute.kind === "accept-invitation" ? (

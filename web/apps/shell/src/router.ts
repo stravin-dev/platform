@@ -34,7 +34,7 @@ export type ParsedRoute =
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
   | { kind: "resolve"; path: string; tab?: string }
-  | { kind: "new-repo"; defaultOwner?: string }
+  | { kind: "new-repo"; defaultOwner?: string; returnTo?: string }
   | { kind: "new-org"; parentPath?: string }
   | { kind: "accept-invitation"; token: string }
   | {
@@ -238,7 +238,12 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   if (first === "new" && segments.length === 1) {
     const params = new URLSearchParams(rawSearch);
     const owner = params.get("owner")?.trim() || undefined;
-    return owner ? { kind: "new-repo", defaultOwner: owner } : { kind: "new-repo" };
+    const returnTo = params.get("returnTo")?.trim() || undefined;
+    return {
+      kind: "new-repo",
+      ...(owner ? { defaultOwner: owner } : {}),
+      ...(returnTo ? { returnTo } : {}),
+    };
   }
 
   if (first === "orgs" && segments[1] === "new" && segments.length === 2) {

@@ -117,6 +117,15 @@ describe("Shell URL router", () => {
       kind: "new-repo",
       defaultOwner: "acme",
     });
+    expect(parseRoute("/new?owner=acme&returnTo=%2Facme%3Ftab%3Drepositories")).toEqual({
+      kind: "new-repo",
+      defaultOwner: "acme",
+      returnTo: "/acme?tab=repositories",
+    });
+    expect(parseRoute("/new?returnTo=%2Fbenwart%3Ftab%3Drepositories")).toEqual({
+      kind: "new-repo",
+      returnTo: "/benwart?tab=repositories",
+    });
     expect(parseRoute("/orgs/new")).toEqual({
       kind: "new-org",
     });
