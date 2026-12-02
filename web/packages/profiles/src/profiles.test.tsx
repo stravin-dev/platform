@@ -878,8 +878,8 @@ describe("CreateOrgPage slash blocking", () => {
     expect(screen.queryByRole("navigation", { name: "Organization sections" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Switch settings context/i })).toBeNull();
 
-    // + New Repository lives cleanly inside the Repositories section
-    const newRepoBtn = within(repoSection).getByRole("button", { name: "+ New Repository" });
+    // New repository primary CTA lives cleanly inside the Repositories toolbar
+    const newRepoBtn = within(repoSection).getByRole("button", { name: "New repository" });
     fireEvent.click(newRepoBtn);
     expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
 
@@ -907,5 +907,353 @@ describe("CreateOrgPage slash blocking", () => {
       </AuthProvider>,
     );
     expect(screen.getByRole("button", { name: "Invite member" })).toBeInTheDocument();
+  });
+
+  it("renders unified RepositoriesListView with 9 left-sidebar filters on OrgProfilePage Repositories tab (#300)", async () => {
+    const richRepos: RepositoryItem[] = [
+      {
+        ...SAMPLE_REPOS[0]!,
+        contributed_by_me: true,
+        permissions: { admin: true },
+      },
+      {
+        ...SAMPLE_REPOS[1]!,
+        contributed_by_me: false,
+        permissions: { admin: false },
+        is_template: true,
+      },
+      {
+        id: "repo-fork",
+        tenant_id: "stravin-dev",
+        owner_type: "org",
+        owner_slug: "stravin-dev",
+        name: "forked-lib",
+        full_name: "stravin-dev/forked-lib",
+        description: "Forked upstream dependency.",
+        topics: ["rust"],
+        license_spdx: "MIT",
+        homepage_url: "",
+        visibility: "private",
+        default_branch: "main",
+        languages: { Rust: 25000 },
+        release_count: 0,
+        star_count: 250,
+        watch_count: 3,
+        open_pr_count: 1,
+        ci_status: "failing",
+        updated_at: "2026-11-28T12:00:00Z",
+        created_at: "2026-03-01T00:00:00Z",
+        is_fork: true,
+        contributors: ["elena"],
+        permissions: { admin: true },
+      },
+      {
+        id: "repo-archived",
+        tenant_id: "stravin-dev",
+        owner_type: "org",
+        owner_slug: "stravin-dev",
+        name: "legacy-cli",
+        full_name: "stravin-dev/legacy-cli",
+        description: "Archived CLI tool.",
+        topics: ["go"],
+        license_spdx: "Apache-2.0",
+        homepage_url: "",
+        visibility: "public",
+        default_branch: "main",
+        languages: { Go: 9000 },
+        release_count: 2,
+        star_count: 5,
+        watch_count: 1,
+        open_pr_count: 0,
+        ci_status: "passing",
+        updated_at: "2026-11-20T12:00:00Z",
+        created_at: "2025-06-01T00:00:00Z",
+        archived: true,
+        contributors: ["benwart"],
+        permissions: { admin: false },
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: richRepos });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage
+          org="stravin-dev"
+          initialTab="repositories"
+          client={client}
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    const repoSection = await screen.findByRole("region", { name: "Organization repositories" });
+    expect(repoSection.querySelectorAll("select")).toHaveLength(0);
+
+    // All 9 left-column sidebar filters render in exact order
+    const sidebar = within(repoSection).getByTestId("repos-filter-sidebar");
+    const expectedLabels = [
+      "All",
+      "Contributed by me",
+      "Admin access",
+      "Public",
+      "Private",
+      "Sources",
+      "Forks",
+      "Archived",
+      "Templates",
+    ];
+    const sidebarButtons = within(sidebar).getAllByRole("button");
+    expect(sidebarButtons).toHaveLength(9);
+    expectedLabels.forEach((label, idx) => {
+      expect(sidebarButtons[idx]).toHaveTextContent(label);
+    });
+    expect(sidebarButtons[0]).toHaveAttribute("aria-current", "page");
+
+    // Top toolbar has search, Language & Sort SelectMenu, and right-aligned primary New repository button
+    const toolbar = within(repoSection).getByTestId("repos-toolbar");
+    expect(within(toolbar).getByLabelText("Find a repository")).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: "Filter by language" })).toBeInTheDocument();
+    const sortTrigger = within(toolbar).getByRole("button", { name: "Sort repositories" });
+    expect(sortTrigger).toHaveTextContent("Last updated");
+
+    const newRepoBtn = within(toolbar).getByRole("button", { name: "New repository" });
+    expect(toolbar.lastElementChild).toBe(newRepoBtn);
+    fireEvent.click(newRepoBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
+
+    // Bordered list container with count header and divide-y rows
+    const listCard = within(repoSection).getByTestId("repos-list-card");
+    expect(listCard).toHaveClass(
+      "overflow-hidden",
+      "rounded-xl",
+      "border",
+      "border-border-subtle",
+      "bg-surface",
+    );
+    expect(within(listCard).getByText("4 repositories")).toBeInTheDocument();
+
+    const getRowNames = () =>
+      Array.from(listCard.querySelectorAll("ul > li")).map((li) =>
+        li.getAttribute("data-testid")?.replace("repo-row-", ""),
+      );
+
+    // Default sort: Last updated (forked-lib -> core -> platform -> legacy-cli)
+    expect(getRowNames()).toEqual(["forked-lib", "core", "platform", "legacy-cli"]);
+
+    // Click each sidebar filter and verify results
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Private/i }));
+    expect(getRowNames()).toEqual(["forked-lib"]);
+    expect(within(listCard).getByText("1 of 4 repositories")).toBeInTheDocument();
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Public/i }));
+    expect(getRowNames()).toEqual(["core", "platform", "legacy-cli"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Forks/i }));
+    expect(getRowNames()).toEqual(["forked-lib"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Sources/i }));
+    expect(getRowNames()).toEqual(["core", "platform", "legacy-cli"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Archived/i }));
+    expect(getRowNames()).toEqual(["legacy-cli"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Templates/i }));
+    expect(getRowNames()).toEqual(["platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Admin access/i }));
+    expect(getRowNames()).toEqual(["forked-lib", "core"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Contributed by me/i }));
+    expect(getRowNames()).toEqual(["core", "legacy-cli"]);
+
+    // Clear filters restores all 4 repositories
+    fireEvent.click(within(listCard).getByRole("button", { name: "Clear filters" }));
+    expect(getRowNames()).toHaveLength(4);
+    expect(within(listCard).getByText("4 repositories")).toBeInTheDocument();
+
+    // Sort by Stars and Name
+    fireEvent.click(sortTrigger);
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select order" })).getByRole("menuitemradio", {
+        name: "Stars",
+      }),
+    );
+    expect(getRowNames()).toEqual(["forked-lib", "core", "platform", "legacy-cli"]);
+
+    fireEvent.click(sortTrigger);
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select order" })).getByRole("menuitemradio", {
+        name: "Name",
+      }),
+    );
+    expect(getRowNames()).toEqual(["core", "forked-lib", "legacy-cli", "platform"]);
+
+    // Language filter + empty search state
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Filter by language" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Select language" })).getByRole("menuitemradio", {
+        name: "TypeScript",
+      }),
+    );
+    expect(getRowNames()).toEqual(["platform"]);
+
+    fireEvent.change(within(toolbar).getByLabelText("Find a repository"), {
+      target: { value: "nonexistent-repo" },
+    });
+    expect(within(listCard).getByText("No matching repositories")).toBeInTheDocument();
+  });
+
+  it("renders unified RepositoriesListView with 9 left-sidebar filters on UserProfilePage Repositories tab (#300)", async () => {
+    const userRepos: RepositoryItem[] = [
+      {
+        ...SAMPLE_REPOS[0]!,
+        owner_type: "user",
+        owner_slug: "benwart",
+        full_name: "benwart/core",
+      },
+      {
+        ...SAMPLE_REPOS[1]!,
+        owner_type: "user",
+        owner_slug: "benwart",
+        full_name: "benwart/platform",
+        visibility: "private",
+        is_fork: true,
+        archived: true,
+      },
+      {
+        id: "repo-starter",
+        tenant_id: "stravin-dev",
+        owner_type: "user",
+        owner_slug: "benwart",
+        name: "starter-template",
+        full_name: "benwart/starter-template",
+        description: "Template repo for new services.",
+        topics: ["template"],
+        license_spdx: "MIT",
+        homepage_url: "",
+        visibility: "public",
+        default_branch: "main",
+        languages: { Go: 10000 },
+        release_count: 1,
+        star_count: 30,
+        watch_count: 4,
+        open_pr_count: 0,
+        ci_status: "passing",
+        updated_at: "2026-11-28T00:00:00Z",
+        created_at: "2026-05-01T00:00:00Z",
+        is_template: true,
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(SAMPLE_USER);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: userRepos });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage
+          username="benwart"
+          initialTab="repositories"
+          client={client}
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    const repoSection = await screen.findByRole("region", { name: "User repositories" });
+    expect(repoSection.querySelectorAll("select")).toHaveLength(0);
+
+    // All 9 sidebar filters render
+    const sidebar = within(repoSection).getByTestId("repos-filter-sidebar");
+    const sidebarButtons = within(sidebar).getAllByRole("button");
+    expect(sidebarButtons).toHaveLength(9);
+
+    // Top toolbar has New repository button for self
+    const toolbar = within(repoSection).getByTestId("repos-toolbar");
+    const newRepoBtn = within(toolbar).getByRole("button", { name: "New repository" });
+    expect(toolbar.lastElementChild).toBe(newRepoBtn);
+    fireEvent.click(newRepoBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/new");
+
+    const listCard = within(repoSection).getByTestId("repos-list-card");
+    expect(listCard).toHaveClass(
+      "overflow-hidden",
+      "rounded-xl",
+      "border",
+      "border-border-subtle",
+      "bg-surface",
+    );
+
+    const getRowNames = () =>
+      Array.from(listCard.querySelectorAll("ul > li")).map((li) =>
+        li.getAttribute("data-testid")?.replace("repo-row-", ""),
+      );
+
+    expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Private/i }));
+    expect(getRowNames()).toEqual(["platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Templates/i }));
+    expect(getRowNames()).toEqual(["starter-template"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Archived/i }));
+    expect(getRowNames()).toEqual(["platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Forks/i }));
+    expect(getRowNames()).toEqual(["platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Sources/i }));
+    expect(getRowNames()).toEqual(["starter-template", "core"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Contributed by me/i }));
+    expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Admin access/i }));
+    expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
   });
 });

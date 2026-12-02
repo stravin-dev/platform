@@ -2,6 +2,12 @@ export { UserProfilePage, type UserProfilePageProps } from "./UserProfilePage";
 export { OrgProfilePage, type OrgProfilePageProps } from "./OrgProfilePage";
 export { OrgPullsTab, type OrgPullsTabProps } from "./OrgPullsTab";
 export {
+  RepositoriesListView,
+  type RepoSidebarFilter,
+  type RepoSortOrder,
+  type RepositoriesListViewProps,
+} from "./RepositoriesListView";
+export {
   AcceptInvitationPage,
   CreateOrgPage,
   CreateRepoPage,
