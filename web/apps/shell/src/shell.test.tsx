@@ -313,14 +313,14 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(worldLink).toHaveAttribute("href", "/hello/world");
     expect(window.location.pathname).toBe("/hello/world");
     expect(within(subOrgHeader).queryByRole("link", { name: "hello/world" })).not.toBeInTheDocument();
-    expect(within(subOrgHeader).getAllByText("/", { selector: "span" })).toHaveLength(2);
+    expect(within(subOrgHeader).getAllByText("/", { selector: "span" })).toHaveLength(1);
 
     // Clicking parent org segment navigates to /hello
     fireEvent.click(helloLink);
     expect(window.location.pathname).toBe("/hello");
     unmount();
 
-    // 3-level sub-org repo route -> Stravin / acme / eng / payments / [repo-switcher]
+    // 3-level sub-org repo route -> [StravinMark] [OrgAvatar] acme / eng / payments / [repo-switcher]
     window.history.pushState(null, "", "/acme/eng/payments/core/-/tree/main");
     const { unmount: unmountDeep } = render(
       <App client={client} initialSession={{ authenticated: false }} />,
@@ -337,7 +337,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     expect(
       within(deepHeader).getByRole("button", { name: "Switch repository" }),
     ).toBeInTheDocument();
-    expect(within(deepHeader).getAllByText("/", { selector: "span" })).toHaveLength(4);
+    expect(within(deepHeader).getAllByText("/", { selector: "span" })).toHaveLength(3);
 
     // Clicking intermediate parent segment navigates to /acme/eng (resolved as org via /api/v1/resolve)
     fireEvent.click(engLink);
@@ -1625,5 +1625,322 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
       "Repositories",
       "Activity",
     ]);
+  });
+});
+
+describe("Header icon-only brand & org/user avatars (#290)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  function createHeaderAvatarStubClient() {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/resolve?")) {
+        const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+        const path = params.get("path") ?? "";
+        if (path === "alice" || path === "bob") {
+          return new Response(
+            JSON.stringify({ kind: "user", username: path, canonical_path: path }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "acme" || path === "acme/eng") {
+          return new Response(
+            JSON.stringify({ kind: "org", org: path, canonical_path: path, redirect: false }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      if (url.endsWith("/api/v1/orgs/acme")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_acme",
+            tenant_id: "acme",
+            slug: "acme",
+            full_path: "acme",
+            display_name: "Acme Corp",
+            description: "Acme engineering",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/acme?v=org1",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/orgs/acme%2Feng")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_eng",
+            tenant_id: "acme",
+            slug: "eng",
+            full_path: "acme/eng",
+            display_name: "Acme Eng",
+            description: "Nested org",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/acme%2Feng?v=eng1",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/orgs/missing-org")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/users/alice")) {
+        return new Response(
+          JSON.stringify({
+            principal_id: "u_alice",
+            tenant_id: "default",
+            username: "alice",
+            display_name: "Alice Dev",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: "/api/v1/avatars/users/alice?v=alice2",
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/users/bob")) {
+        return new Response(
+          JSON.stringify({
+            principal_id: "u_bob",
+            tenant_id: "default",
+            username: "bob",
+            display_name: "Bob Builder",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: "/api/v1/avatars/users/bob?v=bob1",
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/contributions")) {
+        return new Response(JSON.stringify({ total_contributions: 0, days: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/teams")) {
+        return new Response(JSON.stringify({ teams: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/invitations")) {
+        return new Response(JSON.stringify({ invitations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/children") || url.includes("/orgs")) {
+        return new Response(JSON.stringify({ organizations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    return new StravinApiClient({ baseUrl: "", fetchImpl });
+  }
+
+  it("renders icon-only StravinMark home link without visible 'Stravin' text or leading '/' separator", () => {
+    const client = createHeaderAvatarStubClient();
+    window.history.pushState(null, "", "/");
+    const { unmount } = render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    const header = screen.getByRole("banner");
+    const homeLink = within(header).getByRole("link", { name: "Stravin" });
+    expect(homeLink).toHaveAttribute("href", "/");
+    expect(homeLink.querySelector("svg")).not.toBeNull();
+    expect(homeLink.textContent?.trim()).toBe("");
+    expect(within(header).queryByText("Stravin")).not.toBeInTheDocument();
+    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it("renders org avatar beside org name on org overview, org settings, and repo pages (including nested orgs)", async () => {
+    const client = createHeaderAvatarStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    // 1. Org overview
+    window.history.pushState(null, "", "/acme");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+    const header = screen.getByRole("banner");
+    expect(await within(header).findByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    expect(within(header).queryByText("Stravin")).not.toBeInTheDocument();
+    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const orgAvatar = header.querySelector('[data-avatar-kind="org"]') as HTMLImageElement | null;
+      expect(orgAvatar).not.toBeNull();
+      expect(orgAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
+      expect(orgAvatar).toHaveAttribute("alt", "Acme Corp avatar");
+    });
+
+    // 2. Org settings
+    const nav = within(header).getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    expect(window.location.pathname).toBe("/acme/-/settings");
+    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+    const settingsOrgAvatar = header.querySelector('[data-avatar-kind="org"]') as HTMLImageElement | null;
+    expect(settingsOrgAvatar).not.toBeNull();
+    expect(settingsOrgAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
+    unmount();
+
+    // 3. Nested org repo page: [StravinMark] [OrgAvatar] acme / eng / [repo-switcher]
+    window.history.pushState(null, "", "/acme/eng/api/-/pulls");
+    const { container: nestedContainer, unmount: unmountNested } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const nestedHeader = nestedContainer.querySelector("header") as HTMLElement;
+    expect(nestedHeader).not.toBeNull();
+    expect(within(nestedHeader).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    expect(within(nestedHeader).getByRole("link", { name: "eng" })).toHaveAttribute("href", "/acme/eng");
+    // Only 2 '/' separators: acme / eng and eng / repo-switcher (no leading '/')
+    expect(within(nestedHeader).getAllByText("/", { selector: "span" })).toHaveLength(2);
+    await waitFor(() => {
+      const nestedAvatar = nestedHeader.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      expect(nestedAvatar).not.toBeNull();
+      expect(nestedAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme%2Feng?v=eng1");
+    });
+    unmountNested();
+
+    // 4. Graceful deterministic fallback when getOrgProfile returns 404
+    window.history.pushState(null, "", "/missing-org/demo/pulls");
+    const { container: fallbackContainer, unmount: unmountFallback } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const fallbackHeader = fallbackContainer.querySelector("header") as HTMLElement;
+    expect(fallbackHeader).not.toBeNull();
+    const fallbackAvatar = fallbackHeader.querySelector(
+      '[data-avatar-kind="org"]',
+    ) as HTMLImageElement | null;
+    expect(fallbackAvatar).not.toBeNull();
+    expect(fallbackAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/missing-org");
+    expect(within(fallbackHeader).getAllByText("/", { selector: "span" })).toHaveLength(1);
+    unmountFallback();
+  });
+
+  it("renders user avatar beside username on user profile and user settings pages", async () => {
+    const client = createHeaderAvatarStubClient();
+    const authedSession = {
+      authenticated: true,
+      username: "alice",
+      avatar_url: "/api/v1/avatars/users/alice?v=session1",
+      role: "member",
+    };
+
+    // 1. Own user profile uses session.avatar_url immediately, then picks up profile metadata
+    window.history.pushState(null, "", "/alice");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+    const header = screen.getByRole("banner");
+    expect(await within(header).findByRole("link", { name: "alice" })).toHaveAttribute(
+      "href",
+      "/alice",
+    );
+    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const userAvatars = header.querySelectorAll('[data-avatar-kind="user"]');
+      const ownerAvatar = userAvatars[0] as HTMLImageElement | undefined;
+      expect(ownerAvatar).toBeDefined();
+      expect(ownerAvatar).toHaveAttribute("src", "/api/v1/avatars/users/alice?v=alice2");
+      expect(ownerAvatar).toHaveAttribute("alt", "Alice Dev avatar");
+    });
+
+    // 2. User settings keeps user avatar beside username
+    const nav = within(header).getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    expect(window.location.pathname).toBe("/settings");
+    expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+    const settingsOwnerAvatar = header.querySelector(
+      '[data-avatar-kind="user"]',
+    ) as HTMLImageElement | null;
+    expect(settingsOwnerAvatar).not.toBeNull();
+    expect(settingsOwnerAvatar).toHaveAttribute("src", "/api/v1/avatars/users/alice?v=alice2");
+    unmount();
+
+    // 3. Another user's profile fetches getUserProfile and displays their avatar
+    window.history.pushState(null, "", "/bob");
+    const { unmount: unmountBob } = render(<App client={client} initialSession={authedSession} />);
+    const bobHeader = screen.getByRole("banner");
+    expect(await within(bobHeader).findByRole("link", { name: "bob" })).toHaveAttribute(
+      "href",
+      "/bob",
+    );
+    expect(within(bobHeader).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
+    await waitFor(() => {
+      const bobAvatar = bobHeader.querySelector(
+        '[data-avatar-kind="user"]',
+      ) as HTMLImageElement | null;
+      expect(bobAvatar).not.toBeNull();
+      expect(bobAvatar).toHaveAttribute("src", "/api/v1/avatars/users/bob?v=bob1");
+      expect(bobAvatar).toHaveAttribute("alt", "Bob Builder avatar");
+    });
+    unmountBob();
   });
 });
