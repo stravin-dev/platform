@@ -10,6 +10,10 @@ export {
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
 export { MarkdownCommentBox, type MarkdownCommentBoxProps } from "./MarkdownCommentBox";
 export { SafeMarkdown, isSafeMarkdownUrl, type SafeMarkdownProps } from "./SafeMarkdown";
+export {
+  PRStatusSummaryCard,
+  type PRStatusSummaryCardProps,
+} from "./PRStatusSummaryCard";
 export { StackStrip, type StackStripProps } from "./StackStrip";
 export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
 export {
