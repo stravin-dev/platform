@@ -260,10 +260,10 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     expect(screen.queryByRole("button", { name: "+ New Sub-Organization" })).toBeNull();
   });
 
-  it("displays PermissionProvenanceBadge on member rows and manages team role bindings", async () => {
+  it("displays PermissionProvenanceBadge on member rows", async () => {
     const client = makeMockClient();
 
-    const { rerender } = render(
+    render(
       <AuthProvider client={client} initialSession={ADMIN_SESSION}>
         <OrgProfilePage org="acme/eng/payments" initialTab="people" client={client} />
       </AuthProvider>,
@@ -273,45 +273,6 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     await waitFor(() => {
       expect(screen.getByText("Inherited from acme/eng")).toBeTruthy();
       expect(screen.getByText("Via team infosec")).toBeTruthy();
-    });
-
-    // Teams tab: cross-cutting team role bindings manager
-    rerender(
-      <AuthProvider client={client} initialSession={ADMIN_SESSION}>
-        <OrgProfilePage org="acme/eng/payments" initialTab="teams" client={client} />
-      </AuthProvider>,
-    );
-    await waitFor(() => {
-      expect(screen.getByText("InfoSec Auditors")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Manage role bindings" }));
-    await waitFor(() => {
-      expect(screen.getByText("org_clearing")).toBeTruthy();
-    });
-
-    // Add a new binding
-    fireEvent.change(screen.getByLabelText("Binding target ID"), {
-      target: { value: "acme/eng/payments/ledger" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add binding" }));
-    await waitFor(() => {
-      expect(client.addTeamRoleBinding).toHaveBeenCalledWith("acme/eng/payments", "infosec", {
-        target_type: "repo",
-        target_id: "acme/eng/payments/ledger",
-        role: "read",
-      });
-    });
-    expect(screen.getByText("acme/eng/payments/ledger")).toBeTruthy();
-
-    // Remove the first binding
-    const removeButtons = screen.getAllByRole("button", { name: "Remove" });
-    fireEvent.click(removeButtons[0]!);
-    await waitFor(() => {
-      expect(client.deleteTeamRoleBinding).toHaveBeenCalledWith(
-        "acme/eng/payments",
-        "infosec",
-        "trb_1",
-      );
     });
   });
 

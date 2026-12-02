@@ -18,9 +18,9 @@ export {
   shortenRefName,
 };
 
-export type RepoTabKind = "pulls" | "actions" | "queue" | "settings";
+export type RepoTabKind = "pulls" | "actions" | "settings";
 export type PRTabKind = "overview" | "commits" | "checks" | "files";
-export type OrgTabKind = "overview" | "repositories" | "pulls" | "people" | "teams" | "settings";
+export type OrgTabKind = "overview" | "repositories" | "pulls" | "people" | "settings";
 export type UserTabKind = "overview" | "repositories" | "activity";
 
 export const MAX_ORG_DEPTH = 3;
@@ -31,7 +31,6 @@ export type ParsedRoute =
   | { kind: "search"; query?: string; searchType?: SearchCategory }
   | { kind: "repo-search-redirect"; org: string; repo: string; query?: string }
   | { kind: "settings" }
-  | { kind: "team-settings"; org: string; team: string }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
   | { kind: "resolve"; path: string; tab?: string }
@@ -103,7 +102,6 @@ export function parseOrgTab(raw: string | undefined): OrgTabKind | undefined {
     raw === "repositories" ||
     raw === "pulls" ||
     raw === "people" ||
-    raw === "teams" ||
     raw === "settings"
   ) {
     return raw;
@@ -165,7 +163,7 @@ export function buildLegacyRepoSearchRedirect(
 }
 
 function isRepoTab(seg: string): seg is RepoTabKind {
-  return seg === "pulls" || seg === "actions" || seg === "queue" || seg === "settings";
+  return seg === "pulls" || seg === "actions" || seg === "settings";
 }
 
 function safeDecode(seg: string): string {
@@ -314,15 +312,8 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
     // Explicit org sub-route: /{org_path}/-/org or /{org_path}/-/org/settings
     if (action === "org" && prefix.length <= MAX_ORG_SEGMENTS) {
-      const orgTab = rest[1];
-      if (
-        orgTab === "overview" ||
-        orgTab === "repositories" ||
-        orgTab === "pulls" ||
-        orgTab === "people" ||
-        orgTab === "teams" ||
-        orgTab === "settings"
-      ) {
+      const orgTab = parseOrgTab(rest[1]);
+      if (orgTab) {
         return { kind: "org", org: prefix.join("/"), initialTab: orgTab };
       }
       return { kind: "org", org: prefix.join("/") };
@@ -334,6 +325,7 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     }
 
     // Team settings sub-route: /{org_path (1..4)}/-/teams/{team}/settings
+    // Teams UI is hidden for now (#305); gracefully fall back to org overview.
     if (
       action === "teams" &&
       prefix.length >= 1 &&
@@ -343,9 +335,8 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
       rest.length === 3
     ) {
       return {
-        kind: "team-settings",
+        kind: "org",
         org: prefix.join("/"),
-        team: rest[1],
       };
     }
 
@@ -453,6 +444,10 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     const params = new URLSearchParams(rawSearch);
     const query = params.get("q")?.trim() || undefined;
     return { kind: "repo-search-redirect", org, repo, ...(query ? { query } : {}) };
+  }
+
+  if (third === "queue") {
+    return { kind: "code", org, repo, mode: "tree", path: "" };
   }
 
   if (isRepoTab(third)) {
@@ -644,7 +639,6 @@ const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTabKind, "overview" | "settings">,
   repositories: "Repositories",
   pulls: "Pull Requests",
   people: "People",
-  teams: "Teams",
 };
 
 export function getRouteDocumentTitle(
@@ -660,8 +654,6 @@ export function getRouteDocumentTitle(
       return formatDocumentTitle(route.query, "Search");
     case "settings":
       return formatDocumentTitle(currentUsername, "User Settings");
-    case "team-settings":
-      return formatDocumentTitle(`${route.org}/${route.team}`, "Team Settings");
     case "new-repo":
       return formatDocumentTitle("New Repository");
     case "new-org":
@@ -708,8 +700,6 @@ export function getRouteDocumentTitle(
           return route.runId
             ? formatDocumentTitle(`Run #${route.runId}`, slug)
             : formatDocumentTitle(slug, "Actions");
-        case "queue":
-          return formatDocumentTitle(slug, "Merge Queue");
         case "settings":
           return formatDocumentTitle(slug, "Repository Settings");
       }
