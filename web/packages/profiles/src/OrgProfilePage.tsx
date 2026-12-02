@@ -8,6 +8,7 @@ import {
   EmptyState,
   SelectMenu,
   apiClient,
+  encodePathSegments,
   useAuth,
   type OrgInvitation,
   type OrgMemberView,
@@ -1441,6 +1442,19 @@ export function OrgProfilePage({
                         <Badge variant="neutral">
                           {team.member_count} member{team.member_count === 1 ? "" : "s"}
                         </Badge>
+                        {onNavigate && !isPersonalOrg && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              onNavigate(
+                                `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(team.slug)}/settings`,
+                              )
+                            }
+                          >
+                            Settings
+                          </Button>
+                        )}
                         {isAdmin && !isPersonalOrg && (
                           <Button
                             size="sm"

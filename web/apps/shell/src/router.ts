@@ -30,6 +30,7 @@ export type ParsedRoute =
   | { kind: "search"; query?: string; searchType?: SearchCategory }
   | { kind: "repo-search-redirect"; org: string; repo: string; query?: string }
   | { kind: "settings" }
+  | { kind: "team-settings"; org: string; team: string }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
   | { kind: "resolve"; path: string; tab?: string }
@@ -214,6 +215,10 @@ export function buildActionsPath(org: string, repo: string, runId?: string): str
   return runId ? `${base}/runs/${encodeURIComponent(runId)}` : base;
 }
 
+export function buildTeamSettingsPath(org: string, team: string): string {
+  return `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(team)}/settings`;
+}
+
 export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const qIdx = pathname.indexOf("?");
   const rawPath = qIdx >= 0 ? pathname.slice(0, qIdx) : pathname;
@@ -321,6 +326,22 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     // Single-segment org settings: /{org}/-/settings
     if (prefix.length === 1 && action === "settings") {
       return { kind: "org", org: prefix[0] ?? "", initialTab: "settings" };
+    }
+
+    // Team settings sub-route: /{org_path (1..4)}/-/teams/{team}/settings
+    if (
+      action === "teams" &&
+      prefix.length >= 1 &&
+      prefix.length <= MAX_ORG_SEGMENTS &&
+      rest[1] &&
+      rest[2] === "settings" &&
+      rest.length === 3
+    ) {
+      return {
+        kind: "team-settings",
+        org: prefix.join("/"),
+        team: rest[1],
+      };
     }
 
     // Repo resource sub-routes: /{org_path (1..4)}/{repo}/-/{action}

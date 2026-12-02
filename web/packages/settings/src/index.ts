@@ -14,3 +14,8 @@ export {
   type OrgSettingsPageProps,
   type OrgSettingsSection,
 } from "./OrgSettingsPage";
+export {
+  TeamSettingsPage,
+  type TeamSettingsPageProps,
+  type TeamSettingsSection,
+} from "./TeamSettingsPage";
