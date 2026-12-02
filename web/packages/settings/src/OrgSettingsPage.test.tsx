@@ -271,4 +271,34 @@ describe("OrgSettingsPage", () => {
 
     expect(await screen.findByText("bob@stravin.dev")).toBeInTheDocument();
   });
+
+  it("uses full-width left-aligned layout, org tabs, inline profile picture, and Stravin active nav highlight", async () => {
+    const { client } = makeClient();
+    const onNavigate = vi.fn();
+    const { container } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByLabelText("Organization display name")).toBeInTheDocument();
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("w-full");
+    expect(root.className).not.toMatch(/mx-auto|max-w-/);
+    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+    expect(screen.getByText("Profile picture")).toBeInTheDocument();
+
+    const orgTabsNav = screen.getByRole("navigation", { name: "Organization sections" });
+    expect(within(orgTabsNav).getByRole("button", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    fireEvent.click(within(orgTabsNav).getByRole("button", { name: "Repositories" }));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev?tab=repositories");
+
+    const sidebar = screen.getByRole("navigation", { name: "Organization settings navigation" });
+    const generalBtn = within(sidebar).getByRole("button", { name: "General" });
+    expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+  });
 });

@@ -1056,14 +1056,14 @@ export function UserSettingsPage({
   };
 
   const renderSidebarNav = (): ReactNode => (
-    <nav aria-label="User settings navigation" className="space-y-3">
+    <nav aria-label="User settings navigation" className="space-y-1">
       {SIDEBAR_GROUPS.map((group, groupIndex) => (
         <div
           key={group.label ?? `group-${groupIndex}`}
-          className={groupIndex > 0 ? "border-t border-border-subtle pt-3" : ""}
+          className={groupIndex > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
         >
           {group.label && (
-            <p className="mb-1.5 px-2.5 text-xs font-semibold text-text-muted">
+            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
               {group.label}
             </p>
           )}
@@ -1076,19 +1076,15 @@ export function UserSettingsPage({
                     type="button"
                     onClick={() => selectSection(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
                       active
-                        ? "bg-surface-elevated/80 font-medium text-text-primary"
-                        : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
+                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                     }`}
                   >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-strata-teal"
-                      />
-                    )}
-                    <SectionIcon id={item.id} />
+                    <span className={active ? "text-text-primary" : "text-text-muted"}>
+                      <SectionIcon id={item.id} />
+                    </span>
                     <span className="truncate">{item.label}</span>
                   </button>
                 </li>
@@ -1101,7 +1097,7 @@ export function UserSettingsPage({
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-4">
       {/* User Settings Header & Context Switcher */}
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-4">
         <div className="flex min-w-0 items-center gap-3">
@@ -1153,12 +1149,12 @@ export function UserSettingsPage({
       </ResponsiveDrawer>
 
       {/* Main 2-column settings layout */}
-      <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <aside className="hidden w-60 shrink-0 lg:block">
-          {renderSidebarNav()}
+          <div className="sticky top-4">{renderSidebarNav()}</div>
         </aside>
 
-        <div className="min-w-0 flex-1 space-y-5">
+        <div className="min-w-0 flex-1 space-y-6">
           <div className="border-b border-border-subtle pb-2.5">
             <h2 className="font-display text-xl font-semibold text-text-primary">
               {activeSectionMeta.label}
@@ -1184,7 +1180,84 @@ export function UserSettingsPage({
 
           {/* Public profile */}
           {section === "public-profile" && (
-            <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_220px]">
+            <div className="space-y-6">
+              {/* Inline Profile picture section */}
+              <div className="rounded-lg border border-border-subtle bg-surface p-4">
+                <p className="mb-3 text-xs font-semibold text-text-primary">Profile picture</p>
+                <div className="flex flex-wrap items-center gap-4">
+                  <Avatar
+                    kind="user"
+                    src={avatarUrl}
+                    name={displayName || username}
+                    seed={username}
+                    size="xl"
+                    alt={`${displayName || username} profile picture`}
+                    className="h-20 w-20 text-xl"
+                  />
+                  <div ref={avatarMenuRef} className="relative space-y-1.5">
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept={AVATAR_ACCEPT_ATTR}
+                      aria-label="Upload profile picture"
+                      disabled={avatarBusy}
+                      onChange={(e) => void handleAvatarFileChange(e)}
+                      className="sr-only"
+                    />
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      aria-haspopup="menu"
+                      aria-expanded={avatarMenuOpen}
+                      onClick={() => setAvatarMenuOpen((prev) => !prev)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <svg
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                      >
+                        <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2l-7.25 7.25-2.75.75.75-2.75L11.5 2.5Z" strokeLinejoin="round" />
+                      </svg>
+                      <span>{avatarBusy ? "Updating…" : "Edit"}</span>
+                    </button>
+                    <p className="text-xs text-text-muted">
+                      Upload a custom profile picture or revert to your default avatar.
+                    </p>
+
+                    {avatarMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Profile picture options"
+                        className="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-lg border border-border-subtle bg-surface py-1 shadow-xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => avatarInputRef.current?.click()}
+                          className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
+                        >
+                          Upload a photo…
+                        </button>
+                        {isCustomAvatar && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleDeleteAvatar()}
+                            className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-accent-fg hover:bg-surface-elevated"
+                          >
+                            Remove photo
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 <div>
                   <label htmlFor="profile-name" className="block text-xs font-semibold text-text-primary">
@@ -1360,78 +1433,6 @@ export function UserSettingsPage({
                   </Button>
                 </div>
               </form>
-
-              {/* Profile picture column */}
-              <div className="space-y-2">
-                <p className="text-xs font-semibold text-text-primary">Profile picture</p>
-                <div ref={avatarMenuRef} className="relative inline-block">
-                  <Avatar
-                    kind="user"
-                    src={avatarUrl}
-                    name={displayName || username}
-                    seed={username}
-                    size="xl"
-                    alt={`${displayName || username} profile picture`}
-                    className="h-44 w-44 text-3xl"
-                  />
-                  <input
-                    ref={avatarInputRef}
-                    type="file"
-                    accept={AVATAR_ACCEPT_ATTR}
-                    aria-label="Upload profile picture"
-                    disabled={avatarBusy}
-                    onChange={(e) => void handleAvatarFileChange(e)}
-                    className="sr-only"
-                  />
-                  <button
-                    type="button"
-                    disabled={avatarBusy}
-                    aria-haspopup="menu"
-                    aria-expanded={avatarMenuOpen}
-                    onClick={() => setAvatarMenuOpen((prev) => !prev)}
-                    className="absolute bottom-2 left-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-text-primary shadow-md transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <svg
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                    >
-                      <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2l-7.25 7.25-2.75.75.75-2.75L11.5 2.5Z" strokeLinejoin="round" />
-                    </svg>
-                    <span>{avatarBusy ? "Updating…" : "Edit"}</span>
-                  </button>
-
-                  {avatarMenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Profile picture options"
-                      className="absolute left-2 top-full z-30 mt-1.5 w-44 rounded-lg border border-border-subtle bg-surface py-1 shadow-xl"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => avatarInputRef.current?.click()}
-                        className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
-                      >
-                        Upload a photo…
-                      </button>
-                      {isCustomAvatar && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => void handleDeleteAvatar()}
-                          className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-accent-fg hover:bg-surface-elevated"
-                        >
-                          Remove photo
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
             </div>
           )}
 
