@@ -307,4 +307,28 @@ describe("RepoSettingsPage", () => {
     fireEvent.click(within(nav).getByRole("button", { name: "Webhooks" }));
     expect(await screen.findByText("Add Outbound Webhook")).toBeInTheDocument();
   });
+
+  it("uses full-width left-aligned layout and Pull Requests/Actions active sidebar highlight", async () => {
+    const { client } = makeClient();
+    const { container } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("w-full");
+    expect(root.className).not.toMatch(/mx-auto|max-w-/);
+    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+    const generalBtn = within(nav).getByRole("button", { name: "General" });
+    expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+
+    const branchesBtn = within(nav).getByRole("button", { name: "Branches" });
+    expect(branchesBtn).not.toHaveClass("bg-accent-fg-subtle");
+    fireEvent.click(branchesBtn);
+    expect(branchesBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
+  });
 });

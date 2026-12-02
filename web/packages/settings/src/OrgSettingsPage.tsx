@@ -732,14 +732,14 @@ export function OrgSettingsPage({
     ALL_SECTIONS.find((item) => item.id === section) ?? ALL_SECTIONS[0]!;
 
   const sidebarNav = (
-    <nav aria-label="Organization settings navigation" className="space-y-4">
+    <nav aria-label="Organization settings navigation" className="space-y-1">
       {NAV_GROUPS.map((group, idx) => (
         <div
           key={group.label ?? `group-${idx}`}
-          className={idx > 0 ? "border-t border-border-subtle pt-3" : undefined}
+          className={idx > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
         >
           {group.label && (
-            <p className="mb-1.5 px-2.5 text-xs font-semibold text-text-muted">
+            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
               {group.label}
             </p>
           )}
@@ -757,10 +757,10 @@ export function OrgSettingsPage({
                       setStatusMsg(null);
                     }}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
                       active
-                        ? "bg-surface-elevated font-semibold text-text-primary before:absolute before:inset-y-1 before:left-0 before:w-1 before:rounded-full before:bg-strata-teal"
-                        : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                     }`}
                   >
                     <span className={active ? "text-text-primary" : "text-text-muted"}>
@@ -777,10 +777,20 @@ export function OrgSettingsPage({
     </nav>
   );
 
+  const orgBasePath = `/${encodePathSegments(orgFullPath)}`;
+  const orgTabs = [
+    { id: "overview", label: "Overview", path: orgBasePath },
+    { id: "repositories", label: "Repositories", path: `${orgBasePath}?tab=repositories` },
+    { id: "pulls", label: "Pull Requests", path: `${orgBasePath}?tab=pulls` },
+    { id: "people", label: "People", path: `${orgBasePath}?tab=people` },
+    { id: "teams", label: "Teams", path: `${orgBasePath}?tab=teams` },
+    { id: "settings", label: "Settings", path: buildOrgSettingsPath(orgFullPath) },
+  ] as const;
+
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5">
+    <div className="w-full space-y-4">
       {/* Organization Settings Header + Context Switcher */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-4">
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-1">
         <div className="flex min-w-0 items-center gap-3">
           <Avatar
             kind="org"
@@ -943,6 +953,33 @@ export function OrgSettingsPage({
         </div>
       </header>
 
+      {/* Organization Tab Bar */}
+      <nav
+        aria-label="Organization sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle"
+      >
+        {orgTabs.map((item) => {
+          const active = item.id === "settings";
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                if (!active) navigateTo(item.path);
+              }}
+              aria-current={active ? "page" : undefined}
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                active
+                  ? "border-strata-teal text-text-primary"
+                  : "border-transparent text-text-muted hover:text-text-primary"
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
       {/* Mobile section picker */}
       <div className="flex items-center justify-between lg:hidden">
         <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
@@ -958,11 +995,13 @@ export function OrgSettingsPage({
         {sidebarNav}
       </ResponsiveDrawer>
 
-      {/* Main 2-column layout: w-60 sidebar + content column */}
+      {/* Main 2-column layout: w-60 sidebar + full-width left-aligned content */}
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <aside className="hidden w-60 shrink-0 lg:block">{sidebarNav}</aside>
+        <aside className="hidden w-60 shrink-0 lg:block">
+          <div className="sticky top-4">{sidebarNav}</div>
+        </aside>
 
-        <div className="min-w-0 flex-1 space-y-5">
+        <div className="min-w-0 flex-1 space-y-6">
           <div className="border-b border-border-subtle pb-3">
             <h2 className="font-display text-xl font-semibold text-text-primary">
               {activeSectionMeta.label}
@@ -992,7 +1031,30 @@ export function OrgSettingsPage({
             <>
               {/* General */}
               {section === "general" && (
-                <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_220px]">
+                <div className="space-y-6">
+                  {/* Inline Profile picture */}
+                  <div className="rounded-lg border border-border-subtle bg-surface p-4 space-y-3">
+                    <h3 className="text-xs font-semibold text-text-primary">
+                      Profile picture
+                    </h3>
+                    <AvatarUploader
+                      kind="org"
+                      name={orgDisplayName}
+                      seed={orgFullPath}
+                      avatarUrl={profile?.avatar_url}
+                      onUpload={async (file) => {
+                        const updated = await client.uploadOrgAvatar(orgFullPath, file);
+                        setProfile(updated);
+                        setStatusMsg("Updated organization profile picture.");
+                      }}
+                      onDelete={async () => {
+                        const updated = await client.deleteOrgAvatar(orgFullPath);
+                        setProfile(updated);
+                        setStatusMsg("Removed custom organization profile picture.");
+                      }}
+                    />
+                  </div>
+
                   <form
                     onSubmit={(e) => void handleSaveGeneral(e)}
                     className="space-y-4"
@@ -1204,31 +1266,6 @@ export function OrgSettingsPage({
                       </Button>
                     </div>
                   </form>
-
-                  {/* Right column: Profile picture */}
-                  <div className="space-y-3">
-                    <h3 className="text-xs font-semibold text-text-primary">
-                      Profile picture
-                    </h3>
-                    <div className="rounded-lg border border-border-subtle bg-surface p-4">
-                      <AvatarUploader
-                        kind="org"
-                        name={orgDisplayName}
-                        seed={orgFullPath}
-                        avatarUrl={profile?.avatar_url}
-                        onUpload={async (file) => {
-                          const updated = await client.uploadOrgAvatar(orgFullPath, file);
-                          setProfile(updated);
-                          setStatusMsg("Updated organization profile picture.");
-                        }}
-                        onDelete={async () => {
-                          const updated = await client.deleteOrgAvatar(orgFullPath);
-                          setProfile(updated);
-                          setStatusMsg("Removed custom organization profile picture.");
-                        }}
-                      />
-                    </div>
-                  </div>
                 </div>
               )}
 

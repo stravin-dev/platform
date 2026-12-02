@@ -341,4 +341,25 @@ describe("UserSettingsPage", () => {
     expect(await screen.findByText("SHA256:userfp123")).toBeInTheDocument();
     expect(screen.getByText("MacBook Pro")).toBeInTheDocument();
   });
+
+  it("uses full-width left-aligned layout, inline profile picture, and Stravin active nav highlight", async () => {
+    const { container } = renderUserSettings();
+
+    expect(await screen.findByDisplayValue("Ben Wart")).toBeInTheDocument();
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("w-full");
+    expect(root.className).not.toMatch(/mx-auto|max-w-/);
+    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+    expect(screen.getByText("Profile picture")).toBeInTheDocument();
+
+    const nav = screen.getAllByRole("navigation", { name: "User settings navigation" })[0]!;
+    const profileBtn = within(nav).getByRole("button", { name: "Public profile" });
+    expect(profileBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+
+    const accountBtn = within(nav).getByRole("button", { name: "Account" });
+    fireEvent.click(accountBtn);
+    expect(accountBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    expect(profileBtn).not.toHaveClass("bg-accent-fg-subtle");
+  });
 });

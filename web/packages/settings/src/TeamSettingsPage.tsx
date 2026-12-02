@@ -826,14 +826,14 @@ export function TeamSettingsPage({
   const orgBindings = bindings.filter((b) => b.target_type === "org");
 
   const renderSidebarNav = (): ReactNode => (
-    <nav aria-label="Team settings navigation" className="space-y-3">
+    <nav aria-label="Team settings navigation" className="space-y-1">
       {SIDEBAR_GROUPS.map((group, groupIndex) => (
         <div
           key={group.id}
-          className={groupIndex > 0 ? "border-t border-border-subtle pt-3" : ""}
+          className={groupIndex > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
         >
           {group.label && (
-            <p className="mb-1.5 px-2.5 text-xs font-semibold text-text-muted">
+            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
               {group.label}
             </p>
           )}
@@ -846,19 +846,15 @@ export function TeamSettingsPage({
                     type="button"
                     onClick={() => selectSection(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
                       active
-                        ? "bg-surface-elevated/80 font-medium text-text-primary"
-                        : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
+                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                     }`}
                   >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-strata-teal"
-                      />
-                    )}
-                    <SectionIcon id={item.id} />
+                    <span className={active ? "text-text-primary" : "text-text-muted"}>
+                      <SectionIcon id={item.id} />
+                    </span>
                     <span className="truncate">{item.label}</span>
                   </button>
                 </li>
@@ -871,7 +867,7 @@ export function TeamSettingsPage({
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
+    <div className="w-full space-y-4">
       {/* Team Settings Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-4">
         <div className="flex min-w-0 items-center gap-3">
@@ -934,12 +930,12 @@ export function TeamSettingsPage({
       </ResponsiveDrawer>
 
       {/* Main 2-column settings layout */}
-      <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <aside className="hidden w-60 shrink-0 lg:block">
           <div className="sticky top-4">{renderSidebarNav()}</div>
         </aside>
 
-        <div className="min-w-0 flex-1 space-y-5">
+        <div className="min-w-0 flex-1 space-y-6">
           <div className="border-b border-border-subtle pb-2.5">
             <h2 className="font-display text-xl font-semibold text-text-primary">
               {activeSectionMeta.label}

@@ -353,4 +353,27 @@ describe("TeamSettingsPage", () => {
     fireEvent.click(deleteBtn);
     expect(onNavigate).toHaveBeenCalledWith("/acme?tab=teams");
   });
+
+  it("uses full-width left-aligned layout and Stravin active nav highlight", async () => {
+    const { client } = makeTeamSettingsClient();
+    const { container } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <TeamSettingsPage org="acme" team="core-eng" />
+      </AuthProvider>,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("w-full");
+    expect(root.className).not.toMatch(/mx-auto|max-w-/);
+    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+
+    const nav = screen.getByRole("navigation", { name: /Team settings navigation/i });
+    const generalBtn = within(nav).getByRole("button", { name: "General" });
+    expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+
+    const membersBtn = within(nav).getByRole("button", { name: "Members" });
+    fireEvent.click(membersBtn);
+    expect(membersBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
+  });
 });

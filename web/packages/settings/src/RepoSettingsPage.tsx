@@ -985,10 +985,10 @@ export function RepoSettingsPage({
                       setStatusMsg(null);
                     }}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex w-full cursor-pointer items-center gap-2.5 rounded-md border-l-2 px-3 py-1.5 text-left text-sm transition-colors ${
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
                       active
-                        ? "border-link bg-surface-elevated/70 font-medium text-text-primary"
-                        : "border-transparent text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
+                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                     }`}
                   >
                     <span className={active ? "text-text-primary" : "text-text-muted"}>
