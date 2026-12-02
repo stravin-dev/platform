@@ -49,7 +49,7 @@ const BADGE_CLASSES: Record<BadgeVariant, string> = {
   gate: "border-accent-gate/40 bg-accent-gate/15 text-accent-gate",
   success: "border-strata-teal/40 bg-strata-teal/15 text-link",
   warning: "border-accent-index/50 bg-accent-index/15 text-accent-index",
-  danger: "border-accent-fg/50 bg-accent-fg-subtle text-accent-fg",
+  danger: "border-danger-fg/50 bg-danger-subtle text-danger-fg",
 };
 
 export interface BadgeProps {
@@ -162,7 +162,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   ghost:
     "border border-border-subtle bg-surface text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-link",
   danger:
-    "border border-accent-fg/50 bg-accent-fg-subtle text-accent-fg hover:bg-accent-fg/25 focus-visible:ring-2 focus-visible:ring-accent-fg",
+    "border border-danger-fg/50 bg-danger-subtle text-danger-fg hover:bg-danger-fg/25 focus-visible:ring-2 focus-visible:ring-danger-fg",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {

@@ -188,7 +188,7 @@ export function MergeQueueBox({
         )}
 
         {error && (
-          <p role="alert" className="text-rivet-terracotta">
+          <p role="alert" className="text-danger-fg">
             {error}
           </p>
         )}

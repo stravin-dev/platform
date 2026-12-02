@@ -185,7 +185,7 @@ export function NotificationBell({ eventSourceFactory }: NotificationBellProps) 
         {unreadCount > 0 && (
           <span
             data-testid="notification-unread-badge"
-            className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-rivet-terracotta px-1 font-mono text-[10px] font-bold text-basalt-950"
+            className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-strata-teal px-1 font-mono text-[10px] font-bold text-limestone-50"
           >
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>

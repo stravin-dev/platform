@@ -164,7 +164,7 @@ function RunStatusIcon({ run }: { run: WorkflowRun }) {
         aria-label="Failure"
         viewBox="0 0 16 16"
         fill="none"
-        className="h-4 w-4 shrink-0 text-accent-fg"
+        className="h-4 w-4 shrink-0 text-danger-fg"
       >
         <circle
           cx="8"
@@ -453,7 +453,7 @@ export function PRWorkflowChecksPanel({
       {rerunError && (
         <p
           role="alert"
-          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
         >
           {rerunError}
         </p>

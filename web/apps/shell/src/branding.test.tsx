@@ -21,6 +21,39 @@ describe("Branding assets and modal alignment", () => {
     expect(faviconSvg).toContain('fill="#E06D53"');
   });
 
+  it("defines calming teal/blue highlights, Clone-matching primary button, and distinct danger tokens (#289)", async () => {
+    const fsModule = "node:fs";
+    const pathModule = "node:path";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: string) => string;
+    };
+    const { resolve } = (await import(/* @vite-ignore */ pathModule)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const tokensCss = readFileSync(
+      resolve("packages/ui/src/tokens.css"),
+      "utf8",
+    );
+
+    expect(tokensCss).toContain("--color-accent-run: #38BDF8;");
+    expect(tokensCss).toContain("--color-accent-fg: #64C5B9;");
+    expect(tokensCss).toContain("--color-accent-fg-subtle: rgba(42, 157, 143, 0.18);");
+    expect(tokensCss).toContain("--color-accent-fg: #1C6E66;");
+    expect(tokensCss).toContain("--color-accent-fg-subtle: rgba(28, 110, 102, 0.12);");
+
+    expect(tokensCss).toContain("--color-danger-fg: #E06D53;");
+    expect(tokensCss).toContain("--color-danger-subtle: rgba(224, 109, 83, 0.22);");
+    expect(tokensCss).toContain("--color-danger-fg: #B0422A;");
+    expect(tokensCss).toContain("--color-danger-subtle: rgba(176, 66, 42, 0.14);");
+
+    expect(tokensCss).toContain("--color-btn-primary-bg: #2A9D8F;");
+    expect(tokensCss).toContain("--color-btn-primary-fg: #F7F6F2;");
+    expect(tokensCss).toContain("--color-btn-primary-hover-bg: #1C6E66;");
+    expect(tokensCss).toContain("--color-btn-primary-hover-fg: #F7F6F2;");
+    expect(tokensCss).not.toContain("--color-btn-primary-bg: #E06D53;");
+    expect(tokensCss).not.toContain("--color-btn-primary-bg: #B0422A;");
+  });
+
   it("renders the canonical interlocking S geometry in StravinMark", () => {
     const { container } = render(<StravinMark className="h-8 w-8" />);
     const svg = container.querySelector("svg");

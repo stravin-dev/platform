@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { Button, type ButtonVariant } from "./components";
+import { Badge, Button, type ButtonVariant } from "./components";
 import { SelectMenu } from "./SelectMenu";
 
 describe("Button and SelectMenu toolbar heights (#219)", () => {
@@ -75,5 +75,34 @@ describe("Button and SelectMenu toolbar heights (#219)", () => {
 
     const fullTrigger = screen.getByRole("button", { name: "Full width select" });
     expect(fullTrigger).toHaveClass("h-9", "py-0", "box-border", "whitespace-nowrap");
+  });
+});
+
+describe("Calm teal/blue highlights and distinct danger tokens (#289)", () => {
+  it("renders distinct primary vs danger button and run vs danger badge classes", () => {
+    render(
+      <div>
+        <Button variant="primary">Primary Action</Button>
+        <Button variant="danger">Danger Action</Button>
+        <Badge variant="run">Run Badge</Badge>
+        <Badge variant="danger">Danger Badge</Badge>
+      </div>,
+    );
+
+    const primaryBtn = screen.getByRole("button", { name: "Primary Action" });
+    expect(primaryBtn).toHaveClass("bg-btn-primary-bg", "text-btn-primary-fg");
+    expect(primaryBtn).not.toHaveClass("text-danger-fg");
+
+    const dangerBtn = screen.getByRole("button", { name: "Danger Action" });
+    expect(dangerBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
+    expect(dangerBtn).not.toHaveClass("bg-btn-primary-bg", "text-accent-fg");
+
+    const runBadge = screen.getByText("Run Badge");
+    expect(runBadge).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle", "text-accent-fg");
+    expect(runBadge).not.toHaveClass("text-danger-fg");
+
+    const dangerBadge = screen.getByText("Danger Badge");
+    expect(dangerBadge).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
+    expect(dangerBadge).not.toHaveClass("text-accent-fg");
   });
 });

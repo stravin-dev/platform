@@ -682,7 +682,7 @@ export function OrgProfilePage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
+          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
         >
           {error}
         </div>
@@ -729,7 +729,7 @@ export function OrgProfilePage({
                     {subOrgError && (
                       <div
                         role="alert"
-                        className="rounded border border-accent-fg/40 bg-accent-fg-subtle px-3 py-1.5 text-xs text-accent-fg"
+                        className="rounded border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
                       >
                         {subOrgError}
                       </div>
@@ -755,7 +755,7 @@ export function OrgProfilePage({
                           className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-link"
                         />
                         {subOrgSlugSlashBlocked && (
-                          <span className="mt-1 block text-xs text-accent-fg" role="status">
+                          <span className="mt-1 block text-xs text-danger-fg" role="status">
                             {ORG_SLASH_HINT}
                           </span>
                         )}
@@ -777,7 +777,7 @@ export function OrgProfilePage({
                           className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
                         />
                         {subOrgNameSlashBlocked && (
-                          <span className="mt-1 block text-xs text-accent-fg" role="status">
+                          <span className="mt-1 block text-xs text-danger-fg" role="status">
                             {ORG_SLASH_HINT}
                           </span>
                         )}
@@ -1091,7 +1091,7 @@ export function OrgProfilePage({
           {memberError && (
             <div
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
             >
               {memberError}
             </div>
@@ -1286,7 +1286,7 @@ export function OrgProfilePage({
           {bindingError && (
             <div
               role="alert"
-              className="mx-4 mt-3 rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="mx-4 mt-3 rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {bindingError}
             </div>
@@ -1496,7 +1496,7 @@ export function OrgProfilePage({
                   className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
                 />
                 {editNameSlashBlocked && (
-                  <span className="mt-1 block text-xs text-accent-fg" role="status">
+                  <span className="mt-1 block text-xs text-danger-fg" role="status">
                     {ORG_SLASH_HINT}
                   </span>
                 )}
@@ -1551,9 +1551,9 @@ export function OrgProfilePage({
           {isOwner && !isPersonalOrg && (
             <section
               aria-label="Danger Zone"
-              className="rounded-lg border border-accent-fg/50 bg-surface p-5"
+              className="rounded-lg border border-danger-fg/50 bg-surface p-5"
             >
-              <h2 className="font-display text-sm font-semibold text-accent-fg">
+              <h2 className="font-display text-sm font-semibold text-danger-fg">
                 Danger Zone
               </h2>
               <div className="mt-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">

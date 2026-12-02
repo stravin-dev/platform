@@ -407,7 +407,7 @@ export function PRSidebar({
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-rivet-terracotta/50 bg-rivet-terracotta/10 px-3 py-2 text-xs text-rivet-terracotta"
+          className="rounded-lg border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
         >
           {error}
         </div>

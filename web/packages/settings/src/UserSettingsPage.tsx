@@ -929,7 +929,7 @@ export function UserSettingsPage({
           {error && (
             <p
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </p>
@@ -1012,7 +1012,7 @@ export function UserSettingsPage({
                             type="button"
                             role="menuitem"
                             onClick={() => void handleDeleteAvatar()}
-                            className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-accent-fg hover:bg-surface-elevated"
+                            className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-danger-fg hover:bg-surface-elevated"
                           >
                             Remove photo
                           </button>

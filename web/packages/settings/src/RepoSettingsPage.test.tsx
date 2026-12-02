@@ -284,7 +284,14 @@ describe("RepoSettingsPage", () => {
     );
 
     // Danger Zone delete button requires exact repo confirmation
+    const renameBtn = screen.getByRole("button", { name: "Rename" });
+    expect(renameBtn).toHaveClass("bg-btn-primary-bg", "text-btn-primary-fg");
+
+    const archiveBtn = screen.getByRole("button", { name: "Archive repository" });
+    expect(archiveBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
+
     const deleteBtn = screen.getByRole("button", { name: "Delete this repository" });
+    expect(deleteBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
     expect(deleteBtn).toBeDisabled();
 
     const confirmInput = screen.getByLabelText("Confirm repository deletion");

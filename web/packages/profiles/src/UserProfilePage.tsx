@@ -147,7 +147,7 @@ function EditProfileModal({
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
             >
               {error}
             </div>
@@ -453,7 +453,7 @@ export function UserProfilePage({
       {error && (
         <div
           role="alert"
-          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-4 py-2.5 text-xs text-accent-fg"
+          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
         >
           {error}
         </div>

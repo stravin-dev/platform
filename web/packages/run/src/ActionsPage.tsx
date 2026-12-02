@@ -160,7 +160,7 @@ function RunStatusIcon({ run }: { run: WorkflowRun }) {
         aria-label="Failure"
         viewBox="0 0 16 16"
         fill="none"
-        className="h-4 w-4 shrink-0 text-accent-fg"
+        className="h-4 w-4 shrink-0 text-danger-fg"
       >
         <circle cx="8" cy="8" r="7" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" />
         <path
@@ -679,7 +679,7 @@ export function ActionsPage({
         {error && (
           <p
             role="alert"
-            className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-2 text-xs text-accent-fg"
+            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
           >
             {error}
           </p>
@@ -893,7 +893,7 @@ export function ActionsPage({
                               role="menuitem"
                               disabled={busy}
                               onClick={() => void handleCancelRun(run.id)}
-                              className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-accent-fg hover:bg-surface-elevated disabled:opacity-50"
+                              className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-danger-fg hover:bg-surface-elevated disabled:opacity-50"
                             >
                               Cancel run
                             </button>
