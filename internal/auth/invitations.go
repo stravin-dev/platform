@@ -100,7 +100,7 @@ func (s *Service) UpdateOrgMemberRole(
 	if callerPrincipalID == "" {
 		return OrgMembership{}, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return OrgMembership{}, err
 	}
@@ -228,7 +228,7 @@ func (s *Service) CreateOrgInvitation(
 	if callerPrincipalID == "" {
 		return OrgInvitation{}, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return OrgInvitation{}, err
 	}
@@ -313,7 +313,7 @@ func (s *Service) ListOrgInvitations(ctx context.Context, callerPrincipalID, org
 	if callerPrincipalID == "" {
 		return nil, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +340,7 @@ func (s *Service) RevokeOrgInvitation(ctx context.Context, callerPrincipalID, or
 	if callerPrincipalID == "" {
 		return ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return err
 	}

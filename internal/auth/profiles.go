@@ -1248,7 +1248,7 @@ func (s *Service) ResolveOrganizationPath(ctx context.Context, rawPath, callerPr
 }
 
 // UpdateOrganization updates organization metadata; requires org Admin or Owner role.
-func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalID string, req UpdateOrganizationRequest) (OrganizationView, error) {
+func (s *Service) UpdateOrganization(ctx context.Context, orgRef, callerPrincipalID string, req UpdateOrganizationRequest) (OrganizationView, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return OrganizationView{}, err
@@ -1256,7 +1256,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalI
 	if callerPrincipalID == "" {
 		return OrganizationView{}, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
 	if err != nil {
 		return OrganizationView{}, err
 	}
@@ -1327,7 +1327,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, slug, callerPrincipalI
 	if err := s.store.UpdateOrganization(ctx, org); err != nil {
 		return OrganizationView{}, err
 	}
-	return s.GetOrganization(ctx, org.Slug, callerPrincipalID)
+	return s.buildOrganizationView(ctx, tenantID, org, callerPrincipalID)
 }
 
 func (s *Service) requireOrgAdmin(ctx context.Context, tenantID, orgID, callerPrincipalID string) error {
@@ -1355,7 +1355,7 @@ func (s *Service) UpsertOrgMembership(
 	if callerPrincipalID == "" {
 		return OrgMembership{}, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return OrgMembership{}, err
 	}
@@ -1441,7 +1441,7 @@ func (s *Service) RemoveOrgMembership(ctx context.Context, callerPrincipalID, or
 	if callerPrincipalID == "" {
 		return ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return err
 	}
@@ -1489,7 +1489,7 @@ func (s *Service) ListOrganizationMembers(ctx context.Context, slug, callerPrinc
 	if err != nil {
 		return nil, err
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	org, err := s.resolveOrganization(ctx, tenantID, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -1546,7 +1546,7 @@ func (s *Service) CreateOrgTeam(ctx context.Context, callerPrincipalID, orgSlug 
 	if callerPrincipalID == "" {
 		return OrgTeamView{}, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(orgSlug)))
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
 		return OrgTeamView{}, err
 	}
@@ -1893,7 +1893,7 @@ func (s *Service) ListOrganizationTeams(ctx context.Context, slug, callerPrincip
 	if callerPrincipalID == "" {
 		return nil, ErrUnauthorized
 	}
-	org, err := s.store.GetOrganizationBySlug(ctx, tenantID, strings.ToLower(strings.TrimSpace(slug)))
+	org, err := s.resolveOrganization(ctx, tenantID, slug)
 	if err != nil {
 		return nil, err
 	}
