@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AuthProvider,
+  Avatar,
   Badge,
   Button,
   HighlightedSearchQuery,
@@ -130,6 +131,14 @@ function ShellLayout() {
     key: string;
     visibility: RepoVisibility;
   } | null>(null);
+  const [orgMetaCache, setOrgMetaCache] = useState<
+    Record<string, { displayName: string; avatarUrl: string }>
+  >({});
+  const fetchedOrgsRef = useRef<Set<string>>(new Set());
+  const [userMetaCache, setUserMetaCache] = useState<
+    Record<string, { displayName: string; avatarUrl: string }>
+  >({});
+  const fetchedUsersRef = useRef<Set<string>>(new Set());
   const [resolvedBareRoute, setResolvedBareRoute] = useState<{
     path: string;
     tab?: string;
@@ -317,6 +326,103 @@ function ShellLayout() {
         : undefined);
     return formatRepoVisibilityLabel(visibility);
   }, [activeRepoKey, fallbackRepoVisibility, isRepoSurface, matchedOwnerRepo]);
+
+  useEffect(() => {
+    if (!activeOrg || typeof client.getOrgProfile !== "function") {
+      return;
+    }
+    if (fetchedOrgsRef.current.has(activeOrg)) {
+      return;
+    }
+    let active = true;
+    client
+      .getOrgProfile(activeOrg)
+      .then((org) => {
+        if (!active || !org) return;
+        const displayName = org.display_name?.trim() || activeOrg;
+        const avatarUrl = org.avatar_url || "";
+        fetchedOrgsRef.current.add(activeOrg);
+        if (displayName === activeOrg && !avatarUrl) {
+          return;
+        }
+        setOrgMetaCache((prev) => ({
+          ...prev,
+          [activeOrg]: {
+            displayName,
+            avatarUrl,
+          },
+        }));
+      })
+      .catch(() => {
+        // Ignore metadata fetch errors; Avatar falls back to deterministic org avatar.
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeOrg, client]);
+
+  useEffect(() => {
+    if (!activeUser || typeof client.getUserProfile !== "function") {
+      return;
+    }
+    if (fetchedUsersRef.current.has(activeUser)) {
+      return;
+    }
+    let active = true;
+    client
+      .getUserProfile(activeUser)
+      .then((user) => {
+        if (!active || !user) return;
+        const displayName = user.display_name?.trim() || activeUser;
+        const avatarUrl = user.avatar_url || "";
+        fetchedUsersRef.current.add(activeUser);
+        if (displayName === activeUser && !avatarUrl) {
+          return;
+        }
+        setUserMetaCache((prev) => ({
+          ...prev,
+          [activeUser]: {
+            displayName,
+            avatarUrl,
+          },
+        }));
+      })
+      .catch(() => {
+        // Ignore metadata fetch errors; Avatar falls back to deterministic user avatar.
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeUser, client]);
+
+  const isActiveUserSelf = Boolean(
+    activeUser &&
+      session.authenticated &&
+      session.username &&
+      session.username.toLowerCase() === activeUser.toLowerCase(),
+  );
+  const activeOrgMeta = activeOrg ? orgMetaCache[activeOrg] : undefined;
+  const activeOrgDisplayName = activeOrgMeta?.displayName || activeOrg || "";
+  const activeOrgAvatarUrl = activeOrgMeta?.avatarUrl || undefined;
+  const activeUserMeta = activeUser ? userMetaCache[activeUser] : undefined;
+  const activeUserDisplayName = activeUserMeta?.displayName || activeUser || "";
+  const activeUserAvatarUrl =
+    activeUserMeta?.avatarUrl || (isActiveUserSelf ? session.avatar_url : undefined) || undefined;
+  const activeOwnerAvatar = activeUser
+    ? {
+        kind: "user" as const,
+        name: activeUserDisplayName,
+        seed: activeUser,
+        src: activeUserAvatarUrl,
+      }
+    : activeOrg
+      ? {
+          kind: "org" as const,
+          name: activeOrgDisplayName,
+          seed: activeOrg,
+          src: activeOrgAvatarUrl,
+        }
+      : null;
 
   useEffect(() => {
     const onPopState = () =>
@@ -695,26 +801,45 @@ function ShellLayout() {
             <a
               href="/"
               onClick={(e) => handleLinkClick(e, "/")}
-              className="flex cursor-pointer items-center gap-2 text-left"
+              aria-label="Stravin"
+              className="flex cursor-pointer items-center text-left"
             >
               <StravinMark className="h-6 w-6 shrink-0" />
-              <span className="font-display text-base font-semibold tracking-tight text-text-primary">
-                Stravin
-              </span>
             </a>
 
-            {ownerSegments.map((seg) => (
+            {ownerSegments.map((seg, idx) => (
               <Fragment key={seg.href}>
-                <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
-                  /
-                </span>
-                <a
-                  href={seg.href}
-                  onClick={(e) => handleLinkClick(e, seg.href)}
-                  className={OWNER_LINK_CLASS}
-                >
-                  {seg.label}
-                </a>
+                {idx > 0 && (
+                  <span aria-hidden="true" className="hidden text-text-muted/60 sm:inline">
+                    /
+                  </span>
+                )}
+                {idx === 0 && activeOwnerAvatar ? (
+                  <span className="hidden items-center gap-1.5 sm:inline-flex">
+                    <Avatar
+                      kind={activeOwnerAvatar.kind}
+                      name={activeOwnerAvatar.name}
+                      seed={activeOwnerAvatar.seed}
+                      src={activeOwnerAvatar.src}
+                      size="xs"
+                    />
+                    <a
+                      href={seg.href}
+                      onClick={(e) => handleLinkClick(e, seg.href)}
+                      className={OWNER_LINK_CLASS}
+                    >
+                      {seg.label}
+                    </a>
+                  </span>
+                ) : (
+                  <a
+                    href={seg.href}
+                    onClick={(e) => handleLinkClick(e, seg.href)}
+                    className={OWNER_LINK_CLASS}
+                  >
+                    {seg.label}
+                  </a>
+                )}
               </Fragment>
             ))}
 
