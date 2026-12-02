@@ -12,6 +12,7 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  SelectMenu,
   encodePathSegments,
   formatDocumentTitle,
   useAuth,
@@ -20,8 +21,21 @@ import {
   type OrgRole,
   type OrgTeamView,
   type RepositoryItem,
+  type SelectMenuOption,
   type TeamRoleBinding,
 } from "@stravin/ui";
+
+const TEAM_MEMBER_ROLE_OPTIONS: readonly SelectMenuOption<TeamMemberRole>[] = [
+  { value: "member", label: "Member" },
+  { value: "maintainer", label: "Maintainer" },
+];
+
+const NOTIFICATION_DIGEST_OPTIONS: readonly SelectMenuOption<NotificationDigest>[] = [
+  { value: "immediate", label: "Immediate" },
+  { value: "daily", label: "Daily summary" },
+  { value: "weekly", label: "Weekly summary" },
+  { value: "muted", label: "Muted" },
+];
 
 export type TeamSettingsSection =
   | "general"
@@ -876,21 +890,23 @@ export function TeamSettingsPage({
                   <label htmlFor="team-parent" className="block text-xs font-semibold text-text-primary">
                     Parent team
                   </label>
-                  <select
+                  <SelectMenu
                     id="team-parent"
                     value={generalForm.parentTeam}
-                    onChange={(e) =>
-                      setGeneralForm((prev) => ({ ...prev, parentTeam: e.target.value }))
+                    options={[
+                      { value: "", label: "None (top-level team)" },
+                      ...parentCandidates.map((candidate) => ({
+                        value: candidate.slug,
+                        label: `${candidate.name} (@${candidate.slug})`,
+                      })),
+                    ]}
+                    onChange={(nextValue) =>
+                      setGeneralForm((prev) => ({ ...prev, parentTeam: nextValue }))
                     }
-                    className="mt-1.5 w-full max-w-md rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                  >
-                    <option value="">None (top-level team)</option>
-                    {parentCandidates.map((candidate) => (
-                      <option key={candidate.id} value={candidate.slug}>
-                        {candidate.name} (@{candidate.slug})
-                      </option>
-                    ))}
-                  </select>
+                    ariaLabel="Parent team"
+                    fullWidth
+                    className="mt-1.5 max-w-md"
+                  />
                 </div>
 
                 <div className="pt-2">
@@ -945,15 +961,14 @@ export function TeamSettingsPage({
                     >
                       Role
                     </label>
-                    <select
+                    <SelectMenu
                       id="team-add-member-role"
                       value={newMemberRole}
-                      onChange={(e) => setNewMemberRole(e.target.value as TeamMemberRole)}
-                      className="mt-1.5 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                    >
-                      <option value="member">Member</option>
-                      <option value="maintainer">Maintainer</option>
-                    </select>
+                      options={TEAM_MEMBER_ROLE_OPTIONS}
+                      onChange={setNewMemberRole}
+                      ariaLabel="Role"
+                      className="mt-1.5"
+                    />
                   </div>
 
                   <Button type="submit" variant="primary" size="sm" disabled={!isAddMemberDirty}>
@@ -995,20 +1010,15 @@ export function TeamSettingsPage({
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <select
-                            aria-label={`Role for ${member.username}`}
+                          <SelectMenu
+                            ariaLabel={`Role for ${member.username}`}
                             value={member.role}
-                            onChange={(e) =>
-                              handleChangeMemberRole(
-                                member.username,
-                                e.target.value as TeamMemberRole,
-                              )
+                            options={TEAM_MEMBER_ROLE_OPTIONS}
+                            onChange={(nextValue) =>
+                              handleChangeMemberRole(member.username, nextValue)
                             }
-                            className="rounded-md border border-border-subtle bg-canvas px-2 py-1 text-xs text-text-primary"
-                          >
-                            <option value="member">Member</option>
-                            <option value="maintainer">Maintainer</option>
-                          </select>
+                            align="right"
+                          />
                           <Button
                             size="sm"
                             variant="danger"
@@ -1063,18 +1073,14 @@ export function TeamSettingsPage({
                     >
                       Permission
                     </label>
-                    <select
+                    <SelectMenu
                       id="team-add-repo-role"
                       value={newRepoRole}
-                      onChange={(e) => setNewRepoRole(e.target.value as OrgRole)}
-                      className="mt-1.5 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                    >
-                      {REPO_PERMISSION_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      options={REPO_PERMISSION_OPTIONS}
+                      onChange={setNewRepoRole}
+                      ariaLabel="Permission"
+                      className="mt-1.5"
+                    />
                   </div>
 
                   <Button
@@ -1337,22 +1343,20 @@ export function TeamSettingsPage({
                   >
                     Digest cadence
                   </label>
-                  <select
+                  <SelectMenu
                     id="team-notify-digest"
                     value={notifications.digest}
-                    onChange={(e) =>
+                    options={NOTIFICATION_DIGEST_OPTIONS}
+                    onChange={(nextValue) =>
                       setNotifications((prev) => ({
                         ...prev,
-                        digest: e.target.value as NotificationDigest,
+                        digest: nextValue,
                       }))
                     }
-                    className="mt-1.5 w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                  >
-                    <option value="immediate">Immediate</option>
-                    <option value="daily">Daily summary</option>
-                    <option value="weekly">Weekly summary</option>
-                    <option value="muted">Muted</option>
-                  </select>
+                    ariaLabel="Digest cadence"
+                    fullWidth
+                    className="mt-1.5 max-w-xs"
+                  />
                 </div>
 
                 <div>

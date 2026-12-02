@@ -227,9 +227,8 @@ describe("SettingsPage Wave 4 tabs (Webhooks DLQ, Notifications, Enterprise SSO 
 
     fireEvent.click(screen.getByLabelText("Slack notifications"));
     fireEvent.click(screen.getByLabelText("Enable quiet hours"));
-    fireEvent.change(screen.getByLabelText("Delivery mode"), {
-      target: { value: "daily" },
-    });
+    fireEvent.click(screen.getByLabelText("Delivery mode"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Daily digest" }));
     fireEvent.change(screen.getByLabelText("Timezone (IANA)"), {
       target: { value: "America/Los_Angeles" },
     });

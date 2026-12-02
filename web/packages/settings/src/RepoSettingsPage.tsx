@@ -13,6 +13,7 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  SelectMenu,
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
@@ -21,9 +22,53 @@ import {
   type OrgTeamView,
   type RepoVisibility,
   type RequiredCheck,
+  type SelectMenuOption,
   type StackMergeMode,
 } from "@stravin/ui";
 import { WebhooksSettingsPanel } from "./Wave4SettingsPanels";
+
+export function normalizeBranchName(name: string): string {
+  return name.trim().replace(/^refs\/heads\//, "").trim();
+}
+
+const REPO_VISIBILITY_OPTIONS: readonly SelectMenuOption<RepoVisibility>[] = [
+  { value: "public", label: "Public" },
+  { value: "private", label: "Private" },
+  { value: "internal", label: "Internal" },
+];
+
+const COLLAB_KIND_OPTIONS: readonly SelectMenuOption<"user" | "team">[] = [
+  { value: "user", label: "User" },
+  { value: "team", label: "Team" },
+];
+
+const COLLAB_ROLE_OPTIONS: readonly SelectMenuOption<
+  "read" | "triage" | "write" | "maintain" | "admin"
+>[] = [
+  { value: "read", label: "Read" },
+  { value: "triage", label: "Triage" },
+  { value: "write", label: "Write" },
+  { value: "maintain", label: "Maintain" },
+  { value: "admin", label: "Admin" },
+];
+
+const RULESET_ENFORCEMENT_OPTIONS: readonly SelectMenuOption<
+  "active" | "evaluate" | "disabled"
+>[] = [
+  { value: "active", label: "Active" },
+  { value: "evaluate", label: "Evaluate" },
+  { value: "disabled", label: "Disabled" },
+];
+
+const STACK_MERGE_MODE_OPTIONS: readonly SelectMenuOption<StackMergeMode>[] = [
+  { value: "FULL_STACK_ATOMIC", label: "FULL_STACK_ATOMIC" },
+  { value: "BOTTOM_UP_CASCADE", label: "BOTTOM_UP_CASCADE" },
+];
+
+const WORKFLOW_PERMISSION_OPTIONS: readonly SelectMenuOption<"read-only" | "read-write">[] = [
+  { value: "read-only", label: "Read repository contents permission" },
+  { value: "read-write", label: "Read and write permissions" },
+];
 
 export type RepoSettingsSection =
   | "general"
@@ -519,19 +564,21 @@ export function RepoSettingsPage({
           setDescription(r.description ?? "");
           setSavedVisibility(r.visibility ?? "private");
           setVisibility(r.visibility ?? "private");
-          const defBranch = overview.default_branch || r.default_branch || "main";
+          const defBranch =
+            normalizeBranchName(overview.default_branch || r.default_branch || "") || "main";
           setSavedDefaultBranch(defBranch);
           setDefaultBranch(defBranch);
           const branches = (overview.refs ?? [])
-            .filter((ref) => ref.name.startsWith("refs/heads/"))
-            .map((ref) => ref.name.replace(/^refs\/heads\//, ""));
-          if (branches.length > 0) {
-            setAvailableBranches(
-              branches.includes(defBranch) ? branches : [defBranch, ...branches],
-            );
-          } else {
-            setAvailableBranches([defBranch]);
-          }
+            .filter((ref) => ref.kind === "branch" || ref.name.startsWith("refs/heads/"))
+            .map((ref) => normalizeBranchName(ref.name))
+            .filter((name) => name.length > 0);
+          const orderedBranches =
+            branches.length > 0
+              ? branches.includes(defBranch)
+                ? branches
+                : [defBranch, ...branches]
+              : [defBranch];
+          setAvailableBranches(Array.from(new Set(orderedBranches)));
         }
       }
     } catch {
@@ -606,8 +653,9 @@ export function RepoSettingsPage({
   const isRenameDirty =
     repoName.trim().length > 0 && repoName.trim() !== savedRepoName;
   const isTemplateDirty = isTemplate !== savedIsTemplate;
+  const normalizedDefaultBranch = normalizeBranchName(defaultBranch);
   const isDefaultBranchDirty =
-    defaultBranch.trim().length > 0 && defaultBranch.trim() !== savedDefaultBranch;
+    normalizedDefaultBranch.length > 0 && normalizedDefaultBranch !== savedDefaultBranch;
   const isDetailsDirty =
     description !== savedDescription || visibility !== savedVisibility;
   const isReleaseDirty = releaseImmutability !== savedReleaseImmutability;
@@ -658,13 +706,17 @@ export function RepoSettingsPage({
   const handleSaveDefaultBranch = (event: FormEvent) => {
     event.preventDefault();
     if (!isDefaultBranchDirty) return;
-    const nextBranch = defaultBranch.trim();
+    const nextBranch = normalizeBranchName(defaultBranch);
+    if (!nextBranch) return;
     setError(null);
     setSavedDefaultBranch(nextBranch);
     setDefaultBranch(nextBranch);
-    setAvailableBranches((prev) =>
-      prev.includes(nextBranch) ? prev : [nextBranch, ...prev],
-    );
+    setAvailableBranches((prev) => {
+      const normalized = prev.map(normalizeBranchName).filter((b) => b.length > 0);
+      return Array.from(
+        new Set(normalized.includes(nextBranch) ? normalized : [nextBranch, ...normalized]),
+      );
+    });
     setStatusMsg(`Default branch updated to "${nextBranch}".`);
   };
 
@@ -1138,18 +1190,18 @@ export function RepoSettingsPage({
                     Default branch
                   </label>
                   {availableBranches.length > 1 ? (
-                    <select
+                    <SelectMenu
                       id="repo-default-branch"
                       value={defaultBranch}
-                      onChange={(e) => setDefaultBranch(e.target.value)}
-                      className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-sm text-text-primary outline-none focus:border-glacier-mint"
-                    >
-                      {availableBranches.map((branch) => (
-                        <option key={branch} value={branch}>
-                          {branch}
-                        </option>
-                      ))}
-                    </select>
+                      options={availableBranches.map((branch) => ({
+                        value: branch,
+                        label: branch,
+                      }))}
+                      onChange={setDefaultBranch}
+                      ariaLabel="Default branch"
+                      fullWidth
+                      className="max-w-xs font-mono"
+                    />
                   ) : (
                     <input
                       id="repo-default-branch"
@@ -1203,16 +1255,15 @@ export function RepoSettingsPage({
                     >
                       Visibility
                     </label>
-                    <select
+                    <SelectMenu
                       id="repo-visibility"
                       value={visibility}
-                      onChange={(e) => setVisibility(e.target.value as RepoVisibility)}
-                      className="mt-1 w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                    >
-                      <option value="public">Public</option>
-                      <option value="private">Private</option>
-                      <option value="internal">Internal</option>
-                    </select>
+                      options={REPO_VISIBILITY_OPTIONS}
+                      onChange={setVisibility}
+                      ariaLabel="Visibility"
+                      fullWidth
+                      className="mt-1 max-w-xs"
+                    />
                   </div>
                   <div>
                     <Button
@@ -1432,15 +1483,14 @@ export function RepoSettingsPage({
                     <label htmlFor="collab-kind" className="block text-xs font-medium text-text-muted">
                       Type
                     </label>
-                    <select
+                    <SelectMenu
                       id="collab-kind"
                       value={newCollabKind}
-                      onChange={(e) => setNewCollabKind(e.target.value as "user" | "team")}
-                      className="mt-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary"
-                    >
-                      <option value="user">User</option>
-                      <option value="team">Team</option>
-                    </select>
+                      options={COLLAB_KIND_OPTIONS}
+                      onChange={setNewCollabKind}
+                      ariaLabel="Type"
+                      className="mt-1"
+                    />
                   </div>
                   <div className="min-w-[12rem] flex-1">
                     <label htmlFor="collab-handle" className="block text-xs font-medium text-text-muted">
@@ -1458,20 +1508,14 @@ export function RepoSettingsPage({
                     <label htmlFor="collab-role" className="block text-xs font-medium text-text-muted">
                       Role
                     </label>
-                    <select
+                    <SelectMenu
                       id="collab-role"
                       value={newCollabRole}
-                      onChange={(e) =>
-                        setNewCollabRole(e.target.value as CollaboratorEntry["role"])
-                      }
-                      className="mt-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary"
-                    >
-                      <option value="read">Read</option>
-                      <option value="triage">Triage</option>
-                      <option value="write">Write</option>
-                      <option value="maintain">Maintain</option>
-                      <option value="admin">Admin</option>
-                    </select>
+                      options={COLLAB_ROLE_OPTIONS}
+                      onChange={setNewCollabRole}
+                      ariaLabel="Role"
+                      className="mt-1"
+                    />
                   </div>
                   <Button
                     type="submit"
@@ -1572,18 +1616,15 @@ export function RepoSettingsPage({
                       <label htmlFor="ruleset-enforcement" className="block font-medium text-text-muted">
                         Enforcement status
                       </label>
-                      <select
+                      <SelectMenu
                         id="ruleset-enforcement"
                         value={rulesetEnforcement}
-                        onChange={(e) =>
-                          setRulesetEnforcement(e.target.value as RulesetEntry["enforcement"])
-                        }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary"
-                      >
-                        <option value="active">Active</option>
-                        <option value="evaluate">Evaluate</option>
-                        <option value="disabled">Disabled</option>
-                      </select>
+                        options={RULESET_ENFORCEMENT_OPTIONS}
+                        onChange={setRulesetEnforcement}
+                        ariaLabel="Enforcement status"
+                        fullWidth
+                        className="mt-1"
+                      />
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-4 pt-1">
@@ -1862,20 +1903,20 @@ export function RepoSettingsPage({
                       <label htmlFor="default-stack-mode" className="block font-medium text-text-muted">
                         Default stack merge mode
                       </label>
-                      <select
+                      <SelectMenu
                         id="default-stack-mode"
                         value={branchPolicy.stackMergeMode}
-                        onChange={(e) =>
+                        options={STACK_MERGE_MODE_OPTIONS}
+                        onChange={(nextValue) =>
                           setBranchPolicy((prev) => ({
                             ...prev,
-                            stackMergeMode: e.target.value as StackMergeMode,
+                            stackMergeMode: nextValue,
                           }))
                         }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
-                      >
-                        <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
-                        <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>
-                      </select>
+                        ariaLabel="Default stack merge mode"
+                        fullWidth
+                        className="mt-1 font-mono"
+                      />
                     </div>
                   </div>
                 </div>
@@ -2008,20 +2049,20 @@ export function RepoSettingsPage({
                       <label htmlFor="workflow-permissions" className="block font-medium text-text-muted">
                         Default STRAVIN_TOKEN permissions
                       </label>
-                      <select
+                      <SelectMenu
                         id="workflow-permissions"
                         value={actionsConfig.workflowPermissions}
-                        onChange={(e) =>
+                        options={WORKFLOW_PERMISSION_OPTIONS}
+                        onChange={(nextValue) =>
                           setActionsConfig((prev) => ({
                             ...prev,
-                            workflowPermissions: e.target.value as ActionsConfigState["workflowPermissions"],
+                            workflowPermissions: nextValue,
                           }))
                         }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary"
-                      >
-                        <option value="read-only">Read repository contents permission</option>
-                        <option value="read-write">Read and write permissions</option>
-                      </select>
+                        ariaLabel="Default STRAVIN_TOKEN permissions"
+                        fullWidth
+                        className="mt-1"
+                      />
                     </div>
                     <div>
                       <label htmlFor="artifact-retention" className="block font-medium text-text-muted">

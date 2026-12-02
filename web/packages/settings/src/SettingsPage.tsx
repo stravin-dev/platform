@@ -7,6 +7,7 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  SelectMenu,
   isWebAuthnSupported,
   runPasskeyRegistration,
   useAuth,
@@ -15,9 +16,15 @@ import {
   type PersonalAccessToken,
   type RequiredCheck,
   type SSHPublicKey,
+  type SelectMenuOption,
   type StackMergeMode,
   type UserProfileView,
 } from "@stravin/ui";
+
+const STACK_MERGE_MODE_OPTIONS: readonly SelectMenuOption<StackMergeMode>[] = [
+  { value: "FULL_STACK_ATOMIC", label: "FULL_STACK_ATOMIC" },
+  { value: "BOTTOM_UP_CASCADE", label: "BOTTOM_UP_CASCADE" },
+];
 import {
   EnterpriseSSOSettingsPanel,
   NotificationsSettingsPanel,
@@ -895,15 +902,15 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                       <label htmlFor="default-stack-mode" className="block font-medium text-text-muted">
                         Default stack merge mode
                       </label>
-                      <select
+                      <SelectMenu
                         id="default-stack-mode"
                         value={stackMergeMode}
-                        onChange={(e) => setStackMergeMode(e.target.value as StackMergeMode)}
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
-                      >
-                        <option value="FULL_STACK_ATOMIC">FULL_STACK_ATOMIC</option>
-                        <option value="BOTTOM_UP_CASCADE">BOTTOM_UP_CASCADE</option>
-                      </select>
+                        options={STACK_MERGE_MODE_OPTIONS}
+                        onChange={setStackMergeMode}
+                        ariaLabel="Default stack merge mode"
+                        fullWidth
+                        className="mt-1 font-mono"
+                      />
                     </div>
                   </div>
                 </div>

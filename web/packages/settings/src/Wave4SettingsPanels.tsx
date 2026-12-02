@@ -4,16 +4,31 @@ import {
   Button,
   EmptyState,
   Panel,
+  SelectMenu,
   type DigestCadence,
   type NotificationChannelKind,
   type NotificationLevel,
   type NotificationPreferences,
   type SCIMTokenInfo,
   type SSOProvider,
+  type SelectMenuOption,
   type StravinApiClient,
   type WebhookDLQEntry,
   type WebhookEndpoint,
 } from "@stravin/ui";
+
+const DIGEST_CADENCE_OPTIONS: readonly SelectMenuOption<DigestCadence>[] = [
+  { value: "instant", label: "Instant" },
+  { value: "hourly", label: "Hourly digest" },
+  { value: "daily", label: "Daily digest" },
+];
+
+const NOTIFICATION_LEVEL_OPTIONS: readonly SelectMenuOption<NotificationLevel>[] = [
+  { value: "watch", label: "Watch all" },
+  { value: "participating", label: "Participating" },
+  { value: "mention", label: "Mentions only" },
+  { value: "mute", label: "Muted" },
+];
 
 const WEBHOOK_EVENT_OPTIONS = [
   "push",
@@ -525,32 +540,29 @@ export function NotificationsSettingsPanel({
               <label htmlFor="notify-cadence" className="block font-medium text-text-muted">
                 Delivery mode
               </label>
-              <select
+              <SelectMenu
                 id="notify-cadence"
                 value={digestCadence}
-                onChange={(e) => setDigestCadence(e.target.value as DigestCadence)}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
-              >
-                <option value="instant">Instant</option>
-                <option value="hourly">Hourly digest</option>
-                <option value="daily">Daily digest</option>
-              </select>
+                options={DIGEST_CADENCE_OPTIONS}
+                onChange={setDigestCadence}
+                ariaLabel="Delivery mode"
+                fullWidth
+                className="mt-1 font-mono"
+              />
             </div>
             <div>
               <label htmlFor="notify-level" className="block font-medium text-text-muted">
                 Subscription level
               </label>
-              <select
+              <SelectMenu
                 id="notify-level"
                 value={defaultLevel}
-                onChange={(e) => setDefaultLevel(e.target.value as NotificationLevel)}
-                className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
-              >
-                <option value="watch">Watch all</option>
-                <option value="participating">Participating</option>
-                <option value="mention">Mentions only</option>
-                <option value="mute">Muted</option>
-              </select>
+                options={NOTIFICATION_LEVEL_OPTIONS}
+                onChange={setDefaultLevel}
+                ariaLabel="Subscription level"
+                fullWidth
+                className="mt-1 font-mono"
+              />
             </div>
           </div>
 
