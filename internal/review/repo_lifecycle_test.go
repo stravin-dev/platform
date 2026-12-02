@@ -707,3 +707,113 @@ func TestRepoLifecycle_UpdateDescriptionAndVisibility(t *testing.T) {
 		t.Fatalf("user repos missing description: %+v", userList.Repositories)
 	}
 }
+
+func TestUpdateRepository_RoundTripPersistenceAndSubOrg(t *testing.T) {
+	store := NewMemoryStore()
+	authz := NewInMemoryOrgAuthorizer()
+	authz.SetOrg("acme", "acme", false, map[string]string{
+		"usr_owner": "owner",
+		"usr_read":  "read",
+	})
+	authz.SetOrg("acme", "acme/eng", false, map[string]string{
+		"usr_owner": "owner",
+	})
+
+	svc := NewService(store, WithOrgAuthorizer(authz))
+	handler := NewHandler(svc)
+
+	// 1. Create a nested sub-org repository
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/orgs/acme%2Feng/repos", strings.NewReader(`{"name":"payments","description":"initial","visibility":"private"}`))
+	createReq.Header.Set(tenant.HeaderName, "acme")
+	createReq.Header.Set("X-Stravin-Actor-ID", "usr_owner")
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create sub-org repo: got %d (%s)", createRec.Code, createRec.Body.String())
+	}
+
+	// 2. PATCH description, visibility (internal), default_branch, and settings (section 1)
+	patchReq := httptest.NewRequest(http.MethodPatch, "/v1/orgs/acme%2Feng/repos/payments", strings.NewReader(`{
+		"description":"Persisted sub-org description",
+		"visibility":"internal",
+		"default_branch":"refs/heads/trunk",
+		"settings":{"is_template":true,"features":{"issues":false,"pullRequests":true,"actions":true,"mergeQueue":true}}
+	}`))
+	patchReq.Header.Set(tenant.HeaderName, "acme")
+	patchReq.Header.Set("X-Stravin-Actor-ID", "usr_owner")
+	patchRec := httptest.NewRecorder()
+	handler.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch repo: got %d (%s)", patchRec.Code, patchRec.Body.String())
+	}
+
+	// 3. Second PATCH merges additional settings without clobbering existing keys
+	patch2Req := httptest.NewRequest(http.MethodPatch, "/v1/orgs/acme%2Feng/repos/payments", strings.NewReader(`{
+		"settings":{"archived":true,"actions":{"policy":"local_only","workflowPermissions":"read-write","retentionDays":30}}
+	}`))
+	patch2Req.Header.Set(tenant.HeaderName, "acme")
+	patch2Req.Header.Set("X-Stravin-Actor-ID", "usr_owner")
+	patch2Rec := httptest.NewRecorder()
+	handler.ServeHTTP(patch2Rec, patch2Req)
+	if patch2Rec.Code != http.StatusOK {
+		t.Fatalf("patch repo #2: got %d (%s)", patch2Rec.Code, patch2Rec.Body.String())
+	}
+
+	// 4. Reload via GET catalog overview and assert all persisted fields
+	getReq := httptest.NewRequest(http.MethodGet, "/v1/catalog/repos/acme%2Feng/payments/overview", nil)
+	getReq.Header.Set(tenant.HeaderName, "acme")
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get overview: got %d (%s)", getRec.Code, getRec.Body.String())
+	}
+	var overview RepoOverviewResponse
+	if err := json.Unmarshal(getRec.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if overview.Repository == nil {
+		t.Fatalf("expected repository in overview")
+	}
+	if overview.Repository.Description != "Persisted sub-org description" {
+		t.Fatalf("description = %q, want %q", overview.Repository.Description, "Persisted sub-org description")
+	}
+	if overview.Repository.Visibility != RepoVisibilityInternal {
+		t.Fatalf("visibility = %q, want internal", overview.Repository.Visibility)
+	}
+	if overview.Repository.DefaultBranch != "trunk" {
+		t.Fatalf("default_branch = %q, want trunk", overview.Repository.DefaultBranch)
+	}
+	if overview.Repository.Settings["is_template"] != true {
+		t.Fatalf("expected settings.is_template=true to survive second patch, got %#v", overview.Repository.Settings)
+	}
+	if overview.Repository.Settings["archived"] != true {
+		t.Fatalf("expected settings.archived=true, got %#v", overview.Repository.Settings)
+	}
+
+	// 5. Rename repository and verify reload at new name
+	renameReq := httptest.NewRequest(http.MethodPatch, "/v1/orgs/acme%2Feng/repos/payments", strings.NewReader(`{"name":"payments-v2"}`))
+	renameReq.Header.Set(tenant.HeaderName, "acme")
+	renameReq.Header.Set("X-Stravin-Actor-ID", "usr_owner")
+	renameRec := httptest.NewRecorder()
+	handler.ServeHTTP(renameRec, renameReq)
+	if renameRec.Code != http.StatusOK {
+		t.Fatalf("rename repo: got %d (%s)", renameRec.Code, renameRec.Body.String())
+	}
+	reloaded, err := store.GetRepositoryByOwnerName(context.Background(), "acme", "acme/eng", "payments-v2")
+	if err != nil {
+		t.Fatalf("reload renamed repo: %v", err)
+	}
+	if reloaded.FullName != "acme/eng/payments-v2" || reloaded.Description != "Persisted sub-org description" {
+		t.Fatalf("unexpected renamed repo: %+v", reloaded)
+	}
+
+	// 6. Unauthorized caller -> 403
+	unauthReq := httptest.NewRequest(http.MethodPatch, "/v1/orgs/acme%2Feng/repos/payments-v2", strings.NewReader(`{"description":"blocked"}`))
+	unauthReq.Header.Set(tenant.HeaderName, "acme")
+	unauthReq.Header.Set("X-Stravin-Actor-ID", "usr_read")
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin caller, got %d", unauthRec.Code)
+	}
+}

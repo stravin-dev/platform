@@ -147,12 +147,23 @@ interface TeamWithOrg extends OrgTeamView {
 }
 
 function defaultProfileForm(profile?: UserProfileView | null): ProfileFormState {
+  const s = (profile?.settings ?? {}) as Record<string, unknown>;
+  const p = (s.profile && typeof s.profile === "object" ? s.profile : {}) as {
+    public_email?: string;
+    social_accounts?: string[];
+  };
+  const socials = Array.isArray(p.social_accounts) ? p.social_accounts : [];
   return {
     displayName: profile?.display_name ?? "",
-    publicEmail: "",
+    publicEmail: typeof p.public_email === "string" ? p.public_email : "",
     bio: profile?.bio ?? "",
     websiteUrl: profile?.website_url ?? "",
-    socialAccounts: ["", "", "", ""],
+    socialAccounts: [
+      typeof socials[0] === "string" ? socials[0] : "",
+      typeof socials[1] === "string" ? socials[1] : "",
+      typeof socials[2] === "string" ? socials[2] : "",
+      typeof socials[3] === "string" ? socials[3] : "",
+    ],
     company: profile?.company ?? "",
     location: profile?.location ?? "",
   };
@@ -442,6 +453,50 @@ export function UserSettingsPage({
         const nextForm = defaultProfileForm(profile);
         setProfileForm(nextForm);
         setSavedProfileForm(nextForm);
+        const s = (profile.settings ?? {}) as Record<string, unknown>;
+        if (s.account && typeof s.account === "object") {
+          const acc = s.account as Partial<AccountPrefsState>;
+          const nextAcc: AccountPrefsState = {
+            defaultBranch: typeof acc.defaultBranch === "string" && acc.defaultBranch.trim() ? acc.defaultBranch : "main",
+          };
+          setAccountPrefs(nextAcc);
+          setSavedAccountPrefs(nextAcc);
+        }
+        if (s.appearance && typeof s.appearance === "object") {
+          const app = s.appearance as { theme?: ThemePreference };
+          if (app.theme === "light" || app.theme === "dark" || app.theme === "system") {
+            setSelectedTheme(app.theme);
+            setSavedTheme(app.theme);
+            setThemePreference(app.theme);
+          }
+        }
+        if (s.accessibility && typeof s.accessibility === "object") {
+          const nextA11y: AccessibilityPrefsState = {
+            ...defaultA11y,
+            ...(s.accessibility as Partial<AccessibilityPrefsState>),
+          };
+          setA11yPrefs(nextA11y);
+          setSavedA11yPrefs(nextA11y);
+        }
+        if (s.emails && typeof s.emails === "object") {
+          const nextEmails: EmailPrefsState = {
+            ...defaultEmailPrefs,
+            ...(s.emails as Partial<EmailPrefsState>),
+          };
+          setEmailPrefs(nextEmails);
+          setSavedEmailPrefs(nextEmails);
+        }
+        if (s.security && typeof s.security === "object") {
+          const nextSec: SecurityPrefsState = {
+            ...defaultSecurityPrefs,
+            ...(s.security as Partial<SecurityPrefsState>),
+          };
+          setSecurityPrefs(nextSec);
+          setSavedSecurityPrefs(nextSec);
+        }
+        if (Array.isArray(s.saved_replies)) {
+          setSavedReplies(s.saved_replies as SavedReplyItem[]);
+        }
         if (profile.organizations?.length) {
           setOrganizations(profile.organizations);
         }
@@ -537,6 +592,27 @@ export function UserSettingsPage({
     JSON.stringify(securityPrefs) !== JSON.stringify(savedSecurityPrefs);
   const isReplyDirty = replyTitle.trim().length > 0 && replyBody.trim().length > 0;
 
+  const persistUserSettingsSection = async (
+    key: string,
+    value: unknown,
+    onSuccess: () => void,
+    successMessage: string,
+  ) => {
+    if (!username) return;
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const updated = await client.updateUserProfile(username, {
+        settings: { [key]: value },
+      });
+      setUserProfile(updated);
+      onSuccess();
+      setStatusMsg(successMessage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save user settings");
+    }
+  };
+
   // Handlers
   const handleSaveProfile = async (event: FormEvent) => {
     event.preventDefault();
@@ -545,21 +621,35 @@ export function UserSettingsPage({
     setStatusMsg(null);
     setSavingProfile(true);
     try {
+      const socialTrimmed: [string, string, string, string] = [
+        profileForm.socialAccounts[0].trim(),
+        profileForm.socialAccounts[1].trim(),
+        profileForm.socialAccounts[2].trim(),
+        profileForm.socialAccounts[3].trim(),
+      ];
+      const publicEmailTrimmed = profileForm.publicEmail.trim();
       const updated = await client.updateUserProfile(username, {
         display_name: profileForm.displayName.trim(),
         bio: profileForm.bio.trim(),
         company: profileForm.company.trim(),
         location: profileForm.location.trim(),
         website_url: profileForm.websiteUrl.trim(),
+        settings: {
+          profile: {
+            public_email: publicEmailTrimmed,
+            social_accounts: socialTrimmed,
+          },
+        },
       });
       setUserProfile(updated);
       const nextSaved: ProfileFormState = {
-        ...profileForm,
         displayName: updated.display_name ?? profileForm.displayName.trim(),
+        publicEmail: publicEmailTrimmed,
         bio: updated.bio ?? profileForm.bio.trim(),
         company: updated.company ?? profileForm.company.trim(),
         location: updated.location ?? profileForm.location.trim(),
         websiteUrl: updated.website_url ?? profileForm.websiteUrl.trim(),
+        socialAccounts: socialTrimmed,
       };
       setProfileForm(nextSaved);
       setSavedProfileForm(nextSaved);
@@ -615,46 +705,80 @@ export function UserSettingsPage({
     }
   };
 
-  const handleSaveAccountPrefs = (event: FormEvent) => {
+  const handleSaveAccountPrefs = async (event: FormEvent) => {
     event.preventDefault();
     if (!isAccountDirty) return;
     const normalized = { defaultBranch: accountPrefs.defaultBranch.trim() || "main" };
-    writeLocalJson(accountStorageKey, normalized);
-    setAccountPrefs(normalized);
-    setSavedAccountPrefs(normalized);
-    setStatusMsg("Account preferences saved.");
+    await persistUserSettingsSection(
+      "account",
+      normalized,
+      () => {
+        writeLocalJson(accountStorageKey, normalized);
+        setAccountPrefs(normalized);
+        setSavedAccountPrefs(normalized);
+      },
+      "Account preferences saved.",
+    );
   };
 
-  const handleSaveAppearance = (event: FormEvent) => {
+  const handleSaveAppearance = async (event: FormEvent) => {
     event.preventDefault();
     if (!isAppearanceDirty) return;
-    setThemePreference(selectedTheme);
-    setSavedTheme(selectedTheme);
-    setStatusMsg(`Appearance theme saved (${selectedTheme}).`);
+    const nextTheme = selectedTheme;
+    await persistUserSettingsSection(
+      "appearance",
+      { theme: nextTheme },
+      () => {
+        setThemePreference(nextTheme);
+        setSavedTheme(nextTheme);
+      },
+      `Appearance theme saved (${nextTheme}).`,
+    );
   };
 
-  const handleSaveA11y = (event: FormEvent) => {
+  const handleSaveA11y = async (event: FormEvent) => {
     event.preventDefault();
     if (!isA11yDirty) return;
-    writeLocalJson(a11yStorageKey, a11yPrefs);
-    setSavedA11yPrefs(a11yPrefs);
-    setStatusMsg("Accessibility preferences saved.");
+    const next = { ...a11yPrefs };
+    await persistUserSettingsSection(
+      "accessibility",
+      next,
+      () => {
+        writeLocalJson(a11yStorageKey, next);
+        setSavedA11yPrefs(next);
+      },
+      "Accessibility preferences saved.",
+    );
   };
 
-  const handleSaveEmails = (event: FormEvent) => {
+  const handleSaveEmails = async (event: FormEvent) => {
     event.preventDefault();
     if (!isEmailDirty) return;
-    writeLocalJson(emailStorageKey, emailPrefs);
-    setSavedEmailPrefs(emailPrefs);
-    setStatusMsg("Email preferences saved.");
+    const next = { ...emailPrefs };
+    await persistUserSettingsSection(
+      "emails",
+      next,
+      () => {
+        writeLocalJson(emailStorageKey, next);
+        setSavedEmailPrefs(next);
+      },
+      "Email preferences saved.",
+    );
   };
 
-  const handleSaveSecurityPrefs = (event: FormEvent) => {
+  const handleSaveSecurityPrefs = async (event: FormEvent) => {
     event.preventDefault();
     if (!isSecurityDirty) return;
-    writeLocalJson(securityStorageKey, securityPrefs);
-    setSavedSecurityPrefs(securityPrefs);
-    setStatusMsg("Authentication preferences saved.");
+    const next = { ...securityPrefs };
+    await persistUserSettingsSection(
+      "security",
+      next,
+      () => {
+        writeLocalJson(securityStorageKey, next);
+        setSavedSecurityPrefs(next);
+      },
+      "Authentication preferences saved.",
+    );
   };
 
   const handleRegisterPasskey = async () => {
@@ -789,7 +913,7 @@ export function UserSettingsPage({
     setCopiedSecret(true);
   };
 
-  const handleAddSavedReply = (event: FormEvent) => {
+  const handleAddSavedReply = async (event: FormEvent) => {
     event.preventDefault();
     if (!isReplyDirty) return;
     const nextItem: SavedReplyItem = {
@@ -798,17 +922,30 @@ export function UserSettingsPage({
       body: replyBody.trim(),
     };
     const nextList = [nextItem, ...savedReplies];
-    setSavedReplies(nextList);
-    writeLocalJson(repliesStorageKey, nextList);
-    setReplyTitle("");
-    setReplyBody("");
-    setStatusMsg(`Saved reply "${nextItem.title}" added.`);
+    await persistUserSettingsSection(
+      "saved_replies",
+      nextList,
+      () => {
+        setSavedReplies(nextList);
+        writeLocalJson(repliesStorageKey, nextList);
+        setReplyTitle("");
+        setReplyBody("");
+      },
+      `Saved reply "${nextItem.title}" added.`,
+    );
   };
 
-  const handleDeleteSavedReply = (id: string) => {
+  const handleDeleteSavedReply = async (id: string) => {
     const nextList = savedReplies.filter((r) => r.id !== id);
-    setSavedReplies(nextList);
-    writeLocalJson(repliesStorageKey, nextList);
+    await persistUserSettingsSection(
+      "saved_replies",
+      nextList,
+      () => {
+        setSavedReplies(nextList);
+        writeLocalJson(repliesStorageKey, nextList);
+      },
+      "Deleted saved reply.",
+    );
   };
 
   if (!session.authenticated) {

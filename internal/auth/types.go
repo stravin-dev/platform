@@ -249,17 +249,18 @@ const (
 
 // UserProfile stores mutable profile metadata for a principal.
 type UserProfile struct {
-	ID            string    `json:"id"`
-	TenantID      string    `json:"tenant_id"`
-	PrincipalID   string    `json:"principal_id"`
-	DisplayName   string    `json:"display_name"`
-	Bio           string    `json:"bio"`
-	Company       string    `json:"company"`
-	Location      string    `json:"location"`
-	WebsiteURL    string    `json:"website_url"`
-	AvatarURL     string    `json:"avatar_url"`
-	PinnedRepoIDs []string  `json:"pinned_repo_ids"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            string         `json:"id"`
+	TenantID      string         `json:"tenant_id"`
+	PrincipalID   string         `json:"principal_id"`
+	DisplayName   string         `json:"display_name"`
+	Bio           string         `json:"bio"`
+	Company       string         `json:"company"`
+	Location      string         `json:"location"`
+	WebsiteURL    string         `json:"website_url"`
+	AvatarURL     string         `json:"avatar_url"`
+	PinnedRepoIDs []string       `json:"pinned_repo_ids"`
+	Settings      map[string]any `json:"settings,omitempty"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
 // UserFollow represents a directed follower -> following relationship within a tenant.
@@ -273,24 +274,25 @@ type UserFollow struct {
 
 // Organization represents a tenant-scoped organization profile (root or bounded sub-org).
 type Organization struct {
-	ID             string    `json:"id"`
-	TenantID       string    `json:"tenant_id"`
-	ParentID       string    `json:"parent_id,omitempty"`
-	Depth          int       `json:"depth"`
-	FullPath       string    `json:"full_path"`
-	AncestorIDs    []string  `json:"ancestor_ids"`
-	Slug           string    `json:"slug"`
-	DisplayName    string    `json:"display_name"`
-	Description    string    `json:"description"`
-	VerifiedDomain string    `json:"verified_domain"`
-	DomainVerified bool      `json:"domain_verified"`
-	Location       string    `json:"location"`
-	WebsiteURL     string    `json:"website_url"`
-	AvatarURL      string    `json:"avatar_url"`
-	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
-	IsPersonal     bool      `json:"is_personal"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string         `json:"id"`
+	TenantID       string         `json:"tenant_id"`
+	ParentID       string         `json:"parent_id,omitempty"`
+	Depth          int            `json:"depth"`
+	FullPath       string         `json:"full_path"`
+	AncestorIDs    []string       `json:"ancestor_ids"`
+	Slug           string         `json:"slug"`
+	DisplayName    string         `json:"display_name"`
+	Description    string         `json:"description"`
+	VerifiedDomain string         `json:"verified_domain"`
+	DomainVerified bool           `json:"domain_verified"`
+	Location       string         `json:"location"`
+	WebsiteURL     string         `json:"website_url"`
+	AvatarURL      string         `json:"avatar_url"`
+	PinnedRepoIDs  []string       `json:"pinned_repo_ids"`
+	Settings       map[string]any `json:"settings,omitempty"`
+	IsPersonal     bool           `json:"is_personal"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 // TeamTargetType classifies the target of a cross-cutting team role binding.
@@ -378,13 +380,14 @@ type OrgMembership struct {
 
 // OrgTeam represents a named team inside an organization.
 type OrgTeam struct {
-	ID          string    `json:"id"`
-	TenantID    string    `json:"tenant_id"`
-	OrgID       string    `json:"org_id"`
-	Slug        string    `json:"slug"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string         `json:"id"`
+	TenantID    string         `json:"tenant_id"`
+	OrgID       string         `json:"org_id"`
+	Slug        string         `json:"slug"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Settings    map[string]any `json:"settings,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
 }
 
 // OrgTeamMember binds a principal to an organization team.
@@ -393,6 +396,7 @@ type OrgTeamMember struct {
 	TenantID    string    `json:"tenant_id"`
 	TeamID      string    `json:"team_id"`
 	PrincipalID string    `json:"principal_id"`
+	Role        string    `json:"role"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 

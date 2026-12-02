@@ -14,6 +14,7 @@ import {
   Panel,
   ResponsiveDrawer,
   SelectMenu,
+  encodePathSegments,
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
@@ -24,6 +25,7 @@ import {
   type RequiredCheck,
   type SelectMenuOption,
   type StackMergeMode,
+  type UpdateRepositoryInput,
 } from "@stravin/ui";
 import { WebhooksSettingsPanel } from "./Wave4SettingsPanels";
 
@@ -566,7 +568,7 @@ export function RepoSettingsPage({
           setSavedVisibility(r.visibility ?? "private");
           setVisibility(r.visibility ?? "private");
           const defBranch =
-            normalizeBranchName(overview.default_branch || r.default_branch || "") || "main";
+            normalizeBranchName(r.default_branch || overview.default_branch || "") || "main";
           setSavedDefaultBranch(defBranch);
           setDefaultBranch(defBranch);
           const branches = (overview.refs ?? [])
@@ -580,6 +582,61 @@ export function RepoSettingsPage({
                 : [defBranch, ...branches]
               : [defBranch];
           setAvailableBranches(Array.from(new Set(orderedBranches)));
+
+          const s = (r.settings ?? {}) as Record<string, unknown>;
+          if (typeof s.is_template === "boolean") {
+            setSavedIsTemplate(s.is_template);
+            setIsTemplate(s.is_template);
+          }
+          if (typeof s.release_immutability === "boolean") {
+            setSavedReleaseImmutability(s.release_immutability);
+            setReleaseImmutability(s.release_immutability);
+          }
+          if (typeof s.archived === "boolean") {
+            setArchived(s.archived);
+          }
+          if (s.features && typeof s.features === "object") {
+            const f = s.features as Partial<RepoFeaturesState>;
+            const nextFeatures: RepoFeaturesState = {
+              issues: f.issues ?? true,
+              pullRequests: f.pullRequests ?? true,
+              actions: f.actions ?? true,
+              mergeQueue: f.mergeQueue ?? true,
+            };
+            setSavedFeatures(nextFeatures);
+            setFeatures(nextFeatures);
+          }
+          if (Array.isArray(s.collaborators)) {
+            setCollaborators(s.collaborators as CollaboratorEntry[]);
+          }
+          if (Array.isArray(s.rulesets)) {
+            setRulesets(s.rulesets as RulesetEntry[]);
+          }
+          if (Array.isArray(s.tag_rules)) {
+            setTagRules(s.tag_rules as TagRuleEntry[]);
+          }
+          if (s.actions && typeof s.actions === "object") {
+            const a = s.actions as Partial<ActionsConfigState>;
+            const nextActions: ActionsConfigState = {
+              policy: a.policy ?? "all",
+              workflowPermissions: a.workflowPermissions ?? "read-only",
+              retentionDays: typeof a.retentionDays === "number" ? a.retentionDays : 90,
+            };
+            setSavedActionsConfig(nextActions);
+            setActionsConfig(nextActions);
+          }
+          if (Array.isArray(s.environments)) {
+            setEnvironments(s.environments as EnvironmentEntry[]);
+          }
+          if (Array.isArray(s.deploy_keys)) {
+            setDeployKeys(s.deploy_keys as DeployKeyEntry[]);
+          }
+          if (Array.isArray(s.secrets)) {
+            setSecrets(s.secrets as RepoSecretEntry[]);
+          }
+          if (Array.isArray(s.variables)) {
+            setVariables(s.variables as RepoVariableEntry[]);
+          }
         }
       }
     } catch {
@@ -681,107 +738,156 @@ export function RepoSettingsPage({
   const isVarDirty =
     varName.trim().length > 0 && varValue.trim().length > 0;
 
+  // Persist repository updates via PATCH /api/v1/orgs/{org}/repos/{repo}
+  const persistRepoPatch = useCallback(
+    async (patch: UpdateRepositoryInput) => {
+      if (!org || !(savedRepoName || repo)) {
+        throw new Error("Repository coordinates are missing.");
+      }
+      if (typeof client.updateRepo !== "function") {
+        throw new Error("Repository update API is unavailable.");
+      }
+      return client.updateRepo(org, savedRepoName || repo, patch);
+    },
+    [client, org, repo, savedRepoName],
+  );
+
   // Handlers
-  const handleRenameRepo = (event: FormEvent) => {
+  const handleRenameRepo = async (event: FormEvent) => {
     event.preventDefault();
     if (!isRenameDirty) return;
     const nextName = repoName.trim();
     setError(null);
-    setSavedRepoName(nextName);
-    setRepoName(nextName);
-    setStatusMsg(`Repository renamed to "${nextName}".`);
+    setStatusMsg(null);
+    try {
+      const updated = await persistRepoPatch({ name: nextName });
+      const resolvedName = updated?.name || nextName;
+      setSavedRepoName(resolvedName);
+      setRepoName(resolvedName);
+      setStatusMsg(`Repository renamed to "${resolvedName}".`);
+      if (org && resolvedName !== repo) {
+        onNavigate?.(`/${encodePathSegments(org)}/${encodeURIComponent(resolvedName)}/-/settings`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename repository");
+    }
   };
 
-  const handleSaveTemplate = (event: FormEvent) => {
+  const handleSaveTemplate = async (event: FormEvent) => {
     event.preventDefault();
     if (!isTemplateDirty) return;
     setError(null);
-    setSavedIsTemplate(isTemplate);
-    setStatusMsg(
-      isTemplate
-        ? "Repository marked as a template repository."
-        : "Template repository setting disabled.",
-    );
+    setStatusMsg(null);
+    try {
+      await persistRepoPatch({ settings: { is_template: isTemplate } });
+      setSavedIsTemplate(isTemplate);
+      setStatusMsg(
+        isTemplate
+          ? "Repository marked as a template repository."
+          : "Template repository setting disabled.",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save template setting");
+    }
   };
 
-  const handleSaveDefaultBranch = (event: FormEvent) => {
+  const handleSaveDefaultBranch = async (event: FormEvent) => {
     event.preventDefault();
     if (!isDefaultBranchDirty) return;
     const nextBranch = normalizeBranchName(defaultBranch);
     if (!nextBranch) return;
     setError(null);
-    setSavedDefaultBranch(nextBranch);
-    setDefaultBranch(nextBranch);
-    setAvailableBranches((prev) => {
-      const normalized = prev.map(normalizeBranchName).filter((b) => b.length > 0);
-      return Array.from(
-        new Set(normalized.includes(nextBranch) ? normalized : [nextBranch, ...normalized]),
-      );
-    });
-    setStatusMsg(`Default branch updated to "${nextBranch}".`);
+    setStatusMsg(null);
+    try {
+      const updated = await persistRepoPatch({ default_branch: nextBranch });
+      const resolvedBranch = normalizeBranchName(updated?.default_branch || nextBranch) || nextBranch;
+      setSavedDefaultBranch(resolvedBranch);
+      setDefaultBranch(resolvedBranch);
+      setAvailableBranches((prev) => {
+        const normalized = prev.map(normalizeBranchName).filter((b) => b.length > 0);
+        return Array.from(
+          new Set(normalized.includes(resolvedBranch) ? normalized : [resolvedBranch, ...normalized]),
+        );
+      });
+      setStatusMsg(`Default branch updated to "${resolvedBranch}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save default branch");
+    }
   };
 
   const handleSaveDetails = async (event: FormEvent) => {
     event.preventDefault();
     if (!isDetailsDirty || savingDetails) return;
     setError(null);
-    const trimmedDesc = description.trim();
-    if (typeof client.updateRepo === "function" && org && repo) {
-      setSavingDetails(true);
-      try {
-        const updated = await client.updateRepo(org, repo, {
-          description: trimmedDesc,
-          visibility,
-        });
-        const nextDesc = updated?.description ?? trimmedDesc;
-        const nextVis = updated?.visibility ?? visibility;
-        setSavedDescription(nextDesc);
-        setDescription(nextDesc);
-        setSavedVisibility(nextVis);
-        setVisibility(nextVis);
-        setStatusMsg(`Saved repository description and ${nextVis} visibility.`);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to save repository details.");
-      } finally {
-        setSavingDetails(false);
-      }
-      return;
+    setStatusMsg(null);
+    setSavingDetails(true);
+    try {
+      const updated = await persistRepoPatch({
+        description: description.trim(),
+        visibility,
+      });
+      const resolvedDesc = updated?.description ?? description.trim();
+      const resolvedVis = updated?.visibility ?? visibility;
+      setSavedDescription(resolvedDesc);
+      setDescription(resolvedDesc);
+      setSavedVisibility(resolvedVis);
+      setVisibility(resolvedVis);
+      setStatusMsg(`Saved repository description and ${resolvedVis} visibility.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save repository details");
+    } finally {
+      setSavingDetails(false);
     }
-    setSavedDescription(trimmedDesc);
-    setDescription(trimmedDesc);
-    setSavedVisibility(visibility);
-    setStatusMsg(`Saved repository description and ${visibility} visibility.`);
   };
 
-  const handleSaveReleases = (event: FormEvent) => {
+  const handleSaveReleases = async (event: FormEvent) => {
     event.preventDefault();
     if (!isReleaseDirty) return;
     setError(null);
-    setSavedReleaseImmutability(releaseImmutability);
-    setStatusMsg(
-      releaseImmutability
-        ? "Release immutability enabled."
-        : "Release immutability disabled.",
-    );
+    setStatusMsg(null);
+    try {
+      await persistRepoPatch({ settings: { release_immutability: releaseImmutability } });
+      setSavedReleaseImmutability(releaseImmutability);
+      setStatusMsg(
+        releaseImmutability
+          ? "Release immutability enabled."
+          : "Release immutability disabled.",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save release settings");
+    }
   };
 
-  const handleSaveFeatures = (event: FormEvent) => {
+  const handleSaveFeatures = async (event: FormEvent) => {
     event.preventDefault();
     if (!isFeaturesDirty) return;
     setError(null);
-    setSavedFeatures({ ...features });
-    setStatusMsg("Saved repository feature settings.");
+    setStatusMsg(null);
+    try {
+      const nextFeatures = { ...features };
+      await persistRepoPatch({ settings: { features: nextFeatures } });
+      setSavedFeatures(nextFeatures);
+      setStatusMsg("Saved repository feature settings.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save feature settings");
+    }
   };
 
-  const handleToggleArchive = () => {
+  const handleToggleArchive = async () => {
     setError(null);
+    setStatusMsg(null);
     const next = !archived;
-    setArchived(next);
-    setStatusMsg(
-      next
-        ? `Archived ${repoId || savedRepoName}. Repository is now read-only.`
-        : `Unarchived ${repoId || savedRepoName}.`,
-    );
+    try {
+      await persistRepoPatch({ settings: { archived: next } });
+      setArchived(next);
+      setStatusMsg(
+        next
+          ? `Archived ${repoId || savedRepoName}. Repository is now read-only.`
+          : `Unarchived ${repoId || savedRepoName}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update archive state");
+    }
   };
 
   const handleDeleteRepo = async (event: FormEvent) => {
@@ -792,8 +898,8 @@ export function RepoSettingsPage({
     setStatusMsg(null);
     setDeletingRepo(true);
     try {
-      if (org && repo && typeof client.deleteRepo === "function") {
-        await client.deleteRepo(org, repo);
+      if (org && (savedRepoName || repo) && typeof client.deleteRepo === "function") {
+        await client.deleteRepo(org, savedRepoName || repo);
       }
       setStatusMsg(`Deleted repository "${expectedConfirm}".`);
       onNavigate?.("/");
@@ -804,28 +910,49 @@ export function RepoSettingsPage({
     }
   };
 
-  const handleAddCollaborator = (event: FormEvent) => {
+  const handleAddCollaborator = async (event: FormEvent) => {
     event.preventDefault();
     const handle = newCollabHandle.trim();
     if (!handle) return;
     setError(null);
-    setCollaborators((prev) => [
+    setStatusMsg(null);
+    const nextList: CollaboratorEntry[] = [
       {
         id: `${newCollabKind}-${handle}-${Date.now()}`,
         handle,
         kind: newCollabKind,
         role: newCollabRole,
       },
-      ...prev,
-    ]);
-    setNewCollabHandle("");
-    setStatusMsg(`Added ${newCollabKind} "${handle}" with ${newCollabRole} access.`);
+      ...collaborators,
+    ];
+    try {
+      await persistRepoPatch({ settings: { collaborators: nextList } });
+      setCollaborators(nextList);
+      setNewCollabHandle("");
+      setStatusMsg(`Added ${newCollabKind} "${handle}" with ${newCollabRole} access.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add collaborator");
+    }
   };
 
-  const handleSaveRuleset = (event: FormEvent) => {
+  const handleRemoveCollaborator = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = collaborators.filter((c) => c.id !== id);
+    try {
+      await persistRepoPatch({ settings: { collaborators: nextList } });
+      setCollaborators(nextList);
+      setStatusMsg("Removed collaborator access.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove collaborator");
+    }
+  };
+
+  const handleSaveRuleset = async (event: FormEvent) => {
     event.preventDefault();
     if (!isRulesetDirty) return;
     setError(null);
+    setStatusMsg(null);
     const created: RulesetEntry = {
       id: `rs-${Date.now()}`,
       name: rulesetName.trim(),
@@ -834,9 +961,28 @@ export function RepoSettingsPage({
       blockForcePush: rulesetBlockForcePush,
       requirePullRequest: rulesetRequirePR,
     };
-    setRulesets((prev) => [created, ...prev]);
-    setRulesetName("");
-    setStatusMsg(`Saved ruleset "${created.name}" (${created.enforcement}).`);
+    const nextList = [created, ...rulesets];
+    try {
+      await persistRepoPatch({ settings: { rulesets: nextList } });
+      setRulesets(nextList);
+      setRulesetName("");
+      setStatusMsg(`Saved ruleset "${created.name}" (${created.enforcement}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save ruleset");
+    }
+  };
+
+  const handleDeleteRuleset = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = rulesets.filter((r) => r.id !== id);
+    try {
+      await persistRepoPatch({ settings: { rulesets: nextList } });
+      setRulesets(nextList);
+      setStatusMsg("Deleted ruleset.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete ruleset");
+    }
   };
 
   const handleAddRequiredCheck = () => {
@@ -921,49 +1067,97 @@ export function RepoSettingsPage({
     }
   };
 
-  const handleSaveTagRule = (event: FormEvent) => {
+  const handleSaveTagRule = async (event: FormEvent) => {
     event.preventDefault();
     if (!isTagRuleDirty) return;
     setError(null);
+    setStatusMsg(null);
     const created: TagRuleEntry = {
       id: `tag-rule-${Date.now()}`,
       pattern: newTagPattern.trim(),
       disallowDeletion: newTagDisallowDelete,
     };
-    setTagRules((prev) => [created, ...prev]);
-    setNewTagPattern("");
-    setStatusMsg(`Saved tag protection rule for "${created.pattern}".`);
+    const nextList = [created, ...tagRules];
+    try {
+      await persistRepoPatch({ settings: { tag_rules: nextList } });
+      setTagRules(nextList);
+      setNewTagPattern("");
+      setStatusMsg(`Saved tag protection rule for "${created.pattern}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save tag protection rule");
+    }
   };
 
-  const handleSaveActions = (event: FormEvent) => {
+  const handleDeleteTagRule = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = tagRules.filter((r) => r.id !== id);
+    try {
+      await persistRepoPatch({ settings: { tag_rules: nextList } });
+      setTagRules(nextList);
+      setStatusMsg("Deleted tag protection rule.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete tag protection rule");
+    }
+  };
+
+  const handleSaveActions = async (event: FormEvent) => {
     event.preventDefault();
     if (!isActionsDirty) return;
     setError(null);
-    setSavedActionsConfig({ ...actionsConfig });
-    setStatusMsg("Saved Actions permissions and retention settings.");
+    setStatusMsg(null);
+    const nextActions = { ...actionsConfig };
+    try {
+      await persistRepoPatch({ settings: { actions: nextActions } });
+      setSavedActionsConfig(nextActions);
+      setStatusMsg("Saved Actions permissions and retention settings.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save Actions settings");
+    }
   };
 
-  const handleSaveEnvironment = (event: FormEvent) => {
+  const handleSaveEnvironment = async (event: FormEvent) => {
     event.preventDefault();
     if (!isEnvDirty) return;
     setError(null);
+    setStatusMsg(null);
     const created: EnvironmentEntry = {
       id: `env-${Date.now()}`,
       name: newEnvName.trim(),
       waitTimerMinutes: newEnvWaitMinutes,
       requiredReviewers: newEnvReviewers.trim(),
     };
-    setEnvironments((prev) => [created, ...prev]);
-    setNewEnvName("");
-    setNewEnvWaitMinutes(0);
-    setNewEnvReviewers("");
-    setStatusMsg(`Created deployment environment "${created.name}".`);
+    const nextList = [created, ...environments];
+    try {
+      await persistRepoPatch({ settings: { environments: nextList } });
+      setEnvironments(nextList);
+      setNewEnvName("");
+      setNewEnvWaitMinutes(0);
+      setNewEnvReviewers("");
+      setStatusMsg(`Created deployment environment "${created.name}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save environment");
+    }
   };
 
-  const handleAddDeployKey = (event: FormEvent) => {
+  const handleDeleteEnvironment = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = environments.filter((item) => item.id !== id);
+    try {
+      await persistRepoPatch({ settings: { environments: nextList } });
+      setEnvironments(nextList);
+      setStatusMsg("Deleted deployment environment.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete environment");
+    }
+  };
+
+  const handleAddDeployKey = async (event: FormEvent) => {
     event.preventDefault();
     if (!isDeployKeyDirty) return;
     setError(null);
+    setStatusMsg(null);
     const trimmedKey = deployKeyMaterial.trim();
     const preview = trimmedKey.slice(0, 24);
     const created: DeployKeyEntry = {
@@ -972,44 +1166,103 @@ export function RepoSettingsPage({
       fingerprint: `SHA256:${preview}…`,
       readOnly: !deployKeyWrite,
     };
-    setDeployKeys((prev) => [created, ...prev]);
-    setDeployKeyTitle("");
-    setDeployKeyMaterial("");
-    setDeployKeyWrite(false);
-    setStatusMsg(`Added deploy key "${created.title}".`);
+    const nextList = [created, ...deployKeys];
+    try {
+      await persistRepoPatch({ settings: { deploy_keys: nextList } });
+      setDeployKeys(nextList);
+      setDeployKeyTitle("");
+      setDeployKeyMaterial("");
+      setDeployKeyWrite(false);
+      setStatusMsg(`Added deploy key "${created.title}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add deploy key");
+    }
   };
 
-  const handleSaveSecret = (event: FormEvent) => {
+  const handleDeleteDeployKey = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = deployKeys.filter((item) => item.id !== id);
+    try {
+      await persistRepoPatch({ settings: { deploy_keys: nextList } });
+      setDeployKeys(nextList);
+      setStatusMsg("Deleted deploy key.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete deploy key");
+    }
+  };
+
+  const handleSaveSecret = async (event: FormEvent) => {
     event.preventDefault();
     if (!isSecretDirty) return;
     setError(null);
+    setStatusMsg(null);
     const normalized = secretName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
-    setSecrets((prev) => [
+    const nextList: RepoSecretEntry[] = [
       { id: `sec-${Date.now()}`, name: normalized, updatedAt: new Date().toISOString() },
-      ...prev.filter((s) => s.name !== normalized),
-    ]);
-    setSecretName("");
-    setSecretValue("");
-    setStatusMsg(`Saved repository secret "${normalized}".`);
+      ...secrets.filter((s) => s.name !== normalized),
+    ];
+    try {
+      await persistRepoPatch({ settings: { secrets: nextList } });
+      setSecrets(nextList);
+      setSecretName("");
+      setSecretValue("");
+      setStatusMsg(`Saved repository secret "${normalized}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save repository secret");
+    }
   };
 
-  const handleSaveVariable = (event: FormEvent) => {
+  const handleDeleteSecret = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = secrets.filter((item) => item.id !== id);
+    try {
+      await persistRepoPatch({ settings: { secrets: nextList } });
+      setSecrets(nextList);
+      setStatusMsg("Deleted repository secret.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete repository secret");
+    }
+  };
+
+  const handleSaveVariable = async (event: FormEvent) => {
     event.preventDefault();
     if (!isVarDirty) return;
     setError(null);
+    setStatusMsg(null);
     const normalized = varName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
-    setVariables((prev) => [
+    const nextList: RepoVariableEntry[] = [
       {
         id: `var-${Date.now()}`,
         name: normalized,
         value: varValue.trim(),
         updatedAt: new Date().toISOString(),
       },
-      ...prev.filter((v) => v.name !== normalized),
-    ]);
-    setVarName("");
-    setVarValue("");
-    setStatusMsg(`Saved repository variable "${normalized}".`);
+      ...variables.filter((v) => v.name !== normalized),
+    ];
+    try {
+      await persistRepoPatch({ settings: { variables: nextList } });
+      setVariables(nextList);
+      setVarName("");
+      setVarValue("");
+      setStatusMsg(`Saved repository variable "${normalized}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save repository variable");
+    }
+  };
+
+  const handleDeleteVariable = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    const nextList = variables.filter((item) => item.id !== id);
+    try {
+      await persistRepoPatch({ settings: { variables: nextList } });
+      setVariables(nextList);
+      setStatusMsg("Deleted repository variable.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete repository variable");
+    }
   };
 
   if (!session.authenticated) {
@@ -1578,9 +1831,7 @@ export function RepoSettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() =>
-                            setCollaborators((prev) => prev.filter((c) => c.id !== entry.id))
-                          }
+                          onClick={() => void handleRemoveCollaborator(entry.id)}
                         >
                           Remove
                         </Button>
@@ -1704,7 +1955,7 @@ export function RepoSettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() => setRulesets((prev) => prev.filter((r) => r.id !== rs.id))}
+                          onClick={() => void handleDeleteRuleset(rs.id)}
                         >
                           Delete
                         </Button>
@@ -2009,7 +2260,7 @@ export function RepoSettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() => setTagRules((prev) => prev.filter((r) => r.id !== rule.id))}
+                          onClick={() => void handleDeleteTagRule(rule.id)}
                         >
                           Delete
                         </Button>
@@ -2211,9 +2462,7 @@ export function RepoSettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() =>
-                            setEnvironments((prev) => prev.filter((item) => item.id !== env.id))
-                          }
+                          onClick={() => void handleDeleteEnvironment(env.id)}
                         >
                           Delete
                         </Button>
@@ -2296,9 +2545,7 @@ export function RepoSettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() =>
-                            setDeployKeys((prev) => prev.filter((item) => item.id !== dk.id))
-                          }
+                          onClick={() => void handleDeleteDeployKey(dk.id)}
                         >
                           Delete
                         </Button>
@@ -2383,9 +2630,7 @@ export function RepoSettingsPage({
                             <Button
                               size="sm"
                               variant="danger"
-                              onClick={() =>
-                                setSecrets((prev) => prev.filter((item) => item.id !== sec.id))
-                              }
+                              onClick={() => void handleDeleteSecret(sec.id)}
                             >
                               Delete
                             </Button>
@@ -2451,9 +2696,7 @@ export function RepoSettingsPage({
                             <Button
                               size="sm"
                               variant="danger"
-                              onClick={() =>
-                                setVariables((prev) => prev.filter((item) => item.id !== v.id))
-                              }
+                              onClick={() => void handleDeleteVariable(v.id)}
                             >
                               Delete
                             </Button>

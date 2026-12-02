@@ -52,7 +52,14 @@ function makeClient(overrides: Partial<{ description: string }> = {}) {
 
     if (url === "/api/v1/orgs/stravin-dev" && method === "PATCH") {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
-      orgState = { ...orgState, ...body };
+      const nextSettings =
+        body.settings && typeof body.settings === "object"
+          ? {
+              ...((orgState as Record<string, unknown>).settings as Record<string, unknown> | undefined),
+              ...body.settings,
+            }
+          : (orgState as Record<string, unknown>).settings;
+      orgState = { ...orgState, ...body, settings: nextSettings };
       return jsonResponse(orgState);
     }
 
@@ -211,10 +218,37 @@ describe("OrgSettingsPage", () => {
     expect(repoSaveBtn).toBeEnabled();
 
     fireEvent.click(repoSaveBtn);
-    expect(repoSaveBtn).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Saved repository default settings.",
+    await waitFor(() => {
+      expect(repoSaveBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Saved repository default settings.",
+      );
+    });
+  });
+
+  it("persists org policy sections via PATCH and hydrates them on reload", async () => {
+    const { client } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" initialSection="repository" />
+      </AuthProvider>,
     );
+
+    const branchInput = await screen.findByLabelText("Default branch name");
+    fireEvent.change(branchInput, { target: { value: "trunk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Saved repository default settings.");
+    });
+
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" initialSection="repository" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByDisplayValue("trunk")).toBeInTheDocument();
   });
 
   it("loads members and sends invitations in Members & invitations section", async () => {

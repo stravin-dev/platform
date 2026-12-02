@@ -596,3 +596,145 @@ func TestOrganizationPinnedReposPatchAndSubOrg(t *testing.T) {
 		t.Fatalf("expected empty sub-org pinned_repo_ids after clear, got %+v", view.PinnedRepoIDs)
 	}
 }
+
+func TestSettingsPersistence_UserOrgAndTeamRoundTrip(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	svc, err := NewService(ServiceConfig{Store: NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	alice, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@acme.test",
+		Password: "alice-password-123",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal alice: %v", err)
+	}
+	bob, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "bob",
+		Email:    "bob@acme.test",
+		Password: "bob-password-123",
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal bob: %v", err)
+	}
+
+	// 1. User settings merge + visibility gating (self sees settings, anonymous does not)
+	if _, err := svc.UpdateUserProfile(ctx, "alice", alice.ID, UpdateUserProfileRequest{
+		Settings: map[string]any{
+			"account": map[string]any{"defaultBranch": "trunk"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateUserProfile #1: %v", err)
+	}
+	if _, err := svc.UpdateUserProfile(ctx, "alice", alice.ID, UpdateUserProfileRequest{
+		Settings: map[string]any{
+			"appearance": map[string]any{"theme": "light"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateUserProfile #2: %v", err)
+	}
+	selfView, err := svc.GetUserProfile(ctx, "alice", alice.ID)
+	if err != nil {
+		t.Fatalf("GetUserProfile self: %v", err)
+	}
+	if selfView.Settings == nil || selfView.Settings["account"] == nil || selfView.Settings["appearance"] == nil {
+		t.Fatalf("expected merged user settings for self, got %#v", selfView.Settings)
+	}
+	anonView, err := svc.GetUserProfile(ctx, "alice", "")
+	if err != nil {
+		t.Fatalf("GetUserProfile anon: %v", err)
+	}
+	if len(anonView.Settings) != 0 {
+		t.Fatalf("expected private user settings hidden from anon, got %#v", anonView.Settings)
+	}
+
+	// 2. Organization settings merge + visibility gating
+	org, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme Corp",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	if _, err := svc.UpsertOrgMembership(ctx, alice.ID, org.Slug, "bob", RoleRead, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("UpsertOrgMembership bob: %v", err)
+	}
+	if _, err := svc.UpdateOrganization(ctx, org.Slug, alice.ID, UpdateOrganizationRequest{
+		Settings: map[string]any{
+			"policies": map[string]any{"requireCommitSigning": true},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateOrganization #1: %v", err)
+	}
+	if _, err := svc.UpdateOrganization(ctx, org.Slug, alice.ID, UpdateOrganizationRequest{
+		Settings: map[string]any{
+			"repo_defaults": map[string]any{"defaultBranch": "trunk"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateOrganization #2: %v", err)
+	}
+	memberOrgView, err := svc.GetOrganization(ctx, org.Slug, alice.ID)
+	if err != nil {
+		t.Fatalf("GetOrganization member: %v", err)
+	}
+	if memberOrgView.Settings == nil || memberOrgView.Settings["policies"] == nil || memberOrgView.Settings["repo_defaults"] == nil {
+		t.Fatalf("expected merged org settings for member, got %#v", memberOrgView.Settings)
+	}
+	anonOrgView, err := svc.GetOrganization(ctx, org.Slug, "")
+	if err != nil {
+		t.Fatalf("GetOrganization anon: %v", err)
+	}
+	if len(anonOrgView.Settings) != 0 {
+		t.Fatalf("expected private org settings hidden from anon, got %#v", anonOrgView.Settings)
+	}
+
+	// 3. Team CRUD, settings merge, member roles, self-leave, and deletion
+	team, err := svc.CreateOrgTeam(ctx, alice.ID, org.Slug, CreateOrgTeamRequest{
+		Slug:        "core-eng",
+		Name:        "Core Engineering",
+		Description: "Initial",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam: %v", err)
+	}
+	newDesc := "Persisted charter"
+	updatedTeam, err := svc.UpdateOrgTeam(ctx, alice.ID, org.Slug, team.Slug, UpdateOrgTeamRequest{
+		Description: &newDesc,
+		Settings: map[string]any{
+			"visibility":  "secret",
+			"code_review": map[string]any{"enabled": true, "algorithm": "load_balance"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateOrgTeam: %v", err)
+	}
+	if updatedTeam.Description != "Persisted charter" || updatedTeam.Settings["visibility"] != "secret" {
+		t.Fatalf("unexpected updatedTeam: %+v", updatedTeam)
+	}
+	if err := svc.UpsertOrgTeamMember(ctx, alice.ID, org.Slug, team.Slug, "bob", "maintainer"); err != nil {
+		t.Fatalf("UpsertOrgTeamMember: %v", err)
+	}
+	teamMembers, err := svc.ListOrgTeamMembers(ctx, alice.ID, org.Slug, team.Slug)
+	if err != nil {
+		t.Fatalf("ListOrgTeamMembers: %v", err)
+	}
+	if len(teamMembers) != 1 || teamMembers[0].Username != "bob" || teamMembers[0].Role != "maintainer" {
+		t.Fatalf("unexpected teamMembers: %+v", teamMembers)
+	}
+	// Self-leave works for non-admin member bob
+	if err := svc.RemoveOrgTeamMember(ctx, bob.ID, org.Slug, team.Slug, "bob"); err != nil {
+		t.Fatalf("self-leave RemoveOrgTeamMember: %v", err)
+	}
+	if err := svc.DeleteOrgTeam(ctx, alice.ID, org.Slug, team.Slug); err != nil {
+		t.Fatalf("DeleteOrgTeam: %v", err)
+	}
+	teamsAfterDelete, err := svc.ListOrganizationTeams(ctx, org.Slug, alice.ID)
+	if err != nil {
+		t.Fatalf("ListOrganizationTeams: %v", err)
+	}
+	if len(teamsAfterDelete) != 0 {
+		t.Fatalf("expected 0 teams after delete, got %d", len(teamsAfterDelete))
+	}
+}

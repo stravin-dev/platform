@@ -558,6 +558,35 @@ func (m *MemoryStore) CreateRepository(_ context.Context, repo *Repository) erro
 	return nil
 }
 
+func (m *MemoryStore) UpdateRepository(_ context.Context, tenantID, oldOwnerSlug, oldName string, repo *Repository) error {
+	if repo == nil || tenantID == "" || oldOwnerSlug == "" || oldName == "" || repo.OwnerSlug == "" || repo.Name == "" {
+		return fmt.Errorf("%w: tenant_id, owner_slug, and name are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	oldKey := repoOwnerNameKey{
+		tenantID:  tenantID,
+		ownerSlug: strings.ToLower(oldOwnerSlug),
+		name:      strings.ToLower(oldName),
+	}
+	if _, ok := m.repos[oldKey]; !ok {
+		return ErrNotFound
+	}
+	newKey := repoOwnerNameKey{
+		tenantID:  tenantID,
+		ownerSlug: strings.ToLower(repo.OwnerSlug),
+		name:      strings.ToLower(repo.Name),
+	}
+	if newKey != oldKey {
+		if _, exists := m.repos[newKey]; exists {
+			return fmt.Errorf("%w: repository %s/%s already exists", ErrConflict, newKey.ownerSlug, newKey.name)
+		}
+		delete(m.repos, oldKey)
+	}
+	m.repos[newKey] = cloneRepository(repo)
+	return nil
+}
+
 func (m *MemoryStore) DeleteRepository(_ context.Context, tenantID, ownerSlug, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

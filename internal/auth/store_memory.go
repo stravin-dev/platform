@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
@@ -910,6 +911,26 @@ func (s *MemoryStore) DeleteDirectoryGroup(_ context.Context, tenantID, groupID 
 
 // --- User Profiles & Follows ---
 
+func cloneSettingsMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func cloneTeam(t OrgTeam) OrgTeam {
+	t.Settings = cloneSettingsMap(t.Settings)
+	return t
+}
+
 func (s *MemoryStore) UpsertUserProfile(_ context.Context, p UserProfile) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -918,6 +939,7 @@ func (s *MemoryStore) UpsertUserProfile(_ context.Context, p UserProfile) error 
 		p.ID = existing.ID
 	}
 	p.PinnedRepoIDs = append([]string(nil), p.PinnedRepoIDs...)
+	p.Settings = cloneSettingsMap(p.Settings)
 	s.userProfiles[tk] = p
 	return nil
 }
@@ -930,6 +952,7 @@ func (s *MemoryStore) GetUserProfile(_ context.Context, tenantID, principalID st
 		return UserProfile{}, ErrNotFound
 	}
 	p.PinnedRepoIDs = append([]string(nil), p.PinnedRepoIDs...)
+	p.Settings = cloneSettingsMap(p.Settings)
 	return p, nil
 }
 
@@ -1004,6 +1027,7 @@ func cloneOrg(org Organization) Organization {
 	org.FullPath = orgFullPath(org)
 	org.PinnedRepoIDs = nonNilStringSlice(org.PinnedRepoIDs)
 	org.AncestorIDs = nonNilStringSlice(org.AncestorIDs)
+	org.Settings = cloneSettingsMap(org.Settings)
 	return org
 }
 
@@ -1711,7 +1735,40 @@ func (s *MemoryStore) CreateOrgTeam(_ context.Context, team OrgTeam) error {
 			return ErrConflict
 		}
 	}
-	s.orgTeams[tenantKey{team.TenantID, team.ID}] = team
+	s.orgTeams[tenantKey{team.TenantID, team.ID}] = cloneTeam(team)
+	return nil
+}
+
+func (s *MemoryStore) UpdateOrgTeam(_ context.Context, team OrgTeam) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{team.TenantID, team.ID}
+	if _, ok := s.orgTeams[tk]; !ok {
+		return ErrNotFound
+	}
+	s.orgTeams[tk] = cloneTeam(team)
+	return nil
+}
+
+func (s *MemoryStore) DeleteOrgTeam(_ context.Context, tenantID, orgID, teamID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, teamID}
+	existing, ok := s.orgTeams[tk]
+	if !ok || existing.OrgID != orgID {
+		return ErrNotFound
+	}
+	delete(s.orgTeams, tk)
+	for mk, tm := range s.orgTeamMembers {
+		if mk.tenantID == tenantID && tm.TeamID == teamID {
+			delete(s.orgTeamMembers, mk)
+		}
+	}
+	for bk, b := range s.teamRoleBindings {
+		if bk.tenantID == tenantID && b.TeamID == teamID {
+			delete(s.teamRoleBindings, bk)
+		}
+	}
 	return nil
 }
 
@@ -1722,7 +1779,7 @@ func (s *MemoryStore) GetOrgTeamByID(_ context.Context, tenantID, teamID string)
 	if !ok {
 		return OrgTeam{}, ErrNotFound
 	}
-	return team, nil
+	return cloneTeam(team), nil
 }
 
 func (s *MemoryStore) GetOrgTeamBySlug(_ context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
@@ -1730,7 +1787,7 @@ func (s *MemoryStore) GetOrgTeamBySlug(_ context.Context, tenantID, orgID, slug 
 	defer s.mu.RUnlock()
 	for tk, team := range s.orgTeams {
 		if tk.tenantID == tenantID && team.OrgID == orgID && strings.EqualFold(team.Slug, slug) {
-			return team, nil
+			return cloneTeam(team), nil
 		}
 	}
 	return OrgTeam{}, ErrNotFound
@@ -1742,7 +1799,7 @@ func (s *MemoryStore) ListOrgTeams(_ context.Context, tenantID, orgID string) ([
 	var out []OrgTeam
 	for tk, team := range s.orgTeams {
 		if tk.tenantID == tenantID && team.OrgID == orgID {
-			out = append(out, team)
+			out = append(out, cloneTeam(team))
 		}
 	}
 	return out, nil
@@ -1751,8 +1808,13 @@ func (s *MemoryStore) ListOrgTeams(_ context.Context, tenantID, orgID string) ([
 func (s *MemoryStore) AddOrgTeamMember(_ context.Context, tm OrgTeamMember) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.TrimSpace(tm.Role) == "" {
+		tm.Role = "member"
+	}
 	tk := tenantKey{tm.TenantID, tm.TeamID + ":" + tm.PrincipalID}
-	if _, exists := s.orgTeamMembers[tk]; exists {
+	if existing, exists := s.orgTeamMembers[tk]; exists {
+		existing.Role = tm.Role
+		s.orgTeamMembers[tk] = existing
 		return nil
 	}
 	s.orgTeamMembers[tk] = tm

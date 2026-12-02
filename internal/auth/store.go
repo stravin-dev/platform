@@ -114,6 +114,8 @@ type Store interface {
 	ListOrgMembershipsByOrg(ctx context.Context, tenantID, orgID string) ([]OrgMembership, error)
 	ListOrgMembershipsByPrincipal(ctx context.Context, tenantID, principalID string) ([]OrgMembership, error)
 	CreateOrgTeam(ctx context.Context, team OrgTeam) error
+	UpdateOrgTeam(ctx context.Context, team OrgTeam) error
+	DeleteOrgTeam(ctx context.Context, tenantID, orgID, teamID string) error
 	GetOrgTeamByID(ctx context.Context, tenantID, teamID string) (OrgTeam, error)
 	GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error)
 	ListOrgTeams(ctx context.Context, tenantID, orgID string) ([]OrgTeam, error)

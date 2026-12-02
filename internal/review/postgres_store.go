@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -30,7 +31,8 @@ func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS hidden_reason TEXT NOT NULL DEFAULT '';
-ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;`
+ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+ALTER TABLE review.repositories ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;`
 	if _, err := s.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure review schema: %w", err)
 	}
@@ -678,19 +680,19 @@ func (s *PostgresStore) GetCommitSignature(ctx context.Context, tenantID, repoID
 
 const repoSelectColumns = `
 	tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
-	license_spdx, homepage_url, visibility, default_branch, languages_json,
+	license_spdx, homepage_url, visibility, default_branch, languages_json, COALESCE(settings_json, '{}'::jsonb),
 	latest_release_tag, latest_release_published_at, release_count,
 	star_count, watch_count, open_pr_count, ci_status, updated_at, created_at`
 
 func scanRepository(row pgx.Row) (*Repository, error) {
 	var r Repository
 	var ownerType, visibility, ciStatus string
-	var langsRaw []byte
+	var langsRaw, settingsRaw []byte
 	var relPublishedAt sql.NullTime
 
 	err := row.Scan(
 		&r.TenantID, &r.ID, &ownerType, &r.OwnerSlug, &r.Name, &r.CoreTenantID, &r.CoreRepoID, &r.Description, &r.Topics,
-		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw,
+		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw, &settingsRaw,
 		&r.LatestReleaseTag, &relPublishedAt, &r.ReleaseCount,
 		&r.StarCount, &r.WatchCount, &r.OpenPRCount, &ciStatus, &r.UpdatedAt, &r.CreatedAt,
 	)
@@ -715,6 +717,12 @@ func scanRepository(row pgx.Row) (*Repository, error) {
 	if len(langsRaw) > 0 {
 		_ = json.Unmarshal(langsRaw, &r.Languages)
 	}
+	if len(settingsRaw) > 0 {
+		var parsed map[string]any
+		if err := json.Unmarshal(settingsRaw, &parsed); err == nil && len(parsed) > 0 {
+			r.Settings = parsed
+		}
+	}
 	return &r, nil
 }
 
@@ -727,23 +735,34 @@ func nonNilStringSlice(in []string) []string {
 	return out
 }
 
+func marshalSettingsJSON(m map[string]any) ([]byte, error) {
+	if len(m) == 0 {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(m)
+}
+
 func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) error {
 	langsRaw, err := json.Marshal(r.Languages)
 	if err != nil {
 		return fmt.Errorf("marshal languages_json: %w", err)
 	}
+	settingsRaw, err := marshalSettingsJSON(r.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal settings_json: %w", err)
+	}
 	topics := nonNilStringSlice(r.Topics)
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
 			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
-			license_spdx, homepage_url, visibility, default_branch, languages_json,
+			license_spdx, homepage_url, visibility, default_branch, languages_json, settings_json,
 			latest_release_tag, latest_release_published_at, release_count,
 			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
-			$10, $11, $12, $13, $14::jsonb,
-			$15, $16, $17,
-			$18, $19, $20, $21, $22, $23
+			$10, $11, $12, $13, $14::jsonb, $15::jsonb,
+			$16, $17, $18,
+			$19, $20, $21, $22, $23, $24
 		)
 		ON CONFLICT (tenant_id, owner_slug, name)
 		DO UPDATE SET
@@ -757,6 +776,7 @@ func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) err
 			visibility = EXCLUDED.visibility,
 			default_branch = EXCLUDED.default_branch,
 			languages_json = EXCLUDED.languages_json,
+			settings_json = CASE WHEN EXCLUDED.settings_json <> '{}'::jsonb THEN EXCLUDED.settings_json ELSE review.repositories.settings_json END,
 			latest_release_tag = EXCLUDED.latest_release_tag,
 			latest_release_published_at = EXCLUDED.latest_release_published_at,
 			release_count = EXCLUDED.release_count,
@@ -768,7 +788,7 @@ func (s *PostgresStore) UpsertRepository(ctx context.Context, r *Repository) err
 		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
 		r.CoreTenantID, r.CoreRepoID,
 		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
-		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
+		string(langsRaw), string(settingsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
 		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
 	)
 	if err != nil {
@@ -782,24 +802,28 @@ func (s *PostgresStore) CreateRepository(ctx context.Context, r *Repository) err
 	if err != nil {
 		return fmt.Errorf("marshal languages_json: %w", err)
 	}
+	settingsRaw, err := marshalSettingsJSON(r.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal settings_json: %w", err)
+	}
 	topics := nonNilStringSlice(r.Topics)
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO review.repositories (
 			tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
-			license_spdx, homepage_url, visibility, default_branch, languages_json,
+			license_spdx, homepage_url, visibility, default_branch, languages_json, settings_json,
 			latest_release_tag, latest_release_published_at, release_count,
 			star_count, watch_count, open_pr_count, ci_status, updated_at, created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
-			$10, $11, $12, $13, $14::jsonb,
-			$15, $16, $17,
-			$18, $19, $20, $21, $22, $23
+			$10, $11, $12, $13, $14::jsonb, $15::jsonb,
+			$16, $17, $18,
+			$19, $20, $21, $22, $23, $24
 		)
 		ON CONFLICT (tenant_id, owner_slug, name) DO NOTHING`,
 		r.TenantID, r.ID, string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
 		r.CoreTenantID, r.CoreRepoID,
 		r.Description, topics, r.LicenseSPDX, r.HomepageURL, string(r.Visibility), r.DefaultBranch,
-		string(langsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
+		string(langsRaw), string(settingsRaw), r.LatestReleaseTag, r.LatestReleasePublishedAt, r.ReleaseCount,
 		r.StarCount, r.WatchCount, r.OpenPRCount, string(r.CIStatus), r.UpdatedAt, r.CreatedAt,
 	)
 	if err != nil {
@@ -807,6 +831,40 @@ func (s *PostgresStore) CreateRepository(ctx context.Context, r *Repository) err
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: repository %s/%s already exists", ErrConflict, strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name))
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpdateRepository(ctx context.Context, tenantID, oldOwnerSlug, oldName string, r *Repository) error {
+	settingsRaw, err := marshalSettingsJSON(r.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal settings_json: %w", err)
+	}
+	topics := nonNilStringSlice(r.Topics)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE review.repositories
+		SET name = $4,
+		    description = $5,
+		    topics = $6,
+		    homepage_url = $7,
+		    visibility = $8,
+		    default_branch = $9,
+		    settings_json = $10::jsonb,
+		    updated_at = $11
+		WHERE tenant_id = $1 AND owner_slug = $2 AND name = $3`,
+		tenantID, strings.ToLower(oldOwnerSlug), strings.ToLower(oldName),
+		strings.ToLower(r.Name), r.Description, topics, r.HomepageURL,
+		string(r.Visibility), r.DefaultBranch, string(settingsRaw), r.UpdatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return fmt.Errorf("%w: repository %s/%s already exists", ErrConflict, strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name))
+		}
+		return fmt.Errorf("update repository: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

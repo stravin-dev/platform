@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -24,8 +25,9 @@ import (
 type RepoVisibility string
 
 const (
-	RepoVisibilityPublic  RepoVisibility = "public"
-	RepoVisibilityPrivate RepoVisibility = "private"
+	RepoVisibilityPublic   RepoVisibility = "public"
+	RepoVisibilityPrivate  RepoVisibility = "private"
+	RepoVisibilityInternal RepoVisibility = "internal"
 )
 
 // RepoOwnerType classifies whether a repository is owned by a user or an organization.
@@ -86,6 +88,7 @@ type Repository struct {
 	Visibility               RepoVisibility   `json:"visibility"`
 	DefaultBranch            string           `json:"default_branch"`
 	Languages                map[string]int64 `json:"languages"`
+	Settings                 map[string]any   `json:"settings,omitempty"`
 	LatestReleaseTag         string           `json:"latest_release_tag,omitempty"`
 	LatestReleasePublishedAt *time.Time       `json:"latest_release_published_at,omitempty"`
 	ReleaseCount             int              `json:"release_count"`
@@ -185,6 +188,7 @@ type UpsertRepositoryInput struct {
 	Visibility               RepoVisibility   `json:"visibility"`
 	DefaultBranch            string           `json:"default_branch"`
 	Languages                map[string]int64 `json:"languages"`
+	Settings                 map[string]any   `json:"settings,omitempty"`
 	LatestReleaseTag         string           `json:"latest_release_tag,omitempty"`
 	LatestReleasePublishedAt *time.Time       `json:"latest_release_published_at,omitempty"`
 	ReleaseCount             int              `json:"release_count"`
@@ -365,8 +369,10 @@ func normalizeRepoVisibility(v RepoVisibility) (RepoVisibility, error) {
 		return RepoVisibilityPrivate, nil
 	case RepoVisibilityPublic:
 		return RepoVisibilityPublic, nil
+	case RepoVisibilityInternal:
+		return RepoVisibilityInternal, nil
 	default:
-		return "", fmt.Errorf("%w: visibility must be public or private", ErrInvalidArgument)
+		return "", fmt.Errorf("%w: visibility must be public, private, or internal", ErrInvalidArgument)
 	}
 }
 
@@ -414,6 +420,7 @@ func cloneRepository(r *Repository) *Repository {
 	} else {
 		cp.Languages = map[string]int64{}
 	}
+	cp.Settings = cloneSettingsMap(r.Settings)
 	if r.LatestReleasePublishedAt != nil {
 		t := *r.LatestReleasePublishedAt
 		cp.LatestReleasePublishedAt = &t
@@ -422,6 +429,21 @@ func cloneRepository(r *Repository) *Repository {
 		cp.FullName = cp.OwnerSlug + "/" + cp.Name
 	}
 	return &cp
+}
+
+func cloneSettingsMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // UpsertRepository creates or updates a repository catalog record in the caller's tenant.

@@ -16,6 +16,30 @@ const signedInSession: SessionUser = {
 };
 
 function makeClient() {
+  let repoState: Record<string, unknown> = {
+    id: "repo-1",
+    tenant_id: "default",
+    owner_type: "org",
+    owner_slug: "acme",
+    name: "platform",
+    full_name: "acme/platform",
+    description: "Stravin core platform",
+    topics: [],
+    license_spdx: "Apache-2.0",
+    homepage_url: "",
+    visibility: "private",
+    default_branch: "main",
+    languages: {},
+    settings: {},
+    release_count: 0,
+    star_count: 0,
+    watch_count: 0,
+    open_pr_count: 0,
+    ci_status: "passing",
+    updated_at: "2026-12-01T00:00:00Z",
+    created_at: "2026-11-01T00:00:00Z",
+  };
+
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -23,30 +47,9 @@ function makeClient() {
     if (url.includes("/overview") && method === "GET") {
       return new Response(
         JSON.stringify({
-          repository: {
-            id: "repo-1",
-            tenant_id: "default",
-            owner_type: "org",
-            owner_slug: "acme",
-            name: "platform",
-            full_name: "acme/platform",
-            description: "Stravin core platform",
-            topics: [],
-            license_spdx: "Apache-2.0",
-            homepage_url: "",
-            visibility: "private",
-            default_branch: "main",
-            languages: {},
-            release_count: 0,
-            star_count: 0,
-            watch_count: 0,
-            open_pr_count: 0,
-            ci_status: "passing",
-            updated_at: "2026-12-01T00:00:00Z",
-            created_at: "2026-11-01T00:00:00Z",
-          },
-          ref: "main",
-          default_branch: "main",
+          repository: repoState,
+          ref: String(repoState.default_branch ?? "main"),
+          default_branch: String(repoState.default_branch ?? "main"),
           branch_count: 2,
           tag_count: 1,
           refs: [
@@ -60,6 +63,29 @@ function makeClient() {
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
+    }
+
+    if (url.startsWith("/api/v1/orgs/") && url.includes("/repos/") && method === "PATCH") {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const nextSettings =
+        body.settings && typeof body.settings === "object"
+          ? {
+              ...((repoState.settings as Record<string, unknown>) ?? {}),
+              ...(body.settings as Record<string, unknown>),
+            }
+          : repoState.settings;
+      repoState = {
+        ...repoState,
+        ...body,
+        settings: nextSettings,
+      };
+      if (typeof body.name === "string" && body.name.trim()) {
+        repoState.full_name = `${String(repoState.owner_slug)}/${body.name.trim()}`;
+      }
+      return new Response(JSON.stringify(repoState), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
     if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
@@ -222,10 +248,12 @@ describe("RepoSettingsPage", () => {
     expect(renameBtn).toBeEnabled();
     expect(saveDetailsBtn).toBeDisabled();
 
-    // Clicking Rename saves and resets button to disabled
+    // Clicking Rename saves via PATCH and resets button to disabled
     fireEvent.click(renameBtn);
-    expect(renameBtn).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent('Repository renamed to "platform-v2".');
+    await waitFor(() => {
+      expect(renameBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent('Repository renamed to "platform-v2".');
+    });
 
     // Modifying description enables Save details and persists via PATCH /api/v1/orgs/{org}/repos/{repo}
     fireEvent.change(descField, { target: { value: "Updated platform description" } });
@@ -235,7 +263,7 @@ describe("RepoSettingsPage", () => {
       expect(saveDetailsBtn).toBeDisabled();
     });
     const patchCall = fetchMock.mock.calls.find(
-      ([u, init]) => String(u) === "/api/v1/orgs/acme/repos/platform" && init?.method === "PATCH",
+      ([u, init]) => String(u) === "/api/v1/orgs/acme/repos/platform-v2" && init?.method === "PATCH",
     );
     expect(patchCall).toBeDefined();
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
@@ -248,14 +276,53 @@ describe("RepoSettingsPage", () => {
     fireEvent.click(immutabilityCheckbox);
     expect(saveReleasesBtn).toBeEnabled();
     fireEvent.click(saveReleasesBtn);
-    expect(saveReleasesBtn).toBeDisabled();
+    await waitFor(() => {
+      expect(saveReleasesBtn).toBeDisabled();
+    });
 
     // Toggling a feature enables Save features and resets after save
     const issuesCheckbox = screen.getByLabelText("Enable Issues");
     fireEvent.click(issuesCheckbox);
     expect(saveFeaturesBtn).toBeEnabled();
     fireEvent.click(saveFeaturesBtn);
-    expect(saveFeaturesBtn).toBeDisabled();
+    await waitFor(() => {
+      expect(saveFeaturesBtn).toBeDisabled();
+    });
+  });
+
+  it("persists repository description and settings via PATCH and hydrates them on reload", async () => {
+    const { client, fetchMock } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const descField = await screen.findByDisplayValue("Stravin core platform");
+    fireEvent.change(descField, { target: { value: "Persisted across reloads" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save details" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Saved repository description and private visibility.",
+      );
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, init]) =>
+          String(u) === "/api/v1/orgs/acme/repos/platform" && init?.method === "PATCH",
+      ),
+    ).toBe(true);
+
+    // Simulate full page reload by unmounting and remounting with same stateful backend
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByDisplayValue("Persisted across reloads")).toBeInTheDocument();
   });
 
   it("tracks dirty state on Branches policy and persists via setBranchPolicy", async () => {
@@ -446,9 +513,11 @@ describe("RepoSettingsPage", () => {
     expect(saveDefaultBranchBtn).toBeEnabled();
 
     fireEvent.click(saveDefaultBranchBtn);
-    expect(saveDefaultBranchBtn).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      'Default branch updated to "layer-1".',
-    );
+    await waitFor(() => {
+      expect(saveDefaultBranchBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Default branch updated to "layer-1".',
+      );
+    });
   });
 });
