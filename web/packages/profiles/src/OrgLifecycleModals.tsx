@@ -403,14 +403,26 @@ export function DeleteOrgModal({
 
 // --- Create Repository Page (/new) ---
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export function sanitizeReturnTo(value?: string): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (trimmed.includes("\\") || CONTROL_CHAR_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
 export interface CreateRepoPageProps {
   defaultOwner?: string;
+  returnTo?: string;
   onNavigate?: (path: string) => void;
   client?: StravinApiClient;
 }
 
 export function CreateRepoPage({
   defaultOwner,
+  returnTo,
   onNavigate,
   client = apiClient,
 }: CreateRepoPageProps) {
@@ -502,7 +514,7 @@ export function CreateRepoPage({
   }
 
   if (!session.authenticated) {
-    const returnTo =
+    const authReturnTo =
       typeof window !== "undefined"
         ? window.location.pathname + window.location.search
         : "/new";
@@ -512,7 +524,7 @@ export function CreateRepoPage({
           title="Sign in to create a repository"
           description="You must be signed in to create repositories under your personal namespace or an organization."
           action={
-            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin", { returnTo })}>
+            <Button variant="primary" size="sm" onClick={() => openAuthModal("signin", { returnTo: authReturnTo })}>
               Sign in
             </Button>
           }
@@ -554,6 +566,35 @@ export function CreateRepoPage({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCancel = () => {
+    const safeReturnTo =
+      sanitizeReturnTo(returnTo) ??
+      (typeof window !== "undefined"
+        ? sanitizeReturnTo(new URLSearchParams(window.location.search).get("returnTo") ?? undefined)
+        : null);
+    if (safeReturnTo) {
+      navigateTo(safeReturnTo, onNavigate);
+      return;
+    }
+    const trimmedOwner = defaultOwner?.trim();
+    if (trimmedOwner) {
+      const encodedOwner = trimmedOwner
+        .split("/")
+        .filter(Boolean)
+        .map(encodeURIComponent)
+        .join("/");
+      if (encodedOwner) {
+        navigateTo(`/${encodedOwner}?tab=repositories`, onNavigate);
+        return;
+      }
+    }
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    navigateTo("/", onNavigate);
   };
 
   return (
@@ -723,12 +764,7 @@ export function CreateRepoPage({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() =>
-              navigateTo(
-                username ? `/${encodeURIComponent(username)}` : "/",
-                onNavigate,
-              )
-            }
+            onClick={handleCancel}
           >
             Cancel
           </Button>

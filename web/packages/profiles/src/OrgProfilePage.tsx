@@ -435,6 +435,11 @@ export function OrgProfilePage({
     }
   };
 
+  const orgReturnPath =
+    tab === "overview"
+      ? `/${encodePathSegments(orgFullPath)}`
+      : `/${encodePathSegments(orgFullPath)}?tab=${tab}`;
+
   const renderRepoList = (showSidebar: boolean) => (
     <RepositoriesListView
       repos={repos}
@@ -445,7 +450,11 @@ export function OrgProfilePage({
       canAdmin={isAdmin}
       showSidebar={showSidebar}
       onSelectRepo={(repo) => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
-      onCreateRepo={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
+      onCreateRepo={() =>
+        go(
+          `/new?owner=${encodeURIComponent(orgFullPath)}&returnTo=${encodeURIComponent(orgReturnPath)}`,
+        )
+      }
     />
   );
 

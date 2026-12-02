@@ -15,6 +15,7 @@ import {
   CreateOrgPage,
   CreateRepoPage,
   OrgProfilePage,
+  sanitizeReturnTo,
 } from "./index";
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -180,6 +181,123 @@ describe("CreateRepoPage", () => {
     await waitFor(() => {
       expect(onNavigate).toHaveBeenCalledWith("/acme/sdk");
     });
+  });
+
+  it("navigates to safe returnTo on Cancel instead of user profile", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "member", csrf_token: "tok1" });
+      }
+      if (url.endsWith("/api/v1/users/benwart/orgs")) {
+        return jsonResponse({ organizations: USER_ORGS });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <CreateRepoPage
+          client={client}
+          defaultOwner="acme"
+          returnTo="/acme?tab=repositories"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(cancelBtn);
+
+    expect(onNavigate).toHaveBeenCalledWith("/acme?tab=repositories");
+    expect(onNavigate).not.toHaveBeenCalledWith("/benwart");
+  });
+
+  it("falls back to defaultOwner repositories tab on Cancel when returnTo is absent", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "member", csrf_token: "tok1" });
+      }
+      if (url.endsWith("/api/v1/users/benwart/orgs")) {
+        return jsonResponse({ organizations: USER_ORGS });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+    window.history.replaceState(null, "", "/new?owner=acme%2Feng");
+
+    render(
+      <AuthProvider client={client}>
+        <CreateRepoPage client={client} defaultOwner="acme/eng" onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(cancelBtn);
+
+    expect(onNavigate).toHaveBeenCalledWith("/acme/eng?tab=repositories");
+  });
+
+  it("rejects unsafe external returnTo values and never navigates to them", async () => {
+    expect(sanitizeReturnTo("/acme?tab=repositories")).toBe("/acme?tab=repositories");
+    expect(sanitizeReturnTo("https://evil.com")).toBeNull();
+    expect(sanitizeReturnTo("//evil.com")).toBeNull();
+    expect(sanitizeReturnTo("/\\evil.com")).toBeNull();
+    expect(sanitizeReturnTo("/acme\nLocation: https://evil.com")).toBeNull();
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "member", csrf_token: "tok1" });
+      }
+      if (url.endsWith("/api/v1/users/benwart/orgs")) {
+        return jsonResponse({ organizations: USER_ORGS });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+    window.history.replaceState(null, "", "/new?returnTo=%2F%2Fevil.com");
+
+    const { rerender } = render(
+      <AuthProvider client={client}>
+        <CreateRepoPage
+          client={client}
+          defaultOwner="acme"
+          returnTo="https://evil.com"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(cancelBtn);
+    expect(onNavigate).toHaveBeenCalledWith("/acme?tab=repositories");
+    expect(onNavigate).not.toHaveBeenCalledWith("https://evil.com");
+    expect(onNavigate).not.toHaveBeenCalledWith("//evil.com");
+
+    onNavigate.mockClear();
+    rerender(
+      <AuthProvider client={client}>
+        <CreateRepoPage
+          client={client}
+          defaultOwner="acme"
+          returnTo="//evil.com"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onNavigate).toHaveBeenCalledWith("/acme?tab=repositories");
+    expect(onNavigate).not.toHaveBeenCalledWith("//evil.com");
   });
 });
 

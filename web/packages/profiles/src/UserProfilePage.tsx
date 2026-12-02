@@ -610,7 +610,11 @@ export function UserProfilePage({
                       <Button
                         size="sm"
                         variant="secondary"
-                        onClick={() => go("/new")}
+                        onClick={() =>
+                          go(
+                            `/new?returnTo=${encodeURIComponent(`/${encodeURIComponent(profile.username)}`)}`,
+                          )
+                        }
                       >
                         + New Repository
                       </Button>
@@ -763,7 +767,11 @@ export function UserProfilePage({
               canCreateRepo={isSelf}
               canAdmin={isSelf}
               onSelectRepo={(repo) => go(`/${repo.owner_slug}/${repo.name}`)}
-              onCreateRepo={() => go("/new")}
+              onCreateRepo={() =>
+                go(
+                  `/new?returnTo=${encodeURIComponent(`/${encodeURIComponent(profile.username)}?tab=repositories`)}`,
+                )
+              }
             />
           )}
 
