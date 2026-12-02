@@ -371,6 +371,10 @@ func cloneInlineComment(c *InlineComment) *InlineComment {
 		t := *c.ResolvedAt
 		cp.ResolvedAt = &t
 	}
+	if c.UpdatedAt != nil {
+		t := *c.UpdatedAt
+		cp.UpdatedAt = &t
+	}
 	return &cp
 }
 
@@ -386,6 +390,59 @@ func (m *MemoryStore) CreateInlineComment(_ context.Context, comment *InlineComm
 	}
 	m.comments[k] = append(m.comments[k], cloneInlineComment(comment))
 	return nil
+}
+
+func (m *MemoryStore) GetInlineComment(_ context.Context, tenantID, prID, commentID string) (*InlineComment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	for _, c := range m.comments[k] {
+		if c.ID == commentID {
+			cp := *c
+			if c.UpdatedAt != nil {
+				t := *c.UpdatedAt
+				cp.UpdatedAt = &t
+			}
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) UpdateInlineComment(_ context.Context, comment *InlineComment) error {
+	if comment == nil || comment.TenantID == "" || comment.PullRequestID == "" || comment.ID == "" {
+		return fmt.Errorf("%w: tenant_id, pull_request_id, and id are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: comment.TenantID, id: comment.PullRequestID}
+	list := m.comments[k]
+	for i, existing := range list {
+		if existing.ID == comment.ID {
+			cp := *comment
+			if comment.UpdatedAt != nil {
+				t := *comment.UpdatedAt
+				cp.UpdatedAt = &t
+			}
+			list[i] = &cp
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *MemoryStore) DeleteInlineComment(_ context.Context, tenantID, prID, commentID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	list := m.comments[k]
+	for i, existing := range list {
+		if existing.ID == commentID {
+			m.comments[k] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return ErrNotFound
 }
 
 func (m *MemoryStore) ListInlineComments(_ context.Context, tenantID, prID string) ([]*InlineComment, error) {

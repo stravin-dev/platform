@@ -28,7 +28,9 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
 	const ddl = `
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_by TEXT NOT NULL DEFAULT '';
-ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;`
+ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
+ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS hidden_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;`
 	if _, err := s.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure review schema: %w", err)
 	}
@@ -485,10 +487,12 @@ func (s *PostgresStore) CreateInlineComment(ctx context.Context, c *InlineCommen
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO review.inline_comments (
 			tenant_id, id, pull_request_id, thread_id, author_id,
-			file_path, line_number, commit_oid, body, resolved, resolved_by, resolved_at, outdated, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			file_path, line_number, commit_oid, body, hidden_reason,
+			resolved, resolved_by, resolved_at, outdated, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		c.TenantID, c.ID, c.PullRequestID, c.ThreadID, c.AuthorID,
-		c.FilePath, c.LineNumber, c.CommitOID, c.Body, c.Resolved, c.ResolvedBy, c.ResolvedAt, c.Outdated, c.CreatedAt,
+		c.FilePath, c.LineNumber, c.CommitOID, c.Body, c.HiddenReason,
+		c.Resolved, c.ResolvedBy, c.ResolvedAt, c.Outdated, c.CreatedAt, c.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert inline comment: %w", err)
@@ -496,11 +500,70 @@ func (s *PostgresStore) CreateInlineComment(ctx context.Context, c *InlineCommen
 	return nil
 }
 
+func (s *PostgresStore) GetInlineComment(ctx context.Context, tenantID, prID, commentID string) (*InlineComment, error) {
+	var c InlineComment
+	var resolvedAt sql.NullTime
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, pull_request_id, thread_id, author_id,
+		       file_path, line_number, commit_oid, body, hidden_reason, resolved,
+		       COALESCE(resolved_by, ''), resolved_at, outdated, created_at, updated_at
+		FROM review.inline_comments
+		WHERE tenant_id = $1 AND pull_request_id = $2 AND id = $3`,
+		tenantID, prID, commentID,
+	).Scan(
+		&c.TenantID, &c.ID, &c.PullRequestID, &c.ThreadID, &c.AuthorID,
+		&c.FilePath, &c.LineNumber, &c.CommitOID, &c.Body, &c.HiddenReason, &c.Resolved,
+		&c.ResolvedBy, &resolvedAt, &c.Outdated, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get inline comment: %w", err)
+	}
+	if resolvedAt.Valid {
+		t := resolvedAt.Time
+		c.ResolvedAt = &t
+	}
+	return &c, nil
+}
+
+func (s *PostgresStore) UpdateInlineComment(ctx context.Context, c *InlineComment) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE review.inline_comments
+		SET body = $4, hidden_reason = $5, updated_at = $6
+		WHERE tenant_id = $1 AND pull_request_id = $2 AND id = $3`,
+		c.TenantID, c.PullRequestID, c.ID, c.Body, c.HiddenReason, c.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("update inline comment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteInlineComment(ctx context.Context, tenantID, prID, commentID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM review.inline_comments
+		WHERE tenant_id = $1 AND pull_request_id = $2 AND id = $3`,
+		tenantID, prID, commentID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete inline comment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *PostgresStore) ListInlineComments(ctx context.Context, tenantID, prID string) ([]*InlineComment, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT tenant_id, id, pull_request_id, thread_id, author_id,
-		       file_path, line_number, commit_oid, body, resolved,
-		       COALESCE(resolved_by, ''), resolved_at, outdated, created_at
+		       file_path, line_number, commit_oid, body, hidden_reason, resolved,
+		       COALESCE(resolved_by, ''), resolved_at, outdated, created_at, updated_at
 		FROM review.inline_comments
 		WHERE tenant_id = $1 AND pull_request_id = $2
 		ORDER BY created_at ASC`,
@@ -517,8 +580,8 @@ func (s *PostgresStore) ListInlineComments(ctx context.Context, tenantID, prID s
 		var resolvedAt sql.NullTime
 		if err := rows.Scan(
 			&c.TenantID, &c.ID, &c.PullRequestID, &c.ThreadID, &c.AuthorID,
-			&c.FilePath, &c.LineNumber, &c.CommitOID, &c.Body, &c.Resolved,
-			&c.ResolvedBy, &resolvedAt, &c.Outdated, &c.CreatedAt,
+			&c.FilePath, &c.LineNumber, &c.CommitOID, &c.Body, &c.HiddenReason, &c.Resolved,
+			&c.ResolvedBy, &resolvedAt, &c.Outdated, &c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

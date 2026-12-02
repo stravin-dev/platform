@@ -38,6 +38,9 @@ type Store interface {
 	ListReviews(ctx context.Context, tenantID, prID string) ([]*Review, error)
 
 	CreateInlineComment(ctx context.Context, comment *InlineComment) error
+	GetInlineComment(ctx context.Context, tenantID, prID, commentID string) (*InlineComment, error)
+	UpdateInlineComment(ctx context.Context, comment *InlineComment) error
+	DeleteInlineComment(ctx context.Context, tenantID, prID, commentID string) error
 	ListInlineComments(ctx context.Context, tenantID, prID string) ([]*InlineComment, error)
 	SetThreadResolved(ctx context.Context, tenantID, prID, threadID string, resolved bool, resolvedBy string, resolvedAt *time.Time) (int, error)
 	MarkCommentsOutdated(ctx context.Context, tenantID, prID, activeCommitOID string) (int, error)

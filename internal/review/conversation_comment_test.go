@@ -257,3 +257,191 @@ func TestHTTPConversationCommentsRBACAndValidation(t *testing.T) {
 		t.Fatalf("unexpected listed comments: %+v", listResp.Comments)
 	}
 }
+
+func TestHTTPConversationCommentPatchDeleteRBACAndInlineRejection(t *testing.T) {
+	const (
+		tenantID     = "tenant-http-conv-mutate"
+		authorID     = "usr-author-alice"
+		otherWriteID = "usr-writer-bob"
+		maintainerID = "usr-maintainer-carol"
+		adminID      = "usr-admin-dave"
+		readerID     = "usr-reader-eve"
+	)
+
+	store := NewMemoryStore()
+	svc := NewService(
+		store,
+		WithPrincipalResolver(&convTestPrincipalResolver{
+			usernames: map[string]string{
+				authorID:     "alice",
+				otherWriteID: "bob",
+				maintainerID: "carol",
+				adminID:      "dave",
+				readerID:     "eve",
+			},
+		}),
+	)
+	ctx := tenant.WithTenant(context.Background(), tenantID)
+
+	pr, err := svc.OpenPR(ctx, OpenPRInput{
+		RepoID:        "acme/widgets",
+		Title:         "Comment edit and delete",
+		AuthorID:      authorID,
+		SourceBranch:  "feat/comment-edit",
+		TargetBranch:  "main",
+		HeadCommitOID: "4444444444444444444444444444444444444444",
+		BaseCommitOID: "0000000000000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+
+	conv1, err := svc.CreateInlineComment(ctx, CreateInlineCommentInput{
+		PullRequestID: pr.ID,
+		AuthorID:      authorID,
+		Body:          "Original comment",
+	})
+	if err != nil {
+		t.Fatalf("CreateInlineComment conv1: %v", err)
+	}
+	conv2, err := svc.CreateInlineComment(ctx, CreateInlineCommentInput{
+		PullRequestID: pr.ID,
+		AuthorID:      authorID,
+		Body:          "Second comment",
+	})
+	if err != nil {
+		t.Fatalf("CreateInlineComment conv2: %v", err)
+	}
+	inlineComment, err := svc.CreateInlineComment(ctx, CreateInlineCommentInput{
+		PullRequestID: pr.ID,
+		AuthorID:      authorID,
+		FilePath:      "internal/review/http.go",
+		LineNumber:    10,
+		Body:          "Inline review nit",
+	})
+	if err != nil {
+		t.Fatalf("CreateInlineComment inline: %v", err)
+	}
+
+	checker := &convTestRBACChecker{
+		allowed: map[string]bool{
+			authorID + ":" + rbac.RoleWrite:          true,
+			otherWriteID + ":" + rbac.RoleWrite:      true,
+			maintainerID + ":" + rbac.RoleWrite:      true,
+			maintainerID + ":" + rbac.RoleMaintainer: true,
+			adminID + ":" + rbac.RoleWrite:           true,
+			adminID + ":" + rbac.RoleAdmin:           true,
+			readerID + ":" + rbac.RoleRead:           true,
+		},
+	}
+	handler := NewHandler(svc, WithRBACChecker(checker))
+
+	sendComment := func(method, commentID, actorID string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&buf).Encode(body); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, "/v1/repos/acme%2Fwidgets/pulls/"+pr.ID+"/comments/"+commentID, &buf)
+		req.Header.Set(tenant.HeaderName, tenantID)
+		if actorID != "" {
+			req.Header.Set(rbac.ActorHeaderName, actorID)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reader and non-author writer are rejected with 403 on PATCH and DELETE.
+	if rec := sendComment(http.MethodPatch, conv1.ID, readerID, map[string]any{"body": "Hack"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("reader PATCH status = %d, want 403", rec.Code)
+	}
+	if rec := sendComment(http.MethodPatch, conv1.ID, otherWriteID, map[string]any{"body": "Hack"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-author writer PATCH status = %d, want 403", rec.Code)
+	}
+	if rec := sendComment(http.MethodDelete, conv1.ID, otherWriteID, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-author writer DELETE status = %d, want 403", rec.Code)
+	}
+
+	// Author can edit body via PATCH.
+	editRec := sendComment(http.MethodPatch, conv1.ID, authorID, map[string]any{"body": "Updated **body**"})
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("author PATCH status = %d, want 200 (body=%s)", editRec.Code, editRec.Body.String())
+	}
+	var updated InlineComment
+	if err := json.Unmarshal(editRec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated comment: %v", err)
+	}
+	if updated.Body != "Updated **body**" || updated.UpdatedAt == nil {
+		t.Fatalf("unexpected updated comment: %+v", updated)
+	}
+
+	// Blank body and invalid hidden_reason are rejected with 400.
+	if rec := sendComment(http.MethodPatch, conv1.ID, authorID, map[string]any{"body": "   "}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank body PATCH status = %d, want 400", rec.Code)
+	}
+	if rec := sendComment(http.MethodPatch, conv1.ID, authorID, map[string]any{"hidden_reason": "Bogus"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid hidden_reason PATCH status = %d, want 400", rec.Code)
+	}
+
+	// Maintainer can hide and unhide another author's conversation comment.
+	hideRec := sendComment(http.MethodPatch, conv1.ID, maintainerID, map[string]any{"hidden_reason": "off-topic"})
+	if hideRec.Code != http.StatusOK {
+		t.Fatalf("maintainer hide PATCH status = %d, want 200 (body=%s)", hideRec.Code, hideRec.Body.String())
+	}
+	var hidden InlineComment
+	if err := json.Unmarshal(hideRec.Body.Bytes(), &hidden); err != nil {
+		t.Fatalf("decode hidden comment: %v", err)
+	}
+	if hidden.HiddenReason != "Off-topic" {
+		t.Fatalf("HiddenReason = %q, want %q", hidden.HiddenReason, "Off-topic")
+	}
+
+	unhideRec := sendComment(http.MethodPatch, conv1.ID, adminID, map[string]any{"hidden_reason": ""})
+	if unhideRec.Code != http.StatusOK {
+		t.Fatalf("admin unhide PATCH status = %d, want 200 (body=%s)", unhideRec.Code, unhideRec.Body.String())
+	}
+	var unhidden InlineComment
+	if err := json.Unmarshal(unhideRec.Body.Bytes(), &unhidden); err != nil {
+		t.Fatalf("decode unhidden comment: %v", err)
+	}
+	if unhidden.HiddenReason != "" {
+		t.Fatalf("HiddenReason after unhide = %q, want empty", unhidden.HiddenReason)
+	}
+
+	// Inline code review comments MUST reject PATCH and DELETE even by the author or admin.
+	if rec := sendComment(http.MethodPatch, inlineComment.ID, authorID, map[string]any{"body": "Edited inline"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("inline comment PATCH status = %d, want 400", rec.Code)
+	}
+	if rec := sendComment(http.MethodDelete, inlineComment.ID, adminID, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("inline comment DELETE status = %d, want 400", rec.Code)
+	}
+
+	// Verify comment_count starts at 3, then decrements on each conversation comment DELETE.
+	gotPR, err := svc.GetPR(ctx, pr.ID)
+	if err != nil || gotPR.CommentCount != 3 {
+		t.Fatalf("initial CommentCount = %d (err=%v), want 3", gotPR.CommentCount, err)
+	}
+
+	if rec := sendComment(http.MethodDelete, conv1.ID, authorID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("author DELETE status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	gotPR, err = svc.GetPR(ctx, pr.ID)
+	if err != nil || gotPR.CommentCount != 2 {
+		t.Fatalf("CommentCount after author DELETE = %d (err=%v), want 2", gotPR.CommentCount, err)
+	}
+
+	// Admin can delete another author's conversation comment.
+	if rec := sendComment(http.MethodDelete, conv2.ID, adminID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	gotPR, err = svc.GetPR(ctx, pr.ID)
+	if err != nil || gotPR.CommentCount != 1 {
+		t.Fatalf("CommentCount after admin DELETE = %d (err=%v), want 1", gotPR.CommentCount, err)
+	}
+}

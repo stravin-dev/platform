@@ -327,12 +327,14 @@ export interface InlineComment {
   line_number: number;
   commit_oid: string;
   body: string;
+  hidden_reason?: string;
   resolved: boolean;
   resolved_by?: string;
   resolved_by_username?: string;
   resolved_at?: string;
   outdated: boolean;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface ThreadResolutionResponse {
@@ -1648,6 +1650,28 @@ export class StravinApiClient {
     return this.request<InlineComment>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/comments`,
       { method: "POST", body: input },
+    );
+  }
+
+  updatePRComment(
+    repoId: string,
+    prId: string,
+    commentId: string,
+    input: {
+      body?: string;
+      hidden_reason?: string;
+    },
+  ): Promise<InlineComment> {
+    return this.request<InlineComment>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "PATCH", body: input },
+    );
+  }
+
+  deletePRComment(repoId: string, prId: string, commentId: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "DELETE" },
     );
   }
 

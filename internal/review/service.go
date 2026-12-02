@@ -177,6 +177,15 @@ type CreateInlineCommentInput struct {
 	Body          string `json:"body"`
 }
 
+// UpdateConversationCommentInput updates the body and/or hidden_reason of a
+// standard PR conversation comment. Pointer fields distinguish omitted from set.
+type UpdateConversationCommentInput struct {
+	PullRequestID string  `json:"-"`
+	CommentID     string  `json:"-"`
+	Body          *string `json:"body,omitempty"`
+	HiddenReason  *string `json:"hidden_reason,omitempty"`
+}
+
 // OpenPR creates a pull request and automatically resolves branch-on-branch stack links.
 func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, error) {
 	tenantID, err := tenant.FromContext(ctx)
@@ -1097,6 +1106,96 @@ func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommen
 	}
 	s.enrichInlineComment(ctx, tenantID, comment)
 	return comment, nil
+}
+
+// GetInlineComment returns a single PR comment by ID.
+func (s *Service) GetInlineComment(ctx context.Context, prID, commentID string) (*InlineComment, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(commentID) == "" {
+		return nil, fmt.Errorf("%w: comment_id is required", ErrInvalidArgument)
+	}
+	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
+		return nil, err
+	}
+	comment, err := s.store.GetInlineComment(ctx, tenantID, prID, commentID)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichInlineComment(ctx, tenantID, comment)
+	return comment, nil
+}
+
+// UpdateConversationComment updates the body and/or hidden_reason of a standard
+// PR conversation comment. Inline code review comments cannot be edited here.
+func (s *Service) UpdateConversationComment(ctx context.Context, in UpdateConversationCommentInput) (*InlineComment, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	commentID := strings.TrimSpace(in.CommentID)
+	if commentID == "" {
+		return nil, fmt.Errorf("%w: comment_id is required", ErrInvalidArgument)
+	}
+	if in.Body == nil && in.HiddenReason == nil {
+		return nil, fmt.Errorf("%w: at least one of body or hidden_reason is required", ErrInvalidArgument)
+	}
+	if _, err := s.store.GetPullRequest(ctx, tenantID, in.PullRequestID); err != nil {
+		return nil, err
+	}
+	comment, err := s.store.GetInlineComment(ctx, tenantID, in.PullRequestID, commentID)
+	if err != nil {
+		return nil, err
+	}
+	if !comment.IsConversation() {
+		return nil, fmt.Errorf("%w: only standard PR conversation comments can be edited", ErrInvalidArgument)
+	}
+	if in.Body != nil {
+		if strings.TrimSpace(*in.Body) == "" {
+			return nil, fmt.Errorf("%w: body cannot be empty", ErrInvalidArgument)
+		}
+		comment.Body = *in.Body
+	}
+	if in.HiddenReason != nil {
+		canonical, ok := NormalizeCommentHiddenReason(*in.HiddenReason)
+		if !ok {
+			return nil, fmt.Errorf("%w: unsupported hidden_reason %q", ErrInvalidArgument, *in.HiddenReason)
+		}
+		comment.HiddenReason = canonical
+	}
+	now := s.now()
+	comment.UpdatedAt = &now
+	if err := s.store.UpdateInlineComment(ctx, comment); err != nil {
+		return nil, err
+	}
+	s.enrichInlineComment(ctx, tenantID, comment)
+	return comment, nil
+}
+
+// DeleteConversationComment deletes a standard PR conversation comment.
+// Inline code review comments cannot be deleted here.
+func (s *Service) DeleteConversationComment(ctx context.Context, prID, commentID string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	commentID = strings.TrimSpace(commentID)
+	if commentID == "" {
+		return fmt.Errorf("%w: comment_id is required", ErrInvalidArgument)
+	}
+	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
+		return err
+	}
+	comment, err := s.store.GetInlineComment(ctx, tenantID, prID, commentID)
+	if err != nil {
+		return err
+	}
+	if !comment.IsConversation() {
+		return fmt.Errorf("%w: only standard PR conversation comments can be deleted", ErrInvalidArgument)
+	}
+	return s.store.DeleteInlineComment(ctx, tenantID, prID, commentID)
 }
 
 // ListInlineComments returns all inline comments for a PR.

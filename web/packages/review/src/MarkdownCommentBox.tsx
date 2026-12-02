@@ -1,5 +1,18 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useImperativeHandle,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { MarkdownContent } from "@stravin/ui";
+
+export interface MarkdownCommentBoxHandle {
+  appendText: (text: string) => void;
+  focus: () => void;
+}
 
 export interface MarkdownCommentBoxFooterContext {
   value: string;
@@ -21,6 +34,7 @@ export interface MarkdownCommentBoxProps {
   allowEmptySubmit?: boolean;
   ariaLabel?: string;
   autoFocus?: boolean;
+  composerRef?: Ref<MarkdownCommentBoxHandle>;
 }
 
 type FormatAction =
@@ -135,11 +149,39 @@ export function MarkdownCommentBox({
   allowEmptySubmit = false,
   ariaLabel = "Comment body",
   autoFocus = false,
+  composerRef,
 }: MarkdownCommentBoxProps) {
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [value, setValue] = useState(initialValue);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useImperativeHandle(
+    composerRef,
+    () => ({
+      appendText(text: string) {
+        setMode("write");
+        setValue((prev) =>
+          prev.trim().length > 0 ? `${prev.replace(/\n+$/, "")}\n\n${text}` : text,
+        );
+        const focusEnd = () => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          const end = el.value.length;
+          el.setSelectionRange(end, end);
+        };
+        focusEnd();
+        requestAnimationFrame(focusEnd);
+      },
+      focus() {
+        setMode("write");
+        textareaRef.current?.focus();
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      },
+    }),
+    [],
+  );
 
   const isBlank = value.trim().length === 0;
   const canSubmit = allowEmptySubmit || !isBlank;

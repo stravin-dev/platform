@@ -77,6 +77,8 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleRead, h.handleListReviews))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleWrite, h.handleCreateInlineComment))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleRead, h.handleListInlineComments))
+	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}/comments/{comment_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleUpdateConversationComment))
+	api.HandleFunc("DELETE /v1/repos/{repo_id}/pulls/{pr_id}/comments/{comment_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleDeleteConversationComment))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.withRepoWriteOrPRAuthorRBAC(h.handleResolveThread(true)))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.withRepoWriteOrPRAuthorRBAC(h.handleResolveThread(false)))
 	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.withRepoRBAC(rbac.RoleRead, h.handleGetBlob))
@@ -570,6 +572,95 @@ func (h *Handler) handleListInlineComments(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"comments": comments})
+}
+
+func (h *Handler) authorizeCommentMutation(r *http.Request, repoID string, comment *InlineComment) error {
+	actorID := rbac.ActorFromRequest(r)
+	if h.rbac == nil {
+		if actorID == "" {
+			actorID, _ = extractCallerIdentity(r)
+		}
+		if actorID != "" && actorID != comment.AuthorID {
+			return ErrForbidden
+		}
+		return nil
+	}
+	if actorID == "" {
+		return ErrUnauthorized
+	}
+	if actorID == comment.AuthorID {
+		return nil
+	}
+	tenantID, err := tenant.FromContext(r.Context())
+	if err != nil || strings.TrimSpace(tenantID) == "" {
+		return ErrForbidden
+	}
+	allowed, err := h.rbac.CheckPermission(r.Context(), tenantID, actorID, repoID, rbac.RoleMaintainer)
+	if err != nil {
+		return ErrForbidden
+	}
+	if allowed {
+		return nil
+	}
+	allowed, err = h.rbac.CheckPermission(r.Context(), tenantID, actorID, repoID, rbac.RoleAdmin)
+	if err != nil || !allowed {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (h *Handler) handleUpdateConversationComment(w http.ResponseWriter, r *http.Request) {
+	var in UpdateConversationCommentInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	commentID := r.PathValue("comment_id")
+	existing, err := h.svc.GetInlineComment(r.Context(), prID, commentID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.authorizeCommentMutation(r, strings.TrimSpace(r.PathValue("repo_id")), existing); err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = prID
+	in.CommentID = commentID
+	updated, err := h.svc.UpdateConversationComment(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) handleDeleteConversationComment(w http.ResponseWriter, r *http.Request) {
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	commentID := r.PathValue("comment_id")
+	existing, err := h.svc.GetInlineComment(r.Context(), prID, commentID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.authorizeCommentMutation(r, strings.TrimSpace(r.PathValue("repo_id")), existing); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.DeleteConversationComment(r.Context(), prID, commentID); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) handleResolveThread(resolved bool) http.HandlerFunc {
