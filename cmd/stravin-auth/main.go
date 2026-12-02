@@ -45,7 +45,11 @@ func run() error {
 			return err
 		}
 		defer pool.Close()
-		store = auth.NewPostgresStore(pool)
+		pgStore := auth.NewPostgresStore(pool)
+		if schemaErr := pgStore.EnsureSchema(ctx); schemaErr != nil {
+			return schemaErr
+		}
+		store = pgStore
 		tp.Logger.Info("connected to postgres store")
 	}
 

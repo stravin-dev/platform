@@ -55,7 +55,14 @@ function makeUserSettingsClient() {
 
     if (url === "/api/v1/users/benwart" && method === "PATCH") {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
-      profile = { ...profile, ...body };
+      const nextSettings =
+        body.settings && typeof body.settings === "object"
+          ? {
+              ...((profile as Record<string, unknown>).settings as Record<string, unknown> | undefined),
+              ...body.settings,
+            }
+          : (profile as Record<string, unknown>).settings;
+      profile = { ...profile, ...body, settings: nextSettings };
       return new Response(JSON.stringify(profile), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -327,5 +334,36 @@ describe("UserSettingsPage", () => {
     expect(await screen.findByDisplayValue("Ben Wart")).toBeInTheDocument();
     expect(screen.queryByLabelText(/Pronouns/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Pronouns/i)).not.toBeInTheDocument();
+  });
+
+  it("persists user account preferences via PATCH and hydrates them on reload", async () => {
+    const { client } = makeUserSettingsClient();
+    const { unmount } = render(
+      <ThemeProvider defaultPreference="dark">
+        <AuthProvider client={client} initialSession={signedInSession}>
+          <UserSettingsPage initialSection="account" />
+        </AuthProvider>
+      </ThemeProvider>,
+    );
+
+    const branchInput = await screen.findByLabelText(/Default branch name/i);
+    fireEvent.change(branchInput, { target: { value: "trunk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Account preferences saved.");
+    });
+
+    window.localStorage.clear();
+    unmount();
+    render(
+      <ThemeProvider defaultPreference="dark">
+        <AuthProvider client={client} initialSession={signedInSession}>
+          <UserSettingsPage initialSection="account" />
+        </AuthProvider>
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByDisplayValue("trunk")).toBeInTheDocument();
   });
 });

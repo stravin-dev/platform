@@ -349,12 +349,6 @@ func canCreateRepoInOrg(access OrgAccessInfo) bool {
 	}
 }
 
-// UpdateRepositoryInput carries mutable metadata fields for PATCH /v1/orgs/{org}/repos/{repo}.
-type UpdateRepositoryInput struct {
-	Description *string         `json:"description,omitempty"`
-	Visibility  *RepoVisibility `json:"visibility,omitempty"`
-}
-
 func canUpdateRepoInOrg(access OrgAccessInfo) bool {
 	if access.IsPersonal {
 		return access.CallerRole == "owner"
@@ -367,6 +361,139 @@ func canDeleteRepoInOrg(access OrgAccessInfo) bool {
 		return access.CallerRole == "owner"
 	}
 	return access.CallerRole == "owner" || access.CallerRole == "admin"
+}
+
+// UpdateRepositoryInput carries partial-update fields for PATCH /v1/orgs/{org}/repos/{repo}.
+type UpdateRepositoryInput struct {
+	Name          *string         `json:"name,omitempty"`
+	Description   *string         `json:"description,omitempty"`
+	Visibility    *RepoVisibility `json:"visibility,omitempty"`
+	DefaultBranch *string         `json:"default_branch,omitempty"`
+	HomepageURL   *string         `json:"homepage_url,omitempty"`
+	Topics        *[]string       `json:"topics,omitempty"`
+	Settings      map[string]any  `json:"settings,omitempty"`
+}
+
+// UpdateRepository applies partial updates (rename, description, visibility, default branch,
+// topics, homepage_url, and merged settings JSONB) after verifying caller org authorization.
+func (s *Service) UpdateRepository(
+	ctx context.Context,
+	orgSlug, repoName, callerPrincipalID, bearerToken string,
+	in UpdateRepositoryInput,
+) (*Repository, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(callerPrincipalID) == "" {
+		return nil, ErrUnauthorized
+	}
+	cleanOrg, err := ValidateOrgPath(orgSlug)
+	if err != nil {
+		return nil, err
+	}
+	cleanName, err := ValidateRepoName(repoName)
+	if err != nil {
+		return nil, err
+	}
+	if s.orgAuthorizer == nil {
+		return nil, ErrForbidden
+	}
+	access, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if !canUpdateRepoInOrg(access) {
+		return nil, ErrForbidden
+	}
+
+	existing, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
+	if err != nil {
+		return nil, err
+	}
+	updated := cloneRepository(existing)
+	renamed := false
+
+	if in.Name != nil {
+		nextName, nameErr := ValidateRepoName(*in.Name)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+		if nextName != cleanName {
+			targetFullPath := cleanOrg + "/" + nextName
+			if checker, ok := s.orgAuthorizer.(OrgPathChecker); ok {
+				exists, checkErr := checker.OrgPathExists(ctx, tenantID, targetFullPath, bearerToken)
+				if checkErr != nil {
+					return nil, fmt.Errorf("check sub-organization collision for %q: %w", targetFullPath, checkErr)
+				}
+				if exists {
+					return nil, fmt.Errorf("%w: repository name collides with existing sub-organization", ErrConflict)
+				}
+			}
+			updated.Name = nextName
+			updated.FullName = targetFullPath
+			renamed = true
+		}
+	}
+	if in.Description != nil {
+		desc := strings.TrimSpace(*in.Description)
+		if utf8.RuneCountInString(desc) > maxRepoDescriptionLen {
+			return nil, fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, maxRepoDescriptionLen)
+		}
+		updated.Description = desc
+	}
+	if in.Visibility != nil {
+		vis, visErr := normalizeRepoVisibility(*in.Visibility)
+		if visErr != nil {
+			return nil, visErr
+		}
+		updated.Visibility = vis
+	}
+	if in.DefaultBranch != nil {
+		branch := NormalizeBranch(*in.DefaultBranch)
+		if branch == "" {
+			return nil, fmt.Errorf("%w: default_branch must not be empty", ErrInvalidArgument)
+		}
+		if _, refErr := ValidateRefName(branch); refErr != nil {
+			return nil, refErr
+		}
+		updated.DefaultBranch = branch
+	}
+	if in.HomepageURL != nil {
+		updated.HomepageURL = strings.TrimSpace(*in.HomepageURL)
+	}
+	if in.Topics != nil {
+		topics := make([]string, 0, len(*in.Topics))
+		for _, t := range *in.Topics {
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				topics = append(topics, trimmed)
+			}
+		}
+		updated.Topics = topics
+	}
+	if in.Settings != nil {
+		merged := cloneSettingsMap(updated.Settings)
+		if merged == nil {
+			merged = make(map[string]any, len(in.Settings))
+		}
+		for k, v := range in.Settings {
+			merged[k] = v
+		}
+		updated.Settings = cloneSettingsMap(merged)
+	}
+	updated.UpdatedAt = s.now().UTC()
+
+	if err := s.store.UpdateRepository(ctx, tenantID, cleanOrg, cleanName, updated); err != nil {
+		return nil, err
+	}
+	if renamed && s.routeMap != nil {
+		coreTenant, coreRepo := updated.CoreKeys()
+		if routeErr := s.routeMap.PublishRepoRoute(ctx, updated.FullName, coreTenant, coreRepo); routeErr != nil {
+			return nil, fmt.Errorf("publish renamed repository route map: %w", routeErr)
+		}
+		_ = s.routeMap.DeleteRepoRoute(ctx, cleanOrg+"/"+cleanName)
+	}
+	return s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, updated.Name)
 }
 
 // CreateRepository creates a new repository under a personal or multi-member organization
@@ -575,66 +702,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-// UpdateRepository updates mutable catalog metadata (description, visibility) on an existing
-// repository after verifying caller holds owner/admin permission on its owning org or personal namespace.
-func (s *Service) UpdateRepository(
-	ctx context.Context,
-	orgSlug, repoName, callerPrincipalID, bearerToken string,
-	in UpdateRepositoryInput,
-) (*Repository, error) {
-	tenantID, err := tenant.FromContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(callerPrincipalID) == "" {
-		return nil, ErrUnauthorized
-	}
-	cleanOrg, err := ValidateOrgPath(orgSlug)
-	if err != nil {
-		return nil, err
-	}
-	cleanName, err := ValidateRepoName(repoName)
-	if err != nil {
-		return nil, err
-	}
-	if s.orgAuthorizer == nil {
-		return nil, ErrForbidden
-	}
-	access, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanOrg, callerPrincipalID, bearerToken)
-	if err != nil {
-		return nil, err
-	}
-	if !canUpdateRepoInOrg(access) {
-		return nil, ErrForbidden
-	}
-
-	existing, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
-	if err != nil {
-		return nil, err
-	}
-
-	if in.Description != nil {
-		desc := strings.TrimSpace(*in.Description)
-		if utf8.RuneCountInString(desc) > maxRepoDescriptionLen {
-			return nil, fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, maxRepoDescriptionLen)
-		}
-		existing.Description = desc
-	}
-	if in.Visibility != nil {
-		vis, visErr := normalizeRepoVisibility(*in.Visibility)
-		if visErr != nil {
-			return nil, visErr
-		}
-		existing.Visibility = vis
-	}
-	existing.UpdatedAt = s.now().UTC()
-
-	if err := s.store.UpsertRepository(ctx, existing); err != nil {
-		return nil, err
-	}
-	return s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
 }
 
 // DeleteRepository deletes a single repository after verifying caller holds owner/admin permission.

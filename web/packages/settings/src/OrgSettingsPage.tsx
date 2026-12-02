@@ -267,17 +267,19 @@ interface GeneralFormState {
 }
 
 function generalFromOrg(profile: OrganizationView | null, fallbackOrg: string): GeneralFormState {
+  const s = (profile?.settings ?? {}) as Record<string, unknown>;
+  const g = (s.general && typeof s.general === "object" ? s.general : {}) as Partial<GeneralFormState>;
   return {
     display_name: profile?.display_name ?? fallbackOrg,
-    public_email: "",
+    public_email: typeof g.public_email === "string" ? g.public_email : "",
     description: profile?.description ?? "",
     website_url: profile?.website_url ?? "",
-    social_1: "",
-    social_2: "",
-    social_3: "",
-    social_4: "",
+    social_1: typeof g.social_1 === "string" ? g.social_1 : "",
+    social_2: typeof g.social_2 === "string" ? g.social_2 : "",
+    social_3: typeof g.social_3 === "string" ? g.social_3 : "",
+    social_4: typeof g.social_4 === "string" ? g.social_4 : "",
     location: profile?.location ?? "",
-    billing_email: "",
+    billing_email: typeof g.billing_email === "string" ? g.billing_email : "",
     verified_domain: profile?.verified_domain ?? "",
   };
 }
@@ -477,6 +479,66 @@ export function OrgSettingsPage({
         setGeneralSaved(initialGeneral);
         setGeneralDraft(initialGeneral);
 
+        const s = (orgData.settings ?? {}) as Record<string, unknown>;
+        if (s.policies && typeof s.policies === "object") {
+          const next = { ...policiesSaved, ...(s.policies as Partial<PoliciesFormState>) };
+          setPoliciesSaved(next);
+          setPoliciesDraft(next);
+        }
+        if (s.org_roles && typeof s.org_roles === "object") {
+          const next = { ...orgRolesSaved, ...(s.org_roles as Partial<OrgRolesFormState>) };
+          setOrgRolesSaved(next);
+          setOrgRolesDraft(next);
+        }
+        if (s.repo_roles && typeof s.repo_roles === "object") {
+          const next = { ...repoRolesSaved, ...(s.repo_roles as Partial<RepoRolesFormState>) };
+          setRepoRolesSaved(next);
+          setRepoRolesDraft(next);
+        }
+        if (s.member_privileges && typeof s.member_privileges === "object") {
+          const next = { ...privilegesSaved, ...(s.member_privileges as Partial<MemberPrivilegesFormState>) };
+          setPrivilegesSaved(next);
+          setPrivilegesDraft(next);
+        }
+        if (s.repo_defaults && typeof s.repo_defaults === "object") {
+          const next = { ...repoDefaultsSaved, ...(s.repo_defaults as Partial<RepoDefaultsFormState>) };
+          setRepoDefaultsSaved(next);
+          setRepoDefaultsDraft(next);
+        }
+        if (s.actions && typeof s.actions === "object") {
+          const next = { ...actionsSaved, ...(s.actions as Partial<ActionsPolicyFormState>) };
+          setActionsSaved(next);
+          setActionsDraft(next);
+        }
+        if (s.packages && typeof s.packages === "object") {
+          const next = { ...packagesSaved, ...(s.packages as Partial<PackagesPolicyFormState>) };
+          setPackagesSaved(next);
+          setPackagesDraft(next);
+        }
+        if (s.auth_security && typeof s.auth_security === "object") {
+          const next = { ...authSecuritySaved, ...(s.auth_security as Partial<AuthSecurityFormState>) };
+          setAuthSecuritySaved(next);
+          setAuthSecurityDraft(next);
+        }
+        if (s.secrets && typeof s.secrets === "object") {
+          const secObj = s.secrets as {
+            accessPolicy?: SecretsPolicyFormState["accessPolicy"];
+            items?: { name: string; updatedAt: string }[];
+          };
+          if (secObj.accessPolicy) {
+            const nextSec: SecretsPolicyFormState = {
+              accessPolicy: secObj.accessPolicy,
+              newSecretName: "",
+              newSecretValue: "",
+            };
+            setSecretsSaved(nextSec);
+            setSecretsDraft(nextSec);
+          }
+          if (Array.isArray(secObj.items)) {
+            setOrgSecrets(secObj.items);
+          }
+        }
+
         const [memberList, invitationList] = await Promise.all([
           typeof client.listOrgMembers === "function"
             ? client.listOrgMembers(orgData.full_path || orgData.slug || org).catch(() => [])
@@ -516,6 +578,28 @@ export function OrgSettingsPage({
   const isAuthSecurityDirty = !isEqualJson(authSecurityDraft, authSecuritySaved);
   const isSecretsDirty = !isEqualJson(secretsDraft, secretsSaved);
 
+  const persistOrgSettingsSection = async (
+    key: string,
+    value: unknown,
+    onSuccess: () => void,
+    successMessage: string,
+  ) => {
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const updated = await client.updateOrgProfile(orgFullPath, {
+        settings: { [key]: value },
+      });
+      setProfile(updated);
+      onSuccess();
+      setStatusMsg(successMessage);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to save organization settings",
+      );
+    }
+  };
+
   const handleSaveGeneral = async (event: FormEvent) => {
     event.preventDefault();
     if (!isGeneralDirty) return;
@@ -523,16 +607,25 @@ export function OrgSettingsPage({
     setError(null);
     setStatusMsg(null);
     try {
+      const generalExtras = {
+        public_email: generalDraft.public_email.trim(),
+        social_1: generalDraft.social_1.trim(),
+        social_2: generalDraft.social_2.trim(),
+        social_3: generalDraft.social_3.trim(),
+        social_4: generalDraft.social_4.trim(),
+        billing_email: generalDraft.billing_email.trim(),
+      };
       const updated = await client.updateOrgProfile(orgFullPath, {
         display_name: generalDraft.display_name.trim(),
         description: generalDraft.description.trim(),
         location: generalDraft.location.trim(),
         website_url: generalDraft.website_url.trim(),
         verified_domain: generalDraft.verified_domain.trim(),
+        settings: { general: generalExtras },
       });
       setProfile(updated);
       const nextSaved: GeneralFormState = {
-        ...generalDraft,
+        ...generalExtras,
         display_name: updated.display_name ?? generalDraft.display_name.trim(),
         description: updated.description ?? generalDraft.description.trim(),
         location: updated.location ?? generalDraft.location.trim(),
@@ -989,8 +1082,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setPoliciesSaved(policiesDraft);
-                      setStatusMsg("Saved organization policies.");
+                      const next = { ...policiesDraft };
+                      void persistOrgSettingsSection(
+                        "policies",
+                        next,
+                        () => setPoliciesSaved(next),
+                        "Saved organization policies.",
+                      );
                     }}
                     className="space-y-4"
                   >
@@ -1087,8 +1185,13 @@ export function OrgSettingsPage({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        setOrgRolesSaved(orgRolesDraft);
-                        setStatusMsg("Saved organization role settings.");
+                        const next = { ...orgRolesDraft };
+                        void persistOrgSettingsSection(
+                          "org_roles",
+                          next,
+                          () => setOrgRolesSaved(next),
+                          "Saved organization role settings.",
+                        );
                       }}
                       className="space-y-4"
                     >
@@ -1150,8 +1253,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setRepoRolesSaved(repoRolesDraft);
-                      setStatusMsg("Saved repository role settings.");
+                      const next = { ...repoRolesDraft };
+                      void persistOrgSettingsSection(
+                        "repo_roles",
+                        next,
+                        () => setRepoRolesSaved(next),
+                        "Saved repository role settings.",
+                      );
                     }}
                     className="space-y-4"
                   >
@@ -1212,8 +1320,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setPrivilegesSaved(privilegesDraft);
-                      setStatusMsg("Saved member privileges.");
+                      const next = { ...privilegesDraft };
+                      void persistOrgSettingsSection(
+                        "member_privileges",
+                        next,
+                        () => setPrivilegesSaved(next),
+                        "Saved member privileges.",
+                      );
                     }}
                     className="space-y-3"
                   >
@@ -1433,8 +1546,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setRepoDefaultsSaved(repoDefaultsDraft);
-                      setStatusMsg("Saved repository default settings.");
+                      const next = { ...repoDefaultsDraft };
+                      void persistOrgSettingsSection(
+                        "repo_defaults",
+                        next,
+                        () => setRepoDefaultsSaved(next),
+                        "Saved repository default settings.",
+                      );
                     }}
                     className="space-y-4"
                   >
@@ -1530,8 +1648,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setActionsSaved(actionsDraft);
-                      setStatusMsg("Saved organization Actions settings.");
+                      const next = { ...actionsDraft };
+                      void persistOrgSettingsSection(
+                        "actions",
+                        next,
+                        () => setActionsSaved(next),
+                        "Saved organization Actions settings.",
+                      );
                     }}
                     className="space-y-4"
                   >
@@ -1634,8 +1757,13 @@ export function OrgSettingsPage({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setPackagesSaved(packagesDraft);
-                      setStatusMsg("Saved organization package policies.");
+                      const next = { ...packagesDraft };
+                      void persistOrgSettingsSection(
+                        "packages",
+                        next,
+                        () => setPackagesSaved(next),
+                        "Saved organization package policies.",
+                      );
                     }}
                     className="space-y-4"
                   >
@@ -1711,8 +1839,13 @@ export function OrgSettingsPage({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        setAuthSecuritySaved(authSecurityDraft);
-                        setStatusMsg("Saved authentication security settings.");
+                        const next = { ...authSecurityDraft };
+                        void persistOrgSettingsSection(
+                          "auth_security",
+                          next,
+                          () => setAuthSecuritySaved(next),
+                          "Saved authentication security settings.",
+                        );
                       }}
                       className="space-y-4"
                     >
@@ -1796,20 +1929,28 @@ export function OrgSettingsPage({
                       onSubmit={(e) => {
                         e.preventDefault();
                         const name = secretsDraft.newSecretName.trim().toUpperCase();
-                        if (name && secretsDraft.newSecretValue.trim()) {
-                          setOrgSecrets((prev) => [
-                            { name, updatedAt: new Date().toISOString() },
-                            ...prev.filter((s) => s.name !== name),
-                          ]);
-                        }
+                        const nextItems =
+                          name && secretsDraft.newSecretValue.trim()
+                            ? [
+                                { name, updatedAt: new Date().toISOString() },
+                                ...orgSecrets.filter((s) => s.name !== name),
+                              ]
+                            : orgSecrets;
                         const cleared: SecretsPolicyFormState = {
                           accessPolicy: secretsDraft.accessPolicy,
                           newSecretName: "",
                           newSecretValue: "",
                         };
-                        setSecretsSaved(cleared);
-                        setSecretsDraft(cleared);
-                        setStatusMsg("Saved secrets and variables settings.");
+                        void persistOrgSettingsSection(
+                          "secrets",
+                          { accessPolicy: cleared.accessPolicy, items: nextItems },
+                          () => {
+                            setOrgSecrets(nextItems);
+                            setSecretsSaved(cleared);
+                            setSecretsDraft(cleared);
+                          },
+                          "Saved secrets and variables settings.",
+                        );
                       }}
                       className="space-y-4"
                     >
@@ -1908,11 +2049,15 @@ export function OrgSettingsPage({
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() =>
-                                setOrgSecrets((prev) =>
-                                  prev.filter((item) => item.name !== s.name),
-                                )
-                              }
+                              onClick={() => {
+                                const nextItems = orgSecrets.filter((item) => item.name !== s.name);
+                                void persistOrgSettingsSection(
+                                  "secrets",
+                                  { accessPolicy: secretsSaved.accessPolicy, items: nextItems },
+                                  () => setOrgSecrets(nextItems),
+                                  `Deleted secret ${s.name}.`,
+                                );
+                              }}
                             >
                               Delete
                             </Button>

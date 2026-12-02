@@ -361,12 +361,15 @@ export function TeamSettingsPage({
     setError(null);
 
     const loadAll = async () => {
-      const [teamsRes, membersRes, reposRes, bindingsRes] = await Promise.allSettled([
+      const [teamsRes, membersRes, reposRes, bindingsRes, teamMembersRes] = await Promise.allSettled([
         typeof client.listOrgTeams === "function" ? client.listOrgTeams(org) : Promise.resolve([]),
         typeof client.listOrgMembers === "function" ? client.listOrgMembers(org) : Promise.resolve([]),
         typeof client.listOrgRepos === "function" ? client.listOrgRepos(org) : Promise.resolve([]),
         typeof client.listTeamRoleBindings === "function"
           ? client.listTeamRoleBindings(org, team)
+          : Promise.resolve([]),
+        typeof client.listOrgTeamMembers === "function"
+          ? client.listOrgTeamMembers(org, team)
           : Promise.resolve([]),
       ]);
 
@@ -377,40 +380,49 @@ export function TeamSettingsPage({
         const found = teamsRes.value.find((t) => t.slug === team) ?? null;
         setMatchedTeam(found);
         if (found) {
-          const persisted = readLocalJson<Partial<GeneralFormState>>(generalStorageKey, {});
+          const s = (found.settings ?? {}) as Record<string, unknown>;
           const hydrated: GeneralFormState = {
-            name: persisted.name ?? (found.name || team),
-            description: persisted.description ?? (found.description || ""),
-            visibility: persisted.visibility ?? "visible",
-            parentTeam: persisted.parentTeam ?? "",
+            name: found.name || team,
+            description: found.description || "",
+            visibility: s.visibility === "secret" ? "secret" : "visible",
+            parentTeam: typeof s.parentTeam === "string" ? s.parentTeam : "",
           };
           setGeneralForm(hydrated);
           setSavedGeneralForm(hydrated);
+
+          if (s.code_review && typeof s.code_review === "object") {
+            const nextCR: CodeReviewPrefsState = {
+              ...DEFAULT_CODE_REVIEW,
+              ...(s.code_review as Partial<CodeReviewPrefsState>),
+            };
+            setCodeReview(nextCR);
+            setSavedCodeReview(nextCR);
+          }
+          if (s.notifications && typeof s.notifications === "object") {
+            const nextNotif: TeamNotificationsState = {
+              ...DEFAULT_NOTIFICATIONS,
+              ...(s.notifications as Partial<TeamNotificationsState>),
+            };
+            setNotifications(nextNotif);
+            setSavedNotifications(nextNotif);
+          }
         }
       }
 
       if (membersRes.status === "fulfilled") {
         setOrgMembers(membersRes.value);
-        const stored = readLocalJson<TeamMemberEntry[]>(membersStorageKey, []);
-        if (stored.length > 0) {
-          setMembers(stored);
-        } else if (membersRes.value.length > 0) {
-          setMembers(
-            membersRes.value.slice(0, 5).map((m, idx) => ({
-              username: m.username,
-              displayName: m.display_name || m.username,
-              role: idx === 0 || m.role === "owner" || m.role === "admin" ? "maintainer" : "member",
-            })),
-          );
-        } else if (session.username) {
-          setMembers([
-            {
-              username: session.username,
-              displayName: session.username,
-              role: "maintainer",
-            },
-          ]);
-        }
+      }
+
+      if (teamMembersRes.status === "fulfilled" && teamMembersRes.value.length > 0) {
+        setMembers(
+          teamMembersRes.value.map((m) => ({
+            username: m.username,
+            displayName: m.display_name || m.username,
+            role: m.role === "maintainer" ? "maintainer" : "member",
+          })),
+        );
+      } else if (teamMembersRes.status === "fulfilled") {
+        setMembers([]);
       }
 
       if (reposRes.status === "fulfilled") {
@@ -470,7 +482,7 @@ export function TeamSettingsPage({
   };
 
   // Handlers
-  const handleSaveGeneral = (event: FormEvent) => {
+  const handleSaveGeneral = async (event: FormEvent) => {
     event.preventDefault();
     if (!isGeneralDirty) return;
     setError(null);
@@ -487,14 +499,31 @@ export function TeamSettingsPage({
       visibility: generalForm.visibility,
       parentTeam: generalForm.parentTeam,
     };
-    writeLocalJson(generalStorageKey, normalized);
-    setGeneralForm(normalized);
-    setSavedGeneralForm(normalized);
-    setSavingGeneral(false);
-    setStatusMsg("Team general settings saved.");
+    try {
+      if (typeof client.updateOrgTeam !== "function") {
+        throw new Error("Team update API is unavailable.");
+      }
+      const updated = await client.updateOrgTeam(org, team, {
+        name: normalized.name,
+        description: normalized.description,
+        settings: {
+          visibility: normalized.visibility,
+          parentTeam: normalized.parentTeam,
+        },
+      });
+      setMatchedTeam(updated);
+      writeLocalJson(generalStorageKey, normalized);
+      setGeneralForm(normalized);
+      setSavedGeneralForm(normalized);
+      setStatusMsg("Team general settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save team general settings");
+    } finally {
+      setSavingGeneral(false);
+    }
   };
 
-  const handleAddMember = (event: FormEvent) => {
+  const handleAddMember = async (event: FormEvent) => {
     event.preventDefault();
     if (!isAddMemberDirty) return;
     setError(null);
@@ -505,38 +534,64 @@ export function TeamSettingsPage({
       setError(`@${username} is already a member of this team.`);
       return;
     }
-    const orgMatch = orgMembers.find(
-      (m) => m.username.toLowerCase() === username.toLowerCase(),
-    );
-    const nextList: TeamMemberEntry[] = [
-      ...members,
-      {
-        username,
-        displayName: orgMatch?.display_name || username,
-        role: newMemberRole,
-      },
-    ];
-    setMembers(nextList);
-    writeLocalJson(membersStorageKey, nextList);
-    setNewMemberUsername("");
-    setNewMemberRole("member");
-    setStatusMsg(`Added @${username} as ${newMemberRole}.`);
+    try {
+      if (typeof client.addOrgTeamMember !== "function") {
+        throw new Error("Team member API is unavailable.");
+      }
+      await client.addOrgTeamMember(org, team, username, newMemberRole);
+      const orgMatch = orgMembers.find(
+        (m) => m.username.toLowerCase() === username.toLowerCase(),
+      );
+      const nextList: TeamMemberEntry[] = [
+        ...members,
+        {
+          username,
+          displayName: orgMatch?.display_name || username,
+          role: newMemberRole,
+        },
+      ];
+      setMembers(nextList);
+      writeLocalJson(membersStorageKey, nextList);
+      setNewMemberUsername("");
+      setNewMemberRole("member");
+      setStatusMsg(`Added @${username} as ${newMemberRole}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add team member");
+    }
   };
 
-  const handleChangeMemberRole = (username: string, role: TeamMemberRole) => {
+  const handleChangeMemberRole = async (username: string, role: TeamMemberRole) => {
     setError(null);
-    const nextList = members.map((m) => (m.username === username ? { ...m, role } : m));
-    setMembers(nextList);
-    writeLocalJson(membersStorageKey, nextList);
-    setStatusMsg(`Updated @${username} role to ${role}.`);
+    setStatusMsg(null);
+    try {
+      if (typeof client.addOrgTeamMember !== "function") {
+        throw new Error("Team member API is unavailable.");
+      }
+      await client.addOrgTeamMember(org, team, username, role);
+      const nextList = members.map((m) => (m.username === username ? { ...m, role } : m));
+      setMembers(nextList);
+      writeLocalJson(membersStorageKey, nextList);
+      setStatusMsg(`Updated @${username} role to ${role}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update team member role");
+    }
   };
 
-  const handleRemoveMember = (username: string) => {
+  const handleRemoveMember = async (username: string) => {
     setError(null);
-    const nextList = members.filter((m) => m.username !== username);
-    setMembers(nextList);
-    writeLocalJson(membersStorageKey, nextList);
-    setStatusMsg(`Removed @${username} from ${team}.`);
+    setStatusMsg(null);
+    try {
+      if (typeof client.removeOrgTeamMember !== "function") {
+        throw new Error("Team member API is unavailable.");
+      }
+      await client.removeOrgTeamMember(org, team, username);
+      const nextList = members.filter((m) => m.username !== username);
+      setMembers(nextList);
+      writeLocalJson(membersStorageKey, nextList);
+      setStatusMsg(`Removed @${username} from ${team}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove team member");
+    }
   };
 
   const handleAddRepoAccess = async (event: FormEvent) => {
@@ -594,53 +649,92 @@ export function TeamSettingsPage({
     }
   };
 
-  const handleSaveCodeReview = (event: FormEvent) => {
+  const handleSaveCodeReview = async (event: FormEvent) => {
     event.preventDefault();
     if (!isCodeReviewDirty) return;
     setError(null);
+    setStatusMsg(null);
     const normalized: CodeReviewPrefsState = {
       ...codeReview,
       teamMembersToAssign: Math.max(1, Math.min(20, Number(codeReview.teamMembersToAssign) || 1)),
     };
-    writeLocalJson(codeReviewStorageKey, normalized);
-    setCodeReview(normalized);
-    setSavedCodeReview(normalized);
-    setStatusMsg("Code review assignment settings saved.");
+    try {
+      if (typeof client.updateOrgTeam !== "function") {
+        throw new Error("Team update API is unavailable.");
+      }
+      await client.updateOrgTeam(org, team, {
+        settings: { code_review: normalized },
+      });
+      writeLocalJson(codeReviewStorageKey, normalized);
+      setCodeReview(normalized);
+      setSavedCodeReview(normalized);
+      setStatusMsg("Code review assignment settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save code review settings");
+    }
   };
 
-  const handleSaveNotifications = (event: FormEvent) => {
+  const handleSaveNotifications = async (event: FormEvent) => {
     event.preventDefault();
     if (!isNotificationsDirty) return;
     setError(null);
+    setStatusMsg(null);
     const normalized: TeamNotificationsState = {
       ...notifications,
       customEmail: notifications.customEmail.trim(),
     };
-    writeLocalJson(notificationsStorageKey, normalized);
-    setNotifications(normalized);
-    setSavedNotifications(normalized);
-    setStatusMsg("Team notification settings saved.");
-  };
-
-  const handleLeaveTeam = () => {
-    setError(null);
-    if (session.username) {
-      const nextList = members.filter((m) => m.username !== session.username);
-      setMembers(nextList);
-      writeLocalJson(membersStorageKey, nextList);
+    try {
+      if (typeof client.updateOrgTeam !== "function") {
+        throw new Error("Team update API is unavailable.");
+      }
+      await client.updateOrgTeam(org, team, {
+        settings: { notifications: normalized },
+      });
+      writeLocalJson(notificationsStorageKey, normalized);
+      setNotifications(normalized);
+      setSavedNotifications(normalized);
+      setStatusMsg("Team notification settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save team notification settings");
     }
-    setConfirmLeave(false);
-    setStatusMsg(`Left team "${org} / ${team}".`);
-    navigate(buildOrgUrl(org, "teams"));
   };
 
-  const handleDeleteTeam = (event: FormEvent) => {
+  const handleLeaveTeam = async () => {
+    setError(null);
+    setStatusMsg(null);
+    try {
+      if (session.username && typeof client.removeOrgTeamMember === "function") {
+        await client.removeOrgTeamMember(org, team, session.username);
+      }
+      if (session.username) {
+        const nextList = members.filter((m) => m.username !== session.username);
+        setMembers(nextList);
+        writeLocalJson(membersStorageKey, nextList);
+      }
+      setConfirmLeave(false);
+      setStatusMsg(`Left team "${org} / ${team}".`);
+      navigate(buildOrgUrl(org, "teams"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to leave team");
+    }
+  };
+
+  const handleDeleteTeam = async (event: FormEvent) => {
     event.preventDefault();
     if (deleteConfirmInput.trim() !== team) return;
     setError(null);
-    setDeleteConfirmInput("");
-    setStatusMsg(`Team "${org} / ${team}" deleted.`);
-    navigate(buildOrgUrl(org, "teams"));
+    setStatusMsg(null);
+    try {
+      if (typeof client.deleteOrgTeam !== "function") {
+        throw new Error("Team delete API is unavailable.");
+      }
+      await client.deleteOrgTeam(org, team);
+      setDeleteConfirmInput("");
+      setStatusMsg(`Team "${org} / ${team}" deleted.`);
+      navigate(buildOrgUrl(org, "teams"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete team");
+    }
   };
 
   if (!session.authenticated) {

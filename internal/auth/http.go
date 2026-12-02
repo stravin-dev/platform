@@ -141,6 +141,9 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("DELETE /v1/orgs/{org}/members/{username}", h.handleRemoveOrgMember)
 	api.HandleFunc("GET /v1/orgs/{org}/teams", h.handleListOrgTeams)
 	api.HandleFunc("POST /v1/orgs/{org}/teams", h.handleCreateOrgTeam)
+	api.HandleFunc("PATCH /v1/orgs/{org}/teams/{team}", h.handleUpdateOrgTeam)
+	api.HandleFunc("DELETE /v1/orgs/{org}/teams/{team}", h.handleDeleteOrgTeam)
+	api.HandleFunc("GET /v1/orgs/{org}/teams/{team}/members", h.handleListOrgTeamMembers)
 	api.HandleFunc("PUT /v1/orgs/{org}/teams/{team}/members/{username}", h.handleAddOrgTeamMember)
 	api.HandleFunc("DELETE /v1/orgs/{org}/teams/{team}/members/{username}", h.handleRemoveOrgTeamMember)
 	api.HandleFunc("POST /v1/orgs/{org}/teams/{team}/bindings", h.handleAddTeamRoleBinding)
@@ -1666,6 +1669,64 @@ func (h *HTTPHandler) handleCreateOrgTeam(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusCreated, team)
 }
 
+func (h *HTTPHandler) handleUpdateOrgTeam(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	var req UpdateOrgTeamRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	team, err := h.svc.UpdateOrgTeam(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, team)
+}
+
+func (h *HTTPHandler) handleDeleteOrgTeam(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	if err := h.svc.DeleteOrgTeam(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleListOrgTeamMembers(w http.ResponseWriter, r *http.Request) {
+	caller, ok, err := h.authenticateCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !ok {
+		writeError(w, ErrUnauthorized)
+		return
+	}
+	members, err := h.svc.ListOrgTeamMembers(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
 func (h *HTTPHandler) handleAddOrgTeamMember(w http.ResponseWriter, r *http.Request) {
 	caller, ok, err := h.authenticateCaller(r)
 	if err != nil {
@@ -1676,7 +1737,16 @@ func (h *HTTPHandler) handleAddOrgTeamMember(w http.ResponseWriter, r *http.Requ
 		writeError(w, ErrUnauthorized)
 		return
 	}
-	if err := h.svc.AddOrgTeamMember(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), r.PathValue("username")); err != nil {
+	var req struct {
+		Role string `json:"role,omitempty"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, err)
+			return
+		}
+	}
+	if err := h.svc.UpsertOrgTeamMember(r.Context(), caller.ID, r.PathValue("org"), r.PathValue("team"), r.PathValue("username"), req.Role); err != nil {
 		writeError(w, err)
 		return
 	}

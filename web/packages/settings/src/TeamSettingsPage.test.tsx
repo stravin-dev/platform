@@ -16,6 +16,34 @@ const signedInSession: SessionUser = {
 };
 
 function makeTeamSettingsClient() {
+  let teamState: Record<string, unknown> = {
+    id: "team-core",
+    org_id: "org-1",
+    slug: "core-eng",
+    name: "Core Engineering",
+    description: "Owns Stravin Core and storage.",
+    settings: {},
+    member_count: 2,
+    created_at: "2026-11-01T00:00:00Z",
+  };
+  let teamMembers = [
+    {
+      team_id: "team-core",
+      principal_id: "usr-1",
+      username: "benwart",
+      display_name: "Ben Wart",
+      role: "maintainer",
+      created_at: "2026-10-01T00:00:00Z",
+    },
+    {
+      team_id: "team-core",
+      principal_id: "usr-2",
+      username: "alice",
+      display_name: "Alice Lin",
+      role: "member",
+      created_at: "2026-10-02T00:00:00Z",
+    },
+  ];
   const bindings = [
     {
       id: "bind-1",
@@ -36,15 +64,7 @@ function makeTeamSettingsClient() {
       return new Response(
         JSON.stringify({
           teams: [
-            {
-              id: "team-core",
-              org_id: "org-1",
-              slug: "core-eng",
-              name: "Core Engineering",
-              description: "Owns Stravin Core and storage.",
-              member_count: 2,
-              created_at: "2026-11-01T00:00:00Z",
-            },
+            teamState,
             {
               id: "team-eng",
               org_id: "org-1",
@@ -58,6 +78,62 @@ function makeTeamSettingsClient() {
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
+    }
+
+    if (url.includes("/teams/") && !url.includes("/members") && !url.includes("/bindings") && method === "PATCH") {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const nextSettings =
+        body.settings && typeof body.settings === "object"
+          ? {
+              ...((teamState.settings as Record<string, unknown>) ?? {}),
+              ...(body.settings as Record<string, unknown>),
+            }
+          : teamState.settings;
+      teamState = { ...teamState, ...body, settings: nextSettings };
+      return new Response(JSON.stringify(teamState), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.includes("/teams/") && !url.includes("/members") && !url.includes("/bindings") && method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.includes("/teams/") && url.endsWith("/members") && method === "GET") {
+      return new Response(JSON.stringify({ members: teamMembers }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.includes("/teams/") && url.includes("/members/") && method === "PUT") {
+      const username = decodeURIComponent(url.split("/members/")[1] ?? "");
+      const body = init?.body ? (JSON.parse(String(init.body)) as { role?: string }) : {};
+      const role = body.role === "maintainer" ? "maintainer" : "member";
+      const existing = teamMembers.find((m) => m.username === username);
+      if (existing) {
+        existing.role = role;
+      } else {
+        teamMembers = [
+          ...teamMembers,
+          {
+            team_id: "team-core",
+            principal_id: `usr-${username}`,
+            username,
+            display_name: username,
+            role,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ];
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.includes("/teams/") && url.includes("/members/") && method === "DELETE") {
+      const username = decodeURIComponent(url.split("/members/")[1] ?? "");
+      teamMembers = teamMembers.filter((m) => m.username !== username);
+      return new Response(null, { status: 204 });
     }
 
     if (url.endsWith("/members") && method === "GET") {
@@ -226,8 +302,10 @@ describe("TeamSettingsPage", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: /engineering/i }));
 
     fireEvent.click(saveButton);
-    expect(saveButton).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(/Team general settings saved/i);
+    await waitFor(() => {
+      expect(saveButton).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(/Team general settings saved/i);
+    });
   });
 
   it("manages team members and repository role bindings", async () => {
@@ -256,8 +334,10 @@ describe("TeamSettingsPage", () => {
     expect(addMemberBtn).toBeEnabled();
     fireEvent.click(addMemberBtn);
 
-    expect(screen.getByText("@charlie")).toBeInTheDocument();
-    expect(addMemberBtn).toBeDisabled();
+    await waitFor(() => {
+      expect(screen.getByText("@charlie")).toBeInTheDocument();
+      expect(addMemberBtn).toBeDisabled();
+    });
 
     // Repositories
     fireEvent.click(within(nav).getByRole("button", { name: "Repositories" }));
@@ -306,8 +386,10 @@ describe("TeamSettingsPage", () => {
     expect(saveCodeReview).toBeEnabled();
 
     fireEvent.click(saveCodeReview);
-    expect(saveCodeReview).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(/Code review assignment settings saved/i);
+    await waitFor(() => {
+      expect(saveCodeReview).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(/Code review assignment settings saved/i);
+    });
 
     // Notifications
     fireEvent.click(within(nav).getByRole("button", { name: "Notifications" }));
@@ -321,8 +403,10 @@ describe("TeamSettingsPage", () => {
     expect(saveNotifications).toBeEnabled();
 
     fireEvent.click(saveNotifications);
-    expect(saveNotifications).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(/Team notification settings saved/i);
+    await waitFor(() => {
+      expect(saveNotifications).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(/Team notification settings saved/i);
+    });
   });
 
   it("guards Delete team in Danger Zone behind team slug confirmation", async () => {
@@ -354,7 +438,9 @@ describe("TeamSettingsPage", () => {
     expect(deleteBtn).toBeEnabled();
 
     fireEvent.click(deleteBtn);
-    expect(onNavigate).toHaveBeenCalledWith("/acme?tab=teams");
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/acme?tab=teams");
+    });
   });
 
   it("uses full-width left-aligned layout and Stravin active nav highlight", async () => {
@@ -378,5 +464,32 @@ describe("TeamSettingsPage", () => {
     fireEvent.click(membersBtn);
     expect(membersBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
     expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
+  });
+
+  it("persists team description and settings via PATCH and hydrates them on reload", async () => {
+    const { client } = makeTeamSettingsClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <TeamSettingsPage org="acme" team="core-eng" />
+      </AuthProvider>,
+    );
+
+    const descInput = await screen.findByDisplayValue("Owns Stravin Core and storage.");
+    fireEvent.change(descInput, { target: { value: "Persisted team charter" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save general settings/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(/Team general settings saved/i);
+    });
+
+    window.localStorage.clear();
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <TeamSettingsPage org="acme" team="core-eng" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByDisplayValue("Persisted team charter")).toBeInTheDocument();
   });
 });

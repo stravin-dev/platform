@@ -846,6 +846,7 @@ export interface UserProfileView {
   website_url: string;
   avatar_url: string;
   pinned_repo_ids: string[];
+  settings?: Record<string, unknown>;
   follower_count: number;
   following_count: number;
   is_following: boolean;
@@ -864,6 +865,7 @@ export interface UpdateUserProfileInput {
   website_url?: string;
   avatar_url?: string;
   pinned_repo_ids?: string[];
+  settings?: Record<string, unknown>;
 }
 
 export interface FollowResult {
@@ -904,6 +906,7 @@ export interface OrganizationView {
   website_url: string;
   avatar_url: string;
   pinned_repo_ids: string[];
+  settings?: Record<string, unknown>;
   is_personal?: boolean;
   member_count: number;
   team_count: number;
@@ -977,6 +980,22 @@ export interface CreateOrgTeamInput {
   description?: string;
 }
 
+export interface UpdateOrgTeamInput {
+  name?: string;
+  description?: string;
+  settings?: Record<string, unknown>;
+}
+
+export interface OrgTeamMemberView {
+  team_id: string;
+  principal_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string;
+  role: "member" | "maintainer" | string;
+  created_at: string;
+}
+
 export interface PermissionProvenanceEntry {
   source: string;
   role: OrgRole | string;
@@ -1038,11 +1057,6 @@ export interface CreateRepositoryInput {
   init_readme?: boolean;
 }
 
-export interface UpdateRepositoryInput {
-  description?: string;
-  visibility?: RepoVisibility;
-}
-
 export interface CloneURLs {
   https: string;
   ssh: string;
@@ -1050,6 +1064,16 @@ export interface CloneURLs {
 
 export interface CreateRepositoryResponse extends RepositoryItem {
   clone_urls?: CloneURLs;
+}
+
+export interface UpdateRepositoryInput {
+  name?: string;
+  description?: string;
+  visibility?: RepoVisibility;
+  default_branch?: string;
+  homepage_url?: string;
+  topics?: string[];
+  settings?: Record<string, unknown>;
 }
 
 export interface UpdateOrganizationInput {
@@ -1061,6 +1085,7 @@ export interface UpdateOrganizationInput {
   website_url?: string;
   avatar_url?: string;
   pinned_repo_ids?: string[];
+  settings?: Record<string, unknown>;
 }
 
 export interface OrgMemberView {
@@ -1080,6 +1105,7 @@ export interface OrgTeamView {
   slug: string;
   name: string;
   description: string;
+  settings?: Record<string, unknown>;
   member_count: number;
   created_at: string;
 }
@@ -1102,6 +1128,7 @@ export interface RepositoryItem {
   visibility: RepoVisibility;
   default_branch: string;
   languages: Record<string, number>;
+  settings?: Record<string, unknown>;
   latest_release_tag?: string;
   latest_release_published_at?: string;
   release_count: number;
@@ -2499,6 +2526,67 @@ export class StravinApiClient {
       {
         method: "POST",
         body: payload,
+      },
+    );
+  }
+
+  updateOrgTeam(
+    org: string,
+    team: string,
+    payload: UpdateOrgTeamInput,
+  ): Promise<OrgTeamView> {
+    return this.request<OrgTeamView>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`,
+      {
+        method: "PATCH",
+        body: payload,
+      },
+    );
+  }
+
+  deleteOrgTeam(org: string, team: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  async listOrgTeamMembers(
+    org: string,
+    team: string,
+  ): Promise<OrgTeamMemberView[]> {
+    const res = await this.request<{ members: OrgTeamMemberView[] | null }>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members`,
+    );
+    return res.members ?? [];
+  }
+
+  addOrgTeamMember(
+    org: string,
+    team: string,
+    username: string,
+    role?: "member" | "maintainer",
+  ): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(username)}`,
+      {
+        method: "PUT",
+        body: role ? { role } : {},
+      },
+    );
+  }
+
+  removeOrgTeamMember(
+    org: string,
+    team: string,
+    username: string,
+  ): Promise<void> {
+    return this.request<void>(
+      `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(username)}`,
+      {
+        method: "DELETE",
       },
     );
   }

@@ -50,6 +50,7 @@ type UserProfileView struct {
 	WebsiteURL          string           `json:"website_url"`
 	AvatarURL           string           `json:"avatar_url"`
 	PinnedRepoIDs       []string         `json:"pinned_repo_ids"`
+	Settings            map[string]any   `json:"settings,omitempty"`
 	FollowerCount       int64            `json:"follower_count"`
 	FollowingCount      int64            `json:"following_count"`
 	IsFollowing         bool             `json:"is_following"`
@@ -62,13 +63,14 @@ type UserProfileView struct {
 
 // UpdateUserProfileRequest carries partial-update fields for PATCH /v1/users/{username}.
 type UpdateUserProfileRequest struct {
-	DisplayName   *string   `json:"display_name,omitempty"`
-	Bio           *string   `json:"bio,omitempty"`
-	Company       *string   `json:"company,omitempty"`
-	Location      *string   `json:"location,omitempty"`
-	WebsiteURL    *string   `json:"website_url,omitempty"`
-	AvatarURL     *string   `json:"avatar_url,omitempty"`
-	PinnedRepoIDs *[]string `json:"pinned_repo_ids,omitempty"`
+	DisplayName   *string        `json:"display_name,omitempty"`
+	Bio           *string        `json:"bio,omitempty"`
+	Company       *string        `json:"company,omitempty"`
+	Location      *string        `json:"location,omitempty"`
+	WebsiteURL    *string        `json:"website_url,omitempty"`
+	AvatarURL     *string        `json:"avatar_url,omitempty"`
+	PinnedRepoIDs *[]string      `json:"pinned_repo_ids,omitempty"`
+	Settings      map[string]any `json:"settings,omitempty"`
 }
 
 // FollowResult is returned by follow/unfollow operations.
@@ -110,26 +112,27 @@ type RecordContributionRequest struct {
 
 // OrganizationView is returned by GET/PATCH /v1/orgs/{org}.
 type OrganizationView struct {
-	ID             string    `json:"id"`
-	TenantID       string    `json:"tenant_id"`
-	ParentID       string    `json:"parent_id,omitempty"`
-	Depth          int       `json:"depth"`
-	FullPath       string    `json:"full_path"`
-	AncestorIDs    []string  `json:"ancestor_ids"`
-	Slug           string    `json:"slug"`
-	DisplayName    string    `json:"display_name"`
-	Description    string    `json:"description"`
-	VerifiedDomain string    `json:"verified_domain"`
-	DomainVerified bool      `json:"domain_verified"`
-	Location       string    `json:"location"`
-	WebsiteURL     string    `json:"website_url"`
-	AvatarURL      string    `json:"avatar_url"`
-	PinnedRepoIDs  []string  `json:"pinned_repo_ids"`
-	IsPersonal     bool      `json:"is_personal"`
-	MemberCount    int64     `json:"member_count"`
-	TeamCount      int64     `json:"team_count"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string         `json:"id"`
+	TenantID       string         `json:"tenant_id"`
+	ParentID       string         `json:"parent_id,omitempty"`
+	Depth          int            `json:"depth"`
+	FullPath       string         `json:"full_path"`
+	AncestorIDs    []string       `json:"ancestor_ids"`
+	Slug           string         `json:"slug"`
+	DisplayName    string         `json:"display_name"`
+	Description    string         `json:"description"`
+	VerifiedDomain string         `json:"verified_domain"`
+	DomainVerified bool           `json:"domain_verified"`
+	Location       string         `json:"location"`
+	WebsiteURL     string         `json:"website_url"`
+	AvatarURL      string         `json:"avatar_url"`
+	PinnedRepoIDs  []string       `json:"pinned_repo_ids"`
+	Settings       map[string]any `json:"settings,omitempty"`
+	IsPersonal     bool           `json:"is_personal"`
+	MemberCount    int64          `json:"member_count"`
+	TeamCount      int64          `json:"team_count"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 // CreateOrganizationRequest creates a new tenant-scoped organization or bounded sub-organization.
@@ -171,14 +174,33 @@ type CreateTeamRoleBindingRequest struct {
 
 // UpdateOrganizationRequest carries partial-update fields for PATCH /v1/orgs/{org}.
 type UpdateOrganizationRequest struct {
-	DisplayName    *string   `json:"display_name,omitempty"`
-	Description    *string   `json:"description,omitempty"`
-	VerifiedDomain *string   `json:"verified_domain,omitempty"`
-	DomainVerified *bool     `json:"domain_verified,omitempty"`
-	Location       *string   `json:"location,omitempty"`
-	WebsiteURL     *string   `json:"website_url,omitempty"`
-	AvatarURL      *string   `json:"avatar_url,omitempty"`
-	PinnedRepoIDs  *[]string `json:"pinned_repo_ids,omitempty"`
+	DisplayName    *string        `json:"display_name,omitempty"`
+	Description    *string        `json:"description,omitempty"`
+	VerifiedDomain *string        `json:"verified_domain,omitempty"`
+	DomainVerified *bool          `json:"domain_verified,omitempty"`
+	Location       *string        `json:"location,omitempty"`
+	WebsiteURL     *string        `json:"website_url,omitempty"`
+	AvatarURL      *string        `json:"avatar_url,omitempty"`
+	PinnedRepoIDs  *[]string      `json:"pinned_repo_ids,omitempty"`
+	Settings       map[string]any `json:"settings,omitempty"`
+}
+
+// OrgTeamMemberView represents a member of an organization team.
+type OrgTeamMemberView struct {
+	TeamID      string    `json:"team_id"`
+	PrincipalID string    `json:"principal_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	AvatarURL   string    `json:"avatar_url,omitempty"`
+	Role        string    `json:"role"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// UpdateOrgTeamRequest carries partial-update fields for PATCH /v1/orgs/{org}/teams/{team}.
+type UpdateOrgTeamRequest struct {
+	Name        *string        `json:"name,omitempty"`
+	Description *string        `json:"description,omitempty"`
+	Settings    map[string]any `json:"settings,omitempty"`
 }
 
 // OrgMemberView represents an organization member returned by GET /v1/orgs/{org}/members.
@@ -195,13 +217,14 @@ type OrgMemberView struct {
 
 // OrgTeamView represents a team returned by GET /v1/orgs/{org}/teams.
 type OrgTeamView struct {
-	ID          string    `json:"id"`
-	OrgID       string    `json:"org_id"`
-	Slug        string    `json:"slug"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	MemberCount int64     `json:"member_count"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string         `json:"id"`
+	OrgID       string         `json:"org_id"`
+	Slug        string         `json:"slug"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Settings    map[string]any `json:"settings,omitempty"`
+	MemberCount int64          `json:"member_count"`
+	CreatedAt   time.Time      `json:"created_at"`
 }
 
 // CreateOrgTeamRequest creates a new team inside an organization.
@@ -436,6 +459,11 @@ func (s *Service) GetUserProfile(ctx context.Context, username, callerPrincipalI
 		return UserProfileView{}, err
 	}
 
+	var visibleSettings map[string]any
+	if callerPrincipalID != "" && callerPrincipalID == target.ID {
+		visibleSettings = cloneSettingsMap(profile.Settings)
+	}
+
 	return UserProfileView{
 		PrincipalID:         target.ID,
 		TenantID:            tenantID,
@@ -447,6 +475,7 @@ func (s *Service) GetUserProfile(ctx context.Context, username, callerPrincipalI
 		WebsiteURL:          profile.WebsiteURL,
 		AvatarURL:           resolveUserAvatarURL(target.Username, profile.AvatarURL),
 		PinnedRepoIDs:       profile.PinnedRepoIDs,
+		Settings:            visibleSettings,
 		FollowerCount:       followers,
 		FollowingCount:      following,
 		IsFollowing:         isFollowing,
@@ -631,6 +660,9 @@ func (s *Service) UpdateUserProfile(ctx context.Context, username, callerPrincip
 			return UserProfileView{}, err
 		}
 		profile.PinnedRepoIDs = v
+	}
+	if req.Settings != nil {
+		profile.Settings = mergeSettingsMap(profile.Settings, req.Settings)
 	}
 	profile.UpdatedAt = s.now().UTC()
 
@@ -1029,6 +1061,11 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		}
 	}
 
+	var visibleOrgSettings map[string]any
+	if isMember {
+		visibleOrgSettings = cloneSettingsMap(org.Settings)
+	}
+
 	return OrganizationView{
 		ID:             org.ID,
 		TenantID:       org.TenantID,
@@ -1045,6 +1082,7 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		WebsiteURL:     org.WebsiteURL,
 		AvatarURL:      avatarURL,
 		PinnedRepoIDs:  org.PinnedRepoIDs,
+		Settings:       visibleOrgSettings,
 		IsPersonal:     org.IsPersonal,
 		MemberCount:    memberCount,
 		TeamCount:      teamCount,
@@ -1335,6 +1373,9 @@ func (s *Service) UpdateOrganization(ctx context.Context, orgRef, callerPrincipa
 		}
 		org.PinnedRepoIDs = v
 	}
+	if req.Settings != nil {
+		org.Settings = mergeSettingsMap(org.Settings, req.Settings)
+	}
 	org.UpdatedAt = s.now().UTC()
 
 	if err := s.store.UpdateOrganization(ctx, org); err != nil {
@@ -1608,14 +1649,183 @@ func (s *Service) CreateOrgTeam(ctx context.Context, callerPrincipalID, orgSlug 
 	}, nil
 }
 
-// AddOrgTeamMember adds an existing org member to an org team (requires org Admin/Owner).
-func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername string) error {
+func mergeSettingsMap(existing, patch map[string]any) map[string]any {
+	merged := cloneSettingsMap(existing)
+	if merged == nil {
+		merged = make(map[string]any, len(patch))
+	}
+	for k, v := range patch {
+		merged[k] = v
+	}
+	return cloneSettingsMap(merged)
+}
+
+func normalizeTeamMemberRole(raw string) (string, error) {
+	role := strings.ToLower(strings.TrimSpace(raw))
+	if role == "" {
+		return "member", nil
+	}
+	if role != "member" && role != "maintainer" {
+		return "", fmt.Errorf("%w: team member role must be member or maintainer", ErrInvalidInput)
+	}
+	return role, nil
+}
+
+// UpdateOrgTeam updates team name, description, and merged settings JSONB (requires org Admin/Owner).
+func (s *Service) UpdateOrgTeam(ctx context.Context, callerPrincipalID, orgSlug, teamSlug string, req UpdateOrgTeamRequest) (OrgTeamView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if callerPrincipalID == "" {
+		return OrgTeamView{}, ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return OrgTeamView{}, err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	if req.Name != nil {
+		name, nameErr := validateShortText("name", *req.Name)
+		if nameErr != nil {
+			return OrgTeamView{}, nameErr
+		}
+		if name == "" {
+			return OrgTeamView{}, fmt.Errorf("%w: team name is required", ErrInvalidInput)
+		}
+		team.Name = name
+	}
+	if req.Description != nil {
+		desc, descErr := validateLongText("description", *req.Description)
+		if descErr != nil {
+			return OrgTeamView{}, descErr
+		}
+		team.Description = desc
+	}
+	if req.Settings != nil {
+		team.Settings = mergeSettingsMap(team.Settings, req.Settings)
+	}
+	if err := s.store.UpdateOrgTeam(ctx, team); err != nil {
+		return OrgTeamView{}, err
+	}
+	members, err := s.store.ListOrgTeamMembers(ctx, tenantID, team.ID)
+	if err != nil {
+		return OrgTeamView{}, err
+	}
+	return OrgTeamView{
+		ID:          team.ID,
+		OrgID:       team.OrgID,
+		Slug:        team.Slug,
+		Name:        team.Name,
+		Description: team.Description,
+		Settings:    cloneSettingsMap(team.Settings),
+		MemberCount: int64(len(members)),
+		CreatedAt:   team.CreatedAt,
+	}, nil
+}
+
+// DeleteOrgTeam permanently removes a team from an organization (requires org Admin/Owner).
+func (s *Service) DeleteOrgTeam(ctx context.Context, callerPrincipalID, orgSlug, teamSlug string) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return err
 	}
 	if callerPrincipalID == "" {
 		return ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
+	if err != nil {
+		return err
+	}
+	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+		return err
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return err
+	}
+	return s.store.DeleteOrgTeam(ctx, tenantID, org.ID, team.ID)
+}
+
+// ListOrgTeamMembers returns members of a team, gated to org members.
+func (s *Service) ListOrgTeamMembers(ctx context.Context, callerPrincipalID, orgSlug, teamSlug string) ([]OrgTeamMemberView, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if callerPrincipalID == "" {
+		return nil, ErrUnauthorized
+	}
+	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
+	if err != nil {
+		return nil, err
+	}
+	if !s.isOrgMember(ctx, tenantID, org.ID, callerPrincipalID) {
+		return nil, ErrForbidden
+	}
+	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
+	if err != nil {
+		return nil, err
+	}
+	members, err := s.store.ListOrgTeamMembers(ctx, tenantID, team.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrgTeamMemberView, 0, len(members))
+	for _, m := range members {
+		principal, pErr := s.store.GetPrincipalByID(ctx, tenantID, m.PrincipalID)
+		if pErr != nil {
+			continue
+		}
+		displayName := principal.Username
+		var avatarRaw string
+		if prof, profErr := s.store.GetUserProfile(ctx, tenantID, m.PrincipalID); profErr == nil {
+			if strings.TrimSpace(prof.DisplayName) != "" {
+				displayName = prof.DisplayName
+			}
+			avatarRaw = prof.AvatarURL
+		}
+		role := strings.TrimSpace(m.Role)
+		if role == "" {
+			role = "member"
+		}
+		out = append(out, OrgTeamMemberView{
+			TeamID:      m.TeamID,
+			PrincipalID: m.PrincipalID,
+			Username:    principal.Username,
+			DisplayName: displayName,
+			AvatarURL:   resolveUserAvatarURL(principal.Username, avatarRaw),
+			Role:        role,
+			CreatedAt:   m.CreatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+// AddOrgTeamMember adds an existing org member to an org team with default "member" role.
+func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername string) error {
+	return s.UpsertOrgTeamMember(ctx, callerPrincipalID, orgSlug, teamSlug, targetUsername, "member")
+}
+
+// UpsertOrgTeamMember adds or updates an existing org member's role in an org team (requires org Admin/Owner).
+func (s *Service) UpsertOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername, rawRole string) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if callerPrincipalID == "" {
+		return ErrUnauthorized
+	}
+	role, err := normalizeTeamMemberRole(rawRole)
+	if err != nil {
+		return err
 	}
 	org, err := s.resolveOrganization(ctx, tenantID, orgSlug)
 	if err != nil {
@@ -1648,6 +1858,7 @@ func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSl
 		TenantID:    tenantID,
 		TeamID:      team.ID,
 		PrincipalID: target.ID,
+		Role:        role,
 		CreatedAt:   s.now().UTC(),
 	}); err != nil {
 		return err
@@ -1661,7 +1872,7 @@ func (s *Service) AddOrgTeamMember(ctx context.Context, callerPrincipalID, orgSl
 	return nil
 }
 
-// RemoveOrgTeamMember removes a principal from an org team (requires org Admin/Owner)
+// RemoveOrgTeamMember removes a principal from an org team (self-leave or org Admin/Owner)
 // and emits auth.principal.role_changed.
 func (s *Service) RemoveOrgTeamMember(ctx context.Context, callerPrincipalID, orgSlug, teamSlug, targetUsername string) error {
 	tenantID, err := tenant.FromContext(ctx)
@@ -1675,9 +1886,6 @@ func (s *Service) RemoveOrgTeamMember(ctx context.Context, callerPrincipalID, or
 	if err != nil {
 		return err
 	}
-	if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
-		return err
-	}
 	team, err := s.store.GetOrgTeamBySlug(ctx, tenantID, org.ID, strings.ToLower(strings.TrimSpace(teamSlug)))
 	if err != nil {
 		return err
@@ -1685,6 +1893,11 @@ func (s *Service) RemoveOrgTeamMember(ctx context.Context, callerPrincipalID, or
 	target, err := s.store.GetPrincipalByUsername(ctx, tenantID, strings.TrimSpace(targetUsername))
 	if err != nil {
 		return err
+	}
+	if callerPrincipalID != target.ID {
+		if err := s.requireOrgAdmin(ctx, tenantID, org.ID, callerPrincipalID); err != nil {
+			return err
+		}
 	}
 	if err := s.store.RemoveOrgTeamMember(ctx, tenantID, team.ID, target.ID); err != nil {
 		return err
@@ -1929,6 +2142,7 @@ func (s *Service) ListOrganizationTeams(ctx context.Context, slug, callerPrincip
 			Slug:        t.Slug,
 			Name:        t.Name,
 			Description: t.Description,
+			Settings:    cloneSettingsMap(t.Settings),
 			MemberCount: int64(len(members)),
 			CreatedAt:   t.CreatedAt,
 		})

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,6 +30,41 @@ var _ Store = (*PostgresStore)(nil)
 // NewPostgresStore wraps an initialized pgxpool.Pool.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
+}
+
+// EnsureSchema applies idempotent additive column upgrades for existing local Postgres volumes.
+func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
+	const ddl = `
+ALTER TABLE auth.user_profiles ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE auth.organizations ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE auth.org_teams ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE auth.org_team_members ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';`
+	if _, err := s.pool.Exec(ctx, ddl); err != nil {
+		return fmt.Errorf("ensure auth schema: %w", err)
+	}
+	return nil
+}
+
+func marshalSettingsJSON(m map[string]any) (string, error) {
+	if len(m) == 0 {
+		return "{}", nil
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func unmarshalSettingsJSON(raw []byte) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func mapPGError(err error) error {
@@ -1193,10 +1229,14 @@ func (s *PostgresStore) DeleteDirectoryGroup(ctx context.Context, tenantID, grou
 
 func (s *PostgresStore) UpsertUserProfile(ctx context.Context, p UserProfile) error {
 	pinned := nonNilStringSlice(p.PinnedRepoIDs)
-	_, err := s.pool.Exec(ctx, `
+	settingsRaw, err := marshalSettingsJSON(p.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal user settings_json: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
 		INSERT INTO auth.user_profiles
-			(tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+			(tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, settings_json, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12)
 		ON CONFLICT (tenant_id, principal_id) DO UPDATE SET
 			display_name = EXCLUDED.display_name,
 			bio = EXCLUDED.bio,
@@ -1205,23 +1245,26 @@ func (s *PostgresStore) UpsertUserProfile(ctx context.Context, p UserProfile) er
 			website_url = EXCLUDED.website_url,
 			avatar_url = EXCLUDED.avatar_url,
 			pinned_repo_ids = EXCLUDED.pinned_repo_ids,
+			settings_json = EXCLUDED.settings_json,
 			updated_at = EXCLUDED.updated_at`,
-		p.TenantID, p.ID, p.PrincipalID, p.DisplayName, p.Bio, p.Company, p.Location, p.WebsiteURL, p.AvatarURL, pinned, p.UpdatedAt,
+		p.TenantID, p.ID, p.PrincipalID, p.DisplayName, p.Bio, p.Company, p.Location, p.WebsiteURL, p.AvatarURL, pinned, settingsRaw, p.UpdatedAt,
 	)
 	return mapPGError(err)
 }
 
 func (s *PostgresStore) GetUserProfile(ctx context.Context, tenantID, principalID string) (UserProfile, error) {
 	var p UserProfile
+	var settingsRaw []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, updated_at
+		SELECT tenant_id, id, principal_id, display_name, bio, company, location, website_url, avatar_url, pinned_repo_ids, COALESCE(settings_json, '{}'::jsonb), updated_at
 		FROM auth.user_profiles
 		WHERE tenant_id = $1 AND principal_id = $2`,
 		tenantID, principalID,
-	).Scan(&p.TenantID, &p.ID, &p.PrincipalID, &p.DisplayName, &p.Bio, &p.Company, &p.Location, &p.WebsiteURL, &p.AvatarURL, &p.PinnedRepoIDs, &p.UpdatedAt)
+	).Scan(&p.TenantID, &p.ID, &p.PrincipalID, &p.DisplayName, &p.Bio, &p.Company, &p.Location, &p.WebsiteURL, &p.AvatarURL, &p.PinnedRepoIDs, &settingsRaw, &p.UpdatedAt)
 	if err != nil {
 		return UserProfile{}, mapPGError(err)
 	}
+	p.Settings = unmarshalSettingsJSON(settingsRaw)
 	return p, nil
 }
 
@@ -1296,19 +1339,21 @@ func nullableText(s string) any {
 	return s
 }
 
-const orgSelectColumns = `tenant_id, id, COALESCE(parent_id, ''), depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at`
+const orgSelectColumns = `tenant_id, id, COALESCE(parent_id, ''), depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, COALESCE(settings_json, '{}'::jsonb), is_personal, created_at, updated_at`
 
 func scanOrganization(row pgx.Row) (Organization, error) {
 	var org Organization
+	var settingsRaw []byte
 	err := row.Scan(
 		&org.TenantID, &org.ID, &org.ParentID, &org.Depth, &org.FullPath, &org.AncestorIDs,
 		&org.Slug, &org.DisplayName, &org.Description, &org.VerifiedDomain, &org.DomainVerified,
-		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &org.IsPersonal,
+		&org.Location, &org.WebsiteURL, &org.AvatarURL, &org.PinnedRepoIDs, &settingsRaw, &org.IsPersonal,
 		&org.CreatedAt, &org.UpdatedAt,
 	)
 	if err != nil {
 		return Organization{}, mapPGError(err)
 	}
+	org.Settings = unmarshalSettingsJSON(settingsRaw)
 	if org.FullPath == "" {
 		org.FullPath = org.Slug
 	}
@@ -1323,13 +1368,17 @@ func scanOrganization(row pgx.Row) (Organization, error) {
 
 func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization) error {
 	org = cloneOrg(org)
-	_, err := s.pool.Exec(ctx, `
+	settingsRaw, err := marshalSettingsJSON(org.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal org settings_json: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
 		INSERT INTO auth.organizations
-			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, settings_json, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19)`,
 		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, nonNilStringSlice(org.AncestorIDs),
 		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), settingsRaw, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -1340,6 +1389,10 @@ func (s *PostgresStore) CreateOrganization(ctx context.Context, org Organization
 
 func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Organization, owner OrgMembership) error {
 	org = cloneOrg(org)
+	settingsRaw, err := marshalSettingsJSON(org.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal org settings_json: %w", err)
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return mapPGError(err)
@@ -1348,11 +1401,11 @@ func (s *PostgresStore) CreateOrganizationWithOwner(ctx context.Context, org Org
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO auth.organizations
-			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, is_personal, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			(tenant_id, id, parent_id, depth, full_path, ancestor_ids, slug, display_name, description, verified_domain, domain_verified, location, website_url, avatar_url, pinned_repo_ids, settings_json, is_personal, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19)`,
 		org.TenantID, org.ID, nullableText(org.ParentID), org.Depth, org.FullPath, nonNilStringSlice(org.AncestorIDs),
 		org.Slug, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), org.IsPersonal, org.CreatedAt, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, nonNilStringSlice(org.PinnedRepoIDs), settingsRaw, org.IsPersonal, org.CreatedAt, org.UpdatedAt,
 	); err != nil {
 		return mapPGError(err)
 	}
@@ -1806,13 +1859,17 @@ func (s *PostgresStore) DeleteOrgRedirectAliasByPath(ctx context.Context, tenant
 
 func (s *PostgresStore) UpdateOrganization(ctx context.Context, org Organization) error {
 	pinned := nonNilStringSlice(org.PinnedRepoIDs)
+	settingsRaw, err := marshalSettingsJSON(org.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal org settings_json: %w", err)
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE auth.organizations
 		SET display_name = $3, description = $4, verified_domain = $5, domain_verified = $6,
-		    location = $7, website_url = $8, avatar_url = $9, pinned_repo_ids = $10, updated_at = $11
+		    location = $7, website_url = $8, avatar_url = $9, pinned_repo_ids = $10, settings_json = $11::jsonb, updated_at = $12
 		WHERE tenant_id = $1 AND id = $2`,
 		org.TenantID, org.ID, org.DisplayName, org.Description, org.VerifiedDomain, org.DomainVerified,
-		org.Location, org.WebsiteURL, org.AvatarURL, pinned, org.UpdatedAt,
+		org.Location, org.WebsiteURL, org.AvatarURL, pinned, settingsRaw, org.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -2225,45 +2282,88 @@ func (s *PostgresStore) ListOrgMembershipsByPrincipal(ctx context.Context, tenan
 }
 
 func (s *PostgresStore) CreateOrgTeam(ctx context.Context, team OrgTeam) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO auth.org_teams (tenant_id, id, org_id, slug, name, description, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		team.TenantID, team.ID, team.OrgID, team.Slug, team.Name, team.Description, team.CreatedAt,
+	settingsRaw, err := marshalSettingsJSON(team.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal team settings_json: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO auth.org_teams (tenant_id, id, org_id, slug, name, description, settings_json, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+		team.TenantID, team.ID, team.OrgID, team.Slug, team.Name, team.Description, settingsRaw, team.CreatedAt,
 	)
 	return mapPGError(err)
 }
 
+func (s *PostgresStore) UpdateOrgTeam(ctx context.Context, team OrgTeam) error {
+	settingsRaw, err := marshalSettingsJSON(team.Settings)
+	if err != nil {
+		return fmt.Errorf("marshal team settings_json: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE auth.org_teams
+		SET name = $3, description = $4, settings_json = $5::jsonb
+		WHERE tenant_id = $1 AND id = $2`,
+		team.TenantID, team.ID, team.Name, team.Description, settingsRaw,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteOrgTeam(ctx context.Context, tenantID, orgID, teamID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.org_teams
+		WHERE tenant_id = $1 AND org_id = $2 AND id = $3`,
+		tenantID, orgID, teamID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *PostgresStore) GetOrgTeamByID(ctx context.Context, tenantID, teamID string) (OrgTeam, error) {
 	var team OrgTeam
+	var settingsRaw []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		SELECT tenant_id, id, org_id, slug, name, description, COALESCE(settings_json, '{}'::jsonb), created_at
 		FROM auth.org_teams
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, teamID,
-	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt)
+	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &settingsRaw, &team.CreatedAt)
 	if err != nil {
 		return OrgTeam{}, mapPGError(err)
 	}
+	team.Settings = unmarshalSettingsJSON(settingsRaw)
 	return team, nil
 }
 
 func (s *PostgresStore) GetOrgTeamBySlug(ctx context.Context, tenantID, orgID, slug string) (OrgTeam, error) {
 	var team OrgTeam
+	var settingsRaw []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		SELECT tenant_id, id, org_id, slug, name, description, COALESCE(settings_json, '{}'::jsonb), created_at
 		FROM auth.org_teams
 		WHERE tenant_id = $1 AND org_id = $2 AND slug = $3`,
 		tenantID, orgID, slug,
-	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt)
+	).Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &settingsRaw, &team.CreatedAt)
 	if err != nil {
 		return OrgTeam{}, mapPGError(err)
 	}
+	team.Settings = unmarshalSettingsJSON(settingsRaw)
 	return team, nil
 }
 
 func (s *PostgresStore) ListOrgTeams(ctx context.Context, tenantID, orgID string) ([]OrgTeam, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT tenant_id, id, org_id, slug, name, description, created_at
+		SELECT tenant_id, id, org_id, slug, name, description, COALESCE(settings_json, '{}'::jsonb), created_at
 		FROM auth.org_teams
 		WHERE tenant_id = $1 AND org_id = $2
 		ORDER BY created_at ASC`,
@@ -2277,20 +2377,26 @@ func (s *PostgresStore) ListOrgTeams(ctx context.Context, tenantID, orgID string
 	var out []OrgTeam
 	for rows.Next() {
 		var team OrgTeam
-		if err := rows.Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &team.CreatedAt); err != nil {
+		var settingsRaw []byte
+		if err := rows.Scan(&team.TenantID, &team.ID, &team.OrgID, &team.Slug, &team.Name, &team.Description, &settingsRaw, &team.CreatedAt); err != nil {
 			return nil, err
 		}
+		team.Settings = unmarshalSettingsJSON(settingsRaw)
 		out = append(out, team)
 	}
 	return out, rows.Err()
 }
 
 func (s *PostgresStore) AddOrgTeamMember(ctx context.Context, tm OrgTeamMember) error {
+	role := strings.TrimSpace(tm.Role)
+	if role == "" {
+		role = "member"
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO auth.org_team_members (tenant_id, id, team_id, principal_id, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (tenant_id, team_id, principal_id) DO NOTHING`,
-		tm.TenantID, tm.ID, tm.TeamID, tm.PrincipalID, tm.CreatedAt,
+		INSERT INTO auth.org_team_members (tenant_id, id, team_id, principal_id, role, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (tenant_id, team_id, principal_id) DO UPDATE SET role = EXCLUDED.role`,
+		tm.TenantID, tm.ID, tm.TeamID, tm.PrincipalID, role, tm.CreatedAt,
 	)
 	return mapPGError(err)
 }
@@ -2365,7 +2471,7 @@ func (s *PostgresStore) DeleteTeamRoleBinding(ctx context.Context, tenantID, tea
 
 func (s *PostgresStore) ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT tenant_id, id, team_id, principal_id, created_at
+		SELECT tenant_id, id, team_id, principal_id, COALESCE(NULLIF(role, ''), 'member'), created_at
 		FROM auth.org_team_members
 		WHERE tenant_id = $1 AND team_id = $2
 		ORDER BY created_at ASC`,
@@ -2379,7 +2485,7 @@ func (s *PostgresStore) ListOrgTeamMembers(ctx context.Context, tenantID, teamID
 	var out []OrgTeamMember
 	for rows.Next() {
 		var tm OrgTeamMember
-		if err := rows.Scan(&tm.TenantID, &tm.ID, &tm.TeamID, &tm.PrincipalID, &tm.CreatedAt); err != nil {
+		if err := rows.Scan(&tm.TenantID, &tm.ID, &tm.TeamID, &tm.PrincipalID, &tm.Role, &tm.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, tm)
