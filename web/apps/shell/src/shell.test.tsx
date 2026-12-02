@@ -1458,6 +1458,12 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.includes("/repos")) {
         return new Response(JSON.stringify({ repositories: [] }), {
           status: 200,
@@ -1651,6 +1657,24 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
+        if (path === "test/files-for-me") {
+          return new Response(
+            JSON.stringify({ kind: "repo", org: "test", repo: "files-for-me", canonical_path: path }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "alice/my-repo") {
+          return new Response(
+            JSON.stringify({ kind: "repo", org: "alice", repo: "my-repo", canonical_path: path }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "acme/platform") {
+          return new Response(
+            JSON.stringify({ kind: "repo", org: "acme", repo: "platform", canonical_path: path }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
       }
       if (url.endsWith("/api/v1/orgs/acme")) {
         return new Response(
@@ -1704,6 +1728,79 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.endsWith("/api/v1/orgs/test")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_test",
+            tenant_id: "default",
+            slug: "test",
+            full_path: "test",
+            display_name: "Test User",
+            description: "",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/test",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            is_personal: true,
+            member_count: 1,
+            team_count: 0,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/orgs/alice")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_alice",
+            tenant_id: "default",
+            slug: "alice",
+            full_path: "alice",
+            display_name: "Alice Dev",
+            description: "",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/users/alice?v=alice2",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            is_personal: true,
+            member_count: 1,
+            team_count: 0,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/users/test")) {
+        return new Response(
+          JSON.stringify({
+            principal_id: "u_test",
+            tenant_id: "default",
+            username: "test",
+            display_name: "Test User",
+            bio: "",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: "/api/v1/avatars/users/test?v=u1",
+            pinned_repo_ids: [],
+            follower_count: 0,
+            following_count: 0,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/api/v1/users/alice")) {
         return new Response(
           JSON.stringify({
@@ -1753,6 +1850,12 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
+      }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.includes("/repos")) {
         return new Response(JSON.stringify({ repositories: [] }), {
@@ -1983,5 +2086,81 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
       expect(bobAvatar).toHaveAttribute("alt", "Bob Builder avatar");
     });
     unmountBob();
+  });
+
+  it("renders round user avatar for personal user org repos and squircle org avatar for regular org repos (#297)", async () => {
+    const client = createHeaderAvatarStubClient();
+    const authedSession = {
+      authenticated: true,
+      username: "alice",
+      avatar_url: "/api/v1/avatars/users/alice?v=session1",
+      role: "member",
+    };
+
+    // 1. Personal user org repo (/test/files-for-me where is_personal: true) -> round user avatar
+    window.history.pushState(null, "", "/test/files-for-me");
+    const { container: personalContainer, unmount: unmountPersonal } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const personalHeader = personalContainer.querySelector("header") as HTMLElement;
+    expect(await within(personalHeader).findByRole("link", { name: "test" })).toHaveAttribute(
+      "href",
+      "/test",
+    );
+    await waitFor(() => {
+      expect(personalHeader.querySelector('[data-avatar-kind="org"]')).toBeNull();
+      const ownerAvatar = personalHeader.querySelector(
+        '[data-avatar-kind="user"]',
+      ) as HTMLImageElement | null;
+      expect(ownerAvatar).not.toBeNull();
+      expect(ownerAvatar).toHaveClass("rounded-full");
+      expect(ownerAvatar).toHaveAttribute("src", "/api/v1/avatars/users/test?v=u1");
+      expect(ownerAvatar).toHaveAttribute("alt", "Test User avatar");
+    });
+    unmountPersonal();
+
+    // 2. Signed-in user's own personal org repo (/alice/my-repo) -> round user avatar immediately
+    window.history.pushState(null, "", "/alice/my-repo");
+    const { container: selfContainer, unmount: unmountSelf } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const selfHeader = selfContainer.querySelector("header") as HTMLElement;
+    expect(await within(selfHeader).findByRole("link", { name: "alice" })).toHaveAttribute(
+      "href",
+      "/alice",
+    );
+    await waitFor(() => {
+      expect(selfHeader.querySelector('[data-avatar-kind="org"]')).toBeNull();
+      const ownerAvatar = selfHeader.querySelector(
+        '[data-avatar-kind="user"]',
+      ) as HTMLImageElement | null;
+      expect(ownerAvatar).not.toBeNull();
+      expect(ownerAvatar).toHaveClass("rounded-full");
+      expect(ownerAvatar).toHaveAttribute("src", "/api/v1/avatars/users/alice?v=alice2");
+      expect(ownerAvatar).toHaveAttribute("alt", "Alice Dev avatar");
+    });
+    unmountSelf();
+
+    // 3. Regular (non-personal) org repo (/acme/platform) -> squircle org avatar
+    window.history.pushState(null, "", "/acme/platform");
+    const { container: regularContainer, unmount: unmountRegular } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const regularHeader = regularContainer.querySelector("header") as HTMLElement;
+    expect(await within(regularHeader).findByRole("link", { name: "acme" })).toHaveAttribute(
+      "href",
+      "/acme",
+    );
+    await waitFor(() => {
+      const orgAvatar = regularHeader.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      expect(orgAvatar).not.toBeNull();
+      expect(orgAvatar).toHaveClass("rounded-md");
+      expect(orgAvatar).not.toHaveClass("rounded-full");
+      expect(orgAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
+      expect(orgAvatar).toHaveAttribute("alt", "Acme Corp avatar");
+    });
+    unmountRegular();
   });
 });

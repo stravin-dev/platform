@@ -616,7 +616,7 @@ export function UserProfilePage({
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-2.5">
                         <Avatar
-                          kind="org"
+                          kind={org.is_personal ? "user" : "org"}
                           src={org.avatar_url}
                           seed={fullPath}
                           name={org.display_name || fullPath}
