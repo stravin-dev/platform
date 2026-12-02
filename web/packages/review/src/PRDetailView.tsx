@@ -38,6 +38,7 @@ import {
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { StackStrip } from "./StackStrip";
+import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
 import {
   CommitContextBanner,
@@ -982,6 +983,15 @@ export function PRDetailView({
         <div className="min-w-0 space-y-4">
           {tab === "overview" && (
             <>
+              <PRStatusSummaryCard
+                repoId={repoId}
+                pr={pr}
+                workflowRuns={workflowRuns}
+                comments={comments}
+                merging={busy}
+                onMerge={() => void handleMerge(mergeMode)}
+              />
+
               <Panel title="Description">
                 <p className="whitespace-pre-wrap text-sm text-text-primary">
                   {pr.description || "No description provided."}
