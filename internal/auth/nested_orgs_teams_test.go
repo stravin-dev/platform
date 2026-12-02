@@ -388,3 +388,171 @@ func TestNestedOrgs_HTTPEndpointsAndTraversalRejection(t *testing.T) {
 		t.Fatalf("NormalizeOrgPath(valid) = (%q, %v)", got, err)
 	}
 }
+
+func TestUpdateNestedOrganizationSettingsAndRBAC(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	svc, err := NewService(ServiceConfig{Store: NewMemoryStore(), Hasher: fastHasher()})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	handler := NewHTTPHandler(svc, false)
+
+	owner, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "owner", Email: "owner@acme.dev", Password: "StrongPassword!123",
+	})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	parentCoOwner, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "coowner", Email: "coowner@acme.dev", Password: "StrongPassword!123",
+	})
+	if err != nil {
+		t.Fatalf("create coowner: %v", err)
+	}
+	if _, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "outsider", Email: "outsider@acme.dev", Password: "StrongPassword!123",
+	}); err != nil {
+		t.Fatalf("create outsider: %v", err)
+	}
+
+	ownerLogin, err := svc.LoginWithPassword(ctx, "owner", "StrongPassword!123", 0)
+	if err != nil {
+		t.Fatalf("login owner: %v", err)
+	}
+	coOwnerLogin, err := svc.LoginWithPassword(ctx, "coowner", "StrongPassword!123", 0)
+	if err != nil {
+		t.Fatalf("login coowner: %v", err)
+	}
+	outsiderLogin, err := svc.LoginWithPassword(ctx, "outsider", "StrongPassword!123", 0)
+	if err != nil {
+		t.Fatalf("login outsider: %v", err)
+	}
+
+	// Create depth 1..4 hierarchy: parent -> parent/world -> parent/world/team -> parent/world/team/leaf.
+	parentOrg, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:        "parent",
+		DisplayName: "Parent",
+	})
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	// Grant coowner Owner role on parent only (no direct membership on child sub-orgs).
+	if _, err := svc.UpsertOrgMembership(ctx, owner.ID, parentOrg.FullPath, parentCoOwner.Username, RoleOwner, MembershipVisibilityPrivate); err != nil {
+		t.Fatalf("add coowner to parent: %v", err)
+	}
+
+	worldOrg, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:        "world",
+		DisplayName: "World",
+		ParentPath:  "parent",
+	})
+	if err != nil {
+		t.Fatalf("create parent/world: %v", err)
+	}
+	teamOrg, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:        "team",
+		DisplayName: "Team",
+		ParentPath:  worldOrg.FullPath,
+	})
+	if err != nil {
+		t.Fatalf("create parent/world/team: %v", err)
+	}
+	leafOrg, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:        "leaf",
+		DisplayName: "Leaf",
+		ParentPath:  teamOrg.FullPath,
+	})
+	if err != nil {
+		t.Fatalf("create parent/world/team/leaf: %v", err)
+	}
+
+	doPatch := func(token, rawPath string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPatch, rawPath, &buf)
+		req.Header.Set(tenant.HeaderName, "acme")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Direct owner updates depth-2 sub-org (parent/world) over HTTP with %2F encoding.
+	rec := doPatch(ownerLogin.SessionSecret, "/v1/orgs/parent%2Fworld", map[string]any{
+		"display_name":    "World Updated",
+		"description":     "something to describe what this org is for",
+		"location":        "Seattle",
+		"verified_domain": "stravin.dev",
+		"website_url":     "https://stravin.dev",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /v1/orgs/parent%%2Fworld status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated OrganizationView
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated org: %v", err)
+	}
+	if updated.ID != worldOrg.ID || updated.FullPath != "parent/world" {
+		t.Fatalf("updated org identity = (id=%q path=%q), want (id=%q path=%q)", updated.ID, updated.FullPath, worldOrg.ID, "parent/world")
+	}
+	if updated.Description != "something to describe what this org is for" || updated.DisplayName != "World Updated" || updated.Location != "Seattle" || updated.VerifiedDomain != "stravin.dev" || updated.WebsiteURL != "https://stravin.dev" {
+		t.Fatalf("updated fields mismatch: %+v", updated)
+	}
+
+	// 2. Inherited parent org owner updates depth-4 sub-org (parent/world/team/leaf).
+	rec = doPatch(coOwnerLogin.SessionSecret, "/v1/orgs/parent%2Fworld%2Fteam%2Fleaf", map[string]any{
+		"description": "deep sub-org updated by inherited parent owner",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH depth-4 by inherited parent owner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updatedLeaf OrganizationView
+	if err := json.Unmarshal(rec.Body.Bytes(), &updatedLeaf); err != nil {
+		t.Fatalf("decode updated leaf: %v", err)
+	}
+	if updatedLeaf.ID != leafOrg.ID || updatedLeaf.FullPath != "parent/world/team/leaf" || updatedLeaf.Description != "deep sub-org updated by inherited parent owner" {
+		t.Fatalf("updatedLeaf = %+v", updatedLeaf)
+	}
+
+	// 3. Even when a separate root org with the same leaf slug ("world") exists,
+	//    updating "parent/world" must update and return "parent/world" (never root "world").
+	rootWorld, err := svc.CreateOrganization(ctx, owner.ID, CreateOrganizationRequest{
+		Slug:        "world",
+		DisplayName: "Root World",
+		Description: "root description",
+	})
+	if err != nil {
+		t.Fatalf("create root world: %v", err)
+	}
+	subDesc := "sub-org world description"
+	subView, err := svc.UpdateOrganization(ctx, "parent/world", owner.ID, UpdateOrganizationRequest{
+		Description: &subDesc,
+	})
+	if err != nil {
+		t.Fatalf("UpdateOrganization(parent/world) with colliding root slug: %v", err)
+	}
+	if subView.ID != worldOrg.ID || subView.FullPath != "parent/world" || subView.Description != subDesc {
+		t.Fatalf("subView = %+v, want ID=%q full_path=parent/world", subView, worldOrg.ID)
+	}
+	rootWorldAfter, err := svc.GetOrganization(ctx, rootWorld.FullPath, owner.ID)
+	if err != nil {
+		t.Fatalf("GetOrganization(world): %v", err)
+	}
+	if rootWorldAfter.Description != "root description" {
+		t.Fatalf("root world description mutated: got %q", rootWorldAfter.Description)
+	}
+
+	// 4. Fail-closed RBAC: unauthenticated -> 401, outsider -> 403.
+	if rec := doPatch("", "/v1/orgs/parent%2Fworld", map[string]any{"description": "anon"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous PATCH sub-org status=%d body=%s, want 401", rec.Code, rec.Body.String())
+	}
+	if rec := doPatch(outsiderLogin.SessionSecret, "/v1/orgs/parent%2Fworld", map[string]any{"description": "pwn"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("outsider PATCH sub-org status=%d body=%s, want 403", rec.Code, rec.Body.String())
+	}
+}
