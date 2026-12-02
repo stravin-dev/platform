@@ -8,7 +8,11 @@ export {
   type PullRequestListRowProps,
 } from "./PullRequestListRow";
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
-export { MarkdownCommentBox, type MarkdownCommentBoxProps } from "./MarkdownCommentBox";
+export {
+  MarkdownCommentBox,
+  type MarkdownCommentBoxFooterContext,
+  type MarkdownCommentBoxProps,
+} from "./MarkdownCommentBox";
 export { SafeMarkdown, isSafeMarkdownUrl, type SafeMarkdownProps } from "./SafeMarkdown";
 export {
   PRStatusSummaryCard,

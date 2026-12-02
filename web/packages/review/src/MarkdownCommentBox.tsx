@@ -1,9 +1,18 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { MarkdownContent } from "@stravin/ui";
+
+export interface MarkdownCommentBoxFooterContext {
+  value: string;
+  trimmedValue: string;
+  isBlank: boolean;
+  isBusy: boolean;
+  clear: () => void;
+}
 
 export interface MarkdownCommentBoxProps {
   onSubmit: (body: string) => Promise<void> | void;
   onCancel?: () => void;
+  renderFooterActions?: (context: MarkdownCommentBoxFooterContext) => ReactNode;
   initialValue?: string;
   disabled?: boolean;
   placeholder?: string;
@@ -117,6 +126,7 @@ function applyMarkdownFormat(
 export function MarkdownCommentBox({
   onSubmit,
   onCancel,
+  renderFooterActions,
   initialValue = "",
   disabled = false,
   placeholder = "Add your comment here, be kind",
@@ -382,6 +392,16 @@ export function MarkdownCommentBox({
             Cancel
           </button>
         )}
+        {renderFooterActions?.({
+          value,
+          trimmedValue: value.trim(),
+          isBlank,
+          isBusy,
+          clear: () => {
+            setValue("");
+            setMode("write");
+          },
+        })}
         <button
           type="submit"
           disabled={!canSubmit || isBusy}
