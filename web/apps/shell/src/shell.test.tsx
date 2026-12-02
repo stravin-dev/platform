@@ -467,6 +467,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.includes("/orgs/") || url.includes("/users/")) {
         return new Response(JSON.stringify({ repositories: [] }), {
           status: 200,
@@ -489,10 +495,8 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const cases: Array<{ route: string; expectedUrlPart: string }> = [
       { route: "/hello/bar/pulls", expectedUrlPart: "/api/v1/review/repos/hello%2Fbar/pulls" },
       { route: "/hello/bar/actions", expectedUrlPart: "/api/v1/run/runs?repo_id=hello%2Fbar" },
-      { route: "/hello/bar/queue", expectedUrlPart: "/api/v1/gate/repos/hello%2Fbar/queues/main" },
       { route: "/hello/world/bar/-/pulls", expectedUrlPart: "/api/v1/review/repos/hello%2Fworld%2Fbar/pulls" },
       { route: "/hello/world/bar/-/actions", expectedUrlPart: "/api/v1/run/runs?repo_id=hello%2Fworld%2Fbar" },
-      { route: "/hello/world/bar/-/queue", expectedUrlPart: "/api/v1/gate/repos/hello%2Fworld%2Fbar/queues/main" },
     ];
 
     for (const tc of cases) {
@@ -502,6 +506,30 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       await waitFor(() => {
         expect(requestedUrls.some((u) => u.includes(tc.expectedUrlPart))).toBe(true);
       });
+      unmount();
+    }
+
+    // Legacy/direct /queue routes fall back to repo overview without calling Merge Queue gate API (#305)
+    for (const queueRoute of ["/hello/bar/queue", "/hello/world/bar/-/queue"]) {
+      requestedUrls.length = 0;
+      window.history.pushState(null, "", queueRoute);
+      const { unmount } = render(<App client={client} initialSession={authedSession} />);
+      const nav = screen.getByRole("navigation", { name: "Primary" });
+      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "Code",
+        "Pull Requests",
+        "Actions",
+        "Settings",
+      ]);
+      expect(within(nav).queryByRole("button", { name: "Merge Queue" })).toBeNull();
+      expect(within(nav).getByRole("button", { name: "Code" })).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+      await waitFor(() => {
+        expect(requestedUrls.length).toBeGreaterThan(0);
+      });
+      expect(requestedUrls.some((u) => u.includes("/api/v1/gate/"))).toBe(false);
       unmount();
     }
   });
@@ -599,6 +627,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       if (matched) {
         return new Response(JSON.stringify({ pull_request: matched, stack_members: [matched] }), {
           status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         });
       }
@@ -738,6 +772,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       if (url === "/api/v1/run/runs/run_123/artifacts") {
         return new Response(JSON.stringify({ artifacts: [] }), {
           status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         });
       }
@@ -904,6 +944,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       if (url.includes("/pulls")) {
         return new Response(JSON.stringify({ pull_requests: [samplePr] }), {
           status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/overview")) {
+        return new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         });
       }
@@ -1526,9 +1572,9 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
       "Repositories",
       "Pull Requests",
       "People",
-      "Teams",
       "Settings",
     ]);
+    expect(within(nav).queryByRole("button", { name: "Teams" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
       "aria-current",
       "page",

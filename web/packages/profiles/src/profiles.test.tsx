@@ -553,7 +553,7 @@ describe("OrgProfilePage", () => {
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     const onNavigate = vi.fn();
 
-    const { container, rerender } = render(
+    const { container } = render(
       <AuthProvider client={client}>
         <OrgProfilePage org="stravin-dev" client={client} onNavigate={onNavigate} />
       </AuthProvider>,
@@ -576,17 +576,9 @@ describe("OrgProfilePage", () => {
     );
     expect(screen.getByText("Run: Active")).toBeInTheDocument();
     expect(screen.queryByText("Run: Passing")).not.toBeInTheDocument();
-
-    // Switch to Teams tab via initialTab prop (driven by shell header nav)
-    rerender(
-      <AuthProvider client={client}>
-        <OrgProfilePage org="stravin-dev" initialTab="teams" client={client} onNavigate={onNavigate} />
-      </AuthProvider>,
-    );
-    expect(await screen.findByText("Core Engine")).toBeInTheDocument();
   });
 
-  it("shows RBAC empty state on Teams tab when unauthorized (403)", async () => {
+  it("falls back to Overview when an unsupported initialTab is provided (#305)", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/me")) {
@@ -602,7 +594,7 @@ describe("OrgProfilePage", () => {
         return jsonResponse({ members: SAMPLE_MEMBERS });
       }
       if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
-        return jsonResponse({ error: "forbidden" }, 403);
+        return jsonResponse({ teams: [] });
       }
       return jsonResponse({ error: "not found" }, 404);
     });
@@ -610,11 +602,16 @@ describe("OrgProfilePage", () => {
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="stravin-dev" initialTab="teams" client={client} />
+        <OrgProfilePage
+          org="stravin-dev"
+          initialTab={"teams" as never}
+          client={client}
+        />
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("Organization membership required")).toBeInTheDocument();
+    expect(await screen.findByText("Pinned Repositories")).toBeInTheDocument();
+    expect(screen.queryByText("Core Engine")).not.toBeInTheDocument();
   });
 
   it("uses full_path when deleting a nested sub-org", async () => {
@@ -884,7 +881,7 @@ describe("CreateOrgPage slash blocking", () => {
     expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
 
     // Switching across tabs via initialTab never renders an in-page org header, duplicate tab bar, or context switcher
-    for (const nextTab of ["repositories", "pulls", "people", "teams"] as const) {
+    for (const nextTab of ["repositories", "pulls", "people"] as const) {
       rerender(
         <AuthProvider client={client}>
           <OrgProfilePage

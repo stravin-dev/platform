@@ -82,7 +82,6 @@ const AcceptInvitationPage = lazy(() =>
 );
 const PullsPage = lazy(() => import("@stravin/review"));
 const ActionsPage = lazy(() => import("@stravin/run"));
-const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SearchPage = lazy(() => import("@stravin/index-client"));
 const RepoSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.RepoSettingsPage })),
@@ -92,9 +91,6 @@ const UserSettingsPage = lazy(() =>
 );
 const OrgSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.OrgSettingsPage })),
-);
-const TeamSettingsPage = lazy(() =>
-  import("@stravin/settings").then((m) => ({ default: m.TeamSettingsPage })),
 );
 
 const OWNER_LINK_CLASS =
@@ -187,13 +183,11 @@ function ShellLayout() {
     effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "tags" ||
     effectiveRoute.kind === "repo-tab";
-  const isOrgSurface =
-    effectiveRoute.kind === "org" || effectiveRoute.kind === "team-settings";
+  const isOrgSurface = effectiveRoute.kind === "org";
   const isUserSurface =
     effectiveRoute.kind === "user" || effectiveRoute.kind === "settings";
   const activeOrg =
     effectiveRoute.kind === "org" ||
-    effectiveRoute.kind === "team-settings" ||
     effectiveRoute.kind === "code" ||
     effectiveRoute.kind === "commits" ||
     effectiveRoute.kind === "branches" ||
@@ -222,9 +216,7 @@ function ShellLayout() {
   const activeOrgTab: OrgTabKind | null =
     effectiveRoute.kind === "org"
       ? (effectiveRoute.initialTab ?? "overview")
-      : effectiveRoute.kind === "team-settings"
-        ? "teams"
-        : null;
+      : null;
 
   const activeUserTab: UserTabKind | "settings" | null =
     effectiveRoute.kind === "user"
@@ -1091,18 +1083,6 @@ function ShellLayout() {
             </button>
             <button
               type="button"
-              onClick={() => navigateRepoTab("queue")}
-              aria-current={activeRepoTab === "queue" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "queue"
-                  ? "border-accent-gate text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Merge Queue
-            </button>
-            <button
-              type="button"
               onClick={() => navigateRepoTab("settings")}
               aria-current={activeRepoTab === "settings" ? "page" : undefined}
               className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
@@ -1128,7 +1108,6 @@ function ShellLayout() {
                 { id: "repositories", label: "Repositories", activeBorder: "border-strata-teal" },
                 { id: "pulls", label: "Pull Requests", activeBorder: "border-accent-review" },
                 { id: "people", label: "People", activeBorder: "border-strata-teal" },
-                { id: "teams", label: "Teams", activeBorder: "border-strata-teal" },
                 { id: "settings", label: "Settings", activeBorder: "border-strata-teal" },
               ] as const
             ).map((item) => (
@@ -1246,13 +1225,6 @@ function ShellLayout() {
                   Actions
                 </Button>
                 <Button
-                  variant={activeRepoTab === "queue" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("queue")}
-                  className="justify-start"
-                >
-                  Merge Queue
-                </Button>
-                <Button
                   variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
                   onClick={() => navigateRepoTab("settings")}
                   className="justify-start"
@@ -1277,7 +1249,6 @@ function ShellLayout() {
                       { id: "repositories", label: "Repositories" },
                       { id: "pulls", label: "Pull Requests" },
                       { id: "people", label: "People" },
-                      { id: "teams", label: "Teams" },
                       { id: "settings", label: "Settings" },
                     ] as const
                   ).map((item) => (
@@ -1414,12 +1385,6 @@ function ShellLayout() {
             </div>
           ) : effectiveRoute.kind === "settings" ? (
             <UserSettingsPage onNavigate={navigate} />
-          ) : effectiveRoute.kind === "team-settings" ? (
-            <TeamSettingsPage
-              org={effectiveRoute.org}
-              team={effectiveRoute.team}
-              onNavigate={navigate}
-            />
           ) : effectiveRoute.kind === "new-repo" ? (
             <CreateRepoPage defaultOwner={effectiveRoute.defaultOwner} onNavigate={navigate} />
           ) : effectiveRoute.kind === "new-org" ? (
@@ -1560,8 +1525,6 @@ function ShellLayout() {
                   : undefined
               }
             />
-          ) : effectiveRoute.tab === "queue" ? (
-            <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : (
             <RepoSettingsPage
               org={effectiveRoute.org}

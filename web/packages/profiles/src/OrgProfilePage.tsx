@@ -20,8 +20,6 @@ import {
   type RecentPullRequest,
   type RepositoryItem,
   type StravinApiClient,
-  type TeamRoleBinding,
-  type TeamTargetType,
 } from "@stravin/ui";
 import {
   DeleteOrgModal,
@@ -53,13 +51,25 @@ export interface OrgProfilePageProps {
   client?: StravinApiClient;
 }
 
-type OrgTab = "overview" | "repositories" | "pulls" | "people" | "teams" | "settings";
+type OrgTab = "overview" | "repositories" | "pulls" | "people" | "settings";
+
+function normalizeOrgTab(raw: OrgTab | string | undefined): OrgTab {
+  if (
+    raw === "overview" ||
+    raw === "repositories" ||
+    raw === "pulls" ||
+    raw === "people" ||
+    raw === "settings"
+  ) {
+    return raw;
+  }
+  return "overview";
+}
 
 const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
   repositories: "Repositories",
   pulls: "Pull Requests",
   people: "People",
-  teams: "Teams",
   settings: "Settings",
 };
 
@@ -73,7 +83,7 @@ export function OrgProfilePage({
   client = apiClient,
 }: OrgProfilePageProps) {
   const { session } = useAuth();
-  const [tab, setTab] = useState<OrgTab>(initialTab);
+  const [tab, setTab] = useState<OrgTab>(() => normalizeOrgTab(initialTab));
   const [profile, setProfile] = useState<OrganizationView | null>(null);
   const orgTitleName = profile?.display_name?.trim() || org;
   useDocumentTitle(
@@ -87,7 +97,6 @@ export function OrgProfilePage({
   const [teams, setTeams] = useState<OrgTeamView[]>([]);
   const [childOrgs, setChildOrgs] = useState<OrganizationView[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
-  const [teamsRestricted, setTeamsRestricted] = useState(false);
   const [provenanceByPrincipal, setProvenanceByPrincipal] = useState<
     Record<string, PermissionProvenanceEntry[]>
   >({});
@@ -102,15 +111,6 @@ export function OrgProfilePage({
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
   const [activeSubOrgTooltipId, setActiveSubOrgTooltipId] = useState<string | null>(null);
-
-  // Team overlay role bindings state
-  const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
-  const [teamBindings, setTeamBindings] = useState<Record<string, TeamRoleBinding[]>>({});
-  const [bindingTargetType, setBindingTargetType] = useState<TeamTargetType>("repo");
-  const [bindingTargetId, setBindingTargetId] = useState("");
-  const [bindingRole, setBindingRole] = useState<OrgRole>("read");
-  const [bindingBusy, setBindingBusy] = useState(false);
-  const [bindingError, setBindingError] = useState<string | null>(null);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -136,7 +136,6 @@ export function OrgProfilePage({
     setLoading(true);
     setError(null);
     setNotFound(false);
-    setTeamsRestricted(false);
 
     try {
       const orgProfile = await client.getOrgProfile(org);
@@ -193,12 +192,6 @@ export function OrgProfilePage({
         setTeams(teamsRes.value);
       } else {
         setTeams([]);
-        if (
-          teamsRes.reason instanceof ApiError &&
-          (teamsRes.reason.status === 401 || teamsRes.reason.status === 403)
-        ) {
-          setTeamsRestricted(true);
-        }
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
@@ -213,7 +206,7 @@ export function OrgProfilePage({
   }, [client, org]);
 
   useEffect(() => {
-    setTab(initialTab);
+    setTab(normalizeOrgTab(initialTab));
   }, [initialTab, org]);
 
   useEffect(() => {
@@ -386,71 +379,6 @@ export function OrgProfilePage({
       );
     } finally {
       setSubOrgBusy(false);
-    }
-  };
-
-  const handleToggleTeamBindings = async (teamSlug: string) => {
-    if (expandedTeam === teamSlug) {
-      setExpandedTeam(null);
-      return;
-    }
-    setExpandedTeam(teamSlug);
-    setBindingError(null);
-    if (typeof client.listTeamRoleBindings !== "function") return;
-    try {
-      const bindings = await client.listTeamRoleBindings(orgFullPath, teamSlug);
-      setTeamBindings((prev) => ({ ...prev, [teamSlug]: bindings }));
-    } catch (err) {
-      setBindingError(
-        err instanceof Error ? err.message : "Failed to load team role bindings",
-      );
-    }
-  };
-
-  const handleAddTeamBinding = async (e: React.FormEvent, teamSlug: string) => {
-    e.preventDefault();
-    const targetId = bindingTargetId.trim();
-    if (!targetId) {
-      setBindingError("Target ID (repository or organization) is required.");
-      return;
-    }
-    setBindingBusy(true);
-    setBindingError(null);
-    try {
-      const created = await client.addTeamRoleBinding(orgFullPath, teamSlug, {
-        target_type: bindingTargetType,
-        target_id: targetId,
-        role: bindingRole,
-      });
-      setTeamBindings((prev) => ({
-        ...prev,
-        [teamSlug]: [...(prev[teamSlug] ?? []), created],
-      }));
-      setBindingTargetId("");
-    } catch (err) {
-      setBindingError(
-        err instanceof Error ? err.message : "Failed to add team role binding",
-      );
-    } finally {
-      setBindingBusy(false);
-    }
-  };
-
-  const handleDeleteTeamBinding = async (teamSlug: string, bindingId: string) => {
-    setBindingBusy(true);
-    setBindingError(null);
-    try {
-      await client.deleteTeamRoleBinding(orgFullPath, teamSlug, bindingId);
-      setTeamBindings((prev) => ({
-        ...prev,
-        [teamSlug]: (prev[teamSlug] ?? []).filter((b) => b.id !== bindingId),
-      }));
-    } catch (err) {
-      setBindingError(
-        err instanceof Error ? err.message : "Failed to remove team role binding",
-      );
-    } finally {
-      setBindingBusy(false);
     }
   };
 
@@ -1115,176 +1043,6 @@ export function OrgProfilePage({
             </section>
           )}
         </div>
-      )}
-
-      {tab === "teams" && (
-        <section className="rounded-lg border border-border-subtle bg-surface">
-          <div className="border-b border-border-subtle px-4 py-3">
-            <h2 className="font-display text-sm font-semibold text-text-primary">
-              Teams ({teams.length})
-            </h2>
-            <p className="mt-0.5 text-xs text-text-muted">
-              Cross-cutting people overlays that grant targeted roles on repositories or sub-organizations across org boundaries.
-            </p>
-          </div>
-          {bindingError && (
-            <div
-              role="alert"
-              className="mx-4 mt-3 rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-            >
-              {bindingError}
-            </div>
-          )}
-          {teamsRestricted ? (
-            <div className="p-6">
-              <EmptyState
-                title="Organization membership required"
-                description="Sign in as a member of this organization to view teams and team memberships."
-              />
-            </div>
-          ) : teams.length === 0 ? (
-            <div className="p-6">
-              <EmptyState
-                title="No teams created yet"
-                description="Teams provide cross-cutting role overlays (such as security auditors or release engineers) across repositories and sub-organizations."
-              />
-            </div>
-          ) : (
-            <ul className="divide-y divide-border-subtle">
-              {teams.map((team) => {
-                const isExpanded = expandedTeam === team.slug;
-                const bindings = teamBindings[team.slug] ?? [];
-                return (
-                  <li key={team.id} className="px-4 py-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="font-display text-sm font-semibold text-text-primary">
-                          {team.name}
-                        </div>
-                        <div className="font-mono text-xs text-text-muted">@{team.slug}</div>
-                        {team.description && (
-                          <p className="mt-1 text-xs text-text-muted">{team.description}</p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Badge variant="neutral">
-                          {team.member_count} member{team.member_count === 1 ? "" : "s"}
-                        </Badge>
-                        {onNavigate && !isPersonalOrg && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              onNavigate(
-                                `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(team.slug)}/settings`,
-                              )
-                            }
-                          >
-                            Settings
-                          </Button>
-                        )}
-                        {isAdmin && !isPersonalOrg && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void handleToggleTeamBindings(team.slug)}
-                          >
-                            {isExpanded ? "Hide role bindings" : "Manage role bindings"}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-
-                    {isExpanded && (
-                      <div className="mt-3 space-y-3 rounded-md border border-border-subtle bg-canvas p-3">
-                        <div className="text-xs font-semibold text-text-primary">
-                          Team Role Bindings ({bindings.length})
-                        </div>
-                        {bindings.length === 0 ? (
-                          <p className="text-xs text-text-muted">
-                            No cross-cutting role bindings configured for this team yet.
-                          </p>
-                        ) : (
-                          <ul className="divide-y divide-border-subtle">
-                            {bindings.map((b) => (
-                              <li
-                                key={b.id}
-                                className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0 text-xs"
-                              >
-                                <div className="flex items-center gap-2 font-mono">
-                                  <Badge variant="core">{b.target_type}</Badge>
-                                  <span className="text-text-primary">{b.target_id}</span>
-                                  <Badge variant="review">{b.role}</Badge>
-                                </div>
-                                <Button
-                                  size="sm"
-                                  variant="danger"
-                                  disabled={bindingBusy}
-                                  onClick={() => void handleDeleteTeamBinding(team.slug, b.id)}
-                                >
-                                  Remove
-                                </Button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        <form
-                          onSubmit={(e) => void handleAddTeamBinding(e, team.slug)}
-                          className="flex flex-wrap items-end gap-2 border-t border-border-subtle pt-3"
-                        >
-                          <label className="block">
-                            <span className="text-[11px] text-text-muted">Target type</span>
-                            <select
-                              aria-label="Binding target type"
-                              value={bindingTargetType}
-                              onChange={(e) =>
-                                setBindingTargetType(e.target.value as TeamTargetType)
-                              }
-                              className="mt-1 block rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary"
-                            >
-                              <option value="repo">repo</option>
-                              <option value="org">org</option>
-                            </select>
-                          </label>
-                          <label className="min-w-[12rem] flex-1">
-                            <span className="text-[11px] text-text-muted">Target ID / path</span>
-                            <input
-                              type="text"
-                              aria-label="Binding target ID"
-                              value={bindingTargetId}
-                              onChange={(e) => setBindingTargetId(e.target.value)}
-                              placeholder="org_payments or acme/eng/api"
-                              className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-text-primary outline-none focus:border-link"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="text-[11px] text-text-muted">Role</span>
-                            <select
-                              aria-label="Binding role"
-                              value={bindingRole}
-                              onChange={(e) => setBindingRole(e.target.value as OrgRole)}
-                              className="mt-1 block rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary"
-                            >
-                              {ORG_ROLES.map((r) => (
-                                <option key={r} value={r}>
-                                  {r}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <Button type="submit" size="sm" variant="secondary" disabled={bindingBusy}>
-                            Add binding
-                          </Button>
-                        </form>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
       )}
 
       {tab === "settings" && (

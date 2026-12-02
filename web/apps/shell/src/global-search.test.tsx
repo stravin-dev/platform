@@ -167,17 +167,19 @@ describe("Global header search bar, modal overlay, and repo Code Search tab remo
     ).toEqual(["auth"]);
   });
 
-  it("removes Code Search tab from desktop and mobile repo tab menus", () => {
+  it("renders repo header nav without Code Search or Merge Queue tabs", () => {
     window.history.pushState(null, "", "/acme/platform/pulls");
     const client = createSearchStubClient();
     render(<App client={client} initialSession={ALICE_SESSION} />);
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(nav).getByRole("button", { name: "Code" })).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: "Pull Requests" })).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: "Actions" })).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: "Merge Queue" })).toBeInTheDocument();
-    expect(within(nav).getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Code",
+      "Pull Requests",
+      "Actions",
+      "Settings",
+    ]);
+    expect(within(nav).queryByRole("button", { name: "Merge Queue" })).not.toBeInTheDocument();
     expect(within(nav).queryByRole("button", { name: "Code Search" })).not.toBeInTheDocument();
   });
 

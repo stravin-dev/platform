@@ -166,10 +166,18 @@ describe("Shell URL router", () => {
       tab: "actions",
     });
     expect(parseRoute("/acme/eng/payments/ledger/-/queue")).toEqual({
-      kind: "repo-tab",
+      kind: "code",
       org: "acme/eng/payments",
       repo: "ledger",
-      tab: "queue",
+      mode: "tree",
+      path: "",
+    });
+    expect(parseRoute("/acme/core/queue")).toEqual({
+      kind: "code",
+      org: "acme",
+      repo: "core",
+      mode: "tree",
+      path: "",
     });
     expect(parseRoute("/acme/eng/payments/ledger/-/settings")).toEqual({
       kind: "repo-tab",
@@ -612,16 +620,22 @@ describe("Shell URL router", () => {
     });
   });
 
-  it("routes /{org_path}/-/teams/{team}/settings for top-level and nested orgs (#256)", () => {
+  it("falls back /{org_path}/-/teams/{team}/settings and /{org_path}/-/org/teams to org overview (#305)", () => {
     expect(parseRoute("/acme/-/teams/core-eng/settings")).toEqual({
-      kind: "team-settings",
+      kind: "org",
       org: "acme",
-      team: "core-eng",
     });
     expect(parseRoute("/acme/eng/payments/-/teams/security-audit/settings")).toEqual({
-      kind: "team-settings",
+      kind: "org",
       org: "acme/eng/payments",
-      team: "security-audit",
+    });
+    expect(parseRoute("/acme/-/org/teams")).toEqual({
+      kind: "org",
+      org: "acme",
+    });
+    expect(parseRoute("/o/acme?tab=teams")).toEqual({
+      kind: "org",
+      org: "acme",
     });
     expect(buildTeamSettingsPath("acme/eng", "core-eng")).toBe(
       "/acme/eng/-/teams/core-eng/settings",

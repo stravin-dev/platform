@@ -49,7 +49,7 @@ describe("getRouteDocumentTitle", () => {
     );
     expect(getRouteDocumentTitle(parseRoute("/settings"))).toBe("User Settings · Stravin");
     expect(getRouteDocumentTitle(parseRoute("/acme/-/teams/security/settings"))).toBe(
-      "acme/security · Team Settings · Stravin",
+      "acme · Organization · Stravin",
     );
     expect(getRouteDocumentTitle(parseRoute("/new"))).toBe("New Repository · Stravin");
     expect(getRouteDocumentTitle(parseRoute("/orgs/new"))).toBe("New Organization · Stravin");
@@ -68,7 +68,7 @@ describe("getRouteDocumentTitle", () => {
       "acme · People · Organization · Stravin",
     );
     expect(getRouteDocumentTitle(parseRoute("/acme/-/org/teams"))).toBe(
-      "acme · Teams · Organization · Stravin",
+      "acme · Organization · Stravin",
     );
     expect(getRouteDocumentTitle(parseRoute("/acme/-/settings"))).toBe(
       "acme · Organization Settings · Stravin",
@@ -104,7 +104,7 @@ describe("getRouteDocumentTitle", () => {
       "Run #run-9 · acme/core · Stravin",
     );
     expect(getRouteDocumentTitle(parseRoute("/acme/core/queue"))).toBe(
-      "acme/core · Merge Queue · Stravin",
+      "acme/core · Code · Stravin",
     );
     expect(getRouteDocumentTitle(parseRoute("/acme/core/settings"))).toBe(
       "acme/core · Repository Settings · Stravin",
@@ -183,11 +183,11 @@ describe("dynamic document.title across routes and detail pages", () => {
 
     rerender(
       <AuthProvider client={client} initialSession={AUTH_SESSION}>
-        <OrgProfilePage org="acme" initialTab="teams" client={client} />
+        <OrgProfilePage org="acme" initialTab="people" client={client} />
       </AuthProvider>,
     );
     await waitFor(() => {
-      expect(document.title).toBe("Acme Corp · Teams · Organization · Stravin");
+      expect(document.title).toBe("Acme Corp · People · Organization · Stravin");
     });
   });
 
