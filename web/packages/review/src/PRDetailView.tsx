@@ -139,6 +139,25 @@ interface SourceBranchPillProps {
   href: string;
 }
 
+function PencilIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M11.25 2.25a1.77 1.77 0 0 1 2.5 2.5L5.5 13l-3.25.75L3 10.5l8.25-8.25Z" />
+      <path d="m9.75 3.75 2.5 2.5" />
+    </svg>
+  );
+}
+
 function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -295,6 +314,15 @@ export function PRDetailView({
   const [commentBody, setCommentBody] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [descriptionError, setDescriptionError] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -369,6 +397,10 @@ export function PRDetailView({
     }
     setDeleteSourceBranch(false);
     setSelectedFile(null);
+    setEditingTitle(false);
+    setTitleError(null);
+    setEditingDescription(false);
+    setDescriptionError(null);
   }, [activeTab, repoId, prId, selectedCommitSha]);
 
   useEffect(() => {
@@ -607,6 +639,80 @@ export function PRDetailView({
     }
   };
 
+  const handleStartTitleEdit = () => {
+    if (!pr) return;
+    setTitleDraft(pr.title);
+    setTitleError(null);
+    setEditingTitle(true);
+  };
+
+  const handleCancelTitleEdit = () => {
+    setEditingTitle(false);
+    setTitleError(null);
+    setTitleDraft(pr?.title ?? "");
+  };
+
+  const handleSaveTitle = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!pr || savingTitle) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed) return;
+    setSavingTitle(true);
+    setTitleError(null);
+    try {
+      const updated = await client.updatePullRequest(repoId, pr.id, {
+        title: trimmed,
+      });
+      const nextPr: PullRequest = {
+        ...pr,
+        ...updated,
+        title: updated?.title ?? trimmed,
+      };
+      setPr(nextPr);
+      setStackMembers((prev) =>
+        prev.map((member) => (member.id === nextPr.id ? { ...member, title: nextPr.title } : member)),
+      );
+      setEditingTitle(false);
+    } catch (err) {
+      setTitleError(err instanceof Error ? err.message : "Failed to update pull request title");
+    } finally {
+      setSavingTitle(false);
+    }
+  };
+
+  const handleStartDescriptionEdit = () => {
+    if (!pr) return;
+    setDescriptionError(null);
+    setEditingDescription(true);
+  };
+
+  const handleCancelDescriptionEdit = () => {
+    setEditingDescription(false);
+    setDescriptionError(null);
+  };
+
+  const handleSaveDescription = async (nextDescription: string) => {
+    if (!pr) return;
+    setDescriptionError(null);
+    try {
+      const updated = await client.updatePullRequest(repoId, pr.id, {
+        description: nextDescription,
+      });
+      const nextPr: PullRequest = {
+        ...pr,
+        ...updated,
+        description: updated?.description ?? nextDescription,
+      };
+      setPr(nextPr);
+      setEditingDescription(false);
+    } catch (err) {
+      setDescriptionError(
+        err instanceof Error ? err.message : "Failed to update pull request description",
+      );
+      throw err;
+    }
+  };
+
   const handleMerge = async (modeOverride?: StackMergeMode) => {
     if (!pr) return;
     setBusy(true);
@@ -809,7 +915,7 @@ export function PRDetailView({
   return (
     <div className="w-full space-y-4 pb-16 md:pb-4">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-4">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="ghost" onClick={onBack}>
               ← Pull Requests
@@ -826,12 +932,81 @@ export function PRDetailView({
               {pr.state}
             </Badge>
           </div>
-          <h1 className="mt-5 font-display text-xl font-semibold text-text-primary">
-            <ConventionalTitle text={pr.title} />{" "}
-            <span className="font-mono text-base font-normal text-text-muted">
-              #{pr.number}
-            </span>
-          </h1>
+          {editingTitle ? (
+            <form
+              onSubmit={handleSaveTitle}
+              data-testid="pr-title-edit-form"
+              className="mt-4 space-y-2"
+            >
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                <input
+                  ref={titleInputRef}
+                  type="text"
+                  value={titleDraft}
+                  disabled={savingTitle}
+                  autoFocus
+                  aria-label="Pull request title"
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !savingTitle) {
+                      e.preventDefault();
+                      handleCancelTitleEdit();
+                    }
+                  }}
+                  className="h-9 min-w-0 flex-1 rounded-md border border-link bg-canvas px-3 text-sm font-medium text-text-primary outline-none ring-2 ring-link/30 focus:border-link focus:ring-2 focus:ring-link/40 disabled:opacity-60"
+                />
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingTitle}
+                    onClick={handleCancelTitleEdit}
+                    className="inline-flex h-9 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface-elevated/60 px-3 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingTitle || titleDraft.trim().length === 0}
+                    className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span>{savingTitle ? "Saving…" : "Save"}</span>
+                    <kbd
+                      aria-hidden="true"
+                      className="inline-flex h-4 min-w-4 items-center justify-center rounded border border-white/25 bg-white/10 px-1 font-sans text-[10px] leading-none text-white/90"
+                    >
+                      ↵
+                    </kbd>
+                  </button>
+                </div>
+              </div>
+              {titleError && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-1.5 text-xs text-accent-fg"
+                >
+                  {titleError}
+                </p>
+              )}
+            </form>
+          ) : (
+            <h1 className="mt-5 flex flex-wrap items-center gap-2 font-display text-xl font-semibold text-text-primary">
+              <span>
+                <ConventionalTitle text={pr.title} />{" "}
+                <span className="font-mono text-base font-normal text-text-muted">
+                  #{pr.number}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={handleStartTitleEdit}
+                aria-label="Edit pull request title"
+                title="Edit title"
+                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+              >
+                <PencilIcon />
+              </button>
+            </h1>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
             <span className="inline-flex items-center gap-1.5">
               <Avatar
@@ -993,13 +1168,52 @@ export function PRDetailView({
                 onMerge={() => void handleMerge(mergeMode)}
               />
 
-              <Panel title="Description">
-                {pr.description ? (
-                  <MarkdownContent content={pr.description} />
-                ) : (
-                  <p className="text-sm text-text-muted">No description provided.</p>
-                )}
-              </Panel>
+              <div data-testid="pr-description-section">
+                <Panel
+                  title="Description"
+                  actions={
+                    !editingDescription ? (
+                      <button
+                        type="button"
+                        onClick={handleStartDescriptionEdit}
+                        aria-label="Edit pull request description"
+                        title="Edit description"
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                      >
+                        <PencilIcon />
+                      </button>
+                    ) : undefined
+                  }
+                >
+                  {editingDescription ? (
+                    <div className="space-y-2">
+                      <MarkdownCommentBox
+                        initialValue={pr.description ?? ""}
+                        onSubmit={handleSaveDescription}
+                        onCancel={handleCancelDescriptionEdit}
+                        placeholder="Add a description..."
+                        submitLabel="Save"
+                        submittingLabel="Saving…"
+                        allowEmptySubmit
+                        autoFocus
+                        ariaLabel="Pull request description"
+                      />
+                      {descriptionError && (
+                        <p
+                          role="alert"
+                          className="rounded-md border border-accent-fg/40 bg-accent-fg-subtle px-3 py-1.5 text-xs text-accent-fg"
+                        >
+                          {descriptionError}
+                        </p>
+                      )}
+                    </div>
+                  ) : pr.description ? (
+                    <MarkdownContent content={pr.description} />
+                  ) : (
+                    <p className="text-sm text-text-muted">No description provided.</p>
+                  )}
+                </Panel>
+              </div>
 
               <section aria-label="Comments" className="space-y-2.5">
                 <h2 className="text-sm font-semibold text-text-primary">Comments</h2>

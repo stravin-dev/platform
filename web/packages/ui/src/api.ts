@@ -1485,6 +1485,24 @@ export class StravinApiClient {
     );
   }
 
+  updatePullRequest(
+    repoId: string,
+    prId: string,
+    input: {
+      title?: string;
+      description?: string;
+      draft?: boolean;
+      target_branch?: string;
+      stack_merge_mode?: StackMergeMode;
+      actor_id?: string;
+    },
+  ): Promise<PullRequest> {
+    return this.request<PullRequest>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}`,
+      { method: "PATCH", body: input },
+    );
+  }
+
   getPullRequestDiff(
     repoId: string,
     prId: string,

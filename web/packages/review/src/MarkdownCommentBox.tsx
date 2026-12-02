@@ -3,9 +3,15 @@ import { SafeMarkdown } from "./SafeMarkdown";
 
 export interface MarkdownCommentBoxProps {
   onSubmit: (body: string) => Promise<void> | void;
+  onCancel?: () => void;
+  initialValue?: string;
   disabled?: boolean;
   placeholder?: string;
   submitLabel?: string;
+  submittingLabel?: string;
+  allowEmptySubmit?: boolean;
+  ariaLabel?: string;
+  autoFocus?: boolean;
 }
 
 type FormatAction =
@@ -110,26 +116,39 @@ function applyMarkdownFormat(
 
 export function MarkdownCommentBox({
   onSubmit,
+  onCancel,
+  initialValue = "",
   disabled = false,
   placeholder = "Add your comment here, be kind",
   submitLabel = "Comment",
+  submittingLabel,
+  allowEmptySubmit = false,
+  ariaLabel = "Comment body",
+  autoFocus = false,
 }: MarkdownCommentBoxProps) {
   const [mode, setMode] = useState<"write" | "preview">("write");
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initialValue);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isBlank = value.trim().length === 0;
+  const canSubmit = allowEmptySubmit || !isBlank;
   const isBusy = disabled || submitting;
+  const pendingLabel =
+    submittingLabel ?? (submitLabel === "Comment" ? "Commenting…" : "Saving…");
 
   const submitComment = async () => {
     const trimmed = value.trim();
-    if (!trimmed || isBusy) return;
+    if ((!allowEmptySubmit && !trimmed) || isBusy) return;
     setSubmitting(true);
     try {
-      await onSubmit(trimmed);
-      setValue("");
+      await onSubmit(allowEmptySubmit ? value : trimmed);
+      if (!onCancel) {
+        setValue("");
+      }
       setMode("write");
+    } catch {
+      // Caller handles displaying inline error; keep draft intact.
     } finally {
       setSubmitting(false);
     }
@@ -140,10 +159,20 @@ export function MarkdownCommentBox({
     void submitComment();
   };
 
+  const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key === "Escape" && onCancel && !isBusy) {
+      event.preventDefault();
+      onCancel();
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       void submitComment();
+    } else if (event.key === "Escape" && onCancel && !isBusy) {
+      event.preventDefault();
+      onCancel();
     }
   };
 
@@ -170,7 +199,12 @@ export function MarkdownCommentBox({
     "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40";
 
   return (
-    <form onSubmit={handleFormSubmit} data-testid="markdown-comment-box" className="w-full">
+    <form
+      onSubmit={handleFormSubmit}
+      onKeyDown={handleFormKeyDown}
+      data-testid="markdown-comment-box"
+      className="w-full"
+    >
       <div className="overflow-hidden rounded-lg border border-border-subtle bg-surface">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-2 pt-2">
           <div role="tablist" aria-label="Comment editor mode" className="flex items-center gap-1">
@@ -315,10 +349,11 @@ export function MarkdownCommentBox({
               rows={5}
               value={value}
               disabled={isBusy}
+              autoFocus={autoFocus}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
-              aria-label="Comment body"
+              aria-label={ariaLabel}
               className="min-h-[116px] w-full resize-y rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary placeholder:text-text-muted outline-none focus:border-link"
             />
           ) : (
@@ -336,13 +371,23 @@ export function MarkdownCommentBox({
         </div>
       </div>
 
-      <div className="mt-2.5 flex justify-end">
+      <div className="mt-2.5 flex items-center justify-end gap-2">
+        {onCancel && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onCancel}
+            className="cursor-pointer rounded-md border border-border-subtle bg-surface-elevated/60 px-3.5 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        )}
         <button
           type="submit"
-          disabled={isBlank || isBusy}
+          disabled={!canSubmit || isBusy}
           className="cursor-pointer rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {submitting ? "Commenting…" : submitLabel}
+          {submitting ? pendingLabel : submitLabel}
         </button>
       </div>
     </form>
