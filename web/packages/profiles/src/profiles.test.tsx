@@ -872,6 +872,8 @@ describe("CreateOrgPage slash blocking", () => {
     expect(header!.className).not.toContain("rounded-xl");
     expect(header!.className).not.toContain("bg-surface");
     expect(within(header!).getByText("Organization")).toBeInTheDocument();
+    expect(within(header!).getByText(SAMPLE_ORG.description)).toBeInTheDocument();
+    expect(within(header!).queryByRole("navigation", { name: "Organization hierarchy" })).toBeNull();
     expect(within(header!).queryByRole("button")).toBeNull();
 
     // Switch settings context must NOT render on non-settings org pages
@@ -918,5 +920,50 @@ describe("CreateOrgPage slash blocking", () => {
     // Invite member remains cleanly accessible inside the People tab
     fireEvent.click(within(nav).getByRole("button", { name: "People" }));
     expect(screen.getByRole("button", { name: "Invite member" })).toBeInTheDocument();
+  });
+
+  it("omits description subtitle in header when org description is empty or whitespace (#285)", async () => {
+    const emptyDescOrg: OrganizationView = {
+      ...SAMPLE_ORG,
+      description: "   ",
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(emptyDescOrg);
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: [] });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      if (url.includes("/pulls")) {
+        return jsonResponse({ pull_requests: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} />
+      </AuthProvider>,
+    );
+
+    const heading = await screen.findByRole("heading", { name: "Stravin" });
+    const header = heading.closest("header");
+    expect(header).not.toBeNull();
+    expect(within(header!).getByText("Organization")).toBeInTheDocument();
+    expect(header!.querySelectorAll("p")).toHaveLength(1);
   });
 });

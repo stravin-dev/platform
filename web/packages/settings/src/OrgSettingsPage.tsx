@@ -424,6 +424,7 @@ export function OrgSettingsPage({
 
   const orgFullPath = profile?.full_path || profile?.slug || org;
   const orgDisplayName = profile?.display_name || profile?.slug || org;
+  const orgDescription = profile?.description?.trim();
 
   const navigateTo = useCallback(
     (path: string) => {
@@ -795,24 +796,26 @@ export function OrgSettingsPage({
   return (
     <div className="w-full space-y-4">
       {/* Organization Settings Header + Context Switcher */}
-      <header className="flex flex-wrap items-center justify-between gap-4 pb-1">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar
-            kind="org"
-            name={orgDisplayName}
-            seed={orgFullPath}
-            src={profile?.avatar_url}
-            size="md"
-          />
-          <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
-              {orgDisplayName}
-            </h1>
-            <p className="text-xs text-text-muted">Organization</p>
+      <header className="space-y-2 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar
+              kind="org"
+              name={orgDisplayName}
+              seed={orgFullPath}
+              src={profile?.avatar_url}
+              alt={`${orgDisplayName} avatar`}
+              size="md"
+            />
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
+                {orgDisplayName}
+              </h1>
+              <p className="text-xs text-text-muted">Organization</p>
+            </div>
           </div>
-        </div>
 
-        <div className="relative" ref={contextMenuRef}>
+          <div className="relative" ref={contextMenuRef}>
           <button
             type="button"
             aria-haspopup="dialog"
@@ -955,7 +958,11 @@ export function OrgSettingsPage({
               </ul>
             </div>
           )}
+          </div>
         </div>
+        {orgDescription && (
+          <p className="text-sm text-text-secondary">{orgDescription}</p>
+        )}
       </header>
 
       {/* Organization Tab Bar */}

@@ -383,6 +383,7 @@ export function OrgProfilePage({
 
   const orgFullPath = profile.full_path || profile.slug;
   const orgDisplayName = profile.display_name || profile.slug;
+  const orgDescription = profile.description?.trim();
   const orgPathSegments = orgFullPath.split("/").filter(Boolean);
   const orgDepth = profile.depth ?? Math.max(0, orgPathSegments.length - 1);
   const canCreateSubOrg = isAdmin && !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
@@ -663,55 +664,28 @@ export function OrgProfilePage({
   return (
     <div className="w-full space-y-4">
       {/* Minimal Organization Header (matches OrgSettingsPage, without settings context switcher) */}
-      <header className="flex flex-wrap items-center justify-between gap-4 pb-1">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar
-            kind="org"
-            name={orgDisplayName}
-            seed={orgFullPath}
-            src={profile.avatar_url}
-            alt={`${orgDisplayName} avatar`}
-            size="md"
-          />
-          <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
-              {orgDisplayName}
-            </h1>
-            {orgPathSegments.length > 1 ? (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
-                <span>Organization</span>
-                <span aria-hidden="true">·</span>
-                <nav
-                  aria-label="Organization hierarchy"
-                  className="flex flex-wrap items-center gap-1 font-mono text-xs text-text-muted"
-                >
-                  {orgPathSegments.map((seg, idx) => {
-                    const ancestorPath = orgPathSegments.slice(0, idx + 1).join("/");
-                    const isCurrent = idx === orgPathSegments.length - 1;
-                    return (
-                      <span key={ancestorPath} className="inline-flex items-center gap-1">
-                        {idx > 0 && <span aria-hidden="true">/</span>}
-                        {isCurrent ? (
-                          <span className="font-medium text-text-secondary">{seg}</span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => go(`/${ancestorPath}`)}
-                            className="cursor-pointer text-glacier-mint hover:underline"
-                          >
-                            {seg}
-                          </button>
-                        )}
-                      </span>
-                    );
-                  })}
-                </nav>
-              </div>
-            ) : (
+      <header className="space-y-2 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar
+              kind="org"
+              name={orgDisplayName}
+              seed={orgFullPath}
+              src={profile.avatar_url}
+              alt={`${orgDisplayName} avatar`}
+              size="md"
+            />
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
+                {orgDisplayName}
+              </h1>
               <p className="text-xs text-text-muted">Organization</p>
-            )}
+            </div>
           </div>
         </div>
+        {orgDescription && (
+          <p className="text-sm text-text-secondary">{orgDescription}</p>
+        )}
       </header>
 
       {/* Organization Tab Bar */}
