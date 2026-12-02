@@ -440,41 +440,16 @@ export function UserProfilePage({
     profile.gpg_signing_verified ||
     profile.ssh_signing_verified;
 
+  const selectTab = (next: UserTab) => {
+    setTab(next);
+    if (onNavigate) {
+      const base = `/${encodeURIComponent(profile.username)}`;
+      onNavigate(next === "overview" ? base : `${base}?tab=${next}`);
+    }
+  };
+
   return (
     <div className="w-full space-y-5">
-      {/* Context Tab Bar */}
-      <nav
-        aria-label="User profile sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle"
-      >
-        {(
-          [
-            { id: "overview", label: "Overview" },
-            { id: "repositories", label: "Repositories", count: repos.length },
-            { id: "activity", label: "Activity" },
-          ] as Array<{ id: UserTab; label: string; count?: number }>
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            aria-current={tab === item.id ? "page" : undefined}
-            className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
-              tab === item.id
-                ? "border-strata-teal text-text-primary"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            <span>{item.label}</span>
-            {item.count !== undefined && (
-              <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                {item.count}
-              </span>
-            )}
-          </button>
-        ))}
-      </nav>
-
       {error && (
         <div
           role="alert"
@@ -693,7 +668,7 @@ export function UserProfilePage({
                     {repos.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setTab("repositories")}
+                        onClick={() => selectTab("repositories")}
                         className="cursor-pointer text-xs text-text-muted hover:text-glacier-mint"
                       >
                         View all ({repos.length})

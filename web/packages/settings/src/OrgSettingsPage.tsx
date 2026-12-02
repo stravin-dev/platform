@@ -1,8 +1,5 @@
 import {
-  useCallback,
   useEffect,
-  useMemo,
-  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -25,7 +22,6 @@ import {
   type OrgRole,
   type OrganizationView,
   type StravinApiClient,
-  type UserOrgSummary,
 } from "@stravin/ui";
 import {
   EnterpriseSSOSettingsPanel,
@@ -305,7 +301,6 @@ export interface OrgSettingsPageProps {
 export function OrgSettingsPage({
   org,
   initialSection = "general",
-  onNavigate,
   client: clientProp,
 }: OrgSettingsPageProps) {
   const { session, client: authClient, openAuthModal } = useAuth();
@@ -319,18 +314,11 @@ export function OrgSettingsPage({
   useDocumentTitle(
     formatDocumentTitle(profile?.display_name?.trim() || org, "Organization Settings"),
   );
-  const [userOrgs, setUserOrgs] = useState<UserOrgSummary[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  // Context switcher popover state
-  const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const [contextFilter, setContextFilter] = useState("");
-  const contextMenuRef = useRef<HTMLDivElement>(null);
-  const contextSearchRef = useRef<HTMLInputElement>(null);
 
   // General form (dirty-tracked)
   const [generalSaved, setGeneralSaved] = useState<GeneralFormState>(() =>
@@ -424,23 +412,8 @@ export function OrgSettingsPage({
 
   const orgFullPath = profile?.full_path || profile?.slug || org;
   const orgDisplayName = profile?.display_name || profile?.slug || org;
-  const orgDescription = profile?.description?.trim();
 
-  const navigateTo = useCallback(
-    (path: string) => {
-      if (onNavigate) {
-        onNavigate(path);
-        return;
-      }
-      if (typeof window !== "undefined") {
-        window.history.pushState(null, "", path);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }
-    },
-    [onNavigate],
-  );
-
-  // Load org profile, user's organizations (for context switcher), members, and invitations
+  // Load org profile, members, and invitations
   useEffect(() => {
     if (!session.authenticated) {
       setLoading(false);
@@ -452,15 +425,9 @@ export function OrgSettingsPage({
 
     const loadAll = async () => {
       try {
-        const [orgData, orgsList] = await Promise.all([
-          client.getOrgProfile(org),
-          session.username && typeof client.getUserOrgs === "function"
-            ? client.getUserOrgs(session.username).catch(() => [])
-            : Promise.resolve([]),
-        ]);
+        const orgData = await client.getOrgProfile(org);
         if (!active) return;
         setProfile(orgData);
-        setUserOrgs(orgsList);
         const initialGeneral = generalFromOrg(orgData, org);
         setGeneralSaved(initialGeneral);
         setGeneralDraft(initialGeneral);
@@ -490,110 +457,7 @@ export function OrgSettingsPage({
     return () => {
       active = false;
     };
-  }, [client, org, session.authenticated, session.username]);
-
-  // Close context switcher on outside click or Escape
-  useEffect(() => {
-    if (!contextMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (
-        contextMenuRef.current &&
-        !contextMenuRef.current.contains(e.target as Node)
-      ) {
-        setContextMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContextMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [contextMenuOpen]);
-
-  useEffect(() => {
-    if (contextMenuOpen) {
-      contextSearchRef.current?.focus();
-    } else {
-      setContextFilter("");
-    }
-  }, [contextMenuOpen]);
-
-  // Build searchable context list: personal account + organizations
-  const contextEntries = useMemo(() => {
-    const entries: {
-      id: string;
-      kind: "user" | "org";
-      label: string;
-      sublabel?: string;
-      avatarUrl?: string;
-      seed: string;
-      path: string;
-      active: boolean;
-    }[] = [];
-
-    if (session.username) {
-      entries.push({
-        id: `user:${session.username}`,
-        kind: "user",
-        label: session.username,
-        sublabel: "Personal account",
-        avatarUrl: session.avatar_url,
-        seed: session.username,
-        path: "/settings",
-        active: false,
-      });
-    }
-
-    const seenOrgs = new Set<string>();
-    for (const item of userOrgs) {
-      const slugKey = item.slug.toLowerCase();
-      if (seenOrgs.has(slugKey)) continue;
-      seenOrgs.add(slugKey);
-      entries.push({
-        id: `org:${item.slug}`,
-        kind: "org",
-        label: item.slug,
-        sublabel: item.display_name !== item.slug ? item.display_name : undefined,
-        avatarUrl: item.avatar_url,
-        seed: item.slug,
-        path: buildOrgSettingsPath(item.slug),
-        active: item.slug.toLowerCase() === orgFullPath.toLowerCase(),
-      });
-    }
-
-    if (!seenOrgs.has(orgFullPath.toLowerCase())) {
-      entries.push({
-        id: `org:${orgFullPath}`,
-        kind: "org",
-        label: orgFullPath,
-        sublabel: orgDisplayName !== orgFullPath ? orgDisplayName : undefined,
-        avatarUrl: profile?.avatar_url,
-        seed: orgFullPath,
-        path: buildOrgSettingsPath(orgFullPath),
-        active: true,
-      });
-    }
-
-    const q = contextFilter.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter(
-      (entry) =>
-        entry.label.toLowerCase().includes(q) ||
-        (entry.sublabel?.toLowerCase().includes(q) ?? false),
-    );
-  }, [
-    contextFilter,
-    orgDisplayName,
-    orgFullPath,
-    profile?.avatar_url,
-    session.avatar_url,
-    session.username,
-    userOrgs,
-  ]);
+  }, [client, org, session.authenticated]);
 
   // Dirty flags for every editable section
   const isGeneralDirty = !isEqualJson(generalDraft, generalSaved);
@@ -783,215 +647,8 @@ export function OrgSettingsPage({
     </nav>
   );
 
-  const orgBasePath = `/${encodePathSegments(orgFullPath)}`;
-  const orgTabs = [
-    { id: "overview", label: "Overview", path: orgBasePath },
-    { id: "repositories", label: "Repositories", path: `${orgBasePath}?tab=repositories` },
-    { id: "pulls", label: "Pull Requests", path: `${orgBasePath}?tab=pulls` },
-    { id: "people", label: "People", path: `${orgBasePath}?tab=people` },
-    { id: "teams", label: "Teams", path: `${orgBasePath}?tab=teams` },
-    { id: "settings", label: "Settings", path: buildOrgSettingsPath(orgFullPath) },
-  ] as const;
-
   return (
     <div className="w-full space-y-4">
-      {/* Organization Settings Header + Context Switcher */}
-      <header className="space-y-2 pb-1">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <Avatar
-              kind="org"
-              name={orgDisplayName}
-              seed={orgFullPath}
-              src={profile?.avatar_url}
-              alt={`${orgDisplayName} avatar`}
-              size="md"
-            />
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
-                {orgDisplayName}
-              </h1>
-              <p className="text-xs text-text-muted">Organization</p>
-            </div>
-          </div>
-
-          <div className="relative" ref={contextMenuRef}>
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={contextMenuOpen}
-            onClick={() => setContextMenuOpen((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className="h-3.5 w-3.5 text-text-muted"
-            >
-              <path d="M2.5 5.5h11M10.5 2.75 13.5 5.5l-3 2.75M13.5 10.5h-11M5.5 7.75 2.5 10.5l3 2.75" />
-            </svg>
-            <span>Switch settings context</span>
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              aria-hidden="true"
-              className="h-3 w-3 text-text-muted"
-            >
-              <path d="M4.5 6.5 8 10l3.5-3.5H4.5Z" />
-            </svg>
-          </button>
-
-          {contextMenuOpen && (
-            <div
-              role="dialog"
-              aria-label="Select settings context"
-              className="absolute right-0 z-30 mt-2 w-72 overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-xl"
-            >
-              <div className="flex items-center justify-between border-b border-border-subtle px-3 py-2.5">
-                <span className="text-xs font-semibold text-text-primary">
-                  Select settings context
-                </span>
-                <button
-                  type="button"
-                  aria-label="Close settings context menu"
-                  onClick={() => setContextMenuOpen(false)}
-                  className="cursor-pointer rounded p-0.5 text-text-muted hover:bg-surface-elevated hover:text-text-primary"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M4 4l8 8M12 4l-8 8" />
-                  </svg>
-                </button>
-              </div>
-
-              <div className="border-b border-border-subtle p-2.5">
-                <div className="relative flex items-center">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-text-muted"
-                  >
-                    <circle cx="7" cy="7" r="4.5" />
-                    <path d="m10.5 10.5 3 3" />
-                  </svg>
-                  <input
-                    ref={contextSearchRef}
-                    type="search"
-                    value={contextFilter}
-                    onChange={(e) => setContextFilter(e.target.value)}
-                    placeholder="Filter settings context"
-                    aria-label="Filter settings context"
-                    className="w-full rounded-md border border-border-subtle bg-canvas py-1.5 pl-8 pr-2.5 text-xs text-text-primary outline-none focus:border-link"
-                  />
-                </div>
-              </div>
-
-              <ul
-                role="listbox"
-                aria-label="Settings contexts"
-                className="max-h-64 overflow-y-auto p-1.5"
-              >
-                {contextEntries.length === 0 ? (
-                  <li className="px-2.5 py-3 text-center text-xs text-text-muted">
-                    No matching contexts
-                  </li>
-                ) : (
-                  contextEntries.map((entry) => (
-                    <li key={entry.id}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={entry.active}
-                        onClick={() => {
-                          setContextMenuOpen(false);
-                          navigateTo(entry.path);
-                        }}
-                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
-                          entry.active
-                            ? "bg-surface-elevated font-semibold text-text-primary"
-                            : "text-text-primary hover:bg-surface-elevated/70"
-                        }`}
-                      >
-                        <Avatar
-                          kind={entry.kind}
-                          name={entry.label}
-                          seed={entry.seed}
-                          src={entry.avatarUrl}
-                          size="xs"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          <span className="block truncate">{entry.label}</span>
-                          {entry.sublabel && (
-                            <span className="block truncate text-[11px] font-normal text-text-muted">
-                              {entry.sublabel}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
-            </div>
-          )}
-          </div>
-        </div>
-        {orgDescription && (
-          <p className="text-sm text-text-secondary">{orgDescription}</p>
-        )}
-      </header>
-
-      {/* Organization Tab Bar */}
-      <nav
-        aria-label="Organization sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle"
-      >
-        {orgTabs.map((item) => {
-          const active = item.id === "settings";
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                if (!active) navigateTo(item.path);
-              }}
-              aria-current={active ? "page" : undefined}
-              className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                active
-                  ? "border-strata-teal text-text-primary"
-                  : "border-transparent text-text-muted hover:text-text-primary"
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </nav>
-
       {/* Mobile section picker */}
       <div className="flex items-center justify-between lg:hidden">
         <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>

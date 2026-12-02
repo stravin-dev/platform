@@ -273,9 +273,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     const { unmount: unmountOrg } = render(
       <App client={client} initialSession={{ authenticated: false }} />,
     );
-    expect(await screen.findByText("Acme Corporation")).toBeInTheDocument();
-    const orgHeader = screen.getAllByRole("banner")[0]!;
-    expect(within(orgHeader).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    const orgHeader = screen.getByRole("banner");
+    expect(await within(orgHeader).findByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    expect(await within(orgHeader).findByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     unmountOrg();
 
     // 3. Legacy /u/alice?tab=repositories replaces history to /alice?tab=repositories and renders UserProfilePage
@@ -1366,5 +1369,261 @@ describe("Persist selected branch across repo sections (#240)", () => {
     });
     expect(getPersistedRepoRef("acme", "gadgets")).toBeUndefined();
     expect(getPersistedRepoRef("acme", "widgets")).toBe("feat/lsm-pack");
+  });
+});
+
+describe("Unified shell header & attached tab navigation (#287)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  function createUnifiedNavStubClient() {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/resolve?")) {
+        const params = new URLSearchParams(url.slice("/api/v1/resolve?".length));
+        const path = params.get("path") ?? "";
+        if (path === "alice" || path === "bob") {
+          return new Response(
+            JSON.stringify({ kind: "user", username: path, canonical_path: path }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "acme" || path === "acme/eng") {
+          return new Response(
+            JSON.stringify({ kind: "org", org: path, canonical_path: path, redirect: false }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (path === "acme/widgets") {
+          return new Response(
+            JSON.stringify({ kind: "repo", org: "acme", repo: "widgets" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      if (url.endsWith("/api/v1/orgs/acme") || url.endsWith("/api/v1/orgs/acme%2Feng")) {
+        const isNested = url.includes("acme%2Feng");
+        return new Response(
+          JSON.stringify({
+            id: isNested ? "org_eng" : "org_acme",
+            tenant_id: "acme",
+            slug: isNested ? "eng" : "acme",
+            full_path: isNested ? "acme/eng" : "acme",
+            display_name: isNested ? "Acme Eng" : "Acme Corp",
+            description: "Engineering org",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/users/alice") || url.endsWith("/api/v1/users/bob")) {
+        const u = url.endsWith("/alice") ? "alice" : "bob";
+        return new Response(
+          JSON.stringify({
+            principal_id: `u_${u}`,
+            tenant_id: "default",
+            username: u,
+            display_name: u === "alice" ? "Alice Dev" : "Bob Dev",
+            bio: "Builder",
+            company: "",
+            location: "",
+            website_url: "",
+            avatar_url: "",
+            pinned_repo_ids: [],
+            follower_count: 1,
+            following_count: 1,
+            is_following: false,
+            ssh_signing_verified: false,
+            gpg_signing_verified: false,
+            commit_signing_verified: false,
+            organizations: [],
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/contributions")) {
+        return new Response(JSON.stringify({ total_contributions: 0, days: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/repos")) {
+        return new Response(JSON.stringify({ repositories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/members")) {
+        return new Response(JSON.stringify({ members: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/teams")) {
+        return new Response(JSON.stringify({ teams: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/invitations")) {
+        return new Response(JSON.stringify({ invitations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/pulls")) {
+        return new Response(JSON.stringify({ pull_requests: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/children") || url.includes("/orgs")) {
+        return new Response(JSON.stringify({ organizations: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    return new StravinApiClient({ baseUrl: "", fetchImpl });
+  }
+
+  it("renders attached tab bar in shell <header> on Org and Org Settings routes without duplicate in-page chrome", async () => {
+    const client = createUnifiedNavStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    window.history.pushState(null, "", "/acme");
+    render(<App client={client} initialSession={authedSession} />);
+
+    const header = screen.getByRole("banner");
+    expect(await within(header).findByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+
+    const nav = within(header).getByRole("navigation", { name: "Primary" });
+    expect(nav.className).toContain("border-t border-border-subtle/60");
+    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overview",
+      "Repositories",
+      "Pull Requests",
+      "People",
+      "Teams",
+      "Settings",
+    ]);
+    expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Wait for OrgProfilePage content and verify no duplicate in-page header or tab nav
+    const main = screen.getByRole("main");
+    await waitFor(() => {
+      expect(within(main).queryByText(/Loading organization/i)).toBeNull();
+    });
+    expect(main.querySelector("header")).toBeNull();
+    expect(within(main).queryByRole("navigation", { name: "Organization sections" })).toBeNull();
+
+    // Clicking shell Repositories tab updates URL & active state
+    fireEvent.click(within(nav).getByRole("button", { name: "Repositories" }));
+    expect(window.location.pathname + window.location.search).toBe("/acme?tab=repositories");
+    expect(within(nav).getByRole("button", { name: "Repositories" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Clicking shell Settings tab navigates to /acme/-/settings, keeps org breadcrumb & shell tabs, and omits in-page header/context switcher
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    expect(window.location.pathname).toBe("/acme/-/settings");
+    expect(within(header).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
+    expect(within(nav).getByRole("button", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await waitFor(() => {
+      expect(within(main).getByRole("navigation", { name: "Organization settings navigation" })).toBeInTheDocument();
+    });
+    expect(main.querySelector("header")).toBeNull();
+    expect(within(main).queryByRole("navigation", { name: "Organization sections" })).toBeNull();
+    expect(within(main).queryByRole("button", { name: /Switch settings context/i })).toBeNull();
+  });
+
+  it("renders attached tab bar and username breadcrumb in shell <header> on User Profile and User Settings routes", async () => {
+    const client = createUnifiedNavStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "member" };
+
+    // Own profile: includes Settings tab
+    window.history.pushState(null, "", "/alice");
+    const { unmount } = render(<App client={client} initialSession={authedSession} />);
+
+    const header = screen.getByRole("banner");
+    expect(await within(header).findByRole("link", { name: "alice" })).toHaveAttribute("href", "/alice");
+
+    const nav = within(header).getByRole("navigation", { name: "Primary" });
+    expect(nav.className).toContain("border-t border-border-subtle/60");
+    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overview",
+      "Repositories",
+      "Activity",
+      "Settings",
+    ]);
+    expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // UserProfilePage keeps profile sidebar but has no duplicate in-page tab nav
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("Alice Dev")).toBeInTheDocument();
+    expect(within(main).queryByRole("navigation", { name: "User profile sections" })).toBeNull();
+
+    // Clicking shell Repositories tab updates URL and renders repo search
+    fireEvent.click(within(nav).getByRole("button", { name: "Repositories" }));
+    expect(window.location.pathname + window.location.search).toBe("/alice?tab=repositories");
+    expect(within(nav).getByRole("button", { name: "Repositories" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Clicking shell Settings tab navigates to /settings, keeps Stravin / alice breadcrumb and shell user tabs
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    expect(window.location.pathname).toBe("/settings");
+    expect(within(header).getByRole("link", { name: "alice" })).toHaveAttribute("href", "/alice");
+    expect(within(nav).getByRole("button", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await waitFor(() => {
+      expect(
+        within(main).getAllByRole("navigation", { name: "User settings navigation" }).length,
+      ).toBeGreaterThan(0);
+    });
+    expect(main.querySelector("header")).toBeNull();
+    expect(within(main).queryByRole("button", { name: /Switch settings context/i })).toBeNull();
+    unmount();
+
+    // Viewing another user's profile omits Settings tab
+    window.history.pushState(null, "", "/bob");
+    render(<App client={client} initialSession={authedSession} />);
+    const bobHeader = screen.getByRole("banner");
+    expect(await within(bobHeader).findByRole("link", { name: "bob" })).toHaveAttribute("href", "/bob");
+    const bobNav = within(bobHeader).getByRole("navigation", { name: "Primary" });
+    expect(within(bobNav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Overview",
+      "Repositories",
+      "Activity",
+    ]);
   });
 });

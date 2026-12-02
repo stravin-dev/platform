@@ -263,7 +263,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (first === "o" && segments.length >= 2) {
     const orgSegs = segments.slice(1, 1 + MAX_ORG_SEGMENTS);
-    return { kind: "org", org: orgSegs.join("/") };
+    const params = new URLSearchParams(rawSearch);
+    const initialTab = parseOrgTab(params.get("tab")?.trim());
+    return initialTab
+      ? { kind: "org", org: orgSegs.join("/"), initialTab }
+      : { kind: "org", org: orgSegs.join("/") };
   }
 
   if (first === "search" && segments.length === 1) {
@@ -438,7 +442,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const third = segments[2];
 
   if (!third) {
-    return { kind: "resolve", path: segments.join("/") };
+    const params = new URLSearchParams(rawSearch);
+    const tab = params.get("tab")?.trim() || undefined;
+    return tab
+      ? { kind: "resolve", path: segments.join("/"), tab }
+      : { kind: "resolve", path: segments.join("/") };
   }
 
   if (third === "search") {
@@ -622,7 +630,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   // Ambiguous bare multi-segment paths (2..5 segments without /-/):
   // resolved via BFF GET /api/v1/resolve?path=... into either org or repo.
   if (segments.length <= MAX_ORG_SEGMENTS + 1) {
-    return { kind: "resolve", path: segments.join("/") };
+    const params = new URLSearchParams(rawSearch);
+    const tab = params.get("tab")?.trim() || undefined;
+    return tab
+      ? { kind: "resolve", path: segments.join("/"), tab }
+      : { kind: "resolve", path: segments.join("/") };
   }
 
   return { kind: "code", org, repo, mode: "tree", path: "" };

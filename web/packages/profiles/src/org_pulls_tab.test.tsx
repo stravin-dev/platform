@@ -147,26 +147,18 @@ function makeClient(pulls: RecentPullRequest[]): StravinApiClient {
 }
 
 describe("Organization Pull Requests tab (#223)", () => {
-  it("places Pull Requests tab directly between Repositories and People", async () => {
+  it("omits duplicate in-page header and tab bar when rendering OrgProfilePage (#287)", async () => {
     const client = makeClient(SAMPLE_ORG_PRS);
     render(
       <AuthProvider client={client} initialSession={SESSION}>
-        <OrgProfilePage org="acme" client={client} />
+        <OrgProfilePage org="acme" initialTab="pulls" client={client} />
       </AuthProvider>,
     );
 
-    const nav = await screen.findByRole("navigation", { name: "Organization sections" });
-    const tabLabels = within(nav)
-      .getAllByRole("button")
-      .map((btn) => btn.textContent?.replace(/\d+$/, "").trim());
-
-    expect(tabLabels.slice(0, 5)).toEqual([
-      "Overview",
-      "Repositories",
-      "Pull Requests",
-      "People",
-      "Teams",
-    ]);
+    expect(await screen.findByTestId("org-pr-row-11")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.queryByText("Organization")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Organization sections" })).toBeNull();
   });
 
   it("displays recursive sub-org PRs with full org/repo labels, filters by Org & Repo, and sorts by Title", async () => {

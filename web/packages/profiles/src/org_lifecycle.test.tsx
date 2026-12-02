@@ -286,12 +286,9 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="acme" client={client} />
+        <OrgProfilePage org="acme" initialTab="people" client={client} />
       </AuthProvider>,
     );
-
-    expect(await screen.findByText("Acme Engineering")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /People/i }));
 
     expect(await screen.findByText("existing@acme.dev")).toBeInTheDocument();
 
@@ -370,12 +367,9 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="acme" client={client} />
+        <OrgProfilePage org="acme" initialTab="people" client={client} />
       </AuthProvider>,
     );
-
-    expect(await screen.findByText("Acme Engineering")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /People/i }));
 
     // Sole owner controls must be disabled with inline explanation
     const benRoleSelect = await screen.findByLabelText("Role for benwart");
@@ -436,12 +430,9 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
 
     const { unmount } = render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="acme" client={client} onNavigate={onNavigate} />
+        <OrgProfilePage org="acme" initialTab="settings" client={client} onNavigate={onNavigate} />
       </AuthProvider>,
     );
-
-    expect(await screen.findByText("Acme Engineering")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
 
     expect(await screen.findByText("Danger Zone")).toBeInTheDocument();
     const dangerZone = screen.getByLabelText("Danger Zone");
@@ -471,11 +462,10 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
     // Personal org must NOT show Danger Zone
     render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="benwart" client={client} onNavigate={onNavigate} />
+        <OrgProfilePage org="benwart" initialTab="settings" client={client} onNavigate={onNavigate} />
       </AuthProvider>,
     );
-    expect(await screen.findByText("Ben Wart")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    expect(await screen.findByLabelText("Display name")).toBeInTheDocument();
     expect(screen.queryByText("Danger Zone")).not.toBeInTheDocument();
   });
 });

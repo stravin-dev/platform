@@ -195,12 +195,12 @@ describe("UserSettingsPage", () => {
     window.localStorage.clear();
   });
 
-  it("renders user-only grouped sidebar sections and omits repo/org-only panels", async () => {
-    renderUserSettings();
+  it("renders user-only grouped sidebar sections without in-page header or Switch settings context (#287)", async () => {
+    const { container } = renderUserSettings();
 
-    expect(await screen.findByText("Ben Wart")).toBeInTheDocument();
-    expect(screen.getByText("(benwart)")).toBeInTheDocument();
-    expect(screen.getByText("Your personal account")).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("Ben Wart")).toBeInTheDocument();
+    expect(container.querySelector("header")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Switch settings context/i })).toBeNull();
 
     const nav = screen.getAllByRole("navigation", { name: "User settings navigation" })[0]!;
     expect(within(nav).getByText("Access")).toBeInTheDocument();
@@ -230,48 +230,6 @@ describe("UserSettingsPage", () => {
     expect(screen.queryByText("Branches & Gate")).not.toBeInTheDocument();
     expect(screen.queryByText("Webhooks & DLQ")).not.toBeInTheDocument();
     expect(screen.queryByText("Enterprise SSO & SCIM")).not.toBeInTheDocument();
-  });
-
-  it("filters and navigates via the Switch settings context searchable dropdown", async () => {
-    const onNavigate = vi.fn();
-    renderUserSettings(onNavigate);
-
-    // Wait for orgs to load
-    expect(await screen.findByText("Ben Wart")).toBeInTheDocument();
-
-    const trigger = screen.getByRole("button", { name: /Switch settings context/i });
-    fireEvent.click(trigger);
-
-    const dialog = screen.getByRole("dialog", { name: "Select settings context" });
-    expect(within(dialog).getByText("Select settings context")).toBeInTheDocument();
-    expect(within(dialog).getByText("benwart")).toBeInTheDocument();
-    expect(within(dialog).getByText("stravin-dev")).toBeInTheDocument();
-    expect(within(dialog).getByText("isotrace-xyz")).toBeInTheDocument();
-
-    // Filter organizations
-    const searchInput = within(dialog).getByLabelText("Search settings contexts");
-    fireEvent.change(searchInput, { target: { value: "iso" } });
-    expect(within(dialog).getByText("isotrace-xyz")).toBeInTheDocument();
-    expect(within(dialog).queryByText("stravin-dev")).not.toBeInTheDocument();
-
-    // Clicking org navigates to /{org}/-/settings
-    fireEvent.click(within(dialog).getByRole("button", { name: /isotrace-xyz/i }));
-    expect(onNavigate).toHaveBeenCalledWith("/isotrace-xyz/-/settings");
-    expect(screen.queryByRole("dialog", { name: "Select settings context" })).not.toBeInTheDocument();
-
-    // Re-open and test nested org navigation + empty filter state
-    fireEvent.click(trigger);
-    const dialog2 = screen.getByRole("dialog", { name: "Select settings context" });
-    fireEvent.change(within(dialog2).getByLabelText("Search settings contexts"), {
-      target: { value: "does-not-exist" },
-    });
-    expect(within(dialog2).getByText("No matching contexts")).toBeInTheDocument();
-
-    fireEvent.change(within(dialog2).getByLabelText("Search settings contexts"), {
-      target: { value: "platform" },
-    });
-    fireEvent.click(within(dialog2).getByRole("button", { name: /stravin-dev\/platform/i }));
-    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/platform/-/org/settings");
   });
 
   it("keeps section Save buttons disabled until a field changes and re-disables after saving", async () => {

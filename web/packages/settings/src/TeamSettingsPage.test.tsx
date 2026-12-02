@@ -177,6 +177,7 @@ describe("TeamSettingsPage", () => {
 
     expect(screen.getByRole("heading", { name: /acme\/eng \/ core-eng/i })).toBeInTheDocument();
     expect(screen.getByText("Team")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Switch settings context/i })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Back to acme\/eng/i }));
     expect(onNavigate).toHaveBeenCalledWith("/acme/eng?tab=teams");

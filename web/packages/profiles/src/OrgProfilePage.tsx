@@ -382,11 +382,27 @@ export function OrgProfilePage({
   const ownerCount = countOrgOwners(members);
 
   const orgFullPath = profile.full_path || profile.slug;
-  const orgDisplayName = profile.display_name || profile.slug;
-  const orgDescription = profile.description?.trim();
   const orgPathSegments = orgFullPath.split("/").filter(Boolean);
   const orgDepth = profile.depth ?? Math.max(0, orgPathSegments.length - 1);
   const canCreateSubOrg = isAdmin && !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
+
+  const selectTab = (next: OrgTab) => {
+    setTab(next);
+    if (onNavigate) {
+      const base = `/${encodePathSegments(orgFullPath)}`;
+      if (next === "settings") {
+        if (onOpenSettings) {
+          onOpenSettings();
+        } else {
+          onNavigate(orgFullPath.includes("/") ? `${base}/-/org/settings` : `${base}/-/settings`);
+        }
+      } else if (next === "overview") {
+        onNavigate(base);
+      } else {
+        onNavigate(`${base}?tab=${next}`);
+      }
+    }
+  };
 
   const handleCreateSubOrg = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -663,68 +679,6 @@ export function OrgProfilePage({
 
   return (
     <div className="w-full space-y-4">
-      {/* Minimal Organization Header (matches OrgSettingsPage, without settings context switcher) */}
-      <header className="space-y-2 pb-1">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <Avatar
-              kind="org"
-              name={orgDisplayName}
-              seed={orgFullPath}
-              src={profile.avatar_url}
-              alt={`${orgDisplayName} avatar`}
-              size="md"
-            />
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
-                {orgDisplayName}
-              </h1>
-              <p className="text-xs text-text-muted">Organization</p>
-            </div>
-          </div>
-        </div>
-        {orgDescription && (
-          <p className="text-sm text-text-secondary">{orgDescription}</p>
-        )}
-      </header>
-
-      {/* Organization Tab Bar */}
-      <nav
-        aria-label="Organization sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle"
-      >
-        {(
-          [
-            { id: "overview", label: "Overview" },
-            { id: "repositories", label: "Repositories" },
-            { id: "pulls", label: "Pull Requests" },
-            { id: "people", label: "People" },
-            { id: "teams", label: "Teams" },
-            ...(isAdmin ? [{ id: "settings" as const, label: "Settings" }] : []),
-          ] as Array<{ id: OrgTab; label: string }>
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => {
-              if (item.id === "settings" && onOpenSettings) {
-                onOpenSettings();
-              } else {
-                setTab(item.id);
-              }
-            }}
-            aria-current={tab === item.id ? "page" : undefined}
-            className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-              tab === item.id
-                ? "border-strata-teal text-text-primary"
-                : "border-transparent text-text-muted hover:text-text-primary"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
-
       {error && (
         <div
           role="alert"
@@ -1016,7 +970,7 @@ export function OrgProfilePage({
                 </h2>
                 <button
                   type="button"
-                  onClick={() => setTab("people")}
+                  onClick={() => selectTab("people")}
                   className="cursor-pointer text-xs text-glacier-mint hover:underline"
                 >
                   View all {profile.member_count || members.length}
@@ -1637,7 +1591,7 @@ export function OrgProfilePage({
         onClose={() => setInviteModalOpen(false)}
         onInvited={(created) => {
           setInvitations((prev) => [...prev, created]);
-          setTab("people");
+          selectTab("people");
         }}
       />
 

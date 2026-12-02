@@ -46,8 +46,10 @@ import {
   parseOrgTab,
   parseRoute,
   parseUserTab,
+  type OrgTabKind,
   type ParsedRoute,
   type RepoTabKind,
+  type UserTabKind,
 } from "./router";
 
 const RepoOverviewPage = lazy(() =>
@@ -138,15 +140,31 @@ function ShellLayout() {
 
   const parsed: ParsedRoute = useMemo(() => parseRoute(locationPath), [locationPath]);
 
-  const effectiveRoute: ParsedRoute =
-    parsed.kind === "resolve"
-      ? resolvedBareRoute &&
-        resolvedBareRoute.path === parsed.path &&
-        (resolvedBareRoute.tab ?? "") === (parsed.tab ?? "") &&
-        resolvedBareRoute.authKey === session.authenticated
-        ? resolvedBareRoute.route
-        : parsed
-      : parsed;
+  const effectiveRoute: ParsedRoute = useMemo(() => {
+    if (parsed.kind !== "resolve") {
+      return parsed;
+    }
+    if (
+      !resolvedBareRoute ||
+      resolvedBareRoute.path !== parsed.path ||
+      resolvedBareRoute.authKey !== session.authenticated
+    ) {
+      return parsed;
+    }
+    if (resolvedBareRoute.route.kind === "org") {
+      const orgTab = parseOrgTab(parsed.tab);
+      return orgTab
+        ? { kind: "org", org: resolvedBareRoute.route.org, initialTab: orgTab }
+        : { kind: "org", org: resolvedBareRoute.route.org };
+    }
+    if (resolvedBareRoute.route.kind === "user") {
+      const userTab = parseUserTab(parsed.tab);
+      return userTab
+        ? { kind: "user", username: resolvedBareRoute.route.username, initialTab: userTab }
+        : { kind: "user", username: resolvedBareRoute.route.username };
+    }
+    return resolvedBareRoute.route;
+  }, [parsed, resolvedBareRoute, session.authenticated]);
 
   const routeDocumentTitle = useMemo(
     () => getRouteDocumentTitle(effectiveRoute, session.username),
@@ -160,6 +178,10 @@ function ShellLayout() {
     effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "tags" ||
     effectiveRoute.kind === "repo-tab";
+  const isOrgSurface =
+    effectiveRoute.kind === "org" || effectiveRoute.kind === "team-settings";
+  const isUserSurface =
+    effectiveRoute.kind === "user" || effectiveRoute.kind === "settings";
   const activeOrg =
     effectiveRoute.kind === "org" ||
     effectiveRoute.kind === "team-settings" ||
@@ -171,6 +193,12 @@ function ShellLayout() {
       ? effectiveRoute.org
       : null;
   const activeRepo = isRepoSurface ? effectiveRoute.repo : null;
+  const activeUser =
+    effectiveRoute.kind === "user"
+      ? effectiveRoute.username
+      : effectiveRoute.kind === "settings" && session.authenticated && session.username
+        ? session.username
+        : null;
 
   const activeRepoTab: "code" | RepoTabKind | null =
     effectiveRoute.kind === "code" ||
@@ -181,6 +209,29 @@ function ShellLayout() {
       : effectiveRoute.kind === "repo-tab"
         ? effectiveRoute.tab
         : null;
+
+  const activeOrgTab: OrgTabKind | null =
+    effectiveRoute.kind === "org"
+      ? (effectiveRoute.initialTab ?? "overview")
+      : effectiveRoute.kind === "team-settings"
+        ? "teams"
+        : null;
+
+  const activeUserTab: UserTabKind | "settings" | null =
+    effectiveRoute.kind === "user"
+      ? (effectiveRoute.initialTab ?? "overview")
+      : effectiveRoute.kind === "settings"
+        ? "settings"
+        : null;
+
+  const showUserSettingsTab =
+    effectiveRoute.kind === "settings" ||
+    Boolean(
+      activeUser &&
+        session.authenticated &&
+        session.username &&
+        session.username.toLowerCase() === activeUser.toLowerCase(),
+    );
 
   const ownerReposLoadedForActiveOrg = Boolean(activeOrg && ownerReposState?.org === activeOrg);
   const ownerRepos = useMemo(
@@ -576,6 +627,28 @@ function ShellLayout() {
     }
   };
 
+  const navigateOrgTab = (tab: OrgTabKind) => {
+    if (!activeOrg) return;
+    const orgUrl = encodePathSegments(activeOrg);
+    if (tab === "overview") {
+      navigate(`/${orgUrl}`);
+    } else if (tab === "settings") {
+      navigate(activeOrg.includes("/") ? `/${orgUrl}/-/org/settings` : `/${orgUrl}/-/settings`);
+    } else {
+      navigate(`/${orgUrl}?tab=${tab}`);
+    }
+  };
+
+  const navigateUserTab = (tab: UserTabKind | "settings") => {
+    if (tab === "settings") {
+      navigate("/settings");
+      return;
+    }
+    if (!activeUser) return;
+    const userUrl = encodeURIComponent(activeUser);
+    navigate(tab === "overview" ? `/${userUrl}` : `/${userUrl}?tab=${tab}`);
+  };
+
   const handleSelectRepo = (nextRepo: string) => {
     if (!activeOrg || !nextRepo) return;
     navigate(`/${encodePathSegments(activeOrg)}/${encodeURIComponent(nextRepo)}`);
@@ -587,11 +660,11 @@ function ShellLayout() {
   }, [activeRepo, isRepoSurface, ownerRepos]);
 
   const ownerSegments: Array<{ label: string; href: string }> =
-    effectiveRoute.kind === "user"
+    activeUser
       ? [
           {
-            label: effectiveRoute.username,
-            href: `/${encodeURIComponent(effectiveRoute.username)}`,
+            label: activeUser,
+            href: `/${encodeURIComponent(activeUser)}`,
           },
         ]
       : activeOrg
@@ -862,6 +935,72 @@ function ShellLayout() {
             </button>
           </nav>
         )}
+
+        {/* Organization tab bar matching repository header nav */}
+        {isOrgSurface && activeOrg && (
+          <nav
+            aria-label="Primary"
+            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
+          >
+            {(
+              [
+                { id: "overview", label: "Overview", activeBorder: "border-strata-teal" },
+                { id: "repositories", label: "Repositories", activeBorder: "border-strata-teal" },
+                { id: "pulls", label: "Pull Requests", activeBorder: "border-accent-review" },
+                { id: "people", label: "People", activeBorder: "border-strata-teal" },
+                { id: "teams", label: "Teams", activeBorder: "border-strata-teal" },
+                { id: "settings", label: "Settings", activeBorder: "border-strata-teal" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateOrgTab(item.id)}
+                aria-current={activeOrgTab === item.id ? "page" : undefined}
+                className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                  activeOrgTab === item.id
+                    ? `${item.activeBorder} text-text-primary`
+                    : "border-transparent text-text-muted hover:text-accent-fg"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
+
+        {/* User / People tab bar matching repository header nav */}
+        {isUserSurface && activeUser && (
+          <nav
+            aria-label="Primary"
+            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
+          >
+            {(
+              [
+                { id: "overview", label: "Overview" },
+                { id: "repositories", label: "Repositories" },
+                { id: "activity", label: "Activity" },
+                ...(showUserSettingsTab
+                  ? [{ id: "settings" as const, label: "Settings" }]
+                  : []),
+              ] as Array<{ id: UserTabKind | "settings"; label: string }>
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateUserTab(item.id)}
+                aria-current={activeUserTab === item.id ? "page" : undefined}
+                className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                  activeUserTab === item.id
+                    ? "border-strata-teal text-text-primary"
+                    : "border-transparent text-text-muted hover:text-accent-fg"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
       </header>
 
       <ResponsiveDrawer
@@ -940,6 +1079,70 @@ function ShellLayout() {
                 >
                   Settings
                 </Button>
+              </div>
+              <hr className="my-2 border-border-subtle" />
+            </>
+          )}
+
+          {isOrgSurface && activeOrg && (
+            <>
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-text-muted">
+                  Organization
+                </div>
+                <div className="flex flex-col gap-1">
+                  {(
+                    [
+                      { id: "overview", label: "Overview" },
+                      { id: "repositories", label: "Repositories" },
+                      { id: "pulls", label: "Pull Requests" },
+                      { id: "people", label: "People" },
+                      { id: "teams", label: "Teams" },
+                      { id: "settings", label: "Settings" },
+                    ] as const
+                  ).map((item) => (
+                    <Button
+                      key={item.id}
+                      variant={activeOrgTab === item.id ? "secondary" : "ghost"}
+                      onClick={() => navigateOrgTab(item.id)}
+                      className="justify-start"
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <hr className="my-2 border-border-subtle" />
+            </>
+          )}
+
+          {isUserSurface && activeUser && (
+            <>
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-text-muted">
+                  Profile
+                </div>
+                <div className="flex flex-col gap-1">
+                  {(
+                    [
+                      { id: "overview", label: "Overview" },
+                      { id: "repositories", label: "Repositories" },
+                      { id: "activity", label: "Activity" },
+                      ...(showUserSettingsTab
+                        ? [{ id: "settings" as const, label: "Settings" }]
+                        : []),
+                    ] as Array<{ id: UserTabKind | "settings"; label: string }>
+                  ).map((item) => (
+                    <Button
+                      key={item.id}
+                      variant={activeUserTab === item.id ? "secondary" : "ghost"}
+                      onClick={() => navigateUserTab(item.id)}
+                      className="justify-start"
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </div>
               </div>
               <hr className="my-2 border-border-subtle" />
             </>
