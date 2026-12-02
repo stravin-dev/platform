@@ -88,6 +88,9 @@ const UserSettingsPage = lazy(() =>
 const OrgSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.OrgSettingsPage })),
 );
+const TeamSettingsPage = lazy(() =>
+  import("@stravin/settings").then((m) => ({ default: m.TeamSettingsPage })),
+);
 
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
@@ -151,6 +154,7 @@ function ShellLayout() {
     effectiveRoute.kind === "repo-tab";
   const activeOrg =
     effectiveRoute.kind === "org" ||
+    effectiveRoute.kind === "team-settings" ||
     effectiveRoute.kind === "code" ||
     effectiveRoute.kind === "commits" ||
     effectiveRoute.kind === "branches" ||
@@ -1019,6 +1023,12 @@ function ShellLayout() {
             </div>
           ) : effectiveRoute.kind === "settings" ? (
             <UserSettingsPage onNavigate={navigate} />
+          ) : effectiveRoute.kind === "team-settings" ? (
+            <TeamSettingsPage
+              org={effectiveRoute.org}
+              team={effectiveRoute.team}
+              onNavigate={navigate}
+            />
           ) : effectiveRoute.kind === "new-repo" ? (
             <CreateRepoPage defaultOwner={effectiveRoute.defaultOwner} onNavigate={navigate} />
           ) : effectiveRoute.kind === "new-org" ? (

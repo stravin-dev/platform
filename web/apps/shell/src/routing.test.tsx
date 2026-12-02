@@ -3,6 +3,7 @@ import {
   buildActionsPath,
   buildCodePath,
   buildPullsPath,
+  buildTeamSettingsPath,
   parseRoute,
   resolveRefAndPath,
   shortenRefName,
@@ -609,5 +610,21 @@ describe("Shell URL router", () => {
       repo: "ledger",
       ref: sha,
     });
+  });
+
+  it("routes /{org_path}/-/teams/{team}/settings for top-level and nested orgs (#256)", () => {
+    expect(parseRoute("/acme/-/teams/core-eng/settings")).toEqual({
+      kind: "team-settings",
+      org: "acme",
+      team: "core-eng",
+    });
+    expect(parseRoute("/acme/eng/payments/-/teams/security-audit/settings")).toEqual({
+      kind: "team-settings",
+      org: "acme/eng/payments",
+      team: "security-audit",
+    });
+    expect(buildTeamSettingsPath("acme/eng", "core-eng")).toBe(
+      "/acme/eng/-/teams/core-eng/settings",
+    );
   });
 });

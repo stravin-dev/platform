@@ -2181,13 +2181,26 @@ export function UserSettingsPage({
                           <p className="mt-0.5 text-xs text-text-muted">{team.description}</p>
                         )}
                       </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => navigate(`/${encodePathSegments(team.orgPath)}?tab=teams`)}
-                      >
-                        View teams
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            navigate(
+                              `/${encodePathSegments(team.orgPath)}/-/teams/${encodeURIComponent(team.slug)}/settings`,
+                            )
+                          }
+                        >
+                          Settings
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => navigate(`/${encodePathSegments(team.orgPath)}?tab=teams`)}
+                        >
+                          View teams
+                        </Button>
+                      </div>
                     </li>
                   ))}
                 </ul>
