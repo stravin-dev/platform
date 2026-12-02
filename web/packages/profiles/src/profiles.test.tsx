@@ -1053,6 +1053,14 @@ describe("CreateOrgPage slash blocking", () => {
 
     // Top heading row: dynamic heading on the left + right-aligned New repository button above search bar
     const headerRow = within(repoSection).getByTestId("repos-header-row");
+    expect(headerRow).toHaveClass(
+      "flex",
+      "min-h-8",
+      "flex-wrap",
+      "items-center",
+      "justify-between",
+      "gap-3",
+    );
     const heading = within(headerRow).getByRole("heading", { level: 2, name: "All repositories" });
     expect(heading).toBeInTheDocument();
     const newRepoBtn = within(headerRow).getByRole("button", { name: "New repository" });

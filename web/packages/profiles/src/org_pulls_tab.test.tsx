@@ -215,4 +215,49 @@ describe("Organization Pull Requests tab (#223)", () => {
     fireEvent.click(within(screen.getByTestId("org-pr-row-44")).getByRole("link", { name: /Merged CLI command/i }));
     expect(onNavigate).toHaveBeenCalledWith("/acme/eng/cli/-/pulls/44");
   });
+
+  it("matches outer layout, vertical spacing, and heading row height (min-h-8) with RepositoriesListView (#310)", async () => {
+    const client = makeClient(SAMPLE_ORG_PRS);
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" initialTab="pulls" client={client} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByTestId("org-pr-row-11")).toBeInTheDocument();
+    const pullsLayout = screen.getByTestId("org-pulls-layout");
+    const pullsHeaderRow = screen.getByTestId("org-pulls-header-row");
+    const pullsMainColumn = pullsHeaderRow.parentElement;
+
+    expect(pullsLayout).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[210px_minmax(0,1fr)]");
+    expect(pullsMainColumn).toHaveClass("min-w-0", "space-y-4");
+    expect(pullsHeaderRow).toHaveClass(
+      "flex",
+      "min-h-8",
+      "flex-wrap",
+      "items-center",
+      "justify-between",
+      "gap-3",
+    );
+
+    const pullsLayoutClass = pullsLayout.className;
+    const pullsMainClass = pullsMainColumn?.className;
+    const pullsHeaderClass = pullsHeaderRow.className;
+
+    unmount();
+
+    render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" initialTab="repositories" client={client} />
+      </AuthProvider>,
+    );
+
+    const reposSection = await screen.findByRole("region", { name: "Organization repositories" });
+    const reposHeaderRow = within(reposSection).getByTestId("repos-header-row");
+    const reposMainColumn = reposHeaderRow.parentElement;
+
+    expect(reposSection.className).toBe(pullsLayoutClass);
+    expect(reposMainColumn?.className).toBe(pullsMainClass);
+    expect(reposHeaderRow.className).toBe(pullsHeaderClass);
+  });
 });
