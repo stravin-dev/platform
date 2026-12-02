@@ -1697,7 +1697,13 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
-        if (path === "acme" || path === "acme/eng") {
+        if (
+          path === "acme" ||
+          path === "acme/eng" ||
+          path === "acme/eng/payments" ||
+          path === "hello" ||
+          path === "hello/world"
+        ) {
           return new Response(
             JSON.stringify({ kind: "org", org: path, canonical_path: path, redirect: false }),
             { status: 200, headers: { "Content-Type": "application/json" } },
@@ -1768,7 +1774,80 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.endsWith("/api/v1/orgs/missing-org")) {
+      if (url.endsWith("/api/v1/orgs/acme%2Feng%2Fpayments")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_payments",
+            tenant_id: "acme",
+            slug: "payments",
+            full_path: "acme/eng/payments",
+            display_name: "Payments Team",
+            description: "Deep nested org",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/acme%2Feng%2Fpayments?v=pay1",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/orgs/hello")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_hello",
+            tenant_id: "hello",
+            slug: "hello",
+            full_path: "hello",
+            display_name: "Hello Org",
+            description: "Root org",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/hello?v=hello1",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/orgs/hello%2Fworld")) {
+        return new Response(
+          JSON.stringify({
+            id: "org_world",
+            tenant_id: "hello",
+            slug: "world",
+            full_path: "hello/world",
+            display_name: "World Suborg",
+            description: "Child org",
+            verified_domain: "",
+            domain_verified: false,
+            avatar_url: "/api/v1/avatars/orgs/hello%2Fworld?v=world1",
+            website_url: "",
+            location: "",
+            pinned_repo_ids: [],
+            member_count: 1,
+            team_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url.endsWith("/api/v1/orgs/missing-org") ||
+        url.endsWith("/api/v1/orgs/missing-parent") ||
+        url.endsWith("/api/v1/orgs/missing-parent%2Fmissing-child")
+      ) {
         return new Response(JSON.stringify({ error: "not found" }), {
           status: 404,
           headers: { "Content-Type": "application/json" },
@@ -2039,23 +2118,34 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
     expect(settingsOrgAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
     unmount();
 
-    // 3. Nested org repo page: [StravinMark] [OrgAvatar] acme / eng / [repo-switcher]
+    // 3. Nested org repo page: [StravinMark] [acme-avatar] acme / [eng-avatar] eng / [repo-switcher]
     window.history.pushState(null, "", "/acme/eng/api/-/pulls");
     const { container: nestedContainer, unmount: unmountNested } = render(
       <App client={client} initialSession={authedSession} />,
     );
     const nestedHeader = nestedContainer.querySelector("header") as HTMLElement;
     expect(nestedHeader).not.toBeNull();
-    expect(within(nestedHeader).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
-    expect(within(nestedHeader).getByRole("link", { name: "eng" })).toHaveAttribute("href", "/acme/eng");
+    const acmeSegLink = within(nestedHeader).getByRole("link", { name: "acme" });
+    const engSegLink = within(nestedHeader).getByRole("link", { name: "eng" });
+    expect(acmeSegLink).toHaveAttribute("href", "/acme");
+    expect(engSegLink).toHaveAttribute("href", "/acme/eng");
     // Only 2 '/' separators: acme / eng and eng / repo-switcher (no leading '/')
     expect(within(nestedHeader).getAllByText("/", { selector: "span" })).toHaveLength(2);
     await waitFor(() => {
-      const nestedAvatar = nestedHeader.querySelector(
+      const nestedAvatars = nestedHeader.querySelectorAll('[data-avatar-kind="org"]');
+      expect(nestedAvatars).toHaveLength(2);
+      const acmeAvatar = acmeSegLink.parentElement?.querySelector(
         '[data-avatar-kind="org"]',
       ) as HTMLImageElement | null;
-      expect(nestedAvatar).not.toBeNull();
-      expect(nestedAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme%2Feng?v=eng1");
+      const engAvatar = engSegLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      expect(acmeAvatar).not.toBeNull();
+      expect(acmeAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
+      expect(acmeAvatar).toHaveAttribute("alt", "Acme Corp avatar");
+      expect(engAvatar).not.toBeNull();
+      expect(engAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme%2Feng?v=eng1");
+      expect(engAvatar).toHaveAttribute("alt", "Acme Eng avatar");
     });
     unmountNested();
 
@@ -2073,6 +2163,99 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
     expect(fallbackAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/missing-org");
     expect(within(fallbackHeader).getAllByText("/", { selector: "span" })).toHaveLength(1);
     unmountFallback();
+  });
+
+  it("renders each organization layer's own squircle avatar beside its segment name for nested sub-orgs (#314)", async () => {
+    const client = createHeaderAvatarStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    // 1. Sub-org page /hello/world -> [hello-avatar] hello / [world-avatar] world
+    window.history.pushState(null, "", "/hello/world");
+    const { container: subOrgContainer, unmount: unmountSubOrg } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const subOrgHeader = subOrgContainer.querySelector("header") as HTMLElement;
+    const helloLink = await within(subOrgHeader).findByRole("link", { name: "hello" });
+    const worldLink = await within(subOrgHeader).findByRole("link", { name: "world" });
+    expect(helloLink).toHaveAttribute("href", "/hello");
+    expect(worldLink).toHaveAttribute("href", "/hello/world");
+
+    await waitFor(() => {
+      const orgAvatars = subOrgHeader.querySelectorAll('[data-avatar-kind="org"]');
+      expect(orgAvatars).toHaveLength(2);
+      const helloAvatar = helloLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      const worldAvatar = worldLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      expect(helloAvatar).not.toBeNull();
+      expect(helloAvatar).toHaveClass("rounded-md");
+      expect(helloAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/hello?v=hello1");
+      expect(helloAvatar).toHaveAttribute("alt", "Hello Org avatar");
+      expect(worldAvatar).not.toBeNull();
+      expect(worldAvatar).toHaveClass("rounded-md");
+      expect(worldAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/hello%2Fworld?v=world1");
+      expect(worldAvatar).toHaveAttribute("alt", "World Suborg avatar");
+    });
+    unmountSubOrg();
+
+    // 2. Deeply nested sub-org repo /acme/eng/payments/core/-/tree/main -> avatars beside acme, eng, and payments
+    window.history.pushState(null, "", "/acme/eng/payments/core/-/tree/main");
+    const { container: deepContainer, unmount: unmountDeep } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const deepHeader = deepContainer.querySelector("header") as HTMLElement;
+    const acmeLink = within(deepHeader).getByRole("link", { name: "acme" });
+    const engLink = within(deepHeader).getByRole("link", { name: "eng" });
+    const paymentsLink = within(deepHeader).getByRole("link", { name: "payments" });
+
+    await waitFor(() => {
+      const orgAvatars = deepHeader.querySelectorAll('[data-avatar-kind="org"]');
+      expect(orgAvatars).toHaveLength(3);
+      const acmeAvatar = acmeLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      const engAvatar = engLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      const paymentsAvatar = paymentsLink.parentElement?.querySelector(
+        '[data-avatar-kind="org"]',
+      ) as HTMLImageElement | null;
+      expect(acmeAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme?v=org1");
+      expect(acmeAvatar).toHaveAttribute("alt", "Acme Corp avatar");
+      expect(engAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/acme%2Feng?v=eng1");
+      expect(engAvatar).toHaveAttribute("alt", "Acme Eng avatar");
+      expect(paymentsAvatar).toHaveAttribute(
+        "src",
+        "/api/v1/avatars/orgs/acme%2Feng%2Fpayments?v=pay1",
+      );
+      expect(paymentsAvatar).toHaveAttribute("alt", "Payments Team avatar");
+    });
+    unmountDeep();
+
+    // 3. Missing/404 nested org profiles fall back cleanly to deterministic per-layer seeds
+    window.history.pushState(null, "", "/missing-parent/missing-child/repo/-/pulls");
+    const { container: missingContainer, unmount: unmountMissing } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const missingHeader = missingContainer.querySelector("header") as HTMLElement;
+    const parentLink = within(missingHeader).getByRole("link", { name: "missing-parent" });
+    const childLink = within(missingHeader).getByRole("link", { name: "missing-child" });
+    const parentAvatar = parentLink.parentElement?.querySelector(
+      '[data-avatar-kind="org"]',
+    ) as HTMLImageElement | null;
+    const childAvatar = childLink.parentElement?.querySelector(
+      '[data-avatar-kind="org"]',
+    ) as HTMLImageElement | null;
+    expect(parentAvatar).toHaveAttribute("src", "/api/v1/avatars/orgs/missing-parent");
+    expect(parentAvatar).toHaveAttribute("alt", "missing-parent avatar");
+    expect(childAvatar).toHaveAttribute(
+      "src",
+      "/api/v1/avatars/orgs/missing-parent%2Fmissing-child",
+    );
+    expect(childAvatar).toHaveAttribute("alt", "missing-child avatar");
+    unmountMissing();
   });
 
   it("renders user avatar beside username on user profile and user settings pages", async () => {

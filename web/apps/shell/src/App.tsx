@@ -319,62 +319,76 @@ function ShellLayout() {
     return formatRepoVisibilityLabel(visibility);
   }, [activeRepoKey, fallbackRepoVisibility, isRepoSurface, matchedOwnerRepo]);
 
+  const orgLayerPaths = useMemo(() => {
+    if (!activeOrg) return [];
+    const parts = activeOrg.split("/").filter(Boolean);
+    return parts.map((_, idx) => parts.slice(0, idx + 1).join("/"));
+  }, [activeOrg]);
+
   useEffect(() => {
-    if (!activeOrg || typeof client.getOrgProfile !== "function") {
-      return;
-    }
-    if (fetchedOrgsRef.current.has(activeOrg)) {
+    if (orgLayerPaths.length === 0 || typeof client.getOrgProfile !== "function") {
       return;
     }
     let active = true;
-    client
-      .getOrgProfile(activeOrg)
-      .then((org) => {
-        if (!active || !org) return;
-        const displayName = org.display_name?.trim() || activeOrg;
-        const avatarUrl = org.avatar_url || "";
-        const isPersonal = Boolean(org.is_personal);
-        fetchedOrgsRef.current.add(activeOrg);
-        if (!isPersonal && displayName === activeOrg && !avatarUrl) {
-          return;
-        }
-        setOrgMetaCache((prev) => ({
-          ...prev,
-          [activeOrg]: {
-            displayName,
-            avatarUrl,
-            isPersonal,
-          },
-        }));
-      })
-      .catch(() => {
-        if (!active || activeOrg.includes("/") || typeof client.getUserProfile !== "function") {
-          return;
-        }
-        client
-          .getUserProfile(activeOrg)
-          .then((user) => {
-            if (!active || !user?.username) return;
-            const displayName = user.display_name?.trim() || user.username;
-            const avatarUrl = user.avatar_url || "";
-            fetchedOrgsRef.current.add(activeOrg);
-            setOrgMetaCache((prev) => ({
-              ...prev,
-              [activeOrg]: {
-                displayName,
-                avatarUrl,
-                isPersonal: true,
-              },
-            }));
-          })
-          .catch(() => {
-            // Ignore metadata fetch errors; Avatar falls back to deterministic org avatar.
-          });
-      });
+    for (const segmentPath of orgLayerPaths) {
+      if (fetchedOrgsRef.current.has(segmentPath)) {
+        continue;
+      }
+      const segmentLabel = segmentPath.split("/").pop() || segmentPath;
+      client
+        .getOrgProfile(segmentPath)
+        .then((org) => {
+          if (!active || !org) return;
+          const displayName = org.display_name?.trim() || segmentLabel;
+          const avatarUrl = org.avatar_url || "";
+          const isPersonal = Boolean(org.is_personal);
+          fetchedOrgsRef.current.add(segmentPath);
+          if (!isPersonal && displayName === segmentLabel && !avatarUrl) {
+            return;
+          }
+          setOrgMetaCache((prev) => ({
+            ...prev,
+            [segmentPath]: {
+              displayName,
+              avatarUrl,
+              isPersonal,
+            },
+          }));
+        })
+        .catch(() => {
+          if (
+            !active ||
+            segmentPath !== activeOrg ||
+            activeOrg.includes("/") ||
+            typeof client.getUserProfile !== "function"
+          ) {
+            return;
+          }
+          client
+            .getUserProfile(activeOrg)
+            .then((user) => {
+              if (!active || !user?.username) return;
+              const displayName = user.display_name?.trim() || user.username;
+              const avatarUrl = user.avatar_url || "";
+              fetchedOrgsRef.current.add(activeOrg);
+              setOrgMetaCache((prev) => ({
+                ...prev,
+                [activeOrg]: {
+                  displayName,
+                  avatarUrl,
+                  isPersonal: true,
+                },
+              }));
+            })
+            .catch(() => {
+              // Ignore metadata fetch errors; Avatar falls back to deterministic org avatar.
+            });
+        });
+    }
     return () => {
       active = false;
     };
-  }, [activeOrg, client]);
+  }, [activeOrg, client, orgLayerPaths]);
 
   const isActiveOrgSessionUser = Boolean(
     activeOrg &&
@@ -431,8 +445,6 @@ function ShellLayout() {
       session.username &&
       session.username.toLowerCase() === userAvatarTarget.toLowerCase(),
   );
-  const activeOrgDisplayName = activeOrgMeta?.displayName || activeOrg || "";
-  const activeOrgAvatarUrl = activeOrgMeta?.avatarUrl || undefined;
   const activeUserMeta = userAvatarTarget ? userMetaCache[userAvatarTarget] : undefined;
   const activeUserDisplayName =
     activeUserMeta?.displayName ||
@@ -450,21 +462,6 @@ function ShellLayout() {
     (isAvatarUserSelf ? session.avatar_url : undefined) ||
     syncedPersonalOrgAvatarUrl ||
     undefined;
-  const activeOwnerAvatar = userAvatarTarget
-    ? {
-        kind: "user" as const,
-        name: activeUserDisplayName,
-        seed: userAvatarTarget,
-        src: activeUserAvatarUrl,
-      }
-    : activeOrg
-      ? {
-          kind: "org" as const,
-          name: activeOrgDisplayName,
-          seed: activeOrg,
-          src: activeOrgAvatarUrl,
-        }
-      : null;
 
   useEffect(() => {
     const onPopState = () =>
@@ -807,23 +804,60 @@ function ShellLayout() {
     return buildRepoSwitcherEntries(ownerRepos, activeRepo);
   }, [activeRepo, isRepoSurface, ownerRepos]);
 
-  const ownerSegments: Array<{ label: string; href: string }> =
-    activeUser
-      ? [
-          {
-            label: activeUser,
-            href: `/${encodeURIComponent(activeUser)}`,
+  const ownerSegments: Array<{
+    label: string;
+    href: string;
+    avatar: {
+      kind: "user" | "org";
+      name: string;
+      seed: string;
+      src?: string;
+    };
+  }> = activeUser
+    ? [
+        {
+          label: activeUser,
+          href: `/${encodeURIComponent(activeUser)}`,
+          avatar: {
+            kind: "user",
+            name: activeUserDisplayName,
+            seed: activeUser,
+            src: activeUserAvatarUrl,
           },
-        ]
-      : activeOrg
-        ? activeOrg
+        },
+      ]
+    : activeOrg
+      ? isPersonalActiveOrg
+        ? [
+            {
+              label: activeOrg,
+              href: `/${encodePathSegments(activeOrg)}`,
+              avatar: {
+                kind: "user",
+                name: activeUserDisplayName,
+                seed: activeOrg,
+                src: activeUserAvatarUrl,
+              },
+            },
+          ]
+        : activeOrg
             .split("/")
             .filter(Boolean)
-            .map((part, idx, parts) => ({
-              label: part,
-              href: `/${encodePathSegments(parts.slice(0, idx + 1).join("/"))}`,
-            }))
-        : [];
+            .map((part, idx, parts) => {
+              const segmentPath = parts.slice(0, idx + 1).join("/");
+              const meta = orgMetaCache[segmentPath];
+              return {
+                label: part,
+                href: `/${encodePathSegments(segmentPath)}`,
+                avatar: {
+                  kind: "org" as const,
+                  name: meta?.displayName || part,
+                  seed: segmentPath,
+                  src: meta?.avatarUrl || undefined,
+                },
+              };
+            })
+      : [];
 
   return (
     <div className="min-h-screen w-full bg-canvas text-text-primary">
@@ -861,24 +895,14 @@ function ShellLayout() {
                     /
                   </span>
                 )}
-                {idx === 0 && activeOwnerAvatar ? (
-                  <span className="hidden items-center gap-1.5 sm:inline-flex">
-                    <Avatar
-                      kind={activeOwnerAvatar.kind}
-                      name={activeOwnerAvatar.name}
-                      seed={activeOwnerAvatar.seed}
-                      src={activeOwnerAvatar.src}
-                      size="xs"
-                    />
-                    <a
-                      href={seg.href}
-                      onClick={(e) => handleLinkClick(e, seg.href)}
-                      className={OWNER_LINK_CLASS}
-                    >
-                      {seg.label}
-                    </a>
-                  </span>
-                ) : (
+                <span className="hidden items-center gap-1.5 sm:inline-flex">
+                  <Avatar
+                    kind={seg.avatar.kind}
+                    name={seg.avatar.name}
+                    seed={seg.avatar.seed}
+                    src={seg.avatar.src}
+                    size="xs"
+                  />
                   <a
                     href={seg.href}
                     onClick={(e) => handleLinkClick(e, seg.href)}
@@ -886,7 +910,7 @@ function ShellLayout() {
                   >
                     {seg.label}
                   </a>
-                )}
+                </span>
               </Fragment>
             ))}
 
