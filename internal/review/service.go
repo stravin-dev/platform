@@ -1079,16 +1079,60 @@ func (s *Service) ListInlineComments(ctx context.Context, prID string) ([]*Inlin
 	return comments, nil
 }
 
-// SetThreadResolved resolves or unresolves an inline comment thread.
+// SetThreadResolved resolves or unresolves an inline comment or conversation thread.
 func (s *Service) SetThreadResolved(ctx context.Context, prID, threadID string, resolved bool) (int, error) {
-	tenantID, err := tenant.FromContext(ctx)
+	res, err := s.SetThreadResolvedBy(ctx, prID, threadID, resolved, "")
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
-		return 0, err
+	return res.Updated, nil
+}
+
+// SetThreadResolvedBy resolves or unresolves an inline comment or conversation thread,
+// recording the resolving actor and timestamp when resolved (and clearing them on unresolve).
+func (s *Service) SetThreadResolvedBy(ctx context.Context, prID, threadID string, resolved bool, actorID string) (*ThreadResolutionResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return s.store.SetThreadResolved(ctx, tenantID, prID, threadID, resolved)
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return nil, fmt.Errorf("%w: thread_id is required", ErrInvalidArgument)
+	}
+	if _, err := s.store.GetPullRequest(ctx, tenantID, prID); err != nil {
+		return nil, err
+	}
+
+	var resolvedBy string
+	var resolvedAt *time.Time
+	if resolved {
+		resolvedBy = strings.TrimSpace(actorID)
+		now := s.now()
+		resolvedAt = &now
+	}
+
+	updated, err := s.store.SetThreadResolved(ctx, tenantID, prID, threadID, resolved, resolvedBy, resolvedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ThreadResolutionResult{
+		ThreadID:   threadID,
+		Resolved:   resolved,
+		Updated:    updated,
+		ResolvedBy: resolvedBy,
+		ResolvedAt: resolvedAt,
+	}
+	if resolved && resolvedBy != "" {
+		if isPrincipalID(resolvedBy) {
+			if names := s.resolveUsernames(ctx, tenantID, []string{resolvedBy}); names != nil {
+				res.ResolvedByUsername = names[resolvedBy]
+			}
+		} else {
+			res.ResolvedByUsername = resolvedBy
+		}
+	}
+	return res, nil
 }
 
 // VerifyCommitSignature cryptographically verifies a commit's GPG/SSH signature and caches the result.

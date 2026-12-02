@@ -275,8 +275,20 @@ export interface InlineComment {
   commit_oid: string;
   body: string;
   resolved: boolean;
+  resolved_by?: string;
+  resolved_by_username?: string;
+  resolved_at?: string;
   outdated: boolean;
   created_at: string;
+}
+
+export interface ThreadResolutionResponse {
+  thread_id?: string;
+  resolved: boolean;
+  updated?: number;
+  resolved_by?: string;
+  resolved_by_username?: string;
+  resolved_at?: string;
 }
 
 export interface CommitSignature {
@@ -1571,18 +1583,26 @@ export class StravinApiClient {
     );
   }
 
-  resolveThread(repoId: string, prId: string, threadId: string): Promise<{ resolved: boolean }> {
-    return this.request<{ resolved: boolean }>(
+  resolveThread(repoId: string, prId: string, threadId: string): Promise<ThreadResolutionResponse> {
+    return this.request<ThreadResolutionResponse>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/threads/${encodeURIComponent(threadId)}/resolve`,
       { method: "POST", body: {} },
     );
   }
 
-  unresolveThread(repoId: string, prId: string, threadId: string): Promise<{ resolved: boolean }> {
-    return this.request<{ resolved: boolean }>(
+  unresolveThread(repoId: string, prId: string, threadId: string): Promise<ThreadResolutionResponse> {
+    return this.request<ThreadResolutionResponse>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/threads/${encodeURIComponent(threadId)}/unresolve`,
       { method: "POST", body: {} },
     );
+  }
+
+  resolvePRThread(repoId: string, prId: string, threadId: string): Promise<ThreadResolutionResponse> {
+    return this.resolveThread(repoId, prId, threadId);
+  }
+
+  unresolvePRThread(repoId: string, prId: string, threadId: string): Promise<ThreadResolutionResponse> {
+    return this.unresolveThread(repoId, prId, threadId);
   }
 
   mergePullRequest(

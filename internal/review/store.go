@@ -39,7 +39,7 @@ type Store interface {
 
 	CreateInlineComment(ctx context.Context, comment *InlineComment) error
 	ListInlineComments(ctx context.Context, tenantID, prID string) ([]*InlineComment, error)
-	SetThreadResolved(ctx context.Context, tenantID, prID, threadID string, resolved bool) (int, error)
+	SetThreadResolved(ctx context.Context, tenantID, prID, threadID string, resolved bool, resolvedBy string, resolvedAt *time.Time) (int, error)
 	MarkCommentsOutdated(ctx context.Context, tenantID, prID, activeCommitOID string) (int, error)
 
 	UpsertCommitSignature(ctx context.Context, sig *CommitSignature) error

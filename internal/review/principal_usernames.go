@@ -222,8 +222,14 @@ func (s *Service) enrichInlineComments(ctx context.Context, tenantID string, com
 	}
 	ids := make([]string, 0, len(comments))
 	for _, c := range comments {
-		if c != nil && c.AuthorUsername == "" && isPrincipalID(c.AuthorID) {
+		if c == nil {
+			continue
+		}
+		if c.AuthorUsername == "" && isPrincipalID(c.AuthorID) {
 			ids = append(ids, c.AuthorID)
+		}
+		if c.ResolvedByUsername == "" && isPrincipalID(c.ResolvedBy) {
+			ids = append(ids, c.ResolvedBy)
 		}
 	}
 	if len(ids) == 0 {
@@ -231,9 +237,17 @@ func (s *Service) enrichInlineComments(ctx context.Context, tenantID string, com
 	}
 	resolved := s.resolveUsernames(ctx, tenantID, ids)
 	for _, c := range comments {
-		if c != nil && c.AuthorUsername == "" {
+		if c == nil {
+			continue
+		}
+		if c.AuthorUsername == "" {
 			if username := resolved[strings.TrimSpace(c.AuthorID)]; username != "" {
 				c.AuthorUsername = username
+			}
+		}
+		if c.ResolvedByUsername == "" {
+			if username := resolved[strings.TrimSpace(c.ResolvedBy)]; username != "" {
+				c.ResolvedByUsername = username
 			}
 		}
 	}

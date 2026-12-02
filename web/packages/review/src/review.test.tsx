@@ -779,8 +779,8 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
 
     expect(await screen.findByText("Fixed in latest commit.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
-    expect(await screen.findByText("Resolved")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Resolve conversation" }));
+    expect(await screen.findByRole("button", { name: "Show resolved" })).toBeInTheDocument();
   });
 
   it("removes Commit Verification from Commits tab and groups commits by date newest-first", async () => {

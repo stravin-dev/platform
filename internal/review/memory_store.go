@@ -356,6 +356,15 @@ func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*
 	return out, nil
 }
 
+func cloneInlineComment(c *InlineComment) *InlineComment {
+	cp := *c
+	if c.ResolvedAt != nil {
+		t := *c.ResolvedAt
+		cp.ResolvedAt = &t
+	}
+	return &cp
+}
+
 func (m *MemoryStore) CreateInlineComment(_ context.Context, comment *InlineComment) error {
 	if comment == nil || comment.TenantID == "" || comment.PullRequestID == "" {
 		return fmt.Errorf("%w: tenant_id and pull_request_id are required", ErrInvalidArgument)
@@ -366,8 +375,7 @@ func (m *MemoryStore) CreateInlineComment(_ context.Context, comment *InlineComm
 	if _, ok := m.prs[k]; !ok {
 		return ErrNotFound
 	}
-	cp := *comment
-	m.comments[k] = append(m.comments[k], &cp)
+	m.comments[k] = append(m.comments[k], cloneInlineComment(comment))
 	return nil
 }
 
@@ -378,13 +386,12 @@ func (m *MemoryStore) ListInlineComments(_ context.Context, tenantID, prID strin
 	list := m.comments[k]
 	out := make([]*InlineComment, len(list))
 	for i, c := range list {
-		cp := *c
-		out[i] = &cp
+		out[i] = cloneInlineComment(c)
 	}
 	return out, nil
 }
 
-func (m *MemoryStore) SetThreadResolved(_ context.Context, tenantID, prID, threadID string, resolved bool) (int, error) {
+func (m *MemoryStore) SetThreadResolved(_ context.Context, tenantID, prID, threadID string, resolved bool, resolvedBy string, resolvedAt *time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := tenantKey{tenantID: tenantID, id: prID}
@@ -393,6 +400,19 @@ func (m *MemoryStore) SetThreadResolved(_ context.Context, tenantID, prID, threa
 	for _, c := range list {
 		if c.ThreadID == threadID {
 			c.Resolved = resolved
+			if resolved {
+				c.ResolvedBy = resolvedBy
+				if resolvedAt != nil {
+					t := *resolvedAt
+					c.ResolvedAt = &t
+				} else {
+					c.ResolvedAt = nil
+				}
+			} else {
+				c.ResolvedBy = ""
+				c.ResolvedByUsername = ""
+				c.ResolvedAt = nil
+			}
 			updated++
 		}
 	}

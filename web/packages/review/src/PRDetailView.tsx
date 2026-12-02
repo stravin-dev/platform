@@ -38,7 +38,7 @@ import {
 } from "@stravin/ui";
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
 import { StackStrip } from "./StackStrip";
-import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
+import { PRStatusSummaryCard, summarizeCommentThreads } from "./PRStatusSummaryCard";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
 import {
   CommitContextBanner,
@@ -94,6 +94,53 @@ function groupThreads(comments: InlineComment[]): Map<string, InlineComment[]> {
     map.set(c.thread_id, list);
   }
   return map;
+}
+
+function formatResolvedBannerText(comment?: InlineComment): string {
+  const resolver = resolveDisplayUsername(
+    comment?.resolved_by_username,
+    comment?.resolved_by,
+    "",
+  );
+  return resolver
+    ? `This conversation was marked as resolved by ${resolver}`
+    : "Marked as resolved";
+}
+
+interface ResolvedConversationBannerProps {
+  threadId: string;
+  label?: string;
+  comment?: InlineComment;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}
+
+function ResolvedConversationBanner({
+  threadId,
+  label,
+  comment,
+  expanded,
+  onToggleExpand,
+}: ResolvedConversationBannerProps) {
+  return (
+    <div
+      data-testid={`resolved-conversation-banner-${threadId}`}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-elevated/40 px-3 py-2 text-xs text-text-muted"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {label && <span className="font-mono text-text-secondary">{label}</span>}
+        <span className="truncate">{formatResolvedBannerText(comment)}</span>
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-expanded={expanded}
+        onClick={onToggleExpand}
+      >
+        {expanded ? "Hide resolved" : "Show resolved"}
+      </Button>
+    </div>
+  );
 }
 
 type DiffStatBlockKind = "addition" | "deletion" | "neutral";
@@ -312,6 +359,9 @@ export function PRDetailView({
   const [symbolDraft, setSymbolDraft] = useState<Record<string, string>>({});
   const [commentBody, setCommentBody] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [expandedResolvedThreads, setExpandedResolvedThreads] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -400,6 +450,7 @@ export function PRDetailView({
     setTitleError(null);
     setEditingDescription(false);
     setDescriptionError(null);
+    setExpandedResolvedThreads(new Set());
   }, [activeTab, repoId, prId, selectedCommitSha]);
 
   useEffect(() => {
@@ -536,6 +587,7 @@ export function PRDetailView({
   }, [inlineComments]);
 
   const allThreads = useMemo(() => groupThreads(inlineComments), [inlineComments]);
+  const commentThreadSummary = useMemo(() => summarizeCommentThreads(comments), [comments]);
 
   const overviewActivity = useMemo(
     () =>
@@ -599,19 +651,52 @@ export function PRDetailView({
     }
   };
 
+  const toggleResolvedThreadExpanded = (threadId: string) => {
+    setExpandedResolvedThreads((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+  };
+
   const handleToggleThread = async (threadId: string, currentlyResolved: boolean) => {
     if (!pr) return;
     setBusy(true);
     setError(null);
     try {
-      if (currentlyResolved) {
-        await client.unresolveThread(repoId, pr.id, threadId);
-      } else {
-        await client.resolveThread(repoId, pr.id, threadId);
-      }
+      const res = currentlyResolved
+        ? await client.unresolveThread(repoId, pr.id, threadId)
+        : await client.resolveThread(repoId, pr.id, threadId);
+      const nextResolved = !currentlyResolved;
       setComments((prev) =>
-        prev.map((c) => (c.thread_id === threadId ? { ...c, resolved: !currentlyResolved } : c)),
+        prev.map((c) => {
+          const key = c.thread_id || c.id;
+          if (key !== threadId) return c;
+          if (nextResolved) {
+            return {
+              ...c,
+              resolved: true,
+              resolved_by: res?.resolved_by ?? session.user_id,
+              resolved_by_username: res?.resolved_by_username ?? session.username,
+              resolved_at: res?.resolved_at ?? new Date().toISOString(),
+            };
+          }
+          return {
+            ...c,
+            resolved: false,
+            resolved_by: undefined,
+            resolved_by_username: undefined,
+            resolved_at: undefined,
+          };
+        }),
       );
+      setExpandedResolvedThreads((prev) => {
+        if (!prev.has(threadId)) return prev;
+        const next = new Set(prev);
+        next.delete(threadId);
+        return next;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update thread state");
     } finally {
@@ -849,7 +934,7 @@ export function PRDetailView({
           <p className="text-text-muted">
             Approvals: <strong className="text-text-primary">{approvals}</strong> · Open threads:{" "}
             <strong className="text-text-primary">
-              {Array.from(allThreads.values()).filter((t) => !t[0]?.resolved).length}
+              {commentThreadSummary.unresolvedCount}
             </strong>
           </p>
           {isOpenLike ? (
@@ -1165,6 +1250,10 @@ export function PRDetailView({
                 comments={comments}
                 merging={busy}
                 onMerge={() => void handleMerge(mergeMode)}
+                onToggleThreadResolved={(threadId, resolved) =>
+                  void handleToggleThread(threadId, resolved)
+                }
+                togglingThread={busy}
               />
 
               <div data-testid="pr-description-section">
@@ -1354,6 +1443,9 @@ export function PRDetailView({
 
                       if (item.kind === "comment") {
                         const comment = item.comment;
+                        const threadId = comment.thread_id || comment.id;
+                        const resolved = Boolean(comment.resolved);
+                        const isExpanded = expandedResolvedThreads.has(threadId);
                         const commentAuthor = resolveDisplayUsername(
                           comment.author_username,
                           comment.author_id,
@@ -1366,32 +1458,54 @@ export function PRDetailView({
                             data-activity-id={item.id}
                             className="space-y-2 py-3 first:pt-0 last:pb-0"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs text-text-muted">
-                                <Avatar
-                                  kind="user"
-                                  src={userAvatarUrl(commentAuthor)}
-                                  name={commentAuthor}
-                                  size="xs"
-                                />
-                                <span className="font-mono font-medium text-text-primary">
-                                  {commentAuthor}
-                                </span>
-                                <span>commented</span>
+                            {resolved && (
+                              <ResolvedConversationBanner
+                                threadId={threadId}
+                                comment={comment}
+                                expanded={isExpanded}
+                                onToggleExpand={() => toggleResolvedThreadExpanded(threadId)}
+                              />
+                            )}
+                            {(!resolved || isExpanded) && (
+                              <div className="space-y-2 rounded-md border border-border-subtle bg-canvas/50 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 text-xs text-text-muted">
+                                    <Avatar
+                                      kind="user"
+                                      src={userAvatarUrl(commentAuthor)}
+                                      name={commentAuthor}
+                                      size="xs"
+                                    />
+                                    <span className="font-mono font-medium text-text-primary">
+                                      {commentAuthor}
+                                    </span>
+                                    <span>commented</span>
+                                  </div>
+                                  {comment.created_at && (
+                                    <time
+                                      dateTime={comment.created_at}
+                                      title={comment.created_at}
+                                      className="text-xs text-text-muted"
+                                    >
+                                      {formatRelativeTime(comment.created_at)}
+                                    </time>
+                                  )}
+                                </div>
+                                <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2">
+                                  <MarkdownContent content={comment.body} />
+                                </div>
+                                <div className="flex items-center justify-end border-t border-border-subtle pt-2">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => handleToggleThread(threadId, resolved)}
+                                  >
+                                    {resolved ? "Unresolve conversation" : "Resolve conversation"}
+                                  </Button>
+                                </div>
                               </div>
-                              {comment.created_at && (
-                                <time
-                                  dateTime={comment.created_at}
-                                  title={comment.created_at}
-                                  className="text-xs text-text-muted"
-                                >
-                                  {formatRelativeTime(comment.created_at)}
-                                </time>
-                              )}
-                            </div>
-                            <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-                              <MarkdownContent content={comment.body} />
-                            </div>
+                            )}
                           </li>
                         );
                       }
@@ -1399,6 +1513,7 @@ export function PRDetailView({
                       if (item.kind === "thread") {
                         const first = item.comments[0];
                         const resolved = Boolean(first?.resolved);
+                        const isExpanded = expandedResolvedThreads.has(item.threadId);
                         const locationLabel = first?.file_path
                           ? `${first.file_path}${first.line_number ? `:${first.line_number}` : ""}`
                           : "General comment";
@@ -1407,91 +1522,102 @@ export function PRDetailView({
                             key={item.id}
                             data-testid="pr-timeline-item"
                             data-activity-id={item.id}
-                            className="py-3 first:pt-0 last:pb-0"
+                            className="space-y-2 py-3 first:pt-0 last:pb-0"
                           >
-                            <div className="rounded-md border border-border-subtle bg-canvas/50 p-3 text-xs">
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                                <span className="font-mono text-text-muted">
-                                  {locationLabel}
-                                </span>
-                                <div className="flex items-center gap-2">
+                            {resolved && (
+                              <ResolvedConversationBanner
+                                threadId={item.threadId}
+                                label={locationLabel}
+                                comment={first}
+                                expanded={isExpanded}
+                                onToggleExpand={() => toggleResolvedThreadExpanded(item.threadId)}
+                              />
+                            )}
+                            {(!resolved || isExpanded) && (
+                              <div className="rounded-md border border-border-subtle bg-canvas/50 p-3 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                                  <span className="font-mono text-text-muted">
+                                    {locationLabel}
+                                  </span>
                                   {resolved && <Badge variant="success">Resolved</Badge>}
+                                </div>
+                                <ul className="mt-2 space-y-2">
+                                  {item.comments.map((comment) => {
+                                    const commentAuthor = resolveDisplayUsername(
+                                      comment.author_username,
+                                      comment.author_id,
+                                      "Author",
+                                    );
+                                    return (
+                                      <li key={comment.id} className="space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2">
+                                            <Avatar
+                                              kind="user"
+                                              src={userAvatarUrl(commentAuthor)}
+                                              name={commentAuthor}
+                                              size="xs"
+                                            />
+                                            <span className="font-mono text-[11px] font-medium text-text-primary">
+                                              {commentAuthor}
+                                            </span>
+                                          </div>
+                                          {comment.created_at && (
+                                            <time
+                                              dateTime={comment.created_at}
+                                              title={comment.created_at}
+                                              className="text-[11px] text-text-muted"
+                                            >
+                                              {formatRelativeTime(comment.created_at)}
+                                            </time>
+                                          )}
+                                        </div>
+                                        <div className="pl-7 text-sm text-text-primary">
+                                          <MarkdownContent content={comment.body} />
+                                        </div>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                                <div className="mt-2.5 flex gap-2">
+                                  <input
+                                    value={replyDrafts[item.threadId] ?? ""}
+                                    onChange={(e) =>
+                                      setReplyDrafts((prev) => ({
+                                        ...prev,
+                                        [item.threadId]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Reply to thread…"
+                                    className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-link"
+                                  />
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleReplyThread(
+                                        item.threadId,
+                                        first?.file_path ?? "",
+                                        first?.line_number ?? 0,
+                                      )
+                                    }
+                                  >
+                                    Reply
+                                  </Button>
+                                </div>
+                                <div className="mt-2.5 flex items-center justify-end border-t border-border-subtle pt-2">
                                   <Button
                                     size="sm"
                                     variant="ghost"
                                     disabled={busy}
                                     onClick={() => handleToggleThread(item.threadId, resolved)}
                                   >
-                                    {resolved ? "Unresolve" : "Resolve"}
+                                    {resolved ? "Unresolve conversation" : "Resolve conversation"}
                                   </Button>
                                 </div>
                               </div>
-                              <ul className="mt-2 space-y-2">
-                                {item.comments.map((comment) => {
-                                  const commentAuthor = resolveDisplayUsername(
-                                    comment.author_username,
-                                    comment.author_id,
-                                    "Author",
-                                  );
-                                  return (
-                                    <li key={comment.id} className="space-y-1">
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2">
-                                          <Avatar
-                                            kind="user"
-                                            src={userAvatarUrl(commentAuthor)}
-                                            name={commentAuthor}
-                                            size="xs"
-                                          />
-                                          <span className="font-mono text-[11px] font-medium text-text-primary">
-                                            {commentAuthor}
-                                          </span>
-                                        </div>
-                                        {comment.created_at && (
-                                          <time
-                                            dateTime={comment.created_at}
-                                            title={comment.created_at}
-                                            className="text-[11px] text-text-muted"
-                                          >
-                                            {formatRelativeTime(comment.created_at)}
-                                          </time>
-                                        )}
-                                      </div>
-                                      <div className="pl-7 text-sm text-text-primary">
-                                        <MarkdownContent content={comment.body} />
-                                      </div>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                              <div className="mt-2.5 flex gap-2">
-                                <input
-                                  value={replyDrafts[item.threadId] ?? ""}
-                                  onChange={(e) =>
-                                    setReplyDrafts((prev) => ({
-                                      ...prev,
-                                      [item.threadId]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Reply to thread…"
-                                  className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-link"
-                                />
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    handleReplyThread(
-                                      item.threadId,
-                                      first?.file_path ?? "",
-                                      first?.line_number ?? 0,
-                                    )
-                                  }
-                                >
-                                  Reply
-                                </Button>
-                              </div>
-                            </div>
+                            )}
                           </li>
                         );
                       }
@@ -1944,79 +2070,95 @@ export function PRDetailView({
                               {Array.from(fileThreads.entries()).map(([threadId, items]) => {
                                 const first = items[0];
                                 const resolved = Boolean(first?.resolved);
+                                const isExpanded = expandedResolvedThreads.has(threadId);
+                                const lineLabel = first?.line_number
+                                  ? `Line ${first.line_number}`
+                                  : "File thread";
                                 return (
-                                  <div
-                                    key={threadId}
-                                    className="rounded-md border border-border-subtle bg-surface p-3 text-xs"
-                                  >
-                                    <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
-                                      <span className="font-mono text-text-muted">
-                                        {first?.line_number ? `Line ${first.line_number}` : "File thread"}
-                                      </span>
-                                      <div className="flex items-center gap-2">
-                                        {resolved && <Badge variant="success">Resolved</Badge>}
-                                        <Button
-                                          size="sm"
-                                          variant="ghost"
-                                          disabled={busy}
-                                          onClick={() => handleToggleThread(threadId, resolved)}
-                                        >
-                                          {resolved ? "Unresolve" : "Resolve"}
-                                        </Button>
-                                      </div>
-                                    </div>
-                                    <ul className="mt-2 space-y-2">
-                                      {items.map((item) => {
-                                        const commentAuthor = resolveDisplayUsername(
-                                          item.author_username,
-                                          item.author_id,
-                                          "Author",
-                                        );
-                                        return (
-                                          <li key={item.id} className="space-y-0.5">
-                                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-glacier-mint">
-                                              <Avatar
-                                                kind="user"
-                                                src={userAvatarUrl(commentAuthor)}
-                                                name={commentAuthor}
-                                                size="xs"
-                                              />
-                                              <span>{commentAuthor}</span>
-                                            </div>
-                                            <div className="text-text-primary">
-                                              <MarkdownContent content={item.body} />
-                                            </div>
-                                          </li>
-                                        );
-                                      })}
-                                    </ul>
-                                    <div className="mt-2 flex gap-2">
-                                      <input
-                                        value={replyDrafts[threadId] ?? ""}
-                                        onChange={(e) =>
-                                          setReplyDrafts((prev) => ({
-                                            ...prev,
-                                            [threadId]: e.target.value,
-                                          }))
-                                        }
-                                        placeholder="Reply to thread…"
-                                        className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-glacier-mint"
+                                  <div key={threadId} className="space-y-2">
+                                    {resolved && (
+                                      <ResolvedConversationBanner
+                                        threadId={threadId}
+                                        label={lineLabel}
+                                        comment={first}
+                                        expanded={isExpanded}
+                                        onToggleExpand={() => toggleResolvedThreadExpanded(threadId)}
                                       />
-                                      <Button
-                                        size="sm"
-                                        variant="secondary"
-                                        disabled={busy}
-                                        onClick={() =>
-                                          handleReplyThread(
-                                            threadId,
-                                            file.path,
-                                            first?.line_number ?? 0,
-                                          )
-                                        }
-                                      >
-                                        Reply
-                                      </Button>
-                                    </div>
+                                    )}
+                                    {(!resolved || isExpanded) && (
+                                      <div className="rounded-md border border-border-subtle bg-surface p-3 text-xs">
+                                        <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                                          <span className="font-mono text-text-muted">
+                                            {lineLabel}
+                                          </span>
+                                          {resolved && <Badge variant="success">Resolved</Badge>}
+                                        </div>
+                                        <ul className="mt-2 space-y-2">
+                                          {items.map((item) => {
+                                            const commentAuthor = resolveDisplayUsername(
+                                              item.author_username,
+                                              item.author_id,
+                                              "Author",
+                                            );
+                                            return (
+                                              <li key={item.id} className="space-y-0.5">
+                                                <div className="flex items-center gap-1.5 font-mono text-[11px] text-glacier-mint">
+                                                  <Avatar
+                                                    kind="user"
+                                                    src={userAvatarUrl(commentAuthor)}
+                                                    name={commentAuthor}
+                                                    size="xs"
+                                                  />
+                                                  <span>{commentAuthor}</span>
+                                                </div>
+                                                <div className="text-text-primary">
+                                                  <MarkdownContent content={item.body} />
+                                                </div>
+                                              </li>
+                                            );
+                                          })}
+                                        </ul>
+                                        <div className="mt-2 flex gap-2">
+                                          <input
+                                            value={replyDrafts[threadId] ?? ""}
+                                            onChange={(e) =>
+                                              setReplyDrafts((prev) => ({
+                                                ...prev,
+                                                [threadId]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="Reply to thread…"
+                                            className="flex-1 rounded border border-border-subtle bg-canvas px-2.5 py-1 text-xs text-text-primary outline-none focus:border-glacier-mint"
+                                          />
+                                          <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            disabled={busy}
+                                            onClick={() =>
+                                              handleReplyThread(
+                                                threadId,
+                                                file.path,
+                                                first?.line_number ?? 0,
+                                              )
+                                            }
+                                          >
+                                            Reply
+                                          </Button>
+                                        </div>
+                                        <div className="mt-2.5 flex items-center justify-end border-t border-border-subtle pt-2">
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            disabled={busy}
+                                            onClick={() => handleToggleThread(threadId, resolved)}
+                                          >
+                                            {resolved
+                                              ? "Unresolve conversation"
+                                              : "Resolve conversation"}
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}

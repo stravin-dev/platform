@@ -50,7 +50,11 @@ func run() error {
 			return poolErr
 		}
 		defer pool.Close()
-		store = review.NewPostgresStore(pool)
+		pgStore := review.NewPostgresStore(pool)
+		if schemaErr := pgStore.EnsureSchema(ctx); schemaErr != nil {
+			return schemaErr
+		}
+		store = pgStore
 		tp.Logger.Info("connected to Geo-Ready Postgres store")
 	}
 

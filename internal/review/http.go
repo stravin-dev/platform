@@ -75,8 +75,8 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleRead, h.handleListReviews))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleWrite, h.handleCreateInlineComment))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleRead, h.handleListInlineComments))
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.withRepoRBAC(rbac.RoleWrite, h.handleResolveThread(true)))
-	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.withRepoRBAC(rbac.RoleWrite, h.handleResolveThread(false)))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/resolve", h.withRepoWriteOrPRAuthorRBAC(h.handleResolveThread(true)))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/threads/{thread_id}/unresolve", h.withRepoWriteOrPRAuthorRBAC(h.handleResolveThread(false)))
 	api.HandleFunc("GET /v1/repos/{repo_id}/blobs/{blob_oid}", h.withRepoRBAC(rbac.RoleRead, h.handleGetBlob))
 	api.HandleFunc("GET /v1/repos/{repo_id}/tree", h.withRepoRBAC(rbac.RoleRead, h.handleListTree))
 	api.HandleFunc("DELETE /v1/repos/{repo_id}/branches/{branch...}", h.withRepoRBAC(rbac.RoleWrite, h.handleDeleteBranch))
@@ -147,6 +147,28 @@ func (h *Handler) withRepoRBAC(minRole string, next http.HandlerFunc) http.Handl
 			if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, minRole); !ok {
 				writeJSON(w, status, map[string]string{"error": msg})
 				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) withRepoWriteOrPRAuthorRBAC(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.rbac != nil {
+			repoID := strings.TrimSpace(r.PathValue("repo_id"))
+			status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite)
+			if !ok {
+				if status != http.StatusForbidden {
+					writeJSON(w, status, map[string]string{"error": msg})
+					return
+				}
+				actorID := rbac.ActorFromRequest(r)
+				pr, err := h.svc.ResolvePullRequest(r.Context(), repoID, r.PathValue("pr_id"))
+				if err != nil || pr == nil || actorID == "" || strings.TrimSpace(pr.AuthorID) != actorID {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+					return
+				}
 			}
 		}
 		next(w, r)
@@ -532,21 +554,36 @@ func (h *Handler) handleListInlineComments(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) handleResolveThread(resolved bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ActorID string `json:"actor_id"`
+		}
+		_ = decodeOptionalJSON(r, &body)
+
+		actorID := rbac.ActorFromRequest(r)
+		if actorID == "" {
+			if callerID, _ := extractCallerIdentity(r); callerID != "" {
+				actorID = callerID
+			} else {
+				actorID = strings.TrimSpace(body.ActorID)
+			}
+		}
+
 		prID, err := h.resolvePRID(r)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		updated, err := h.svc.SetThreadResolved(r.Context(), prID, r.PathValue("thread_id"), resolved)
+		res, err := h.svc.SetThreadResolvedBy(r.Context(), prID, r.PathValue("thread_id"), resolved, actorID)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"thread_id": r.PathValue("thread_id"),
-			"resolved":  resolved,
-			"updated":   updated,
-		})
+		if resolved && res.ResolvedByUsername == "" {
+			if headerUser := strings.TrimSpace(r.Header.Get("X-Stravin-Username")); headerUser != "" {
+				res.ResolvedByUsername = headerUser
+			}
+		}
+		writeJSON(w, http.StatusOK, res)
 	}
 }
 
