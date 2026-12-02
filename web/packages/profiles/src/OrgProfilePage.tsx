@@ -98,6 +98,7 @@ export function OrgProfilePage({
   const [subOrgNameSlashBlocked, setSubOrgNameSlashBlocked] = useState(false);
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
+  const [activeSubOrgTooltipId, setActiveSubOrgTooltipId] = useState<string | null>(null);
 
   // Team overlay role bindings state
   const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
@@ -912,38 +913,81 @@ export function OrgProfilePage({
                 )}
 
                 {childOrgs.length > 0 && (
-                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div
+                    data-testid="sub-orgs-grid"
+                    className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),260px))] gap-3"
+                  >
                     {childOrgs.map((child) => {
+                      const childName = child.display_name || child.slug;
                       const childPath = child.full_path || `${orgFullPath}/${child.slug}`;
+                      const tooltipId = `sub-org-tooltip-${child.id}`;
+                      const isTooltipOpen = activeSubOrgTooltipId === child.id;
                       return (
                         <article
                           key={child.id}
-                          className="flex flex-col justify-between rounded-md border border-border-subtle bg-canvas p-3 transition-colors hover:border-strata-teal/60"
+                          onMouseEnter={() => setActiveSubOrgTooltipId(child.id)}
+                          onMouseLeave={() =>
+                            setActiveSubOrgTooltipId((prev) => (prev === child.id ? null : prev))
+                          }
+                          onFocus={() => setActiveSubOrgTooltipId(child.id)}
+                          onBlur={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setActiveSubOrgTooltipId((prev) =>
+                                prev === child.id ? null : prev,
+                              );
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setActiveSubOrgTooltipId((prev) =>
+                                prev === child.id ? null : prev,
+                              );
+                            }
+                          }}
+                          className="relative flex min-w-0 flex-col justify-between rounded-md border border-border-subtle bg-canvas p-3 transition-colors hover:border-strata-teal/60"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center justify-between gap-2">
                             <button
                               type="button"
                               onClick={() => go(`/${childPath}`)}
-                              className="flex min-w-0 cursor-pointer items-center gap-2 font-mono text-xs font-semibold text-glacier-mint hover:underline"
+                              aria-describedby={isTooltipOpen ? tooltipId : undefined}
+                              title={`${childName} (@${childPath})`}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left font-mono text-xs font-semibold text-glacier-mint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link"
                             >
                               <Avatar
                                 kind="org"
                                 src={child.avatar_url}
                                 seed={childPath}
-                                name={child.display_name || child.slug}
+                                name={childName}
                                 size="xs"
                               />
-                              <span className="truncate">{child.display_name || child.slug}</span>
+                              <span className="min-w-0 truncate">{childName}</span>
                             </button>
-                            <Badge variant="neutral">Depth {child.depth ?? orgDepth + 1}</Badge>
+                            <Badge variant="neutral" className="shrink-0 whitespace-nowrap">
+                              Depth {child.depth ?? orgDepth + 1}
+                            </Badge>
                           </div>
-                          <div className="mt-1 font-mono text-[11px] text-text-muted">
+                          <div className="mt-1 min-w-0 truncate font-mono text-[11px] text-text-muted">
                             @{childPath}
                           </div>
                           {child.description && (
                             <p className="mt-1.5 line-clamp-2 text-xs text-text-muted">
                               {child.description}
                             </p>
+                          )}
+                          {isTooltipOpen && (
+                            <div
+                              id={tooltipId}
+                              role="tooltip"
+                              className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))] whitespace-normal break-words rounded-md border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-xs text-text-primary shadow-md"
+                            >
+                              <div className="font-mono font-semibold text-text-primary">
+                                {childName}
+                              </div>
+                              <div className="font-mono text-[11px] text-text-muted">
+                                @{childPath}
+                              </div>
+                            </div>
                           )}
                         </article>
                       );

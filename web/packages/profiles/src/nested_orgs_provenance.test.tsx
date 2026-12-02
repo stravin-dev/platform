@@ -324,4 +324,72 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
       );
     });
   });
+
+  it("renders compact responsive sub-org tiles with ellipsis truncation and wrapping hover/focus tooltip", async () => {
+    const longName = "Enterprise Global Real-Time Multi-Region Settlement Infrastructure";
+    const longPath = "acme/eng/payments/enterprise-global-real-time-multi-region-settlement-infrastructure";
+    const longChildOrg: OrganizationView = {
+      ...CHILD_ORG,
+      id: "org_long_settlement",
+      slug: "enterprise-global-real-time-multi-region-settlement-infrastructure",
+      full_path: longPath,
+      display_name: longName,
+    };
+
+    const client = makeMockClient({
+      listOrgChildren: vi.fn().mockResolvedValue([CHILD_ORG, longChildOrg]),
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={ADMIN_SESSION}>
+        <OrgProfilePage org="acme/eng/payments" client={client} />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(longName)).toBeTruthy();
+    });
+
+    // 1. Responsive multi-column grid classes on the sub-org tiles container
+    const grid = screen.getByTestId("sub-orgs-grid");
+    expect(grid.className).toContain("grid");
+    expect(grid.className).toMatch(/grid-cols-\[repeat\(auto-fill,minmax\(/);
+
+    // 2. Ellipsis truncation classes on tile name and @parent/child path
+    const nameSpan = screen.getByText(longName);
+    expect(nameSpan.className).toContain("truncate");
+    const pathEl = screen.getByText(`@${longPath}`);
+    expect(pathEl.className).toContain("truncate");
+    expect(pathEl.className).toContain("min-w-0");
+
+    // 3. Hover tooltip displays full org name & path with wrapping classes for narrow screens
+    const longTileButton = nameSpan.closest("button");
+    expect(longTileButton).toBeTruthy();
+    expect(longTileButton?.getAttribute("title")).toBe(`${longName} (@${longPath})`);
+    const longTileArticle = nameSpan.closest("article");
+    expect(longTileArticle).toBeTruthy();
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseEnter(longTileArticle!);
+
+    const hoverTooltip = screen.getByRole("tooltip");
+    expect(hoverTooltip.textContent).toContain(longName);
+    expect(hoverTooltip.textContent).toContain(`@${longPath}`);
+    expect(hoverTooltip.className).toContain("whitespace-normal");
+    expect(hoverTooltip.className).toContain("break-words");
+    expect(hoverTooltip.className).toContain("max-w-[min(20rem,calc(100vw-2rem))]");
+    expect(longTileButton?.getAttribute("aria-describedby")).toBe(hoverTooltip.id);
+
+    fireEvent.mouseLeave(longTileArticle!);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // 4. Focus tooltip also opens and closes cleanly on blur / Escape
+    fireEvent.focus(longTileButton!);
+    const focusTooltip = screen.getByRole("tooltip");
+    expect(focusTooltip.textContent).toContain(longName);
+    expect(longTileButton?.getAttribute("aria-describedby")).toBe(focusTooltip.id);
+
+    fireEvent.keyDown(longTileArticle!, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });
