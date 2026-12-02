@@ -3,7 +3,8 @@ import { MarkdownAlert, parseMarkdownAlertType } from "./MarkdownAlert";
 
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const ORDERED_LIST_RE = /^\d+\.\s+(.*)$/;
-const UNORDERED_LIST_RE = /^[-*]\s+(.*)$/;
+const TASK_LIST_RE = /^[-*+]\s+\[([ xX])\]\s+(.*)$/;
+const UNORDERED_LIST_RE = /^[-*+]\s+(.*)$/;
 const HR_RE = /^(?:---+|\*\*\*+|___+)$/;
 const FENCE_RE = /^```([a-zA-Z0-9_+-]*)\s*$/;
 
@@ -37,7 +38,7 @@ export function isSafeMarkdownHref(raw: string): boolean {
 }
 
 const INLINE_TOKEN_PATTERN =
-  "`([^`]+)`|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)|\\*\\*([^*]+)\\*\\*|~~([^~]+)~~|\\*([^*]+)\\*|(?<![\\w])_([^_]+)_(?![\\w])";
+  "`([^`]+)`|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)|\\*\\*([^*]+)\\*\\*|(?<![\\w])__([^_]+)__(?![\\w])|~~([^~]+)~~|\\*([^*]+)\\*|(?<![\\w])_([^_]+)_(?![\\w])";
 
 const MAX_INLINE_DEPTH = 4;
 
@@ -100,15 +101,21 @@ function renderInlineMarkdown(
       );
     } else if (match[5] !== undefined) {
       out.push(
-        <del key={key}>{renderInlineMarkdown(match[5], key, depth + 1)}</del>,
+        <strong key={key} className="font-semibold">
+          {renderInlineMarkdown(match[5], key, depth + 1)}
+        </strong>,
       );
     } else if (match[6] !== undefined) {
       out.push(
-        <em key={key}>{renderInlineMarkdown(match[6], key, depth + 1)}</em>,
+        <del key={key}>{renderInlineMarkdown(match[6], key, depth + 1)}</del>,
       );
     } else if (match[7] !== undefined) {
       out.push(
         <em key={key}>{renderInlineMarkdown(match[7], key, depth + 1)}</em>,
+      );
+    } else if (match[8] !== undefined) {
+      out.push(
+        <em key={key}>{renderInlineMarkdown(match[8], key, depth + 1)}</em>,
       );
     }
 
@@ -230,12 +237,35 @@ function renderMarkdownBlocks(markdown: string, keyPrefix: string): ReactNode[] 
       continue;
     }
 
-    // Unordered list
+    // Unordered list (including GFM task list checkboxes)
     if (UNORDERED_LIST_RE.test(trimmed)) {
       const items: ReactNode[] = [];
       let liIdx = 0;
       while (i < lines.length) {
-        const m = UNORDERED_LIST_RE.exec((lines[i] ?? "").trim());
+        const curTrimmed = (lines[i] ?? "").trim();
+        const tm = TASK_LIST_RE.exec(curTrimmed);
+        if (tm?.[1] !== undefined && tm[2] !== undefined) {
+          const liKey = `${key}-li${liIdx++}`;
+          const checked = tm[1].toLowerCase() === "x";
+          items.push(
+            <li
+              key={liKey}
+              className="list-none -ml-5 flex items-start gap-2 leading-relaxed"
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                readOnly
+                disabled
+                className="mt-1 h-3.5 w-3.5 rounded border-border-subtle"
+              />
+              <span>{renderInlineMarkdown(tm[2].trim(), liKey)}</span>
+            </li>,
+          );
+          i++;
+          continue;
+        }
+        const m = UNORDERED_LIST_RE.exec(curTrimmed);
         if (!m?.[1]) break;
         const liKey = `${key}-li${liIdx++}`;
         items.push(

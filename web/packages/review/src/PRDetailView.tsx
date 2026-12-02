@@ -37,7 +37,6 @@ import {
   type WorkflowRun,
 } from "@stravin/ui";
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
-import { SafeMarkdown } from "./SafeMarkdown";
 import { StackStrip } from "./StackStrip";
 import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
@@ -1391,7 +1390,7 @@ export function PRDetailView({
                               )}
                             </div>
                             <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-                              <SafeMarkdown content={comment.body} />
+                              <MarkdownContent content={comment.body} />
                             </div>
                           </li>
                         );
