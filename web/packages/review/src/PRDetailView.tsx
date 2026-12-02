@@ -157,6 +157,49 @@ function PencilIcon() {
   );
 }
 
+function PullRequestClosedIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      className="h-3.5 w-3.5 shrink-0 text-rose-500"
+    >
+      <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="11.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M4.5 5.25V10.75M11.5 7.75V10.75M9.75 2.5L13.25 6M13.25 2.5L9.75 6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function PullRequestReopenIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+    >
+      <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="11.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M4.5 5.25V10.75M11.5 10.75V6.25C11.5 4.75 10.25 3.5 8.75 3.5H7.5M9.25 2L7.5 3.5L9.25 5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -633,6 +676,52 @@ export function PRDetailView({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to post comment");
       throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTransitionPullRequest = async (
+    action: "close" | "reopen",
+    commentText: string,
+    clearComment: () => void,
+  ) => {
+    if (!pr || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const actorId = session.user_id ?? "anonymous";
+    try {
+      if (commentText) {
+        const created = await client.createComment(repoId, pr.id, {
+          author_id: actorId,
+          body: commentText,
+        });
+        setComments((prev) => [...prev, created]);
+        clearComment();
+      }
+      const updated =
+        action === "close"
+          ? await client.closePullRequest(repoId, pr.id, { actor_id: actorId })
+          : await client.reopenPullRequest(repoId, pr.id, { actor_id: actorId });
+      const fallbackState = action === "close" ? "CLOSED" : "OPEN";
+      const nextPr: PullRequest = {
+        ...pr,
+        ...updated,
+        state: updated?.state ?? fallbackState,
+      };
+      setPr(nextPr);
+      setStackMembers((prev) =>
+        prev.map((member) => (member.id === nextPr.id ? { ...member, state: nextPr.state } : member)),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : action === "close"
+            ? "Failed to close pull request"
+            : "Failed to reopen pull request",
+      );
     } finally {
       setBusy(false);
     }
@@ -1219,6 +1308,31 @@ export function PRDetailView({
                 <MarkdownCommentBox
                   onSubmit={handleCreateConversationComment}
                   disabled={busy}
+                  renderFooterActions={
+                    pr.state === "MERGED"
+                      ? undefined
+                      : ({ trimmedValue, isBlank, isBusy, clear }) => {
+                          const action = isOpenLike ? "close" : "reopen";
+                          const label = isOpenLike
+                            ? isBlank
+                              ? "Close pull request"
+                              : "Close with comment"
+                            : isBlank
+                              ? "Reopen pull request"
+                              : "Reopen with comment";
+                          return (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleTransitionPullRequest(action, trimmedValue, clear)}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-surface-elevated px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {isOpenLike ? <PullRequestClosedIcon /> : <PullRequestReopenIcon />}
+                              <span>{label}</span>
+                            </button>
+                          );
+                        }
+                  }
                 />
               </section>
 

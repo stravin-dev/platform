@@ -1600,6 +1600,28 @@ export class StravinApiClient {
     );
   }
 
+  closePullRequest(
+    repoId: string,
+    prId: string,
+    input?: { actor_id?: string },
+  ): Promise<PullRequest> {
+    return this.request<PullRequest>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/close`,
+      { method: "POST", body: input ?? {} },
+    );
+  }
+
+  reopenPullRequest(
+    repoId: string,
+    prId: string,
+    input?: { actor_id?: string },
+  ): Promise<PullRequest> {
+    return this.request<PullRequest>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}/reopen`,
+      { method: "POST", body: input ?? {} },
+    );
+  }
+
   deleteRepoBranch(
     repoId: string,
     branch: string,
