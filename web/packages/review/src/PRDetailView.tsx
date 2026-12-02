@@ -62,6 +62,13 @@ import {
   type DiffRendererProps,
 } from "./diff/registry";
 import {
+  DEFAULT_PR_ACTIVITY_FILTER_STATE,
+  PRActivityFilters,
+  filterAndSortOverviewActivity,
+  hasActiveActivityFilters,
+  type PRActivityFilterState,
+} from "./PRActivityFilters";
+import {
   buildOverviewActivity,
   commitAuthorAvatarUrl,
   commitTimestamp,
@@ -412,6 +419,9 @@ export function PRDetailView({
   const [expandedResolvedThreads, setExpandedResolvedThreads] = useState<Set<string>>(
     () => new Set(),
   );
+  const [activityFilters, setActivityFilters] = useState<PRActivityFilterState>(
+    DEFAULT_PR_ACTIVITY_FILTER_STATE,
+  );
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -501,6 +511,7 @@ export function PRDetailView({
     setEditingDescription(false);
     setDescriptionError(null);
     setExpandedResolvedThreads(new Set());
+    setActivityFilters(DEFAULT_PR_ACTIVITY_FILTER_STATE);
   }, [activeTab, repoId, prId, selectedCommitSha]);
 
   useEffect(() => {
@@ -652,6 +663,16 @@ export function PRDetailView({
         : [],
     [pr, commits, reviews, allThreads, conversationComments],
   );
+
+  const filteredOverviewActivity = useMemo(
+    () =>
+      filterAndSortOverviewActivity(overviewActivity, activityFilters, {
+        userId: session.user_id,
+        username: session.username,
+      }),
+    [overviewActivity, activityFilters, session.user_id, session.username],
+  );
+  const activityFiltersActive = hasActiveActivityFilters(activityFilters);
 
   const commitDateGroups = useMemo(() => groupCommitsByDate(commits), [commits]);
 
@@ -1432,15 +1453,42 @@ export function PRDetailView({
                 />
               </section>
 
-              <Panel title={`Activity (${overviewActivity.length})`}>
+              <Panel
+                title={
+                  activityFiltersActive
+                    ? `Activity (${filteredOverviewActivity.length} of ${overviewActivity.length})`
+                    : `Activity (${overviewActivity.length})`
+                }
+                actions={
+                  <PRActivityFilters
+                    items={overviewActivity}
+                    filters={activityFilters}
+                    onChange={setActivityFilters}
+                  />
+                }
+              >
                 {overviewActivity.length === 0 ? (
                   <p className="text-xs text-text-muted">No activity recorded yet.</p>
+                ) : filteredOverviewActivity.length === 0 ? (
+                  <EmptyState
+                    title="No activity matches the active filters"
+                    description="Adjust or reset your comment and activity filters to view hidden items."
+                    action={
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setActivityFilters(DEFAULT_PR_ACTIVITY_FILTER_STATE)}
+                      >
+                        Reset filters
+                      </Button>
+                    }
+                  />
                 ) : (
                   <ol
                     data-testid="pr-overview-timeline"
                     className="divide-y divide-border-subtle"
                   >
-                    {overviewActivity.map((item) => {
+                    {filteredOverviewActivity.map((item) => {
                       if (item.kind === "commit") {
                         const c = item.commit;
                         const shortOid = c.short_oid || c.oid.slice(0, 7);
