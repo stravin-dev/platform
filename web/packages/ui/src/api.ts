@@ -123,6 +123,56 @@ export type SignatureStatus =
   | "KEY_EXPIRED"
   | "EMAIL_MISMATCH";
 
+export type PRReviewerKind = "user" | "team";
+
+export interface PRReviewer {
+  kind: PRReviewerKind;
+  id: string;
+  slug: string;
+  display_name?: string;
+  avatar_url?: string;
+}
+
+export interface PRAssignee {
+  id: string;
+  username: string;
+  display_name?: string;
+  avatar_url?: string;
+}
+
+export interface RepoLabel {
+  name: string;
+  color: string;
+  description?: string;
+}
+
+export interface AssignableUser {
+  id: string;
+  username: string;
+  display_name?: string;
+  avatar_url?: string;
+  role: string;
+}
+
+export interface AssignableTeam {
+  id: string;
+  org_id: string;
+  org_full_path?: string;
+  slug: string;
+  name: string;
+  description?: string;
+  role: string;
+}
+
+export interface RepoAssignableResponse {
+  users: AssignableUser[];
+  teams: AssignableTeam[];
+}
+
+export interface RepoLabelsResponse {
+  labels: RepoLabel[];
+}
+
 export interface PullRequest {
   id: string;
   tenant_id: string;
@@ -144,6 +194,9 @@ export interface PullRequest {
   stack_merge_mode: StackMergeMode;
   needs_rebase: boolean;
   head_signature_status: SignatureStatus;
+  reviewers?: PRReviewer[];
+  assignees?: PRAssignee[];
+  labels?: RepoLabel[];
   comment_count?: number;
   created_at: string;
   updated_at: string;
@@ -1506,12 +1559,27 @@ export class StravinApiClient {
       draft?: boolean;
       target_branch?: string;
       stack_merge_mode?: StackMergeMode;
+      reviewers?: PRReviewer[];
+      assignees?: PRAssignee[];
+      labels?: RepoLabel[];
       actor_id?: string;
     },
   ): Promise<PullRequest> {
     return this.request<PullRequest>(
       `/api/v1/review/repos/${encodeURIComponent(repoId)}/pulls/${encodeURIComponent(prId)}`,
       { method: "PATCH", body: input },
+    );
+  }
+
+  listRepoAssignable(repoId: string): Promise<RepoAssignableResponse> {
+    return this.request<RepoAssignableResponse>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/assignable`,
+    );
+  }
+
+  listRepoLabels(repoId: string): Promise<RepoLabelsResponse> {
+    return this.request<RepoLabelsResponse>(
+      `/api/v1/review/repos/${encodeURIComponent(repoId)}/labels`,
     );
   }
 

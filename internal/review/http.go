@@ -63,6 +63,8 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls", h.withRepoRBAC(rbac.RoleWrite, h.handleOpenPR))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls", h.withRepoRBAC(rbac.RoleRead, h.handleListPRs))
+	api.HandleFunc("GET /v1/repos/{repo_id}/assignable", h.withRepoRBAC(rbac.RoleRead, h.handleListAssignable))
+	api.HandleFunc("GET /v1/repos/{repo_id}/labels", h.withRepoRBAC(rbac.RoleRead, h.handleListRepoLabels))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}", h.withRepoRBAC(rbac.RoleRead, h.handleGetPR))
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleUpdatePR))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/close", h.withRepoRBAC(rbac.RoleWrite, h.handleClosePR))
@@ -301,6 +303,24 @@ func (h *Handler) handleUpdatePR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, pr)
+}
+
+func (h *Handler) handleListAssignable(w http.ResponseWriter, r *http.Request) {
+	res, err := h.svc.ListAssignable(r.Context(), r.PathValue("repo_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleListRepoLabels(w http.ResponseWriter, r *http.Request) {
+	labels, err := h.svc.ListRepoLabels(r.Context(), r.PathValue("repo_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"labels": labels})
 }
 
 func (h *Handler) handleClosePR(w http.ResponseWriter, r *http.Request) {

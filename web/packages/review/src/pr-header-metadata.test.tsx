@@ -320,13 +320,9 @@ describe("PRDetailView header metadata (#199)", () => {
       within(headerBadgeRow).queryByText(/^(Verified|Unverified|Invalid Sig|Unknown Key|Key Expired|Email Mismatch)$/i),
     ).not.toBeInTheDocument();
 
-    // Sidebar Commit Signature panel remains intact.
-    const signatureHeadings = screen.getAllByText("Commit Signature");
-    expect(signatureHeadings.length).toBeGreaterThan(0);
-    for (const heading of signatureHeadings) {
-      const signaturePanel = heading.closest("section") ?? heading.parentElement!.parentElement!;
-      expect(within(signaturePanel).getByText("Verified")).toBeInTheDocument();
-    }
+    // Replaced right sidebar renders Reviewers, Assignees, and Labels cards (Commit Signature removed in #267).
+    expect(screen.queryByText("Commit Signature")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("pr-sidebar-reviewers").length).toBeGreaterThan(0);
   });
 
   it("applies symmetric vertical spacing between the back/status row and PR title (#221)", async () => {

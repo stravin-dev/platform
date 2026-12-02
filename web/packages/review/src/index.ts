@@ -8,6 +8,7 @@ export {
   type PullRequestListRowProps,
 } from "./PullRequestListRow";
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
+export { PRSidebar, type PRSidebarProps } from "./PRSidebar";
 export {
   MarkdownCommentBox,
   type MarkdownCommentBoxFooterContext,

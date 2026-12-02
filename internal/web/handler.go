@@ -322,6 +322,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("/api/v1/auth/", h.handleBlockedProxyRoute)
 
 	// Explicit allowlisted stravin-review browser routes with repository RBAC
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/assignable", h.handleReviewRepoProxy(auth.RoleRead))
+	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/labels", h.handleReviewRepoProxy(auth.RoleRead))
 	mux.HandleFunc("POST /api/v1/review/repos/{repo_id}/pulls", h.handleReviewRepoProxy(auth.RoleWrite))
 	mux.HandleFunc("GET /api/v1/review/repos/{repo_id}/pulls/{pr_id}", h.handleReviewRepoProxy(auth.RoleRead))
 	mux.HandleFunc("PATCH /api/v1/review/repos/{repo_id}/pulls/{pr_id}", h.handleReviewRepoProxy(auth.RoleWrite))

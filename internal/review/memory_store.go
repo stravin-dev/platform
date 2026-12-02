@@ -56,6 +56,15 @@ func NewMemoryStore() *MemoryStore {
 
 func clonePR(pr *PullRequest) *PullRequest {
 	cp := *pr
+	if pr.Reviewers != nil {
+		cp.Reviewers = append([]PRReviewer(nil), pr.Reviewers...)
+	}
+	if pr.Assignees != nil {
+		cp.Assignees = append([]PRAssignee(nil), pr.Assignees...)
+	}
+	if pr.Labels != nil {
+		cp.Labels = append([]RepoLabel(nil), pr.Labels...)
+	}
 	return &cp
 }
 
