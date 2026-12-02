@@ -29,6 +29,7 @@ services:
       - ./migrations/run/0002_job_spec.sql:/docker-entrypoint-initdb.d/17-run-job-spec.sql:ro
       - ./migrations/run/0003_run_display_metadata.sql:/docker-entrypoint-initdb.d/32_run_display_metadata.sql:ro
       - ./migrations/run/0004_job_log_object_key.sql:/docker-entrypoint-initdb.d/33_job_log_object_key.sql:ro
+      - ./migrations/review/0006_thread_resolved_metadata.sql:/docker-entrypoint-initdb.d/34_review_thread_resolved_metadata.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s

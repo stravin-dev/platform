@@ -142,6 +142,43 @@ func (h *Handler) handleReviewRepoProxy(minRole auth.Role) http.HandlerFunc {
 	}
 }
 
+func (h *Handler) handleReviewPRAuthorOrWriteProxy(w http.ResponseWriter, r *http.Request) {
+	if h.reviewProxy == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, repoID, auth.RoleWrite) {
+		prID := strings.TrimSpace(r.PathValue("pr_id"))
+		if !isSafePathSegment(prID) || h.reviewUpstream == nil {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		prPath := "/v1/repos/" + url.PathEscape(repoID) + "/pulls/" + url.PathEscape(prID)
+		body, status, _, fetchErr := h.callReviewUpstream(r.Context(), sess.TenantID, sess, prPath, "")
+		if fetchErr != nil || status != http.StatusOK {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		var detail struct {
+			PullRequest struct {
+				AuthorID string `json:"author_id"`
+			} `json:"pull_request"`
+		}
+		if json.Unmarshal(body, &detail) != nil || strings.TrimSpace(detail.PullRequest.AuthorID) != sess.UserID {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+	h.reviewProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+}
+
 // --- stravin-run explicit allowlisted repo-RBAC proxies ---
 
 func (h *Handler) handleRunListProxy(w http.ResponseWriter, r *http.Request) {

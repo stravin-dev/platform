@@ -15,6 +15,8 @@ export interface PRStatusSummaryCardProps {
   comments: readonly InlineComment[];
   onMerge: () => void;
   merging?: boolean;
+  onToggleThreadResolved?: (threadId: string, currentlyResolved: boolean) => void;
+  togglingThread?: boolean;
 }
 
 type ExpandedSection = "checks" | "comments" | null;
@@ -113,7 +115,7 @@ function formatRunDisplayName(run: WorkflowRun): string {
   return event ? `${baseName} (${event})` : baseName;
 }
 
-function summarizeCommentThreads(comments: readonly InlineComment[]): {
+export function summarizeCommentThreads(comments: readonly InlineComment[]): {
   threads: CommentThreadSummary[];
   resolvedCount: number;
   unresolvedCount: number;
@@ -412,6 +414,8 @@ export function PRStatusSummaryCard({
   comments,
   onMerge,
   merging = false,
+  onToggleThreadResolved,
+  togglingThread = false,
 }: PRStatusSummaryCardProps) {
   const [expandedSection, setExpandedSection] = useState<ExpandedSection>(null);
 
@@ -643,10 +647,22 @@ export function PRStatusSummaryCard({
                       )}
                       <span className="truncate text-text-muted">{thread.body}</span>
                     </div>
-                    <span className="shrink-0 text-[11px] text-text-muted">
-                      {thread.resolved ? "Resolved" : "Open"}
-                      {thread.replyCount > 0 ? ` · +${thread.replyCount}` : ""}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-[11px] text-text-muted">
+                        {thread.resolved ? "Resolved" : "Open"}
+                        {thread.replyCount > 0 ? ` · +${thread.replyCount}` : ""}
+                      </span>
+                      {onToggleThreadResolved && (
+                        <button
+                          type="button"
+                          disabled={togglingThread}
+                          onClick={() => onToggleThreadResolved(thread.threadId, thread.resolved)}
+                          className="cursor-pointer rounded border border-border-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {thread.resolved ? "Unresolve" : "Resolve"}
+                        </button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>

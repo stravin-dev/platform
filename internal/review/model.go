@@ -131,19 +131,32 @@ type Review struct {
 // InlineComment represents a PR comment: either an inline diff thread comment
 // (non-empty FilePath) or a general PR conversation comment (empty FilePath, LineNumber 0).
 type InlineComment struct {
-	ID             string    `json:"id"`
-	TenantID       string    `json:"tenant_id"`
-	PullRequestID  string    `json:"pull_request_id"`
-	ThreadID       string    `json:"thread_id"`
-	AuthorID       string    `json:"author_id"`
-	AuthorUsername string    `json:"author_username,omitempty"`
-	FilePath       string    `json:"file_path"`
-	LineNumber     int32     `json:"line_number"`
-	CommitOID      string    `json:"commit_oid"`
-	Body           string    `json:"body"`
-	Resolved       bool      `json:"resolved"`
-	Outdated       bool      `json:"outdated"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID                 string     `json:"id"`
+	TenantID           string     `json:"tenant_id"`
+	PullRequestID      string     `json:"pull_request_id"`
+	ThreadID           string     `json:"thread_id"`
+	AuthorID           string     `json:"author_id"`
+	AuthorUsername     string     `json:"author_username,omitempty"`
+	FilePath           string     `json:"file_path"`
+	LineNumber         int32      `json:"line_number"`
+	CommitOID          string     `json:"commit_oid"`
+	Body               string     `json:"body"`
+	Resolved           bool       `json:"resolved"`
+	ResolvedBy         string     `json:"resolved_by,omitempty"`
+	ResolvedByUsername string     `json:"resolved_by_username,omitempty"`
+	ResolvedAt         *time.Time `json:"resolved_at,omitempty"`
+	Outdated           bool       `json:"outdated"`
+	CreatedAt          time.Time  `json:"created_at"`
+}
+
+// ThreadResolutionResult describes the updated resolution state of a PR comment thread.
+type ThreadResolutionResult struct {
+	ThreadID           string     `json:"thread_id"`
+	Resolved           bool       `json:"resolved"`
+	Updated            int        `json:"updated"`
+	ResolvedBy         string     `json:"resolved_by,omitempty"`
+	ResolvedByUsername string     `json:"resolved_by_username,omitempty"`
+	ResolvedAt         *time.Time `json:"resolved_at,omitempty"`
 }
 
 // IsConversation reports whether the comment is a general PR conversation comment
