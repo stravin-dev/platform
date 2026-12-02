@@ -23,11 +23,13 @@ import {
   buildCommitsPath,
   clearPersistedRepoRef,
   encodePathSegments,
+  formatDocumentTitle,
   getPersistedRepoRef,
   resolveCommitDisplayMessage,
   resolveRefAndPath,
   setPersistedRepoRef,
   shortenRefName,
+  useDocumentTitle,
   useOptionalAuth,
   type LanguageBreakdown,
   type RefEntry,
@@ -237,6 +239,11 @@ export function RepoOverviewPage({
   );
   const [mode, setMode] = useState<"tree" | "blob">(initialMode);
   const [currentPath, setCurrentPath] = useState<string>(initialPath);
+  useDocumentTitle(
+    currentPath
+      ? formatDocumentTitle(currentPath, `${org}/${repo}`)
+      : formatDocumentTitle(`${org}/${repo}`, "Code"),
+  );
   const isSplitFileView = mode === "blob" || (mode === "tree" && currentPath !== "");
 
   const [treeEntries, setTreeEntries] = useState<TreeEntryWithCommit[]>([]);

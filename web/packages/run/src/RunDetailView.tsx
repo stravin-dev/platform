@@ -4,7 +4,9 @@ import {
   Button,
   CommitShaActions,
   EmptyState,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type LogChunk,
   type RunArtifact,
   type WorkflowJob,
@@ -39,6 +41,13 @@ export function RunDetailView({
 }: RunDetailViewProps) {
   const { client } = useAuth();
   const [run, setRun] = useState<WorkflowRun | null>(initialRun ?? null);
+  useDocumentTitle(
+    formatDocumentTitle(
+      run?.workflow_name?.trim() || run?.workflow_path?.trim() || null,
+      `Run #${runId}`,
+      repoId,
+    ),
+  );
   const [jobs, setJobs] = useState<WorkflowJob[]>(initialJobs ?? []);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(
     initialJobs?.[0]?.id ?? null,

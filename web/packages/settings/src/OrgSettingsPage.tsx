@@ -17,7 +17,9 @@ import {
   Panel,
   ResponsiveDrawer,
   encodePathSegments,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type OrgInvitation,
   type OrgMemberView,
   type OrgRole,
@@ -314,6 +316,9 @@ export function OrgSettingsPage({
 
   // Organization & context data
   const [profile, setProfile] = useState<OrganizationView | null>(null);
+  useDocumentTitle(
+    formatDocumentTitle(profile?.display_name?.trim() || org, "Organization Settings"),
+  );
   const [userOrgs, setUserOrgs] = useState<UserOrgSummary[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);

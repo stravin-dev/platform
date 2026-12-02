@@ -3,7 +3,9 @@ import {
   Button,
   EmptyState,
   SelectMenu,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type PRState,
   type PullRequest,
   type RefEntry,
@@ -183,6 +185,7 @@ export function PullsPage({
   const [prs, setPrs] = useState<PullRequest[]>([]);
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(() => initialPrId ?? null);
+  useDocumentTitle(selectedPrId ? null : formatDocumentTitle(repoId, "Pull Requests"));
   const [localPrTab, setLocalPrTab] = useState<PRDetailTab | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

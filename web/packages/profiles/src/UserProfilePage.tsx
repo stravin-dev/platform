@@ -8,7 +8,9 @@ import {
   OrgPathLabel,
   SelectMenu,
   apiClient,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type RepositoryItem,
   type SelectMenuOption,
   type StravinApiClient,
@@ -235,6 +237,12 @@ export function UserProfilePage({
     setTab(initialTab ?? "overview");
   }, [initialTab, username]);
   const [profile, setProfile] = useState<UserProfileView | null>(null);
+  const profileDisplayName = profile?.display_name?.trim();
+  const userTitleLabel =
+    profileDisplayName && profileDisplayName !== username
+      ? `${username} (${profileDisplayName})`
+      : username;
+  useDocumentTitle(formatDocumentTitle(userTitleLabel, "Profile"));
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
   const [contributions, setContributions] = useState<UserContributionsView | null>(null);
   const [loading, setLoading] = useState(true);

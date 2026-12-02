@@ -18,10 +18,12 @@ import {
   Panel,
   ResponsiveDrawer,
   encodePathSegments,
+  formatDocumentTitle,
   hasCustomAvatarVersion,
   isWebAuthnSupported,
   runPasskeyRegistration,
   useAuth,
+  useDocumentTitle,
   useTheme,
   validateAvatarFile,
   type GPGPublicKey,
@@ -511,6 +513,7 @@ export function UserSettingsPage({
 }: UserSettingsPageProps) {
   const { session, client, refresh, openAuthModal, signOut } = useAuth();
   const { preference: currentTheme, setPreference: setThemePreference } = useTheme();
+  useDocumentTitle(formatDocumentTitle(session.username, "User Settings"));
 
   const [section, setSection] = useState<UserSettingsSection>(initialSection);
   const [drawerOpen, setDrawerOpen] = useState(false);
