@@ -22,19 +22,20 @@ import (
 // Service orchestrates Pull Request lifecycle, Stacked PR resolution & merge cascades,
 // inline diff comment threads, commit signature verification, and Core GitData reads.
 type Service struct {
-	store             Store
-	gitData           GitDataClient
-	verifier          *SignatureVerifier
-	commitFetcher     CommitPayloadFetcher
-	publisher         *ReviewEventPublisher
-	orgAuthorizer     OrgAuthorizer
-	principalResolver PrincipalResolver
-	usernameCache     *usernameCache
-	gatePolicy        GatePolicyClient
-	routeMap          RouteMapPublisher
-	httpsCloneBase    string
-	sshCloneBase      string
-	now               func() time.Time
+	store              Store
+	gitData            GitDataClient
+	verifier           *SignatureVerifier
+	commitFetcher      CommitPayloadFetcher
+	publisher          *ReviewEventPublisher
+	orgAuthorizer      OrgAuthorizer
+	principalResolver  PrincipalResolver
+	assignableResolver AssignableResolver
+	usernameCache      *usernameCache
+	gatePolicy         GatePolicyClient
+	routeMap           RouteMapPublisher
+	httpsCloneBase     string
+	sshCloneBase       string
+	now                func() time.Time
 }
 
 // ServiceOption configures optional dependencies on Service.
@@ -126,6 +127,9 @@ type UpdatePRInput struct {
 	Draft          *bool           `json:"draft,omitempty"`
 	TargetBranch   *string         `json:"target_branch,omitempty"`
 	StackMergeMode *StackMergeMode `json:"stack_merge_mode,omitempty"`
+	Reviewers      *[]PRReviewer   `json:"reviewers,omitempty"`
+	Assignees      *[]PRAssignee   `json:"assignees,omitempty"`
+	Labels         *[]RepoLabel    `json:"labels,omitempty"`
 	ActorID        string          `json:"actor_id,omitempty"`
 }
 
@@ -392,6 +396,39 @@ func (s *Service) UpdatePR(ctx context.Context, prID string, in UpdatePRInput) (
 			return nil, fmt.Errorf("%w: invalid stack_merge_mode %q", ErrInvalidArgument, *in.StackMergeMode)
 		}
 		pr.StackMergeMode = *in.StackMergeMode
+	}
+
+	if in.Reviewers != nil || in.Assignees != nil {
+		var assignable *AssignableResponse
+		if resolver := s.effectiveAssignableResolver(); resolver != nil {
+			res, resErr := resolver.ListAssignable(ctx, tenantID, pr.RepoID, "write")
+			if resErr != nil {
+				return nil, fmt.Errorf("validate assignable principals: %w", resErr)
+			}
+			assignable = res
+		}
+		if in.Reviewers != nil {
+			norm, revErr := validateAndNormalizeReviewers(*in.Reviewers, assignable)
+			if revErr != nil {
+				return nil, revErr
+			}
+			pr.Reviewers = norm
+		}
+		if in.Assignees != nil {
+			norm, asgErr := validateAndNormalizeAssignees(*in.Assignees, assignable)
+			if asgErr != nil {
+				return nil, asgErr
+			}
+			pr.Assignees = norm
+		}
+	}
+
+	if in.Labels != nil {
+		norm, lblErr := validateAndNormalizeLabels(*in.Labels)
+		if lblErr != nil {
+			return nil, lblErr
+		}
+		pr.Labels = norm
 	}
 
 	recompute := false

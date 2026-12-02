@@ -238,7 +238,7 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     expect(copyBtn).toHaveAttribute("title", "Copy full commit SHA");
   });
 
-  it("renders unified CommitShaActions in PR Overview timeline commits (with browse) and Commit Signature sidebar (without browse)", async () => {
+  it("renders unified CommitShaActions in PR Overview timeline commits (with browse)", async () => {
     const client = createClient("acme/widgets");
 
     render(
@@ -268,21 +268,5 @@ describe("PRDetailView Commits tab SHA actions (#182)", () => {
     expect(
       within(timelineItem).getByRole("link", { name: "Browse repository at this commit" }),
     ).toHaveAttribute("href", `/acme/widgets/tree/${FULL_SHA}`);
-
-    // Commit Signature sidebar renders HEAD pill without browse link
-    const headLabel = screen.getAllByText("HEAD")[0]!;
-    const sidebarRow = headLabel.parentElement!;
-    expect(
-      within(sidebarRow).getByRole("link", { name: SHORT_SHA, hidden: true }),
-    ).toHaveAttribute("href", `/acme/widgets/pulls/pr-182/commits/${FULL_SHA}`);
-    expect(
-      within(sidebarRow).getByRole("button", { name: "Copy full commit SHA", hidden: true }),
-    ).toBeInTheDocument();
-    expect(
-      within(sidebarRow).queryByRole("link", {
-        name: "Browse repository at this commit",
-        hidden: true,
-      }),
-    ).not.toBeInTheDocument();
   });
 });

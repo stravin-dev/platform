@@ -40,7 +40,8 @@ import {
 } from "@stravin/ui";
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
 import { StackStrip } from "./StackStrip";
-import { PRStatusSummaryCard, summarizeCommentThreads } from "./PRStatusSummaryCard";
+import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
+import { PRSidebar } from "./PRSidebar";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
 import {
   CommitContextBanner,
@@ -51,7 +52,6 @@ import {
   type PRDiffScope,
 } from "./PRCommitScopeControls";
 import { matchWorkflowRunsForPR } from "./prChecks";
-import { MergeQueueBox } from "@stravin/gate";
 import { SymbolHoverPopover } from "@stravin/index-client";
 import {
   defaultDiffRendererRegistry,
@@ -370,7 +370,7 @@ export function PRDetailView({
   const [commits, setCommits] = useState<VerifiedCommit[]>([]);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [comments, setComments] = useState<InlineComment[]>([]);
-  const [signature, setSignature] = useState<CommitSignature | null>(null);
+  const [, setSignature] = useState<CommitSignature | null>(null);
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [runJobsById, setRunJobsById] = useState<Record<string, WorkflowJob[]>>({});
 
@@ -637,7 +637,6 @@ export function PRDetailView({
   }, [inlineComments]);
 
   const allThreads = useMemo(() => groupThreads(inlineComments), [inlineComments]);
-  const commentThreadSummary = useMemo(() => summarizeCommentThreads(comments), [comments]);
 
   const overviewActivity = useMemo(
     () =>
@@ -946,150 +945,14 @@ export function PRDetailView({
   const prAuthor = resolveDisplayUsername(pr.author_username, pr.author_id);
 
   const rightRailContent = (
-    <div className="space-y-4 text-xs">
-      <Panel title="Reviewers">
-        {reviews.length === 0 ? (
-          <p className="text-text-muted">No reviews submitted yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {reviews.map((rev) => {
-              const reviewerName = resolveDisplayUsername(
-                rev.reviewer_username,
-                rev.reviewer_id,
-                "Reviewer",
-              );
-              return (
-                <li key={rev.id} className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <Avatar
-                      kind="user"
-                      src={userAvatarUrl(reviewerName)}
-                      name={reviewerName}
-                      size="xs"
-                    />
-                    <span className="truncate font-mono text-text-primary">{reviewerName}</span>
-                  </span>
-                  <Badge
-                    variant={
-                      rev.decision === "APPROVED"
-                        ? "success"
-                        : rev.decision === "CHANGES_REQUESTED"
-                          ? "danger"
-                          : "neutral"
-                    }
-                  >
-                    {rev.decision}
-                  </Badge>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Panel>
-
-      <Panel title="Commit Signature">
-        <div className="space-y-2">
-          <VerifiedBadge
-            status={signature?.status ?? pr.head_signature_status}
-            keyFingerprint={signature?.key_fingerprint}
-            signerEmail={signature?.signer_principal_id}
-          />
-          {pr.head_commit_oid && (
-            <div className="flex items-center gap-2 text-xs text-text-muted">
-              <span className="font-mono text-[11px]">HEAD</span>
-              <CommitShaActions
-                repoId={repoId}
-                oid={pr.head_commit_oid}
-                commitHref={resolveCommitDiffUrl(pr.head_commit_oid)}
-                onCommitClick={() =>
-                  applyDiffScope({ kind: "commit", oid: pr.head_commit_oid })
-                }
-              />
-            </div>
-          )}
-        </div>
-      </Panel>
-
-      <MergeQueueBox
-        repoId={repoId}
-        pullRequestId={pr.id}
-        prNumber={pr.number}
-        targetBranch={pr.target_branch}
-        headCommitOid={pr.head_commit_oid}
-        approvals={approvals}
-        isOpenLike={isOpenLike}
-        isStacked={isStacked}
-        stackId={pr.stack_id}
-        stackCount={stackMembers.length}
-        mergeMode={mergeMode}
-        needsRebase={pr.needs_rebase}
-      />
-
-      <Panel title="Merge Box">
-        <div className="space-y-2">
-          <p className="text-text-muted">
-            Approvals: <strong className="text-text-primary">{approvals}</strong> · Open threads:{" "}
-            <strong className="text-text-primary">
-              {commentThreadSummary.unresolvedCount}
-            </strong>
-          </p>
-          {isOpenLike ? (
-            <div className="flex flex-col gap-2">
-              {pr.state === "OPEN" &&
-                Boolean(pr.source_branch) &&
-                pr.source_branch !== pr.target_branch && (
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-text-primary">
-                    <input
-                      type="checkbox"
-                      checked={deleteSourceBranch}
-                      disabled={busy}
-                      onChange={(e) => setDeleteSourceBranch(e.target.checked)}
-                      className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
-                    />
-                    <span className="min-w-0 truncate">
-                      Delete source branch{" "}
-                      <span className="font-mono text-text-muted">({pr.source_branch})</span>
-                    </span>
-                  </label>
-                )}
-              <Button
-                variant="primary"
-                disabled={busy || pr.needs_rebase}
-                onClick={() => handleMerge(mergeMode)}
-              >
-                {isStacked && mergeMode === "FULL_STACK_ATOMIC"
-                  ? `Merge Full Stack (${stackMembers.length} PRs)`
-                  : isStacked
-                    ? `Merge #${pr.number} (Bottom-Up)`
-                    : `Merge #${pr.number}`}
-              </Button>
-              {isStacked && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() =>
-                    handleMerge(
-                      mergeMode === "FULL_STACK_ATOMIC"
-                        ? "BOTTOM_UP_CASCADE"
-                        : "FULL_STACK_ATOMIC",
-                    )
-                  }
-                >
-                  {mergeMode === "FULL_STACK_ATOMIC"
-                    ? "Merge Bottom-Up instead"
-                    : "Merge Full Stack instead"}
-                </Button>
-              )}
-            </div>
-          ) : (
-            <Badge variant={pr.state === "MERGED" ? "success" : "neutral"}>
-              State: {pr.state}
-            </Badge>
-          )}
-        </div>
-      </Panel>
-    </div>
+    <PRSidebar
+      client={client}
+      repoId={repoId}
+      pr={pr}
+      session={session}
+      reviews={reviews}
+      onPullRequestUpdated={(updated) => setPr(updated)}
+    />
   );
 
   return (
@@ -1345,6 +1208,8 @@ export function PRDetailView({
                 workflowRuns={workflowRuns}
                 comments={comments}
                 merging={busy}
+                deleteSourceBranch={deleteSourceBranch}
+                onDeleteSourceBranchChange={setDeleteSourceBranch}
                 onMerge={() => void handleMerge(mergeMode)}
                 onToggleThreadResolved={(threadId, resolved) =>
                   void handleToggleThread(threadId, resolved)

@@ -65,6 +65,38 @@ const (
 	SignatureStatusEmailMismatch    SignatureStatus = "EMAIL_MISMATCH"
 )
 
+// ReviewerKind distinguishes user reviewers from team reviewers on a pull request.
+type ReviewerKind string
+
+const (
+	ReviewerKindUser ReviewerKind = "user"
+	ReviewerKindTeam ReviewerKind = "team"
+)
+
+// PRReviewer represents a requested reviewer (user or team) on a pull request.
+type PRReviewer struct {
+	Kind        ReviewerKind `json:"kind"`
+	ID          string       `json:"id"`
+	Slug        string       `json:"slug"`
+	DisplayName string       `json:"display_name,omitempty"`
+	AvatarURL   string       `json:"avatar_url,omitempty"`
+}
+
+// PRAssignee represents a write-eligible user assigned to a pull request.
+type PRAssignee struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+}
+
+// RepoLabel represents a color-coded label attached to a pull request or repository.
+type RepoLabel struct {
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description,omitempty"`
+}
+
 // Sentinel domain errors.
 var (
 	ErrNotFound         = errors.New("review: resource not found")
@@ -102,6 +134,9 @@ type PullRequest struct {
 	StackMergeMode      StackMergeMode  `json:"stack_merge_mode"`
 	NeedsRebase         bool            `json:"needs_rebase"`
 	HeadSignatureStatus SignatureStatus `json:"head_signature_status"`
+	Reviewers           []PRReviewer    `json:"reviewers,omitempty"`
+	Assignees           []PRAssignee    `json:"assignees,omitempty"`
+	Labels              []RepoLabel     `json:"labels,omitempty"`
 	CommentCount        int             `json:"comment_count,omitempty"`
 	LastRefULID         string          `json:"last_ref_ulid,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`

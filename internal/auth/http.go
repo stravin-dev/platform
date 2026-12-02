@@ -80,6 +80,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("DELETE /v1/auth/rbac/bindings", h.handleDeleteRoleBinding)
 	api.HandleFunc("POST /v1/auth/rbac/check", h.handleCheckPermission)
 	api.HandleFunc("POST /v1/auth/rbac/filter", h.handleFilterPrincipals)
+	api.HandleFunc("GET /v1/auth/rbac/assignable", h.handleListAssignable)
 	api.HandleFunc("GET /v1/auth/rbac/provenance", h.handleGetPermissionProvenance)
 	api.HandleFunc("GET /v1/rbac/provenance", h.handleGetPermissionProvenance)
 
@@ -780,6 +781,17 @@ func (h *HTTPHandler) handleFilterPrincipals(w http.ResponseWriter, r *http.Requ
 		"allowed_principal_ids": allowed,
 		"denied_principal_ids":  denied,
 	})
+}
+
+func (h *HTTPHandler) handleListAssignable(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
+	minRole := Role(strings.TrimSpace(r.URL.Query().Get("min_role")))
+	res, err := h.svc.ListAssignableForRepo(r.Context(), repoID, minRole)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *HTTPHandler) setSessionCookie(w http.ResponseWriter, secret string, expiresAt time.Time) {

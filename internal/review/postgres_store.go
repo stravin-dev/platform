@@ -40,16 +40,72 @@ const prSelectColumns = `
 	source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 	object_format, state, COALESCE(stack_id, ''), COALESCE(parent_pull_request_id, ''),
 	stack_position, stack_merge_mode, needs_rebase, head_signature_status,
+	COALESCE(reviewers_json, '[]'::jsonb), COALESCE(assignees_json, '[]'::jsonb), COALESCE(labels_json, '[]'::jsonb),
 	last_ref_ulid, created_at, updated_at`
+
+func marshalPRSidebarJSON(reviewers []PRReviewer, assignees []PRAssignee, labels []RepoLabel) ([]byte, []byte, []byte, error) {
+	if reviewers == nil {
+		reviewers = []PRReviewer{}
+	}
+	if assignees == nil {
+		assignees = []PRAssignee{}
+	}
+	if labels == nil {
+		labels = []RepoLabel{}
+	}
+	revJSON, err := json.Marshal(reviewers)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal reviewers: %w", err)
+	}
+	asgJSON, err := json.Marshal(assignees)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal assignees: %w", err)
+	}
+	lblJSON, err := json.Marshal(labels)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal labels: %w", err)
+	}
+	return revJSON, asgJSON, lblJSON, nil
+}
+
+func unmarshalPRSidebarJSON(pr *PullRequest, revJSON, asgJSON, lblJSON []byte) error {
+	if len(revJSON) > 0 {
+		if err := json.Unmarshal(revJSON, &pr.Reviewers); err != nil {
+			return fmt.Errorf("unmarshal reviewers: %w", err)
+		}
+		if len(pr.Reviewers) == 0 {
+			pr.Reviewers = nil
+		}
+	}
+	if len(asgJSON) > 0 {
+		if err := json.Unmarshal(asgJSON, &pr.Assignees); err != nil {
+			return fmt.Errorf("unmarshal assignees: %w", err)
+		}
+		if len(pr.Assignees) == 0 {
+			pr.Assignees = nil
+		}
+	}
+	if len(lblJSON) > 0 {
+		if err := json.Unmarshal(lblJSON, &pr.Labels); err != nil {
+			return fmt.Errorf("unmarshal labels: %w", err)
+		}
+		if len(pr.Labels) == 0 {
+			pr.Labels = nil
+		}
+	}
+	return nil
+}
 
 func scanPR(row pgx.Row) (*PullRequest, error) {
 	var pr PullRequest
 	var state, mergeMode, sigStatus string
+	var revJSON, asgJSON, lblJSON []byte
 	err := row.Scan(
 		&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
 		&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
 		&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
 		&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
+		&revJSON, &asgJSON, &lblJSON,
 		&pr.LastRefULID, &pr.CreatedAt, &pr.UpdatedAt,
 	)
 	if err != nil {
@@ -61,6 +117,9 @@ func scanPR(row pgx.Row) (*PullRequest, error) {
 	pr.State = PRState(state)
 	pr.StackMergeMode = StackMergeMode(mergeMode)
 	pr.HeadSignatureStatus = SignatureStatus(sigStatus)
+	if err := unmarshalPRSidebarJSON(&pr, revJSON, asgJSON, lblJSON); err != nil {
+		return nil, err
+	}
 	return &pr, nil
 }
 
@@ -86,24 +145,31 @@ func (s *PostgresStore) NextPRNumber(ctx context.Context, tenantID, repoID strin
 }
 
 func (s *PostgresStore) CreatePullRequest(ctx context.Context, pr *PullRequest) error {
-	_, err := s.pool.Exec(ctx, `
+	revJSON, asgJSON, lblJSON, err := marshalPRSidebarJSON(pr.Reviewers, pr.Assignees, pr.Labels)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
 		INSERT INTO review.pull_requests (
 			tenant_id, id, repo_id, number, title, description, author_id,
 			source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 			object_format, state, stack_id, parent_pull_request_id,
 			stack_position, stack_merge_mode, needs_rebase, head_signature_status,
+			reviewers_json, assignees_json, labels_json,
 			last_ref_ulid, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11, $12,
 			$13, $14, $15, $16,
 			$17, $18, $19, $20,
-			$21, $22, $23
+			$21, $22, $23,
+			$24, $25, $26
 		)`,
 		pr.TenantID, pr.ID, pr.RepoID, pr.Number, pr.Title, pr.Description, pr.AuthorID,
 		pr.SourceBranch, pr.TargetBranch, pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID,
 		pr.ObjectFormat, string(pr.State), nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase, string(pr.HeadSignatureStatus),
+		revJSON, asgJSON, lblJSON,
 		pr.LastRefULID, pr.CreatedAt, pr.UpdatedAt,
 	)
 	if err != nil {
@@ -145,6 +211,7 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
+			COALESCE(pr.reviewers_json, '[]'::jsonb), COALESCE(pr.assignees_json, '[]'::jsonb), COALESCE(pr.labels_json, '[]'::jsonb),
 			pr.last_ref_ulid, pr.created_at, pr.updated_at,
 			(SELECT COUNT(*) FROM review.inline_comments c
 			 WHERE c.tenant_id = pr.tenant_id AND c.pull_request_id = pr.id) +
@@ -166,11 +233,13 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 	for rows.Next() {
 		var pr PullRequest
 		var state, mergeMode, sigStatus string
+		var revJSON, asgJSON, lblJSON []byte
 		if scanErr := rows.Scan(
 			&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
 			&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
 			&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
 			&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
+			&revJSON, &asgJSON, &lblJSON,
 			&pr.LastRefULID, &pr.CreatedAt, &pr.UpdatedAt,
 			&pr.CommentCount,
 		); scanErr != nil {
@@ -179,6 +248,9 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 		pr.State = PRState(state)
 		pr.StackMergeMode = StackMergeMode(mergeMode)
 		pr.HeadSignatureStatus = SignatureStatus(sigStatus)
+		if err := unmarshalPRSidebarJSON(&pr, revJSON, asgJSON, lblJSON); err != nil {
+			return nil, err
+		}
 		out = append(out, &pr)
 	}
 	if err := rows.Err(); err != nil {
@@ -220,6 +292,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
+			COALESCE(pr.reviewers_json, '[]'::jsonb), COALESCE(pr.assignees_json, '[]'::jsonb), COALESCE(pr.labels_json, '[]'::jsonb),
 			pr.last_ref_ulid, pr.created_at, pr.updated_at,
 			(SELECT COUNT(*) FROM review.inline_comments c
 			 WHERE c.tenant_id = pr.tenant_id AND c.pull_request_id = pr.id) +
@@ -248,11 +321,13 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 	for rows.Next() {
 		var item RecentPullRequest
 		var state, mergeMode, sigStatus string
+		var revJSON, asgJSON, lblJSON []byte
 		if scanErr := rows.Scan(
 			&item.TenantID, &item.ID, &item.RepoID, &item.Number, &item.Title, &item.Description, &item.AuthorID,
 			&item.SourceBranch, &item.TargetBranch, &item.HeadCommitOID, &item.BaseCommitOID, &item.MergeCommitOID,
 			&item.ObjectFormat, &state, &item.StackID, &item.ParentPullRequestID,
 			&item.StackPosition, &mergeMode, &item.NeedsRebase, &sigStatus,
+			&revJSON, &asgJSON, &lblJSON,
 			&item.LastRefULID, &item.CreatedAt, &item.UpdatedAt,
 			&item.CommentCount,
 			&item.OwnerSlug, &item.RepoName,
@@ -262,6 +337,9 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 		item.State = PRState(state)
 		item.StackMergeMode = StackMergeMode(mergeMode)
 		item.HeadSignatureStatus = SignatureStatus(sigStatus)
+		if err := unmarshalPRSidebarJSON(&item.PullRequest, revJSON, asgJSON, lblJSON); err != nil {
+			return nil, err
+		}
 		if item.OwnerSlug != "" && item.RepoName != "" {
 			item.RepoFullName = item.OwnerSlug + "/" + item.RepoName
 		} else if idx := strings.LastIndex(item.RepoID, "/"); idx > 0 {
@@ -324,6 +402,10 @@ func collectPRRows(rows pgx.Rows) ([]*PullRequest, error) {
 }
 
 func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) error {
+	revJSON, asgJSON, lblJSON, err := marshalPRSidebarJSON(pr.Reviewers, pr.Assignees, pr.Labels)
+	if err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE review.pull_requests
 		SET title = $3,
@@ -339,14 +421,17 @@ func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) 
 		    stack_merge_mode = $13,
 		    needs_rebase = $14,
 		    head_signature_status = $15,
-		    last_ref_ulid = $16,
-		    updated_at = $17
+		    reviewers_json = $16,
+		    assignees_json = $17,
+		    labels_json = $18,
+		    last_ref_ulid = $19,
+		    updated_at = $20
 		WHERE tenant_id = $1 AND id = $2`,
 		pr.TenantID, pr.ID, pr.Title, pr.Description, pr.TargetBranch,
 		pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID, string(pr.State),
 		nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase,
-		string(pr.HeadSignatureStatus), pr.LastRefULID, pr.UpdatedAt,
+		string(pr.HeadSignatureStatus), revJSON, asgJSON, lblJSON, pr.LastRefULID, pr.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("update pull request: %w", err)

@@ -1117,7 +1117,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Overview/i }));
 
     expect(screen.getAllByText("test").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText("reviewer-alice").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("reviewer-alice").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("commenter-bob")).toBeInTheDocument();
 
     expect(screen.queryByText(rawAuthorId)).not.toBeInTheDocument();
@@ -1209,7 +1209,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     });
     fireEvent.click(checkboxes[0]!);
 
-    const mergeBtns = screen.getAllByRole("button", { name: /^Merge #145$/i });
+    const mergeBtns = screen.getAllByRole("button", { name: /^Merge pull request$/i });
     fireEvent.click(mergeBtns[0]!);
 
     await screen.findByRole("status");

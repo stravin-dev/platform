@@ -17,6 +17,8 @@ export interface PRStatusSummaryCardProps {
   merging?: boolean;
   onToggleThreadResolved?: (threadId: string, currentlyResolved: boolean) => void;
   togglingThread?: boolean;
+  deleteSourceBranch?: boolean;
+  onDeleteSourceBranchChange?: (checked: boolean) => void;
 }
 
 type ExpandedSection = "checks" | "comments" | null;
@@ -416,6 +418,8 @@ export function PRStatusSummaryCard({
   merging = false,
   onToggleThreadResolved,
   togglingThread = false,
+  deleteSourceBranch = false,
+  onDeleteSourceBranchChange,
 }: PRStatusSummaryCardProps) {
   const [expandedSection, setExpandedSection] = useState<ExpandedSection>(null);
 
@@ -498,14 +502,31 @@ export function PRStatusSummaryCard({
         </div>
 
         {isOpenLike && (
-          <button
-            type="button"
-            disabled={merging || pr.needs_rebase}
-            onClick={onMerge}
-            className="shrink-0 cursor-pointer rounded-md border border-emerald-400/20 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Merge pull request
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {pr.state === "OPEN" &&
+              Boolean(pr.source_branch) &&
+              pr.source_branch !== pr.target_branch &&
+              onDeleteSourceBranchChange && (
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-text-primary">
+                  <input
+                    type="checkbox"
+                    checked={deleteSourceBranch}
+                    disabled={merging}
+                    onChange={(e) => onDeleteSourceBranchChange(e.target.checked)}
+                    className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
+                  />
+                  <span>Delete source branch</span>
+                </label>
+              )}
+            <button
+              type="button"
+              disabled={merging || pr.needs_rebase}
+              onClick={onMerge}
+              className="shrink-0 cursor-pointer rounded-md border border-emerald-400/20 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Merge pull request
+            </button>
+          </div>
         )}
       </div>
 
