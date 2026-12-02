@@ -128,7 +128,8 @@ type Review struct {
 	CreatedAt        time.Time      `json:"created_at"`
 }
 
-// InlineComment represents a single comment within a file/line diff thread.
+// InlineComment represents a PR comment: either an inline diff thread comment
+// (non-empty FilePath) or a general PR conversation comment (empty FilePath, LineNumber 0).
 type InlineComment struct {
 	ID             string    `json:"id"`
 	TenantID       string    `json:"tenant_id"`
@@ -143,6 +144,12 @@ type InlineComment struct {
 	Resolved       bool      `json:"resolved"`
 	Outdated       bool      `json:"outdated"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+// IsConversation reports whether the comment is a general PR conversation comment
+// (not anchored to a specific diff file or line).
+func (c *InlineComment) IsConversation() bool {
+	return c != nil && strings.TrimSpace(c.FilePath) == ""
 }
 
 // CommitSignature stores cached commit signature verification status.

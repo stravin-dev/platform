@@ -29,13 +29,14 @@ import {
   type InlineComment,
   type PullRequest,
   type PullRequestDiffOptions,
-  type ReviewDecision,
   type ReviewItem,
   type StackMergeMode,
   type VerifiedCommit,
   type WorkflowJob,
   type WorkflowRun,
 } from "@stravin/ui";
+import { MarkdownCommentBox } from "./MarkdownCommentBox";
+import { SafeMarkdown } from "./SafeMarkdown";
 import { StackStrip } from "./StackStrip";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
 import {
@@ -291,8 +292,6 @@ export function PRDetailView({
   const [symbolDraft, setSymbolDraft] = useState<Record<string, string>>({});
   const [commentBody, setCommentBody] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [reviewDecision, setReviewDecision] = useState<ReviewDecision>("APPROVED");
-  const [reviewSummary, setReviewSummary] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -481,9 +480,19 @@ export function PRDetailView({
     [onSelectCommitSha, selectTab, selectedCommitSha],
   );
 
+  const inlineComments = useMemo(
+    () => comments.filter((c) => Boolean(c.file_path?.trim())),
+    [comments],
+  );
+
+  const conversationComments = useMemo(
+    () => comments.filter((c) => !c.file_path?.trim()),
+    [comments],
+  );
+
   const threadsByFile = useMemo(() => {
     const byFile = new Map<string, Map<string, InlineComment[]>>();
-    for (const c of comments) {
+    for (const c of inlineComments) {
       const fileThreads = byFile.get(c.file_path) ?? new Map<string, InlineComment[]>();
       const list = fileThreads.get(c.thread_id) ?? [];
       list.push(c);
@@ -491,13 +500,22 @@ export function PRDetailView({
       byFile.set(c.file_path, fileThreads);
     }
     return byFile;
-  }, [comments]);
+  }, [inlineComments]);
 
-  const allThreads = useMemo(() => groupThreads(comments), [comments]);
+  const allThreads = useMemo(() => groupThreads(inlineComments), [inlineComments]);
 
   const overviewActivity = useMemo(
-    () => (pr ? buildOverviewActivity({ pr, commits, reviews, threads: allThreads }) : []),
-    [pr, commits, reviews, allThreads],
+    () =>
+      pr
+        ? buildOverviewActivity({
+            pr,
+            commits,
+            reviews,
+            threads: allThreads,
+            conversationComments,
+          })
+        : [],
+    [pr, commits, reviews, allThreads, conversationComments],
   );
 
   const commitDateGroups = useMemo(() => groupCommitsByDate(commits), [commits]);
@@ -568,23 +586,20 @@ export function PRDetailView({
     }
   };
 
-  const handleSubmitReview = async (event: FormEvent) => {
-    event.preventDefault();
+  const handleCreateConversationComment = async (body: string) => {
     if (!pr) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const created = await client.submitReview(repoId, pr.id, {
-        reviewer_id: session.user_id ?? "anonymous",
-        decision: reviewDecision,
-        summary: reviewSummary.trim(),
+      const created = await client.createComment(repoId, pr.id, {
+        author_id: session.user_id ?? "anonymous",
+        body,
       });
-      setReviews((prev) => [...prev, created]);
-      setReviewSummary("");
-      setNotice(`Submitted review: ${created.decision}.`);
+      setComments((prev) => [...prev, created]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit review");
+      setError(err instanceof Error ? err.message : "Failed to post comment");
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -973,42 +988,13 @@ export function PRDetailView({
                 </p>
               </Panel>
 
-              <Panel title="Submit Review">
-                <form onSubmit={handleSubmitReview} className="space-y-3">
-                  <div className="flex flex-wrap gap-2">
-                    {(
-                      [
-                        ["APPROVED", "Approve"],
-                        ["CHANGES_REQUESTED", "Request Changes"],
-                        ["COMMENTED", "Comment"],
-                      ] as const
-                    ).map(([decision, label]) => (
-                      <button
-                        key={decision}
-                        type="button"
-                        onClick={() => setReviewDecision(decision)}
-                        className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                          reviewDecision === decision
-                            ? "border-accent-review bg-accent-review/15 text-text-primary"
-                            : "border-border-subtle bg-canvas text-text-muted"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={reviewSummary}
-                    onChange={(e) => setReviewSummary(e.target.value)}
-                    placeholder="Leave a review summary…"
-                    className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
-                  />
-                  <Button type="submit" variant="secondary" disabled={busy}>
-                    Submit Review
-                  </Button>
-                </form>
-              </Panel>
+              <section aria-label="Comments" className="space-y-2.5">
+                <h2 className="text-sm font-semibold text-text-primary">Comments</h2>
+                <MarkdownCommentBox
+                  onSubmit={handleCreateConversationComment}
+                  disabled={busy}
+                />
+              </section>
 
               <Panel title={`Activity (${overviewActivity.length})`}>
                 {overviewActivity.length === 0 ? (
@@ -1136,6 +1122,50 @@ export function PRDetailView({
                                 {rev.summary}
                               </p>
                             )}
+                          </li>
+                        );
+                      }
+
+                      if (item.kind === "comment") {
+                        const comment = item.comment;
+                        const commentAuthor = resolveDisplayUsername(
+                          comment.author_username,
+                          comment.author_id,
+                          "Author",
+                        );
+                        return (
+                          <li
+                            key={item.id}
+                            data-testid="pr-timeline-item"
+                            data-activity-id={item.id}
+                            className="space-y-2 py-3 first:pt-0 last:pb-0"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs text-text-muted">
+                                <Avatar
+                                  kind="user"
+                                  src={userAvatarUrl(commentAuthor)}
+                                  name={commentAuthor}
+                                  size="xs"
+                                />
+                                <span className="font-mono font-medium text-text-primary">
+                                  {commentAuthor}
+                                </span>
+                                <span>commented</span>
+                              </div>
+                              {comment.created_at && (
+                                <time
+                                  dateTime={comment.created_at}
+                                  title={comment.created_at}
+                                  className="text-xs text-text-muted"
+                                >
+                                  {formatRelativeTime(comment.created_at)}
+                                </time>
+                              )}
+                            </div>
+                            <div className="rounded-md border border-border-subtle bg-canvas px-3 py-2">
+                              <SafeMarkdown content={comment.body} />
+                            </div>
                           </li>
                         );
                       }

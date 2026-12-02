@@ -495,6 +495,13 @@ func (h *Handler) handleCreateInlineComment(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
+	if strings.TrimSpace(in.AuthorID) == "" {
+		if actor := rbac.ActorFromRequest(r); actor != "" {
+			in.AuthorID = actor
+		} else if callerID, _ := extractCallerIdentity(r); callerID != "" {
+			in.AuthorID = callerID
+		}
+	}
 	prID, err := h.resolvePRID(r)
 	if err != nil {
 		writeError(w, err)

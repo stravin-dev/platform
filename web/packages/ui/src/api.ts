@@ -1541,8 +1541,8 @@ export class StravinApiClient {
     input: {
       thread_id?: string;
       author_id: string;
-      file_path: string;
-      line_number: number;
+      file_path?: string;
+      line_number?: number;
       commit_oid?: string;
       body: string;
     },

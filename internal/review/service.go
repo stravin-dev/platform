@@ -999,14 +999,15 @@ func (s *Service) ListReviews(ctx context.Context, prID string) ([]*Review, erro
 	return reviews, nil
 }
 
-// CreateInlineComment adds a comment to a new or existing diff thread on a PR.
+// CreateInlineComment adds an inline diff thread comment (when FilePath is set)
+// or a general PR conversation comment (when FilePath is empty).
 func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommentInput) (*InlineComment, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.AuthorID) == "" || strings.TrimSpace(in.FilePath) == "" || strings.TrimSpace(in.Body) == "" {
-		return nil, fmt.Errorf("%w: author_id, file_path, and body are required", ErrInvalidArgument)
+	if strings.TrimSpace(in.AuthorID) == "" || strings.TrimSpace(in.Body) == "" {
+		return nil, fmt.Errorf("%w: author_id and body are required", ErrInvalidArgument)
 	}
 	pr, err := s.store.GetPullRequest(ctx, tenantID, in.PullRequestID)
 	if err != nil {
@@ -1024,9 +1025,20 @@ func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommen
 			return nil, err
 		}
 	}
+
+	filePath := strings.TrimSpace(in.FilePath)
+	lineNumber := in.LineNumber
 	commitOID := strings.TrimSpace(in.CommitOID)
-	if commitOID == "" {
-		commitOID = pr.HeadCommitOID
+	outdated := false
+	if filePath == "" {
+		// General PR conversation comment: never anchored to a file/line or commit.
+		lineNumber = 0
+		commitOID = ""
+	} else {
+		if commitOID == "" {
+			commitOID = pr.HeadCommitOID
+		}
+		outdated = pr.HeadCommitOID != "" && commitOID != "" && commitOID != pr.HeadCommitOID
 	}
 
 	comment := &InlineComment{
@@ -1035,12 +1047,12 @@ func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommen
 		PullRequestID: pr.ID,
 		ThreadID:      threadID,
 		AuthorID:      strings.TrimSpace(in.AuthorID),
-		FilePath:      strings.TrimSpace(in.FilePath),
-		LineNumber:    in.LineNumber,
+		FilePath:      filePath,
+		LineNumber:    lineNumber,
 		CommitOID:     commitOID,
 		Body:          in.Body,
 		Resolved:      false,
-		Outdated:      pr.HeadCommitOID != "" && commitOID != "" && commitOID != pr.HeadCommitOID,
+		Outdated:      outdated,
 		CreatedAt:     s.now(),
 	}
 	if err := s.store.CreateInlineComment(ctx, comment); err != nil {
