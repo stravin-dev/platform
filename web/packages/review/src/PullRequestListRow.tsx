@@ -279,8 +279,8 @@ export function PullRequestListRow({
           <PRStatusIcon state={pr.state} />
         </div>
 
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div data-testid="pr-title-row" className="flex flex-wrap items-center gap-2">
             {href ? (
               <a href={href} onClick={onOpenPr} className={TITLE_CLASS}>
                 <ConventionalTitle text={pr.title} />
@@ -290,21 +290,6 @@ export function PullRequestListRow({
                 <ConventionalTitle text={pr.title} />
               </button>
             )}
-            {labels.map((lbl) => (
-              <LabelPill
-                key={lbl.name.toLowerCase()}
-                label={lbl}
-                selected={activeLabelSet?.has(lbl.name.trim().toLowerCase()) ?? false}
-                onClick={
-                  onToggleLabel
-                    ? (event) => {
-                        event.stopPropagation();
-                        onToggleLabel(lbl.name);
-                      }
-                    : undefined
-                }
-              />
-            ))}
             {pr.stack_id && (
               <Badge variant="review">
                 Stack {pr.stack_position ? `#${pr.stack_position}` : "linked"}
@@ -313,7 +298,10 @@ export function PullRequestListRow({
             {pr.needs_rebase && <Badge variant="warning">Needs rebase</Badge>}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+          <div
+            data-testid="pr-meta-row"
+            className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-text-muted"
+          >
             <span className="font-mono text-[11px]">
               {repoLabel ? `${repoLabel} ` : ""}#{pr.number}
             </span>
@@ -346,6 +334,29 @@ export function PullRequestListRow({
               </>
             )}
           </div>
+
+          {labels.length > 0 && (
+            <div
+              data-testid="pr-labels-row"
+              className="mt-2 flex flex-wrap items-center gap-2"
+            >
+              {labels.map((lbl) => (
+                <LabelPill
+                  key={lbl.name.toLowerCase()}
+                  label={lbl}
+                  selected={activeLabelSet?.has(lbl.name.trim().toLowerCase()) ?? false}
+                  onClick={
+                    onToggleLabel
+                      ? (event) => {
+                          event.stopPropagation();
+                          onToggleLabel(lbl.name);
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

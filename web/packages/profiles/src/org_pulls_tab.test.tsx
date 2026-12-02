@@ -311,10 +311,25 @@ describe("Organization Pull Requests tab (#223)", () => {
     );
 
     const bugRow = await screen.findByTestId("org-pr-row-101");
-    expect(within(bugRow).getByRole("button", { name: "bug" })).toBeInTheDocument();
+    const bugTitleRow = within(bugRow).getByTestId("pr-title-row");
+    const bugMetaRow = within(bugRow).getByTestId("pr-meta-row");
+    const bugLabelsRow = within(bugRow).getByTestId("pr-labels-row");
+    expect(within(bugTitleRow).queryByRole("button", { name: "bug" })).not.toBeInTheDocument();
+    expect(within(bugLabelsRow).getByRole("button", { name: "bug" })).toBeInTheDocument();
+    expect(
+      bugTitleRow.compareDocumentPosition(bugMetaRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      bugMetaRow.compareDocumentPosition(bugLabelsRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(bugMetaRow).toHaveClass("mt-1.5");
+    expect(bugLabelsRow).toHaveClass("mt-2", "flex", "flex-wrap", "items-center", "gap-2");
     expect(
       within(screen.getByTestId("org-pr-row-102")).getByRole("button", { name: "enhancement" }),
     ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("org-pr-row-103")).queryByTestId("pr-labels-row"),
+    ).not.toBeInTheDocument();
 
     const getRowIds = () =>
       screen.getAllByTestId(/^org-pr-row-/).map((el) => el.getAttribute("data-testid"));
