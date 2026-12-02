@@ -755,3 +755,157 @@ func TestBFF_RepoListEndpointsReturnDescriptions(t *testing.T) {
 		t.Fatalf("dashboard repo descriptions mismatch: %+v", descs)
 	}
 }
+
+func TestBFF_ListOrgReposRecursive(t *testing.T) {
+	env := newBrowserTestEnv(t, &stubCoreGitData{})
+	aliceCookies, _, aliceID := env.createUserAndLogin(t, "acme", "alice", "StrongPass!123")
+	bobCookies, _, bobID := env.createUserAndLogin(t, "acme", "bob", "StrongPass!456")
+
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	rootOrg, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "acme-corp",
+		DisplayName: "Acme Corp",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme-corp): %v", err)
+	}
+	engOrg, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "eng",
+		DisplayName: "Engineering",
+		ParentID:    rootOrg.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(eng): %v", err)
+	}
+	if _, err := env.authSvc.CreateOrganization(ctx, aliceID, auth.CreateOrganizationRequest{
+		Slug:        "payments",
+		DisplayName: "Payments",
+		ParentID:    engOrg.ID,
+	}); err != nil {
+		t.Fatalf("CreateOrganization(payments): %v", err)
+	}
+	if _, err := env.authSvc.CreateOrganization(ctx, bobID, auth.CreateOrganizationRequest{
+		Slug:        "other-org",
+		DisplayName: "Other Org",
+	}); err != nil {
+		t.Fatalf("CreateOrganization(other-org): %v", err)
+	}
+
+	seedRepos := []review.UpsertRepositoryInput{
+		{
+			OwnerType:   review.RepoOwnerTypeOrg,
+			OwnerSlug:   "acme-corp",
+			Name:        "platform",
+			Description: "Root platform",
+			Visibility:  review.RepoVisibilityPublic,
+			Languages:   map[string]int64{"Go": 1200},
+		},
+		{
+			OwnerType:   review.RepoOwnerTypeOrg,
+			OwnerSlug:   "acme-corp/eng",
+			Name:        "gateway",
+			Description: "API gateway",
+			Visibility:  review.RepoVisibilityPublic,
+			Languages:   map[string]int64{"Go": 900},
+		},
+		{
+			OwnerType:   review.RepoOwnerTypeOrg,
+			OwnerSlug:   "acme-corp/eng/payments",
+			Name:        "ledger",
+			Description: "Payments ledger",
+			Visibility:  review.RepoVisibilityPrivate,
+			Languages:   map[string]int64{"Rust": 2400},
+		},
+		{
+			OwnerType:   review.RepoOwnerTypeOrg,
+			OwnerSlug:   "other-org",
+			Name:        "unrelated",
+			Description: "Unrelated org repo",
+			Visibility:  review.RepoVisibilityPublic,
+		},
+	}
+	for _, in := range seedRepos {
+		if _, err := env.reviewSvc.UpsertRepository(ctx, in); err != nil {
+			t.Fatalf("UpsertRepository(%s/%s): %v", in.OwnerSlug, in.Name, err)
+		}
+	}
+
+	fetchRepos := func(rawURL string, cookies []*http.Cookie) []review.Repository {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.bff.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", rawURL, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Repositories []review.Repository `json:"repositories"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("unmarshal %s: %v", rawURL, err)
+		}
+		return payload.Repositories
+	}
+
+	// 1. Default (non-recursive) omits descendant sub-org repositories.
+	direct := fetchRepos("/api/v1/orgs/acme-corp/repos", aliceCookies)
+	if len(direct) != 1 || direct[0].FullName != "acme-corp/platform" {
+		t.Fatalf("default org repos = %+v, want only acme-corp/platform", direct)
+	}
+
+	// 2. ?recursive=false also omits descendant sub-org repositories.
+	explicitFalse := fetchRepos("/api/v1/orgs/acme-corp/repos?recursive=false", aliceCookies)
+	if len(explicitFalse) != 1 || explicitFalse[0].FullName != "acme-corp/platform" {
+		t.Fatalf("recursive=false org repos = %+v, want only acme-corp/platform", explicitFalse)
+	}
+
+	// 3. ?recursive=true for org owner Alice returns direct + all readable descendant repos with full metadata.
+	aliceRecursive := fetchRepos("/api/v1/orgs/acme-corp/repos?recursive=true", aliceCookies)
+	if len(aliceRecursive) != 3 {
+		t.Fatalf("alice recursive repos count = %d (%+v), want 3", len(aliceRecursive), aliceRecursive)
+	}
+	byFullName := map[string]review.Repository{}
+	for _, r := range aliceRecursive {
+		byFullName[r.FullName] = r
+	}
+	if _, ok := byFullName["other-org/unrelated"]; ok {
+		t.Fatalf("recursive org repos leaked unrelated org repo")
+	}
+	ledger, ok := byFullName["acme-corp/eng/payments/ledger"]
+	if !ok {
+		t.Fatalf("missing descendant repo acme-corp/eng/payments/ledger in %+v", byFullName)
+	}
+	if ledger.OwnerSlug != "acme-corp/eng/payments" || ledger.Description != "Payments ledger" || ledger.Visibility != review.RepoVisibilityPrivate || ledger.Languages["Rust"] != 2400 {
+		t.Fatalf("descendant repo metadata mismatch: %+v", ledger)
+	}
+
+	// 4. ?recursive=true enforces read RBAC: non-member Bob & anonymous omit private descendant repo.
+	for name, cookies := range map[string][]*http.Cookie{
+		"non-member Bob": bobCookies,
+		"anonymous":      nil,
+	} {
+		got := fetchRepos("/api/v1/orgs/acme-corp/repos?recursive=true", cookies)
+		if len(got) != 2 {
+			t.Fatalf("%s recursive repos count = %d (%+v), want 2 public repos", name, len(got), got)
+		}
+		for _, r := range got {
+			if r.Name == "ledger" {
+				t.Fatalf("%s recursive repos leaked private descendant repo", name)
+			}
+		}
+	}
+
+	// 5. Sub-org recursive listing scopes to that sub-org subtree only.
+	engRecursive := fetchRepos("/api/v1/orgs/acme-corp%2Feng/repos?recursive=true", aliceCookies)
+	if len(engRecursive) != 2 {
+		t.Fatalf("sub-org recursive repos count = %d (%+v), want 2", len(engRecursive), engRecursive)
+	}
+	for _, r := range engRecursive {
+		if r.FullName == "acme-corp/platform" {
+			t.Fatalf("sub-org recursive listing leaked parent org repo")
+		}
+	}
+}

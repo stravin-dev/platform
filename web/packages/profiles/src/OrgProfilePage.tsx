@@ -35,7 +35,11 @@ import {
 } from "./OrgLifecycleModals";
 import { OrgPullsTab } from "./OrgPullsTab";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
-import { RepositoriesListView } from "./RepositoriesListView";
+import {
+  RepositoriesListView,
+  resolveRepoOwnerPath,
+  resolveRepoRelativeSubOrgPath,
+} from "./RepositoriesListView";
 import {
   SubOrgListContainer,
   SubOrgsListView,
@@ -120,6 +124,7 @@ export function OrgProfilePage({
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
   const [overviewShowNested, setOverviewShowNested] = useState(true);
+  const [showSubOrgRepos, setShowSubOrgRepos] = useState(true);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -156,8 +161,14 @@ export function OrgProfilePage({
       setEditDomain(orgProfile.verified_domain);
       setEditWebsite(orgProfile.website_url);
 
+      const profileFullPath = orgProfile.full_path || orgProfile.slug;
+      const profileDepth =
+        orgProfile.depth ?? Math.max(0, profileFullPath.split("/").filter(Boolean).length - 1);
+      const profileSupportsSubOrgs =
+        !orgProfile.is_personal && profileDepth < MAX_SUBORG_DEPTH;
+
       const [reposRes, pullsRes, membersRes, teamsRes, invitesRes, childrenRes] = await Promise.allSettled([
-        client.listOrgRepos(org),
+        client.listOrgRepos(org, profileSupportsSubOrgs ? { recursive: true } : undefined),
         typeof client.listOrgPullRequests === "function"
           ? client.listOrgPullRequests(org)
           : Promise.resolve([] as RecentPullRequest[]),
@@ -220,15 +231,25 @@ export function OrgProfilePage({
   }, [initialTab, org]);
 
   useEffect(() => {
+    setShowSubOrgRepos(true);
+  }, [org]);
+
+  useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const directRepos = useMemo(() => {
+    if (!profile) return repos;
+    const parentPath = profile.full_path || profile.slug;
+    return repos.filter((r) => resolveRepoRelativeSubOrgPath(r, parentPath) === "");
+  }, [profile, repos]);
 
   const pinnedRepos = useMemo(() => {
     if (!profile) return [];
     const pinIds = profile.pinned_repo_ids ?? [];
     if (pinIds.length > 0) {
       const byKey = new Map<string, RepositoryItem>();
-      for (const r of repos) {
+      for (const r of directRepos) {
         byKey.set(r.id, r);
         byKey.set(r.full_name, r);
         byKey.set(r.name, r);
@@ -238,8 +259,8 @@ export function OrgProfilePage({
         .filter((r): r is RepositoryItem => Boolean(r));
       if (matched.length > 0) return matched.slice(0, MAX_PINNED_REPOS);
     }
-    return repos.slice(0, MAX_PINNED_REPOS);
-  }, [profile, repos]);
+    return directRepos.slice(0, MAX_PINNED_REPOS);
+  }, [directRepos, profile]);
 
   const topLanguages = useMemo(() => aggregateLanguages(repos).slice(0, 5), [repos]);
 
@@ -508,7 +529,14 @@ export function OrgProfilePage({
       canPinRepos={isAdmin}
       pinningRepoId={pinningRepoId}
       maxPinnedRepos={MAX_PINNED_REPOS}
-      onSelectRepo={(repo) => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
+      parentOrgPath={orgFullPath}
+      allowSubOrgReposToggle={supportsSubOrgs}
+      showSubOrgRepos={showSubOrgRepos}
+      onToggleSubOrgRepos={setShowSubOrgRepos}
+      onSelectRepo={(repo) => {
+        const ownerPath = resolveRepoOwnerPath(repo, orgFullPath);
+        go(`/${encodePathSegments(ownerPath)}/${encodeURIComponent(repo.name)}`);
+      }}
       onCreateRepo={() =>
         go(
           `/new?owner=${encodeURIComponent(orgFullPath)}&returnTo=${encodeURIComponent(orgReturnPath)}`,
@@ -633,27 +661,18 @@ export function OrgProfilePage({
                       ({overviewSubOrgs.length})
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => selectTab("organizations")}
-                      className="cursor-pointer text-xs text-glacier-mint hover:underline"
+                  {canCreateSubOrg && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        setSubOrgError(null);
+                        setSubOrgFormOpen((prev) => !prev);
+                      }}
                     >
-                      View all
-                    </button>
-                    {canCreateSubOrg && (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          setSubOrgError(null);
-                          setSubOrgFormOpen((prev) => !prev);
-                        }}
-                      >
-                        New sub-organization
-                      </Button>
-                    )}
-                  </div>
+                      New sub-organization
+                    </Button>
+                  )}
                 </div>
 
                 {subOrgFormOpen && canCreateSubOrg && renderCreateSubOrgForm()}
@@ -730,7 +749,10 @@ export function OrgProfilePage({
                           <div className="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              onClick={() => go(`/${repo.owner_slug || orgFullPath}/${repo.name}`)}
+                              onClick={() => {
+                                const ownerPath = resolveRepoOwnerPath(repo, orgFullPath);
+                                go(`/${encodePathSegments(ownerPath)}/${encodeURIComponent(repo.name)}`);
+                              }}
                               className="cursor-pointer truncate font-mono text-sm font-semibold text-glacier-mint hover:underline"
                             >
                               {repo.name}

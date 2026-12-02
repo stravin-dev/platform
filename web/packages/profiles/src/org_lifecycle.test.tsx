@@ -372,7 +372,7 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
         return jsonResponse({ authenticated: true, username: "benwart", role: "member", csrf_token: "tok1" });
       }
       if (url.endsWith("/api/v1/orgs/acme")) return jsonResponse(MULTI_ORG);
-      if (url.endsWith("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
+      if (url.includes("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
       if (url.endsWith("/api/v1/orgs/acme/members")) return jsonResponse({ members });
       if (url.endsWith("/api/v1/orgs/acme/teams")) return jsonResponse({ teams: [] });
       if (url.endsWith("/api/v1/orgs/acme/invitations") && (!init?.method || init.method === "GET")) {
@@ -463,7 +463,7 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
         return jsonResponse({ authenticated: true, username: "benwart", role: "member", csrf_token: "tok1" });
       }
       if (url.endsWith("/api/v1/orgs/acme")) return jsonResponse(MULTI_ORG);
-      if (url.endsWith("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
+      if (url.includes("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
       if (url.endsWith("/api/v1/orgs/acme/members")) return jsonResponse({ members: soleOwnerMembers });
       if (url.endsWith("/api/v1/orgs/acme/teams")) return jsonResponse({ teams: [] });
       if (url.endsWith("/api/v1/orgs/acme/invitations")) return jsonResponse({ invitations: [] });
@@ -532,7 +532,7 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
         return new Response(null, { status: 204 });
       }
       if (url.endsWith("/api/v1/orgs/acme")) return jsonResponse(MULTI_ORG);
-      if (url.endsWith("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
+      if (url.includes("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: ORG_REPOS });
       if (url.endsWith("/api/v1/orgs/acme/members")) return jsonResponse({ members });
       if (url.endsWith("/api/v1/orgs/acme/teams")) return jsonResponse({ teams: [] });
       if (url.endsWith("/api/v1/orgs/acme/invitations")) return jsonResponse({ invitations: [] });

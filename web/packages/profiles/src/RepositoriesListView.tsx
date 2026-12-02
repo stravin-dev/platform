@@ -36,9 +36,39 @@ export interface RepositoriesListViewProps {
   canPinRepos?: boolean;
   pinningRepoId?: string | null;
   maxPinnedRepos?: number;
+  parentOrgPath?: string;
+  allowSubOrgReposToggle?: boolean;
+  showSubOrgRepos?: boolean;
+  onToggleSubOrgRepos?: (next: boolean) => void;
   onSelectRepo: (repo: RepositoryItem) => void;
   onCreateRepo?: () => void;
   onTogglePin?: (repo: RepositoryItem, nextPinned: boolean) => void | Promise<void>;
+}
+
+export function resolveRepoOwnerPath(repo: RepositoryItem, fallbackOwner = ""): string {
+  const ownerSlug = (repo.owner_slug || "").trim().replace(/^\/+|\/+$/g, "");
+  if (ownerSlug) return ownerSlug;
+  const fullName = (repo.full_name || "").trim().replace(/^\/+|\/+$/g, "");
+  const lastSlash = fullName.lastIndexOf("/");
+  if (lastSlash > 0) {
+    return fullName.slice(0, lastSlash);
+  }
+  return fallbackOwner.trim().replace(/^\/+|\/+$/g, "");
+}
+
+export function resolveRepoRelativeSubOrgPath(
+  repo: RepositoryItem,
+  parentOrgPath?: string,
+): string {
+  const normalizedParent = (parentOrgPath || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!normalizedParent) return "";
+  const ownerPath = resolveRepoOwnerPath(repo);
+  if (!ownerPath) return "";
+  const prefix = `${normalizedParent.toLowerCase()}/`;
+  if (ownerPath.toLowerCase().startsWith(prefix)) {
+    return ownerPath.slice(prefix.length);
+  }
+  return "";
 }
 
 interface SidebarFilterDef {
@@ -344,6 +374,10 @@ export function RepositoriesListView({
   canPinRepos = false,
   pinningRepoId = null,
   maxPinnedRepos = DEFAULT_MAX_PINNED_REPOS,
+  parentOrgPath,
+  allowSubOrgReposToggle = false,
+  showSubOrgRepos,
+  onToggleSubOrgRepos,
   onSelectRepo,
   onCreateRepo,
   onTogglePin,
@@ -353,23 +387,40 @@ export function RepositoriesListView({
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLang, setRepoLang] = useState("");
   const [repoSort, setRepoSort] = useState<RepoSortOrder>("updated");
+  const [internalShowSubOrgRepos, setInternalShowSubOrgRepos] = useState(true);
+
+  const effectiveShowSubOrgRepos = showSubOrgRepos ?? internalShowSubOrgRepos;
+  const handleToggleSubOrgRepos = (next: boolean) => {
+    if (onToggleSubOrgRepos) {
+      onToggleSubOrgRepos(next);
+    } else {
+      setInternalShowSubOrgRepos(next);
+    }
+  };
 
   const pinnedSet = useMemo(() => new Set(pinnedRepoIds ?? []), [pinnedRepoIds]);
   const pinnedCount = pinnedRepoIds?.length ?? 0;
   const showPinControls = Boolean(canPinRepos && onTogglePin);
 
+  const scopedRepos = useMemo(() => {
+    if (!allowSubOrgReposToggle || effectiveShowSubOrgRepos) {
+      return repos;
+    }
+    return repos.filter((r) => resolveRepoRelativeSubOrgPath(r, parentOrgPath) === "");
+  }, [allowSubOrgReposToggle, effectiveShowSubOrgRepos, parentOrgPath, repos]);
+
   const availableLanguages = useMemo(() => {
     const set = new Set<string>();
-    for (const r of repos) {
+    for (const r of scopedRepos) {
       const lang = primaryLanguageOf(r);
       if (lang) set.add(lang);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [repos]);
+  }, [scopedRepos]);
 
   const sidebarCounts = useMemo<Record<RepoSidebarFilter, number>>(() => {
     const counts: Record<RepoSidebarFilter, number> = {
-      all: repos.length,
+      all: scopedRepos.length,
       contributed: 0,
       admin: 0,
       public: 0,
@@ -379,7 +430,7 @@ export function RepositoriesListView({
       archived: 0,
       templates: 0,
     };
-    for (const repo of repos) {
+    for (const repo of scopedRepos) {
       if (matchesRepoSidebarFilter(repo, "contributed", session, canAdmin)) counts.contributed++;
       if (matchesRepoSidebarFilter(repo, "admin", session, canAdmin)) counts.admin++;
       if (matchesRepoSidebarFilter(repo, "public", session, canAdmin)) counts.public++;
@@ -390,11 +441,11 @@ export function RepositoriesListView({
       if (matchesRepoSidebarFilter(repo, "templates", session, canAdmin)) counts.templates++;
     }
     return counts;
-  }, [canAdmin, repos, session]);
+  }, [canAdmin, scopedRepos, session]);
 
   const filteredRepos = useMemo(() => {
     const q = repoQuery.trim().toLowerCase();
-    const list = repos.filter((r) => {
+    const list = scopedRepos.filter((r) => {
       if (showSidebar && !matchesRepoSidebarFilter(r, sidebarFilter, session, canAdmin)) {
         return false;
       }
@@ -402,7 +453,7 @@ export function RepositoriesListView({
         return false;
       }
       if (q) {
-        const hay = `${r.name} ${r.full_name} ${r.description}`.toLowerCase();
+        const hay = `${r.name} ${r.full_name} ${r.owner_slug} ${r.description}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -413,7 +464,7 @@ export function RepositoriesListView({
       if (repoSort === "stars") return b.star_count - a.star_count;
       return Date.parse(b.updated_at) - Date.parse(a.updated_at);
     });
-  }, [canAdmin, repoLang, repoQuery, repoSort, repos, session, showSidebar, sidebarFilter]);
+  }, [canAdmin, repoLang, repoQuery, repoSort, scopedRepos, session, showSidebar, sidebarFilter]);
 
   const hasActiveFilters =
     (showSidebar && sidebarFilter !== "all") ||
@@ -430,8 +481,8 @@ export function RepositoriesListView({
     SIDEBAR_FILTERS.find((f) => f.id === sidebarFilter) ?? SIDEBAR_FILTERS[0]!;
 
   const repoCountLabel = hasActiveFilters
-    ? `${filteredRepos.length} of ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`
-    : `${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`;
+    ? `${filteredRepos.length} of ${scopedRepos.length} ${scopedRepos.length === 1 ? "repository" : "repositories"}`
+    : `${scopedRepos.length} ${scopedRepos.length === 1 ? "repository" : "repositories"}`;
 
   const mainColumn = (
     <div className="min-w-0 space-y-4">
@@ -482,7 +533,18 @@ export function RepositoriesListView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            {allowSubOrgReposToggle && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
+                <input
+                  type="checkbox"
+                  checked={effectiveShowSubOrgRepos}
+                  onChange={(e) => handleToggleSubOrgRepos(e.target.checked)}
+                  className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
+                />
+                <span>Show sub-org repositories</span>
+              </label>
+            )}
             <SelectMenu
               ariaLabel="Filter by language"
               prefix="Language"
@@ -532,6 +594,8 @@ export function RepositoriesListView({
           <ul className="divide-y divide-border-subtle">
             {filteredRepos.map((repo) => {
               const lang = primaryLanguageOf(repo);
+              const relativeSubOrgPath = resolveRepoRelativeSubOrgPath(repo, parentOrgPath);
+              const isSubOrg = relativeSubOrgPath !== "";
               const visibilityLabel =
                 repo.visibility === "private"
                   ? "Private"
@@ -561,6 +625,14 @@ export function RepositoriesListView({
                       >
                         {repo.name}
                       </button>
+                      {relativeSubOrgPath && (
+                        <Badge
+                          variant="neutral"
+                          data-testid={`repo-suborg-path-${repo.name}`}
+                        >
+                          {relativeSubOrgPath}
+                        </Badge>
+                      )}
                       <Badge variant="neutral">{visibilityLabel}</Badge>
                       {repo.is_template && <Badge variant="neutral">Template</Badge>}
                       {repo.archived && <Badge variant="neutral">Archived</Badge>}
@@ -617,7 +689,7 @@ export function RepositoriesListView({
                     {repo.ci_status === "failing" && (
                       <Badge variant="danger">Run: Failing</Badge>
                     )}
-                    {showPinControls && onTogglePin && (
+                    {showPinControls && onTogglePin && !isSubOrg && (
                       <button
                         type="button"
                         data-testid={`repo-pin-toggle-${repo.name}`}
