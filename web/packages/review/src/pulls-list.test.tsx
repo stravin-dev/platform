@@ -630,4 +630,54 @@ describe("PullsPage layout upgrade (#179)", () => {
     expect(labelsTrigger).toHaveTextContent("Labels:All");
     expect(getRowIds()).toEqual(["pr-row-12", "pr-row-11", "pr-row-10"]);
   });
+
+  it("renders PR labels on a dedicated row below title and metadata with generous spacing (#320)", async () => {
+    const prs: PullRequest[] = [
+      makePr({
+        id: "pr-labeled",
+        number: 20,
+        title: "feat: dedicated labels line",
+        labels: [
+          { name: "bug", color: "#d73a4a" },
+          { name: "documentation", color: "#0075ca" },
+        ],
+      }),
+      makePr({
+        id: "pr-unlabeled",
+        number: 21,
+        title: "chore: no labels",
+        labels: [],
+      }),
+    ];
+    const client = createPullsListClient(prs, []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" />
+      </AuthProvider>,
+    );
+
+    const labeledRow = await screen.findByTestId("pr-row-20");
+    const titleRow = within(labeledRow).getByTestId("pr-title-row");
+    const metaRow = within(labeledRow).getByTestId("pr-meta-row");
+    const labelsRow = within(labeledRow).getByTestId("pr-labels-row");
+
+    // Labels are not inline inside the title container
+    expect(within(titleRow).queryByRole("button", { name: "bug" })).not.toBeInTheDocument();
+    expect(within(titleRow).queryByRole("button", { name: "documentation" })).not.toBeInTheDocument();
+
+    // Labels render inside their dedicated row below title and metadata
+    expect(within(labelsRow).getByRole("button", { name: "bug" })).toBeInTheDocument();
+    expect(within(labelsRow).getByRole("button", { name: "documentation" })).toBeInTheDocument();
+    expect(titleRow.compareDocumentPosition(metaRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(metaRow.compareDocumentPosition(labelsRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Generous vertical and horizontal spacing classes
+    expect(metaRow).toHaveClass("mt-1.5");
+    expect(labelsRow).toHaveClass("mt-2", "flex", "flex-wrap", "items-center", "gap-2");
+
+    // Unlabeled PR omits the dedicated labels row
+    const unlabeledRow = screen.getByTestId("pr-row-21");
+    expect(within(unlabeledRow).queryByTestId("pr-labels-row")).not.toBeInTheDocument();
+  });
 });
