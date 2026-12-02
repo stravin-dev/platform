@@ -4,3 +4,8 @@ export {
   type RepoSettingsPageProps,
   type RepoSettingsSection,
 } from "./RepoSettingsPage";
+export {
+  UserSettingsPage,
+  type UserSettingsPageProps,
+  type UserSettingsSection,
+} from "./UserSettingsPage";
