@@ -184,7 +184,7 @@ export type OverviewActivityItem =
       id: string;
       timestamp: string;
       timestampMs: number;
-      event: "opened" | "merged" | "closed";
+      event: "opened" | "merged" | "closed" | "reopened";
       actor: string;
     };
 
