@@ -1,0 +1,310 @@
+import "@testing-library/jest-dom/vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AuthProvider, StravinApiClient, type SessionUser } from "@stravin/ui";
+import { RepoSettingsPage } from "./RepoSettingsPage";
+
+const signedInSession: SessionUser = {
+  authenticated: true,
+  session_id: "ses-repo-1",
+  tenant_id: "default",
+  user_id: "usr-1",
+  username: "alice",
+  email: "alice@stravin.dev",
+  role: "admin",
+  expires_at: "2026-12-31T00:00:00Z",
+};
+
+function makeClient() {
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+
+    if (url.includes("/overview") && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          repository: {
+            id: "repo-1",
+            tenant_id: "default",
+            owner_type: "org",
+            owner_slug: "acme",
+            name: "platform",
+            full_name: "acme/platform",
+            description: "Stravin core platform",
+            topics: [],
+            license_spdx: "Apache-2.0",
+            homepage_url: "",
+            visibility: "private",
+            default_branch: "main",
+            languages: {},
+            release_count: 0,
+            star_count: 0,
+            watch_count: 0,
+            open_pr_count: 0,
+            ci_status: "passing",
+            updated_at: "2026-12-01T00:00:00Z",
+            created_at: "2026-11-01T00:00:00Z",
+          },
+          ref: "main",
+          default_branch: "main",
+          branch_count: 2,
+          tag_count: 1,
+          refs: [
+            { name: "refs/heads/main", oid: "abc123" },
+            { name: "refs/heads/develop", oid: "def456" },
+          ],
+          total_commits: 10,
+          entries: [],
+          languages: [],
+          readme: { present: false },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          policies: [
+            {
+              repo_id: "acme/platform",
+              branch_pattern: "main",
+              required_approvals: 1,
+              require_signed_commits: false,
+              require_linear_history: true,
+              required_checks: [{ app_id: "stravin-run", check_name: "ci-test" }],
+              allow_tree_oid_reuse: true,
+              merge_queue_enabled: true,
+              default_stack_merge_mode: "FULL_STACK_ATOMIC",
+              max_batch_size: 4,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "PUT") {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.startsWith("/api/v1/webhooks/endpoints") && method === "GET") {
+      return new Response(JSON.stringify({ endpoints: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.startsWith("/api/v1/webhooks/dlq") && method === "GET") {
+      return new Response(JSON.stringify({ entries: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url === "/api/v1/orgs/acme/repos/platform" && method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  return {
+    client: new StravinApiClient({ fetchImpl: fetchMock }),
+    fetchMock,
+  };
+}
+
+describe("RepoSettingsPage", () => {
+  it("renders repo-only grouped sidebar sections and excludes user/org-only panels", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+
+    // Group labels
+    expect(within(nav).getByText("Access")).toBeInTheDocument();
+    expect(within(nav).getByText("Code, planning, and automation")).toBeInTheDocument();
+    expect(within(nav).getByText("Security and quality")).toBeInTheDocument();
+
+    // Repo-specific nav items
+    for (const label of [
+      "General",
+      "Collaborators and teams",
+      "Rulesets",
+      "Branches",
+      "Tags",
+      "Actions",
+      "Webhooks",
+      "Environments",
+      "Deploy keys",
+      "Secrets and variables",
+    ]) {
+      expect(within(nav).getByRole("button", { name: label })).toBeInTheDocument();
+    }
+
+    // Active General item
+    expect(within(nav).getByRole("button", { name: "General" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // No user-only or org-only settings in sidebar
+    for (const forbidden of [
+      "Profile & Avatar",
+      "SSH Keys",
+      "GPG Keys",
+      "Personal Access Tokens",
+      "Notifications",
+      "Enterprise SSO & SCIM",
+      "Auth & Security",
+    ]) {
+      expect(within(nav).queryByText(forbidden)).not.toBeInTheDocument();
+    }
+  });
+
+  it("keeps Rename and section Save buttons disabled until modified and resets after saving", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    // Wait for overview metadata load
+    const descField = await screen.findByDisplayValue("Stravin core platform");
+    expect(descField).toBeInTheDocument();
+
+    const renameBtn = screen.getByRole("button", { name: "Rename" });
+    const saveTemplateBtn = screen.getByRole("button", { name: "Save template setting" });
+    const saveDefaultBranchBtn = screen.getByRole("button", { name: "Save default branch" });
+    const saveDetailsBtn = screen.getByRole("button", { name: "Save details" });
+    const saveReleasesBtn = screen.getByRole("button", { name: "Save release settings" });
+    const saveFeaturesBtn = screen.getByRole("button", { name: "Save features" });
+
+    // All section save buttons start disabled
+    expect(renameBtn).toBeDisabled();
+    expect(saveTemplateBtn).toBeDisabled();
+    expect(saveDefaultBranchBtn).toBeDisabled();
+    expect(saveDetailsBtn).toBeDisabled();
+    expect(saveReleasesBtn).toBeDisabled();
+    expect(saveFeaturesBtn).toBeDisabled();
+
+    // Modifying repository name enables ONLY Rename
+    const nameInput = screen.getByLabelText("Repository name");
+    fireEvent.change(nameInput, { target: { value: "platform-v2" } });
+    expect(renameBtn).toBeEnabled();
+    expect(saveDetailsBtn).toBeDisabled();
+
+    // Clicking Rename saves and resets button to disabled
+    fireEvent.click(renameBtn);
+    expect(renameBtn).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent('Repository renamed to "platform-v2".');
+
+    // Modifying description enables Save details and resets after save
+    fireEvent.change(descField, { target: { value: "Updated platform description" } });
+    expect(saveDetailsBtn).toBeEnabled();
+    fireEvent.click(saveDetailsBtn);
+    expect(saveDetailsBtn).toBeDisabled();
+
+    // Toggling release immutability enables Save release settings and resets after save
+    const immutabilityCheckbox = screen.getByLabelText(/Enable release immutability/i);
+    fireEvent.click(immutabilityCheckbox);
+    expect(saveReleasesBtn).toBeEnabled();
+    fireEvent.click(saveReleasesBtn);
+    expect(saveReleasesBtn).toBeDisabled();
+
+    // Toggling a feature enables Save features and resets after save
+    const issuesCheckbox = screen.getByLabelText("Enable Issues");
+    fireEvent.click(issuesCheckbox);
+    expect(saveFeaturesBtn).toBeEnabled();
+    fireEvent.click(saveFeaturesBtn);
+    expect(saveFeaturesBtn).toBeDisabled();
+  });
+
+  it("tracks dirty state on Branches policy and persists via setBranchPolicy", async () => {
+    const { client, fetchMock } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Branches" }));
+
+    const saveBtn = await screen.findByRole("button", { name: "Save branch protection" });
+    expect(saveBtn).toBeDisabled();
+
+    const signedCommits = screen.getByLabelText("Require signed commits");
+    fireEvent.click(signedCommits);
+    expect(saveBtn).toBeEnabled();
+
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(saveBtn).toBeDisabled();
+    });
+
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).includes("/api/v1/gate/repos/") &&
+        String(url).endsWith("/policies") &&
+        init?.method === "PUT",
+    );
+    expect(putCall).toBeDefined();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      'Saved branch protection policy for "main".',
+    );
+  });
+
+  it("reuses WebhooksSettingsPanel and supports Danger Zone delete confirmation", async () => {
+    const { client, fetchMock } = makeClient();
+    const onNavigate = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    // Danger Zone delete button requires exact repo confirmation
+    const deleteBtn = screen.getByRole("button", { name: "Delete this repository" });
+    expect(deleteBtn).toBeDisabled();
+
+    const confirmInput = screen.getByLabelText("Confirm repository deletion");
+    fireEvent.change(confirmInput, { target: { value: "acme/platform" } });
+    expect(deleteBtn).toBeEnabled();
+
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/");
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/v1/orgs/acme/repos/platform" && init?.method === "DELETE",
+      ),
+    ).toBe(true);
+
+    // Switch to Webhooks section and verify existing WebhooksSettingsPanel loads
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Webhooks" }));
+    expect(await screen.findByText("Add Outbound Webhook")).toBeInTheDocument();
+  });
+});

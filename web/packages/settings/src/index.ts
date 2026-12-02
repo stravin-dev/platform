@@ -1,1 +1,6 @@
 export { SettingsPage, default } from "./SettingsPage";
+export {
+  RepoSettingsPage,
+  type RepoSettingsPageProps,
+  type RepoSettingsSection,
+} from "./RepoSettingsPage";
