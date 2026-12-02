@@ -579,7 +579,28 @@ func (s *Service) GetUserAvatar(ctx context.Context, username string) (AvatarAss
 	})
 }
 
+// resolvePersonalOrgOwner finds the owning principal for a personal organization.
+func (s *Service) resolvePersonalOrgOwner(ctx context.Context, tenantID string, org Organization) (Principal, error) {
+	if p, err := s.store.GetPrincipalByUsername(ctx, tenantID, org.Slug); err == nil {
+		return p, nil
+	}
+	members, err := s.store.ListOrgMembershipsByOrg(ctx, tenantID, org.ID)
+	if err != nil {
+		return Principal{}, err
+	}
+	for _, m := range members {
+		if m.Role == RoleOwner {
+			return s.store.GetPrincipalByID(ctx, tenantID, m.PrincipalID)
+		}
+	}
+	if len(members) > 0 {
+		return s.store.GetPrincipalByID(ctx, tenantID, members[0].PrincipalID)
+	}
+	return Principal{}, ErrNotFound
+}
+
 // GetOrgAvatar resolves an organization's avatar via Chain of Responsibility (custom S3/store -> deterministic SVG).
+// For personal organizations, it mirrors the owning user's avatar.
 func (s *Service) GetOrgAvatar(ctx context.Context, orgRef string) (AvatarAsset, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -588,6 +609,14 @@ func (s *Service) GetOrgAvatar(ctx context.Context, orgRef string) (AvatarAsset,
 	org, err := s.resolveOrganization(ctx, tenantID, orgRef)
 	if err != nil {
 		return AvatarAsset{}, err
+	}
+	if org.IsPersonal {
+		if owner, err := s.resolvePersonalOrgOwner(ctx, tenantID, org); err == nil {
+			return s.avatarResolver.Resolve(ctx, AvatarRequest{
+				ObjectKey: UserAvatarKey(owner.ID),
+				Seed:      UserAvatarSeed(owner.Username),
+			})
+		}
 	}
 	return s.avatarResolver.Resolve(ctx, AvatarRequest{
 		ObjectKey: OrgAvatarKey(org.ID),

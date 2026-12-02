@@ -752,7 +752,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                       className="flex min-w-0 flex-1 items-start gap-2 font-mono text-xs font-semibold text-link transition-colors hover:text-accent-fg hover:underline"
                     >
                       <Avatar
-                        kind="org"
+                        kind={org.is_personal ? "user" : "org"}
                         src={org.avatar_url}
                         seed={fullPath}
                         name={org.display_name || fullPath}

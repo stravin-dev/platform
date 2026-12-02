@@ -1016,6 +1016,19 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		teamCount = int64(len(teams))
 	}
 
+	avatarURL := resolveOrgAvatarURL(orgFullPath(org), org.AvatarURL)
+	if org.IsPersonal {
+		if owner, err := s.resolvePersonalOrgOwner(ctx, tenantID, org); err == nil {
+			var userAvatar string
+			if prof, profErr := s.store.GetUserProfile(ctx, tenantID, owner.ID); profErr == nil {
+				userAvatar = prof.AvatarURL
+			}
+			avatarURL = resolveUserAvatarURL(owner.Username, userAvatar)
+		} else {
+			avatarURL = DefaultUserAvatarURL(org.Slug)
+		}
+	}
+
 	return OrganizationView{
 		ID:             org.ID,
 		TenantID:       org.TenantID,
@@ -1030,7 +1043,7 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		DomainVerified: org.DomainVerified,
 		Location:       org.Location,
 		WebsiteURL:     org.WebsiteURL,
-		AvatarURL:      resolveOrgAvatarURL(orgFullPath(org), org.AvatarURL),
+		AvatarURL:      avatarURL,
 		PinnedRepoIDs:  org.PinnedRepoIDs,
 		IsPersonal:     org.IsPersonal,
 		MemberCount:    memberCount,

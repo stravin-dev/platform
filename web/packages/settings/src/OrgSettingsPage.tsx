@@ -707,7 +707,7 @@ export function OrgSettingsPage({
                       Profile picture
                     </h3>
                     <AvatarUploader
-                      kind="org"
+                      kind={profile?.is_personal ? "user" : "org"}
                       name={orgDisplayName}
                       seed={orgFullPath}
                       avatarUrl={profile?.avatar_url}

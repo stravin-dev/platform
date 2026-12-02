@@ -1451,7 +1451,7 @@ export function OrgProfilePage({
                 Organization Avatar
               </h2>
               <AvatarUploader
-                kind="org"
+                kind={isPersonalOrg ? "user" : "org"}
                 name={profile.display_name || profile.slug}
                 seed={orgFullPath}
                 avatarUrl={profile.avatar_url}

@@ -604,3 +604,67 @@ func TestAvatarHTTPUserAndOrgLifecycleRBACAndCaching(t *testing.T) {
 	require.Equal(t, AvatarSVGContentType, orgFallbackRec.Header().Get("Content-Type"))
 	require.Equal(t, orgSVG, orgFallbackRec.Body.Bytes())
 }
+
+func TestPersonalOrgMirrorsOwnerUserAvatar(t *testing.T) {
+	avatarStore := NewMemoryAvatarObjectStore()
+	svc, err := NewService(ServiceConfig{AvatarStore: avatarStore})
+	require.NoError(t, err)
+
+	ctx := tenant.WithTenant(context.Background(), "t-personal-avatar")
+	alice, err := svc.CreatePrincipal(ctx, CreatePrincipalRequest{
+		Username: "alice",
+		Email:    "alice@stravin.dev",
+		Password: "correct-horse-battery-staple",
+	})
+	require.NoError(t, err)
+
+	// 1. Default personal org mirrors user's default avatar URL and generated SVG asset.
+	personalOrg, err := svc.GetOrganization(ctx, "alice", alice.ID)
+	require.NoError(t, err)
+	require.True(t, personalOrg.IsPersonal)
+	require.Equal(t, "/api/v1/avatars/users/alice", personalOrg.AvatarURL)
+
+	userAsset, err := svc.GetUserAvatar(ctx, "alice")
+	require.NoError(t, err)
+	orgAsset, err := svc.GetOrgAvatar(ctx, "alice")
+	require.NoError(t, err)
+	require.Equal(t, userAsset.Data, orgAsset.Data)
+	require.Equal(t, userAsset.ETag, orgAsset.ETag)
+
+	// 2. Uploading a custom user avatar is mirrored by the personal org view and avatar endpoint.
+	pngBytes := makeTestPNGWithAlphaAndMetadata(t)
+	updatedUser, err := svc.UploadUserAvatar(ctx, "alice", alice.ID, pngBytes)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(updatedUser.AvatarURL, "/api/v1/avatars/users/alice?v="))
+
+	personalOrgAfterUpload, err := svc.GetOrganization(ctx, "alice", alice.ID)
+	require.NoError(t, err)
+	require.True(t, personalOrgAfterUpload.IsPersonal)
+	require.Equal(t, updatedUser.AvatarURL, personalOrgAfterUpload.AvatarURL)
+
+	customUserAsset, err := svc.GetUserAvatar(ctx, "alice")
+	require.NoError(t, err)
+	customOrgAsset, err := svc.GetOrgAvatar(ctx, "alice")
+	require.NoError(t, err)
+	require.Equal(t, customUserAsset.Data, customOrgAsset.Data)
+	require.Equal(t, customUserAsset.ContentType, customOrgAsset.ContentType)
+
+	// 3. Deleting custom user avatar reverts personal org back to default user avatar URL.
+	revertedUser, err := svc.DeleteUserAvatar(ctx, "alice", alice.ID)
+	require.NoError(t, err)
+	require.Equal(t, "/api/v1/avatars/users/alice", revertedUser.AvatarURL)
+
+	personalOrgAfterDelete, err := svc.GetOrganization(ctx, "alice", alice.ID)
+	require.NoError(t, err)
+	require.True(t, personalOrgAfterDelete.IsPersonal)
+	require.Equal(t, "/api/v1/avatars/users/alice", personalOrgAfterDelete.AvatarURL)
+
+	// 4. Regular non-personal organization still uses org avatar URL.
+	regularOrg, err := svc.CreateOrganization(ctx, alice.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme Corp",
+	})
+	require.NoError(t, err)
+	require.False(t, regularOrg.IsPersonal)
+	require.Equal(t, "/api/v1/avatars/orgs/acme", regularOrg.AvatarURL)
+}

@@ -132,7 +132,7 @@ function ShellLayout() {
     visibility: RepoVisibility;
   } | null>(null);
   const [orgMetaCache, setOrgMetaCache] = useState<
-    Record<string, { displayName: string; avatarUrl: string }>
+    Record<string, { displayName: string; avatarUrl: string; isPersonal: boolean }>
   >({});
   const fetchedOrgsRef = useRef<Set<string>>(new Set());
   const [userMetaCache, setUserMetaCache] = useState<
@@ -341,8 +341,9 @@ function ShellLayout() {
         if (!active || !org) return;
         const displayName = org.display_name?.trim() || activeOrg;
         const avatarUrl = org.avatar_url || "";
+        const isPersonal = Boolean(org.is_personal);
         fetchedOrgsRef.current.add(activeOrg);
-        if (displayName === activeOrg && !avatarUrl) {
+        if (!isPersonal && displayName === activeOrg && !avatarUrl) {
           return;
         }
         setOrgMetaCache((prev) => ({
@@ -350,38 +351,75 @@ function ShellLayout() {
           [activeOrg]: {
             displayName,
             avatarUrl,
+            isPersonal,
           },
         }));
       })
       .catch(() => {
-        // Ignore metadata fetch errors; Avatar falls back to deterministic org avatar.
+        if (!active || activeOrg.includes("/") || typeof client.getUserProfile !== "function") {
+          return;
+        }
+        client
+          .getUserProfile(activeOrg)
+          .then((user) => {
+            if (!active || !user?.username) return;
+            const displayName = user.display_name?.trim() || user.username;
+            const avatarUrl = user.avatar_url || "";
+            fetchedOrgsRef.current.add(activeOrg);
+            setOrgMetaCache((prev) => ({
+              ...prev,
+              [activeOrg]: {
+                displayName,
+                avatarUrl,
+                isPersonal: true,
+              },
+            }));
+          })
+          .catch(() => {
+            // Ignore metadata fetch errors; Avatar falls back to deterministic org avatar.
+          });
       });
     return () => {
       active = false;
     };
   }, [activeOrg, client]);
 
+  const isActiveOrgSessionUser = Boolean(
+    activeOrg &&
+      !activeOrg.includes("/") &&
+      session.authenticated &&
+      session.username &&
+      session.username.toLowerCase() === activeOrg.toLowerCase(),
+  );
+  const activeOrgMeta = activeOrg ? orgMetaCache[activeOrg] : undefined;
+  const isPersonalActiveOrg = Boolean(
+    activeOrg &&
+      !activeOrg.includes("/") &&
+      (activeOrgMeta ? activeOrgMeta.isPersonal : isActiveOrgSessionUser),
+  );
+  const userAvatarTarget = activeUser || (isPersonalActiveOrg ? activeOrg : null);
+
   useEffect(() => {
-    if (!activeUser || typeof client.getUserProfile !== "function") {
+    if (!userAvatarTarget || typeof client.getUserProfile !== "function") {
       return;
     }
-    if (fetchedUsersRef.current.has(activeUser)) {
+    if (fetchedUsersRef.current.has(userAvatarTarget)) {
       return;
     }
     let active = true;
     client
-      .getUserProfile(activeUser)
+      .getUserProfile(userAvatarTarget)
       .then((user) => {
-        if (!active || !user) return;
-        const displayName = user.display_name?.trim() || activeUser;
+        if (!active || !user?.username) return;
+        const displayName = user.display_name?.trim() || userAvatarTarget;
         const avatarUrl = user.avatar_url || "";
-        fetchedUsersRef.current.add(activeUser);
-        if (displayName === activeUser && !avatarUrl) {
+        fetchedUsersRef.current.add(userAvatarTarget);
+        if (displayName === userAvatarTarget && !avatarUrl) {
           return;
         }
         setUserMetaCache((prev) => ({
           ...prev,
-          [activeUser]: {
+          [userAvatarTarget]: {
             displayName,
             avatarUrl,
           },
@@ -393,26 +431,38 @@ function ShellLayout() {
     return () => {
       active = false;
     };
-  }, [activeUser, client]);
+  }, [userAvatarTarget, client]);
 
-  const isActiveUserSelf = Boolean(
-    activeUser &&
+  const isAvatarUserSelf = Boolean(
+    userAvatarTarget &&
       session.authenticated &&
       session.username &&
-      session.username.toLowerCase() === activeUser.toLowerCase(),
+      session.username.toLowerCase() === userAvatarTarget.toLowerCase(),
   );
-  const activeOrgMeta = activeOrg ? orgMetaCache[activeOrg] : undefined;
   const activeOrgDisplayName = activeOrgMeta?.displayName || activeOrg || "";
   const activeOrgAvatarUrl = activeOrgMeta?.avatarUrl || undefined;
-  const activeUserMeta = activeUser ? userMetaCache[activeUser] : undefined;
-  const activeUserDisplayName = activeUserMeta?.displayName || activeUser || "";
+  const activeUserMeta = userAvatarTarget ? userMetaCache[userAvatarTarget] : undefined;
+  const activeUserDisplayName =
+    activeUserMeta?.displayName ||
+    (isPersonalActiveOrg ? activeOrgMeta?.displayName : undefined) ||
+    userAvatarTarget ||
+    "";
+  const syncedPersonalOrgAvatarUrl =
+    isPersonalActiveOrg &&
+    activeOrgMeta?.avatarUrl &&
+    !activeOrgMeta.avatarUrl.startsWith("/api/v1/avatars/orgs/")
+      ? activeOrgMeta.avatarUrl
+      : undefined;
   const activeUserAvatarUrl =
-    activeUserMeta?.avatarUrl || (isActiveUserSelf ? session.avatar_url : undefined) || undefined;
-  const activeOwnerAvatar = activeUser
+    activeUserMeta?.avatarUrl ||
+    (isAvatarUserSelf ? session.avatar_url : undefined) ||
+    syncedPersonalOrgAvatarUrl ||
+    undefined;
+  const activeOwnerAvatar = userAvatarTarget
     ? {
         kind: "user" as const,
         name: activeUserDisplayName,
-        seed: activeUser,
+        seed: userAvatarTarget,
         src: activeUserAvatarUrl,
       }
     : activeOrg
