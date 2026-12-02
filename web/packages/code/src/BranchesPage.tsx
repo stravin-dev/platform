@@ -9,9 +9,11 @@ import {
   buildCommitPath,
   clearPersistedRepoRef,
   encodePathSegments,
+  formatDocumentTitle,
   getPersistedRepoRef,
   setPersistedRepoRef,
   shortenRefName,
+  useDocumentTitle,
   useOptionalAuth,
   usePersistedRepoRef,
   type RefEntry,
@@ -33,6 +35,7 @@ export function BranchesPage({
 }: BranchesPageProps) {
   const auth = useOptionalAuth();
   const client = clientProp ?? auth?.client ?? apiClient;
+  useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Branches"));
 
   const [branches, setBranches] = useState<RefEntry[]>([]);
   const [defaultBranch, setDefaultBranch] = useState<string>("main");

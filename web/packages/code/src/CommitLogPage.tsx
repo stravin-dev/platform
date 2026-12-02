@@ -14,11 +14,13 @@ import {
   buildCommitPath,
   clearPersistedRepoRef,
   encodePathSegments,
+  formatDocumentTitle,
   getPersistedRepoRef,
   isMergeCommit,
   resolveCommitDisplayMessage,
   setPersistedRepoRef,
   shortenRefName,
+  useDocumentTitle,
   type RepoCommitsResponse,
   type StravinApiClient,
   type VerifiedCommit,
@@ -61,6 +63,7 @@ export function CommitLogPage({
   onNavigate,
   client = apiClient,
 }: CommitLogPageProps) {
+  useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Commits"));
   const [data, setData] = useState<RepoCommitsResponse | null>(null);
   const [limit, setLimit] = useState(COMMIT_PAGE_SIZE);
   const [pathInput, setPathInput] = useState(initialPath);

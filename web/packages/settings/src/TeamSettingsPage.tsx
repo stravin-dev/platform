@@ -14,7 +14,9 @@ import {
   Panel,
   ResponsiveDrawer,
   encodePathSegments,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type OrgMemberView,
   type OrgRole,
   type OrgTeamView,
@@ -425,6 +427,7 @@ export function TeamSettingsPage({
   onNavigate,
 }: TeamSettingsPageProps) {
   const { session, client, openAuthModal } = useAuth();
+  useDocumentTitle(formatDocumentTitle(`${org}/${team}`, "Team Settings"));
   const [section, setSection] = useState<TeamSettingsSection>(initialSection);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(false);

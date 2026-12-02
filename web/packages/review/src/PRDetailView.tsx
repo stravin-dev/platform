@@ -22,10 +22,12 @@ import {
   ResponsiveDrawer,
   VerifiedBadge,
   buildCodePath,
+  formatDocumentTitle,
   isMergeCommit,
   resolveCommitDisplayMessage,
   shortenRefName,
   useAuth,
+  useDocumentTitle,
   type CommitSignature,
   type InlineComment,
   type PullRequest,
@@ -354,6 +356,11 @@ export function PRDetailView({
 }: PRDetailViewProps) {
   const { session, client } = useAuth();
   const [pr, setPr] = useState<PullRequest | null>(null);
+  useDocumentTitle(
+    pr?.title?.trim()
+      ? formatDocumentTitle(pr.title, `#${pr.number || prId}`, repoId)
+      : formatDocumentTitle(`PR #${prId}`, repoId),
+  );
   const [stackMembers, setStackMembers] = useState<PullRequest[]>([]);
   const [files, setFiles] = useState<DiffFileDescriptor[]>([]);
   const [fullDiffTotals, setFullDiffTotals] = useState<{

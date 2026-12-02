@@ -17,7 +17,9 @@ import {
   buildCodePath,
   buildCommitPath,
   encodePathSegments,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type CodeSearchHit,
   type PRState,
   type RecentPullRequest,
@@ -295,6 +297,7 @@ export function SearchPage({
   const { client } = useAuth();
   const [queryInput, setQueryInput] = useState(initialQuery);
   const [executedQuery, setExecutedQuery] = useState(initialQuery);
+  useDocumentTitle(formatDocumentTitle(executedQuery, "Search"));
   const [activeCategory, setActiveCategory] = useState<SearchCategory>(initialType);
   const [repoVisibilityFilter, setRepoVisibilityFilter] = useState<"all" | "public" | "private">("all");
   const [response, setResponse] = useState<UnifiedSearchResponse | null>(null);

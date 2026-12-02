@@ -9,7 +9,9 @@ import {
   SelectMenu,
   apiClient,
   encodePathSegments,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type OrgInvitation,
   type OrgMemberView,
   type OrgRole,
@@ -57,6 +59,14 @@ export interface OrgProfilePageProps {
 
 type OrgTab = "overview" | "repositories" | "pulls" | "people" | "teams" | "settings";
 
+const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
+  repositories: "Repositories",
+  pulls: "Pull Requests",
+  people: "People",
+  teams: "Teams",
+  settings: "Settings",
+};
+
 const MAX_SUBORG_DEPTH = 3;
 
 const REPO_TYPE_OPTIONS: readonly SelectMenuOption<"" | "public" | "private">[] = [
@@ -81,6 +91,12 @@ export function OrgProfilePage({
   const { session } = useAuth();
   const [tab, setTab] = useState<OrgTab>(initialTab);
   const [profile, setProfile] = useState<OrganizationView | null>(null);
+  const orgTitleName = profile?.display_name?.trim() || org;
+  useDocumentTitle(
+    tab === "overview"
+      ? formatDocumentTitle(orgTitleName, "Organization")
+      : formatDocumentTitle(orgTitleName, ORG_TAB_TITLE_LABELS[tab], "Organization"),
+  );
   const [repos, setRepos] = useState<RepositoryItem[]>([]);
   const [orgPulls, setOrgPulls] = useState<RecentPullRequest[]>([]);
   const [members, setMembers] = useState<OrgMemberView[]>([]);

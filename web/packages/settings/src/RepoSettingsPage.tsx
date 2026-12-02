@@ -13,7 +13,9 @@ import {
   EmptyState,
   Panel,
   ResponsiveDrawer,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type BranchPolicy,
   type OrgMemberView,
   type OrgTeamView,
@@ -385,6 +387,7 @@ export function RepoSettingsPage({
     () => parseRepoCoordinates(orgProp, repoProp, repoIdProp),
     [orgProp, repoProp, repoIdProp],
   );
+  useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Repository Settings"));
 
   const [section, setSection] = useState<RepoSettingsSection>("general");
   const [drawerOpen, setDrawerOpen] = useState(false);

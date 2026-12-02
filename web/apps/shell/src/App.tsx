@@ -22,6 +22,7 @@ import {
   buildCodePath,
   setPersistedRepoRef,
   useAuth,
+  useDocumentTitle,
   usePersistedRepoRef,
   type RepoVisibility,
   type RepositoryItem,
@@ -41,6 +42,7 @@ import {
   buildLegacyRepoSearchRedirect,
   buildPullsPath,
   encodePathSegments,
+  getRouteDocumentTitle,
   parseOrgTab,
   parseRoute,
   parseUserTab,
@@ -145,6 +147,12 @@ function ShellLayout() {
         ? resolvedBareRoute.route
         : parsed
       : parsed;
+
+  const routeDocumentTitle = useMemo(
+    () => getRouteDocumentTitle(effectiveRoute, session.username),
+    [effectiveRoute, session.username],
+  );
+  useDocumentTitle(routeDocumentTitle);
 
   const isRepoSurface =
     effectiveRoute.kind === "code" ||

@@ -3,6 +3,7 @@ import {
   buildCommitPath,
   buildCommitsPath,
   encodePathSegments,
+  formatDocumentTitle,
   resolveRefAndPath,
   shortenRefName,
   type SearchCategory,
@@ -625,4 +626,81 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
   }
 
   return { kind: "code", org, repo, mode: "tree", path: "" };
+}
+
+const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTabKind, "overview" | "settings">, string> = {
+  repositories: "Repositories",
+  pulls: "Pull Requests",
+  people: "People",
+  teams: "Teams",
+};
+
+export function getRouteDocumentTitle(
+  route: ParsedRoute,
+  currentUsername?: string | null,
+): string {
+  switch (route.kind) {
+    case "home":
+      return formatDocumentTitle("Dashboard");
+    case "search":
+      return formatDocumentTitle(route.query, "Search");
+    case "repo-search-redirect":
+      return formatDocumentTitle(route.query, "Search");
+    case "settings":
+      return formatDocumentTitle(currentUsername, "User Settings");
+    case "team-settings":
+      return formatDocumentTitle(`${route.org}/${route.team}`, "Team Settings");
+    case "new-repo":
+      return formatDocumentTitle("New Repository");
+    case "new-org":
+      return formatDocumentTitle("New Organization");
+    case "accept-invitation":
+      return formatDocumentTitle("Accept Invitation");
+    case "user":
+      return formatDocumentTitle(route.username, "Profile");
+    case "org": {
+      if (route.initialTab === "settings") {
+        return formatDocumentTitle(route.org, "Organization Settings");
+      }
+      if (route.initialTab && route.initialTab !== "overview") {
+        return formatDocumentTitle(
+          route.org,
+          ORG_TAB_TITLE_LABELS[route.initialTab],
+          "Organization",
+        );
+      }
+      return formatDocumentTitle(route.org, "Organization");
+    }
+    case "resolve":
+      return formatDocumentTitle(route.path);
+    case "code": {
+      const slug = `${route.org}/${route.repo}`;
+      return route.path
+        ? formatDocumentTitle(route.path, slug)
+        : formatDocumentTitle(slug, "Code");
+    }
+    case "commits":
+      return formatDocumentTitle(`${route.org}/${route.repo}`, "Commits");
+    case "branches":
+      return formatDocumentTitle(`${route.org}/${route.repo}`, "Branches");
+    case "tags":
+      return formatDocumentTitle(`${route.org}/${route.repo}`, "Tags");
+    case "repo-tab": {
+      const slug = `${route.org}/${route.repo}`;
+      switch (route.tab) {
+        case "pulls":
+          return route.prId
+            ? formatDocumentTitle(`PR #${route.prId}`, slug)
+            : formatDocumentTitle(slug, "Pull Requests");
+        case "actions":
+          return route.runId
+            ? formatDocumentTitle(`Run #${route.runId}`, slug)
+            : formatDocumentTitle(slug, "Actions");
+        case "queue":
+          return formatDocumentTitle(slug, "Merge Queue");
+        case "settings":
+          return formatDocumentTitle(slug, "Repository Settings");
+      }
+    }
+  }
 }

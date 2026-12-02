@@ -5,7 +5,9 @@ import {
   CommitShaActions,
   EmptyState,
   Panel,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type BatchState,
   type MergeQueueEntry,
   type QueuePriority,
@@ -38,6 +40,7 @@ export function MergeQueuePage({
   initialQueue,
 }: MergeQueuePageProps) {
   const { session, client, openAuthModal } = useAuth();
+  useDocumentTitle(formatDocumentTitle(repoId, "Merge Queue"));
   const [branch, setBranch] = useState(initialBranch);
   const [queue, setQueue] = useState<QueueStatus | null>(initialQueue ?? null);
   const [loading, setLoading] = useState(!initialQueue);

@@ -9,9 +9,11 @@ import {
   buildCommitPath,
   clearPersistedRepoRef,
   encodePathSegments,
+  formatDocumentTitle,
   getPersistedRepoRef,
   setPersistedRepoRef,
   shortenRefName,
+  useDocumentTitle,
   useOptionalAuth,
   usePersistedRepoRef,
   type RefEntry,
@@ -33,6 +35,7 @@ export function TagsPage({
 }: TagsPageProps) {
   const auth = useOptionalAuth();
   const client = clientProp ?? auth?.client ?? apiClient;
+  useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Tags"));
 
   const [tags, setTags] = useState<RefEntry[]>([]);
   const [filter, setFilter] = useState("");

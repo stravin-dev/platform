@@ -14,7 +14,9 @@ import {
   EmptyState,
   Panel,
   SelectMenu,
+  formatDocumentTitle,
   useAuth,
+  useDocumentTitle,
   type SelectMenuOption,
   type WorkflowRun,
 } from "@stravin/ui";
@@ -262,6 +264,7 @@ export function ActionsPage({
   );
   const isControlled = controlledRunId !== undefined && onSelectRun !== undefined;
   const activeRunId = isControlled ? controlledRunId : internalSelectedRunId;
+  useDocumentTitle(activeRunId ? null : formatDocumentTitle(repoId, "Actions"));
 
   useEffect(() => {
     setInternalSelectedRunId(controlledRunId ?? null);

@@ -311,3 +311,10 @@ export {
   isSafeMarkdownHref,
   type MarkdownContentProps,
 } from "./MarkdownContent";
+
+export {
+  DOCUMENT_TITLE_SEPARATOR,
+  DOCUMENT_TITLE_SUFFIX,
+  formatDocumentTitle,
+  useDocumentTitle,
+} from "./useDocumentTitle";
