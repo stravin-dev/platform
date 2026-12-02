@@ -106,6 +106,26 @@ describe("MarkdownContent & GitHub Alert admonitions", () => {
     expect(container.querySelector("pre code")).toHaveTextContent("const x = 1;");
   });
 
+  it("renders task list checkboxes, strikethrough, and underscore bold", () => {
+    const md = [
+      "- [ ] Pending task with ~~old~~ text",
+      "- [x] Done task with __double bold__",
+    ].join("\n");
+
+    const { container } = render(<MarkdownContent content={md} />);
+
+    const checkboxes = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]?.checked).toBe(false);
+    expect(checkboxes[0]?.disabled).toBe(true);
+    expect(checkboxes[1]?.checked).toBe(true);
+    expect(checkboxes[1]?.disabled).toBe(true);
+    expect(container.querySelector("del")).toHaveTextContent("old");
+    expect(container.querySelector("strong")).toHaveTextContent("double bold");
+  });
+
   it("blocks XSS sinks including raw HTML, event handlers, and javascript:/data: links", () => {
     expect(isSafeMarkdownHref("https://stravin.dev")).toBe(true);
     expect(isSafeMarkdownHref("http://example.com/a")).toBe(true);

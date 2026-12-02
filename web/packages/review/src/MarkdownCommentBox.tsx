@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { SafeMarkdown } from "./SafeMarkdown";
+import { MarkdownContent } from "@stravin/ui";
 
 export interface MarkdownCommentBoxProps {
   onSubmit: (body: string) => Promise<void> | void;
@@ -364,7 +364,7 @@ export function MarkdownCommentBox({
               {isBlank ? (
                 <p className="text-sm text-text-muted">Nothing to preview</p>
               ) : (
-                <SafeMarkdown content={value} />
+                <MarkdownContent content={value} />
               )}
             </div>
           )}
