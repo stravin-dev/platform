@@ -8,6 +8,16 @@ export {
   type RepositoriesListViewProps,
 } from "./RepositoriesListView";
 export {
+  SubOrgListContainer,
+  SubOrgListRow,
+  SubOrgsListView,
+  type SubOrgListContainerProps,
+  type SubOrgListRowProps,
+  type SubOrgSidebarFilter,
+  type SubOrgSortOrder,
+  type SubOrgsListViewProps,
+} from "./SubOrgsListView";
+export {
   AcceptInvitationPage,
   CreateOrgPage,
   CreateRepoPage,

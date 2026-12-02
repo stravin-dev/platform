@@ -129,8 +129,11 @@ type OrganizationView struct {
 	PinnedRepoIDs  []string       `json:"pinned_repo_ids"`
 	Settings       map[string]any `json:"settings,omitempty"`
 	IsPersonal     bool           `json:"is_personal"`
+	ViewerRole     Role           `json:"viewer_role,omitempty"`
 	MemberCount    int64          `json:"member_count"`
 	TeamCount      int64          `json:"team_count"`
+	RepoCount      int            `json:"repo_count"`
+	LastCommitAt   *time.Time     `json:"last_commit_at,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 }
@@ -1084,6 +1087,7 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 		PinnedRepoIDs:  org.PinnedRepoIDs,
 		Settings:       visibleOrgSettings,
 		IsPersonal:     org.IsPersonal,
+		ViewerRole:     effRole,
 		MemberCount:    memberCount,
 		TeamCount:      teamCount,
 		CreatedAt:      org.CreatedAt,
@@ -1093,6 +1097,15 @@ func (s *Service) buildOrganizationView(ctx context.Context, tenantID string, or
 
 // ListChildOrganizations returns direct sub-organizations under orgRef.
 func (s *Service) ListChildOrganizations(ctx context.Context, orgRef, callerPrincipalID string) ([]OrganizationView, error) {
+	return s.listSubOrganizations(ctx, orgRef, callerPrincipalID, false)
+}
+
+// ListDescendantOrganizations returns all recursive descendant sub-organizations under orgRef.
+func (s *Service) ListDescendantOrganizations(ctx context.Context, orgRef, callerPrincipalID string) ([]OrganizationView, error) {
+	return s.listSubOrganizations(ctx, orgRef, callerPrincipalID, true)
+}
+
+func (s *Service) listSubOrganizations(ctx context.Context, orgRef, callerPrincipalID string, recursive bool) ([]OrganizationView, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -1101,7 +1114,12 @@ func (s *Service) ListChildOrganizations(ctx context.Context, orgRef, callerPrin
 	if err != nil {
 		return nil, err
 	}
-	children, err := s.store.ListChildOrganizations(ctx, tenantID, org.ID)
+	var children []Organization
+	if recursive {
+		children, err = s.store.ListDescendantOrganizations(ctx, tenantID, org.ID)
+	} else {
+		children, err = s.store.ListChildOrganizations(ctx, tenantID, org.ID)
+	}
 	if err != nil {
 		return nil, err
 	}

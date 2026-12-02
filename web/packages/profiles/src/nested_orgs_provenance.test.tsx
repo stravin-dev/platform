@@ -220,7 +220,7 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     expect(screen.queryByRole("navigation", { name: "Organization sections" })).toBeNull();
 
     // Create a new sub-organization (depth 2 < 3)
-    fireEvent.click(screen.getByRole("button", { name: "+ New Sub-Organization" }));
+    fireEvent.click(screen.getByRole("button", { name: "New sub-organization" }));
     fireEvent.change(screen.getByPlaceholderText("payments"), {
       target: { value: "settlement" },
     });
@@ -242,7 +242,7 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     expect(screen.getByText("Settlement")).toBeTruthy();
   });
 
-  it("hides + New Sub-Organization at max depth 3", async () => {
+  it("hides sub-organizations section and New sub-organization at max depth 3", async () => {
     const client = makeMockClient({
       getOrgProfile: vi.fn().mockResolvedValue(CHILD_ORG),
       listOrgChildren: vi.fn().mockResolvedValue([]),
@@ -257,7 +257,8 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     await waitFor(() => {
       expect(screen.queryByText(/Loading organization/i)).toBeNull();
     });
-    expect(screen.queryByRole("button", { name: "+ New Sub-Organization" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New sub-organization" })).toBeNull();
+    expect(screen.queryByTestId("overview-sub-orgs-list")).toBeNull();
   });
 
   it("displays PermissionProvenanceBadge on member rows", async () => {
@@ -276,7 +277,7 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
     });
   });
 
-  it("renders compact responsive sub-org tiles with ellipsis truncation and wrapping hover/focus tooltip", async () => {
+  it("renders repository-style bordered sub-org list on Overview with truncation and metadata (#325)", async () => {
     const longName = "Enterprise Global Real-Time Multi-Region Settlement Infrastructure";
     const longPath = "acme/eng/payments/enterprise-global-real-time-multi-region-settlement-infrastructure";
     const longChildOrg: OrganizationView = {
@@ -285,6 +286,8 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
       slug: "enterprise-global-real-time-multi-region-settlement-infrastructure",
       full_path: longPath,
       display_name: longName,
+      repo_count: 3,
+      last_commit_at: "2026-12-01T12:00:00Z",
     };
 
     const client = makeMockClient({
@@ -301,46 +304,17 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
       expect(screen.getByText(longName)).toBeTruthy();
     });
 
-    // 1. Responsive multi-column grid classes on the sub-org tiles container
-    const grid = screen.getByTestId("sub-orgs-grid");
-    expect(grid.className).toContain("grid");
-    expect(grid.className).toMatch(/grid-cols-\[repeat\(auto-fill,minmax\(/);
+    const listCard = screen.getByTestId("overview-sub-orgs-list");
+    expect(listCard.className).toContain("rounded-lg border border-border-subtle bg-surface");
+    const listEl = listCard.querySelector("ul");
+    expect(listEl?.className).toContain("divide-y");
 
-    // 2. Ellipsis truncation classes on tile name and @parent/child path
-    const nameSpan = screen.getByText(longName);
-    expect(nameSpan.className).toContain("truncate");
-    const pathEl = screen.getByText(`@${longPath}`);
-    expect(pathEl.className).toContain("truncate");
-    expect(pathEl.className).toContain("min-w-0");
-
-    // 3. Hover tooltip displays full org name & path with wrapping classes for narrow screens
-    const longTileButton = nameSpan.closest("button");
-    expect(longTileButton).toBeTruthy();
-    expect(longTileButton?.getAttribute("title")).toBe(`${longName} (@${longPath})`);
-    const longTileArticle = nameSpan.closest("article");
-    expect(longTileArticle).toBeTruthy();
-
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    fireEvent.mouseEnter(longTileArticle!);
-
-    const hoverTooltip = screen.getByRole("tooltip");
-    expect(hoverTooltip.textContent).toContain(longName);
-    expect(hoverTooltip.textContent).toContain(`@${longPath}`);
-    expect(hoverTooltip.className).toContain("whitespace-normal");
-    expect(hoverTooltip.className).toContain("break-words");
-    expect(hoverTooltip.className).toContain("max-w-[min(20rem,calc(100vw-2rem))]");
-    expect(longTileButton?.getAttribute("aria-describedby")).toBe(hoverTooltip.id);
-
-    fireEvent.mouseLeave(longTileArticle!);
-    expect(screen.queryByRole("tooltip")).toBeNull();
-
-    // 4. Focus tooltip also opens and closes cleanly on blur / Escape
-    fireEvent.focus(longTileButton!);
-    const focusTooltip = screen.getByRole("tooltip");
-    expect(focusTooltip.textContent).toContain(longName);
-    expect(longTileButton?.getAttribute("aria-describedby")).toBe(focusTooltip.id);
-
-    fireEvent.keyDown(longTileArticle!, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    const longRow = screen.getByTestId(
+      "sub-org-row-enterprise-global-real-time-multi-region-settlement-infrastructure",
+    );
+    expect(longRow.textContent).toContain("3 repositories");
+    expect(longRow.textContent).toContain("Last commit");
+    const nameBtn = screen.getByRole("button", { name: longName });
+    expect(nameBtn.className).toContain("truncate");
   });
 });

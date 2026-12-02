@@ -713,7 +713,7 @@ describe("OrgProfilePage", () => {
       if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
         return jsonResponse({ invitations: [] });
       }
-      if (url.endsWith("/api/v1/orgs/stravin-dev/children")) {
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
         return jsonResponse({ organizations: [] });
       }
       return jsonResponse({ error: "not found" }, 404);
@@ -727,7 +727,8 @@ describe("OrgProfilePage", () => {
     );
 
     // Open sub-org creation form
-    fireEvent.click(await screen.findByRole("button", { name: "+ New Sub-Organization" }));
+    const newSubOrgButtons = await screen.findAllByRole("button", { name: "New sub-organization" });
+    fireEvent.click(newSubOrgButtons[0]!);
     const subSlugInput = screen.getByPlaceholderText("payments") as HTMLInputElement;
     const subNameInput = screen.getByPlaceholderText("Payments Engineering") as HTMLInputElement;
 
@@ -1571,5 +1572,225 @@ describe("CreateOrgPage slash blocking", () => {
     // Empty and whitespace-only descriptions render no <p> element
     expect(screen.getByTestId("repo-row-empty-desc").querySelector("p")).toBeNull();
     expect(screen.getByTestId("repo-row-ws-desc").querySelector("p")).toBeNull();
+  });
+
+  it("renders Overview repo-style sub-org list with child-of-child toggle and EmptyState when empty (#325)", async () => {
+    const directChild: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org-eng",
+      parent_id: SAMPLE_ORG.id,
+      depth: 1,
+      full_path: "stravin-dev/eng",
+      slug: "eng",
+      display_name: "Engineering",
+      description: "Core engineering org",
+      repo_count: 2,
+      last_commit_at: "2026-12-01T10:00:00Z",
+      viewer_role: "admin",
+    };
+    const nestedChild: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org-payments",
+      parent_id: "org-eng",
+      depth: 2,
+      full_path: "stravin-dev/eng/payments",
+      slug: "payments",
+      display_name: "Payments",
+      description: "Billing and ledger",
+      repo_count: 1,
+      last_commit_at: "2026-12-02T10:00:00Z",
+      viewer_role: "read",
+    };
+
+    const makeClient = (children: OrganizationView[]) =>
+      new StravinApiClient({
+        fetchImpl: vi.fn<typeof fetch>(async (input) => {
+          const url = String(input);
+          if (url.endsWith("/api/v1/me")) {
+            return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+          }
+          if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+            return jsonResponse({ ...SAMPLE_ORG, depth: 0, full_path: "stravin-dev" });
+          }
+          if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+            return jsonResponse({ organizations: children });
+          }
+          if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+            return jsonResponse({ repositories: SAMPLE_REPOS });
+          }
+          if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+            return jsonResponse({ members: SAMPLE_MEMBERS });
+          }
+          if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+            return jsonResponse({ teams: SAMPLE_TEAMS });
+          }
+          if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+            return jsonResponse({ invitations: [] });
+          }
+          return jsonResponse({ error: "not found" }, 404);
+        }),
+      });
+
+    // 1. With direct + nested sub-orgs
+    const clientWithChildren = makeClient([directChild, nestedChild]);
+    const { unmount } = render(
+      <AuthProvider client={clientWithChildren}>
+        <OrgProfilePage org="stravin-dev" client={clientWithChildren} />
+      </AuthProvider>,
+    );
+
+    const overviewList = await screen.findByTestId("overview-sub-orgs-list");
+    expect(within(overviewList).getByTestId("sub-org-row-eng")).toBeInTheDocument();
+    expect(within(overviewList).getByTestId("sub-org-row-payments")).toBeInTheDocument();
+    expect(within(overviewList).getByTestId("sub-org-path-payments")).toHaveTextContent(
+      "eng/payments",
+    );
+
+    // Unchecking "Show child-of-child orgs" hides nested descendant
+    const toggle = within(overviewList).getByLabelText("Show child-of-child orgs");
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(within(overviewList).getByTestId("sub-org-row-eng")).toBeInTheDocument();
+    expect(within(overviewList).queryByTestId("sub-org-row-payments")).toBeNull();
+    unmount();
+
+    // 2. Empty sub-orgs displays clean EmptyState on Overview
+    const clientEmpty = makeClient([]);
+    render(
+      <AuthProvider client={clientEmpty}>
+        <OrgProfilePage org="stravin-dev" client={clientEmpty} />
+      </AuthProvider>,
+    );
+    const emptyList = await screen.findByTestId("overview-sub-orgs-list");
+    expect(within(emptyList).getByText("No sub-organizations yet")).toBeInTheDocument();
+  });
+
+  it("renders Organizations tab with sidebar filters, search, child-of-child toggle, and Name / Most recent commits sorting (#325)", async () => {
+    const subOrgs: OrganizationView[] = [
+      {
+        ...SAMPLE_ORG,
+        id: "org-zeta",
+        parent_id: SAMPLE_ORG.id,
+        depth: 1,
+        full_path: "stravin-dev/zeta",
+        slug: "zeta",
+        display_name: "Zeta Platform",
+        description: "Core services",
+        repo_count: 3,
+        last_commit_at: "2026-12-02T11:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+        viewer_role: "admin",
+      },
+      {
+        ...SAMPLE_ORG,
+        id: "org-alpha",
+        parent_id: SAMPLE_ORG.id,
+        depth: 1,
+        full_path: "stravin-dev/alpha",
+        slug: "alpha",
+        display_name: "Alpha Ops",
+        description: "",
+        repo_count: 0,
+        updated_at: "2026-11-15T00:00:00Z",
+        viewer_role: "read",
+      },
+      {
+        ...SAMPLE_ORG,
+        id: "org-payments",
+        parent_id: "org-zeta",
+        depth: 2,
+        full_path: "stravin-dev/zeta/payments",
+        slug: "payments",
+        display_name: "Beta Payments",
+        description: "Billing pipelines",
+        repo_count: 1,
+        last_commit_at: "2026-12-01T10:00:00Z",
+        updated_at: "2026-11-20T00:00:00Z",
+        viewer_role: "owner",
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, depth: 0, full_path: "stravin-dev" });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: subOrgs });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="organizations" client={client} />
+      </AuthProvider>,
+    );
+
+    const sidebar = await screen.findByTestId("sub-orgs-filter-sidebar");
+    expect(within(sidebar).getByRole("button", { name: /All\s*3/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /Direct children\s*2/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /Nested sub-orgs\s*1/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /Admin access\s*2/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /With repositories\s*2/i })).toBeInTheDocument();
+
+    // Primary New sub-organization button present in header row
+    const headerRow = screen.getByTestId("sub-orgs-header-row");
+    expect(within(headerRow).getByRole("button", { name: "New sub-organization" })).toBeInTheDocument();
+
+    // Default sort: Most recent commits -> Zeta (Dec 2) -> Beta Payments (Dec 1) -> Alpha Ops (Nov 15 fallback)
+    const getRowOrder = () =>
+      Array.from(
+        screen.getByTestId("sub-orgs-list-card").querySelectorAll("li[data-testid^='sub-org-row-']"),
+      ).map((el) => el.getAttribute("data-testid"));
+
+    expect(getRowOrder()).toEqual([
+      "sub-org-row-zeta",
+      "sub-org-row-payments",
+      "sub-org-row-alpha",
+    ]);
+
+    // Switch sort to Name -> Alpha Ops -> Beta Payments -> Zeta Platform
+    fireEvent.click(screen.getByRole("button", { name: "Sort organizations" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(getRowOrder()).toEqual([
+      "sub-org-row-alpha",
+      "sub-org-row-payments",
+      "sub-org-row-zeta",
+    ]);
+
+    // Toggle off Show child-of-child orgs -> hides Beta Payments
+    fireEvent.click(screen.getByLabelText("Show child-of-child orgs"));
+    expect(getRowOrder()).toEqual(["sub-org-row-alpha", "sub-org-row-zeta"]);
+
+    // Click Nested sub-orgs in sidebar -> re-enables nested & shows only Beta Payments
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Nested sub-orgs/i }));
+    expect(screen.getByTestId("sub-orgs-section-heading")).toHaveTextContent(
+      "Nested sub-organizations",
+    );
+    expect(getRowOrder()).toEqual(["sub-org-row-payments"]);
+
+    // Search filters results
+    fireEvent.click(within(sidebar).getByRole("button", { name: /All\s*3/i }));
+    fireEvent.change(screen.getByLabelText("Find an organization"), {
+      target: { value: "billing" },
+    });
+    expect(getRowOrder()).toEqual(["sub-org-row-payments"]);
   });
 });
