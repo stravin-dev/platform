@@ -352,6 +352,35 @@ export function NotificationsSettingsPanel({
   const [quietEnd, setQuietEnd] = useState("08:00");
   const [quietTimezone, setQuietTimezone] = useState("UTC");
   const [allowSecurityAlerts, setAllowSecurityAlerts] = useState(true);
+  const [savedSnapshot, setSavedSnapshot] = useState<string>(() =>
+    JSON.stringify({
+      defaultLevel: "participating",
+      digestCadence: "instant",
+      channels: { in_app: true, email: true, slack: false, teams: false },
+      quietEnabled: false,
+      quietStart: "22:00",
+      quietEnd: "08:00",
+      quietTimezone: "UTC",
+      allowSecurityAlerts: true,
+    }),
+  );
+
+  const currentSnapshot = JSON.stringify({
+    defaultLevel,
+    digestCadence,
+    channels: {
+      in_app: Boolean(channels.in_app),
+      email: Boolean(channels.email),
+      slack: Boolean(channels.slack),
+      teams: Boolean(channels.teams),
+    },
+    quietEnabled,
+    quietStart,
+    quietEnd,
+    quietTimezone,
+    allowSecurityAlerts,
+  });
+  const isDirty = currentSnapshot !== savedSnapshot;
 
   useEffect(() => {
     let active = true;
@@ -360,19 +389,39 @@ export function NotificationsSettingsPanel({
       .getNotificationPreferences(repoId)
       .then((prefs) => {
         if (!active) return;
-        setDefaultLevel(prefs.default_level || "participating");
-        setDigestCadence(prefs.digest_cadence || "instant");
-        setChannels({
+        const nextLevel = prefs.default_level || "participating";
+        const nextCadence = prefs.digest_cadence || "instant";
+        const nextChannels = {
           in_app: prefs.channels?.in_app ?? true,
           email: prefs.channels?.email ?? true,
           slack: prefs.channels?.slack ?? false,
           teams: prefs.channels?.teams ?? false,
-        });
-        setQuietEnabled(Boolean(prefs.quiet_hours?.enabled));
-        setQuietStart(prefs.quiet_hours?.start_local || "22:00");
-        setQuietEnd(prefs.quiet_hours?.end_local || "08:00");
-        setQuietTimezone(prefs.quiet_hours?.timezone || "UTC");
-        setAllowSecurityAlerts(prefs.quiet_hours?.allow_security_alerts ?? true);
+        };
+        const nextQuietEnabled = Boolean(prefs.quiet_hours?.enabled);
+        const nextQuietStart = prefs.quiet_hours?.start_local || "22:00";
+        const nextQuietEnd = prefs.quiet_hours?.end_local || "08:00";
+        const nextQuietTimezone = prefs.quiet_hours?.timezone || "UTC";
+        const nextAllowSecurity = prefs.quiet_hours?.allow_security_alerts ?? true;
+        setDefaultLevel(nextLevel);
+        setDigestCadence(nextCadence);
+        setChannels(nextChannels);
+        setQuietEnabled(nextQuietEnabled);
+        setQuietStart(nextQuietStart);
+        setQuietEnd(nextQuietEnd);
+        setQuietTimezone(nextQuietTimezone);
+        setAllowSecurityAlerts(nextAllowSecurity);
+        setSavedSnapshot(
+          JSON.stringify({
+            defaultLevel: nextLevel,
+            digestCadence: nextCadence,
+            channels: nextChannels,
+            quietEnabled: nextQuietEnabled,
+            quietStart: nextQuietStart,
+            quietEnd: nextQuietEnd,
+            quietTimezone: nextQuietTimezone,
+            allowSecurityAlerts: nextAllowSecurity,
+          }),
+        );
       })
       .catch(() => {
         // Default preferences remain ready for first save.
@@ -391,6 +440,7 @@ export function NotificationsSettingsPanel({
     onStatus(null);
     setSaving(true);
     try {
+      const normalizedTimezone = quietTimezone.trim() || "UTC";
       const payload: NotificationPreferences = {
         repo_id: repoId,
         default_level: defaultLevel,
@@ -400,11 +450,29 @@ export function NotificationsSettingsPanel({
           enabled: quietEnabled,
           start_local: quietStart,
           end_local: quietEnd,
-          timezone: quietTimezone.trim() || "UTC",
+          timezone: normalizedTimezone,
           allow_security_alerts: allowSecurityAlerts,
         },
       };
       await client.updateNotificationPreferences(payload);
+      setQuietTimezone(normalizedTimezone);
+      setSavedSnapshot(
+        JSON.stringify({
+          defaultLevel,
+          digestCadence,
+          channels: {
+            in_app: Boolean(channels.in_app),
+            email: Boolean(channels.email),
+            slack: Boolean(channels.slack),
+            teams: Boolean(channels.teams),
+          },
+          quietEnabled,
+          quietStart,
+          quietEnd,
+          quietTimezone: normalizedTimezone,
+          allowSecurityAlerts,
+        }),
+      );
       onStatus("Saved notification preferences.");
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to save notification preferences");
@@ -554,7 +622,7 @@ export function NotificationsSettingsPanel({
       </Panel>
 
       <div className="flex justify-end">
-        <Button type="submit" variant="primary" disabled={saving}>
+        <Button type="submit" variant="primary" disabled={saving || !isDirty}>
           {saving ? "Saving…" : "Save Notification Preferences"}
         </Button>
       </div>

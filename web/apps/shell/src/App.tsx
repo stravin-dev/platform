@@ -79,9 +79,11 @@ const PullsPage = lazy(() => import("@stravin/review"));
 const ActionsPage = lazy(() => import("@stravin/run"));
 const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SearchPage = lazy(() => import("@stravin/index-client"));
-const SettingsPage = lazy(() => import("@stravin/settings"));
 const RepoSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.RepoSettingsPage })),
+);
+const UserSettingsPage = lazy(() =>
+  import("@stravin/settings").then((m) => ({ default: m.UserSettingsPage })),
 );
 
 const OWNER_LINK_CLASS =
@@ -1013,7 +1015,7 @@ function ShellLayout() {
               Redirecting to search…
             </div>
           ) : effectiveRoute.kind === "settings" ? (
-            <SettingsPage />
+            <UserSettingsPage onNavigate={navigate} />
           ) : effectiveRoute.kind === "new-repo" ? (
             <CreateRepoPage defaultOwner={effectiveRoute.defaultOwner} onNavigate={navigate} />
           ) : effectiveRoute.kind === "new-org" ? (
