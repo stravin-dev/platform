@@ -22,14 +22,14 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function makeClient() {
+function makeClient(overrides: Partial<{ description: string }> = {}) {
   let orgState = {
     id: "org-1",
     tenant_id: "default",
     slug: "stravin-dev",
     full_path: "stravin-dev",
     display_name: "stravin.dev",
-    description: "Git platform for teams",
+    description: overrides.description ?? "Git platform for teams",
     verified_domain: "stravin.dev",
     domain_verified: true,
     location: "Seattle, WA",
@@ -140,8 +140,14 @@ describe("OrgSettingsPage", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByRole("heading", { name: "stravin.dev" })).toBeInTheDocument();
-    expect(screen.getByText("Organization")).toBeInTheDocument();
+    const heading = await screen.findByRole("heading", { name: "stravin.dev" });
+    const header = heading.closest("header");
+    expect(header).not.toBeNull();
+    expect(within(header!).getByText("Organization")).toBeInTheDocument();
+    expect(within(header!).getByText("Git platform for teams")).toBeInTheDocument();
+    expect(
+      within(header!).getByRole("button", { name: /Switch settings context/i }),
+    ).toBeInTheDocument();
 
     const nav = screen.getByRole("navigation", { name: "Organization settings navigation" });
     expect(within(nav).getByText("Access")).toBeInTheDocument();
@@ -300,5 +306,23 @@ describe("OrgSettingsPage", () => {
     const sidebar = screen.getByRole("navigation", { name: "Organization settings navigation" });
     const generalBtn = within(sidebar).getByRole("button", { name: "General" });
     expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+  });
+
+  it("omits description subtitle in header when org description is empty or whitespace (#285)", async () => {
+    const { client } = makeClient({ description: "   " });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" />
+      </AuthProvider>,
+    );
+
+    const heading = await screen.findByRole("heading", { name: "stravin.dev" });
+    const header = heading.closest("header");
+    expect(header).not.toBeNull();
+    expect(within(header!).getByText("Organization")).toBeInTheDocument();
+    expect(
+      within(header!).getByRole("button", { name: /Switch settings context/i }),
+    ).toBeInTheDocument();
+    expect(header!.querySelectorAll("p")).toHaveLength(1);
   });
 });

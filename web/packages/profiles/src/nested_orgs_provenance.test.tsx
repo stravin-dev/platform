@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AuthProvider,
@@ -203,7 +203,7 @@ describe("PermissionProvenanceBadge", () => {
 });
 
 describe("OrgProfilePage nested organizations, provenance & team overlays", () => {
-  it("shows breadcrumb parent lineage, sub-organizations, and creates a new sub-org", async () => {
+  it("renders minimal sub-org header without redundant hierarchy breadcrumb, lists sub-organizations, and creates a new sub-org", async () => {
     const client = makeMockClient();
     const onNavigate = vi.fn();
 
@@ -213,17 +213,12 @@ describe("OrgProfilePage nested organizations, provenance & team overlays", () =
       </AuthProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByText("Payments Engineering")).toBeTruthy();
-    });
-
-    // Breadcrumb lineage
-    const nav = screen.getByRole("navigation", { name: "Organization hierarchy" });
-    expect(nav.textContent).toContain("acme");
-    expect(nav.textContent).toContain("eng");
-    expect(nav.textContent).toContain("payments");
-    fireEvent.click(screen.getByRole("button", { name: "eng" }));
-    expect(onNavigate).toHaveBeenCalledWith("/acme/eng");
+    const heading = await screen.findByRole("heading", { name: "Payments Engineering" });
+    const header = heading.closest("header");
+    expect(header).not.toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Organization hierarchy" })).toBeNull();
+    expect(within(header!).getByText("Organization")).toBeTruthy();
+    expect(within(header!).getByText("Ledger and settlement services")).toBeTruthy();
 
     // Existing child sub-organization displayed
     expect(screen.getByText("Clearing Core")).toBeTruthy();
