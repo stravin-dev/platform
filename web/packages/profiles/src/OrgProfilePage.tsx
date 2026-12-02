@@ -41,12 +41,10 @@ import { OrgPullsTab } from "./OrgPullsTab";
 import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
 import {
   aggregateLanguages,
-  displayHost,
   formatRelativeTime,
   formatRoleLabel,
   languageColor,
   primaryLanguageOf,
-  safeHttpsUrl,
 } from "./helpers";
 
 export interface OrgProfilePageProps {
@@ -364,7 +362,6 @@ export function OrgProfilePage({
     );
   }
 
-  const safeWebsite = safeHttpsUrl(profile.website_url);
   const callerMember = session.authenticated
     ? members.find(
         (m) => m.username.toLowerCase() === session.username?.toLowerCase(),
@@ -385,6 +382,7 @@ export function OrgProfilePage({
   const ownerCount = countOrgOwners(members);
 
   const orgFullPath = profile.full_path || profile.slug;
+  const orgDisplayName = profile.display_name || profile.slug;
   const orgPathSegments = orgFullPath.split("/").filter(Boolean);
   const orgDepth = profile.depth ?? Math.max(0, orgPathSegments.length - 1);
   const canCreateSubOrg = isAdmin && !isPersonalOrg && orgDepth < MAX_SUBORG_DEPTH;
@@ -581,6 +579,15 @@ export function OrgProfilePage({
           options={REPO_SORT_OPTIONS}
           onChange={setRepoSort}
         />
+        {canCreateRepo && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
+          >
+            + New Repository
+          </Button>
+        )}
       </div>
 
       {filteredRepos.length === 0 ? (
@@ -654,115 +661,57 @@ export function OrgProfilePage({
   );
 
   return (
-    <div className="w-full space-y-5">
-      {/* Organization Header Band */}
-      <header className="flex flex-col justify-between gap-4 rounded-xl border border-border-subtle bg-surface p-5 md:flex-row md:items-center">
-        <div className="flex min-w-0 items-start gap-4">
+    <div className="w-full space-y-4">
+      {/* Minimal Organization Header (matches OrgSettingsPage, without settings context switcher) */}
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-1">
+        <div className="flex min-w-0 items-center gap-3">
           <Avatar
             kind="org"
-            src={profile.avatar_url}
+            name={orgDisplayName}
             seed={orgFullPath}
-            name={profile.display_name || profile.slug}
-            alt={`${profile.display_name || profile.slug} avatar`}
-            size="xl"
+            src={profile.avatar_url}
+            alt={`${orgDisplayName} avatar`}
+            size="md"
           />
-
-          <div className="min-w-0 space-y-1">
-            {orgPathSegments.length > 1 && (
-              <nav
-                aria-label="Organization hierarchy"
-                className="flex flex-wrap items-center gap-1 font-mono text-xs text-text-muted"
-              >
-                {orgPathSegments.map((seg, idx) => {
-                  const ancestorPath = orgPathSegments.slice(0, idx + 1).join("/");
-                  const isCurrent = idx === orgPathSegments.length - 1;
-                  return (
-                    <span key={ancestorPath} className="inline-flex items-center gap-1">
-                      {idx > 0 && <span aria-hidden="true">/</span>}
-                      {isCurrent ? (
-                        <span className="font-semibold text-text-primary">{seg}</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => go(`/${ancestorPath}`)}
-                          className="cursor-pointer text-glacier-mint hover:underline"
-                        >
-                          {seg}
-                        </button>
-                      )}
-                    </span>
-                  );
-                })}
-              </nav>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl font-bold text-text-primary">
-                {profile.display_name || profile.slug}
-              </h1>
-              <span className="font-mono text-sm text-text-muted">@{orgFullPath}</span>
-              {orgDepth > 0 && <Badge variant="core">Depth {orgDepth}</Badge>}
-              {profile.domain_verified && <Badge variant="success">Verified</Badge>}
-            </div>
-
-            {profile.description && (
-              <p className="text-sm text-text-muted">{profile.description}</p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-text-muted">
-              {profile.verified_domain && (
-                <span className="font-medium text-glacier-mint">
-                  {profile.verified_domain}
-                </span>
-              )}
-              {safeWebsite && !profile.verified_domain && (
-                <a
-                  href={safeWebsite}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-glacier-mint hover:underline"
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-lg font-semibold leading-tight text-text-primary">
+              {orgDisplayName}
+            </h1>
+            {orgPathSegments.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                <span>Organization</span>
+                <span aria-hidden="true">·</span>
+                <nav
+                  aria-label="Organization hierarchy"
+                  className="flex flex-wrap items-center gap-1 font-mono text-xs text-text-muted"
                 >
-                  {displayHost(safeWebsite)}
-                </a>
-              )}
-              {profile.location && <span>{profile.location}</span>}
-              <span>
-                {repos.length} repositor{repos.length === 1 ? "y" : "ies"}
-              </span>
-              <span>
-                {profile.member_count || members.length} member
-                {(profile.member_count || members.length) === 1 ? "" : "s"}
-              </span>
-            </div>
+                  {orgPathSegments.map((seg, idx) => {
+                    const ancestorPath = orgPathSegments.slice(0, idx + 1).join("/");
+                    const isCurrent = idx === orgPathSegments.length - 1;
+                    return (
+                      <span key={ancestorPath} className="inline-flex items-center gap-1">
+                        {idx > 0 && <span aria-hidden="true">/</span>}
+                        {isCurrent ? (
+                          <span className="font-medium text-text-secondary">{seg}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => go(`/${ancestorPath}`)}
+                            className="cursor-pointer text-glacier-mint hover:underline"
+                          >
+                            {seg}
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </nav>
+              </div>
+            ) : (
+              <p className="text-xs text-text-muted">Organization</p>
+            )}
           </div>
         </div>
-
-        {(canCreateRepo || isAdmin) && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {canCreateRepo && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => go(`/new?owner=${encodeURIComponent(orgFullPath)}`)}
-              >
-                + New Repository
-              </Button>
-            )}
-            {isAdmin && !isPersonalOrg && (
-              <Button size="sm" variant="ghost" onClick={() => setInviteModalOpen(true)}>
-                Invite member
-              </Button>
-            )}
-            {isAdmin && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => (onOpenSettings ? onOpenSettings() : setTab("settings"))}
-              >
-                Org settings
-              </Button>
-            )}
-          </div>
-        )}
       </header>
 
       {/* Organization Tab Bar */}
@@ -773,16 +722,12 @@ export function OrgProfilePage({
         {(
           [
             { id: "overview", label: "Overview" },
-            { id: "repositories", label: "Repositories", count: repos.length },
-            {
-              id: "pulls",
-              label: "Pull Requests",
-              count: orgPulls.filter((pr) => pr.state === "OPEN" || pr.state === "DRAFT").length,
-            },
-            { id: "people", label: "People", count: profile.member_count || members.length },
-            { id: "teams", label: "Teams", count: profile.team_count || teams.length },
+            { id: "repositories", label: "Repositories" },
+            { id: "pulls", label: "Pull Requests" },
+            { id: "people", label: "People" },
+            { id: "teams", label: "Teams" },
             ...(isAdmin ? [{ id: "settings" as const, label: "Settings" }] : []),
-          ] as Array<{ id: OrgTab; label: string; count?: number }>
+          ] as Array<{ id: OrgTab; label: string }>
         ).map((item) => (
           <button
             key={item.id}
@@ -795,18 +740,13 @@ export function OrgProfilePage({
               }
             }}
             aria-current={tab === item.id ? "page" : undefined}
-            className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
               tab === item.id
                 ? "border-strata-teal text-text-primary"
                 : "border-transparent text-text-muted hover:text-text-primary"
             }`}
           >
-            <span>{item.label}</span>
-            {item.count !== undefined && (
-              <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                {item.count}
-              </span>
-            )}
+            {item.label}
           </button>
         ))}
       </nav>
