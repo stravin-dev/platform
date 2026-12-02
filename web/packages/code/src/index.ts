@@ -32,6 +32,14 @@ export {
   type FoldableRange,
 } from "./CodeBlobViewer";
 export {
+  BLAME_AGE_COLORS_DARK,
+  BLAME_AGE_COLORS_LIGHT,
+  FileBlameViewer,
+  computeBlameAgeBucket,
+  formatBlameRelativeTime,
+  type FileBlameViewerProps,
+} from "./FileBlameViewer";
+export {
   FileOutlineSymbolsPanel,
   type FileOutlineSymbolsPanelProps,
 } from "./FileOutlineSymbolsPanel";

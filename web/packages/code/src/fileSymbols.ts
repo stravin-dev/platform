@@ -41,7 +41,7 @@ export interface TrimmedReferenceSnippet {
   after: string;
 }
 
-const MARKDOWN_EXTENSIONS = new Set(["md", "mdx", "markdown", "mkd", "mkdn"]);
+const MARKDOWN_EXTENSIONS = new Set(["md", "mdx", "markdown", "mdown", "mkd", "mkdn"]);
 
 export const IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

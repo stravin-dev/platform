@@ -431,6 +431,49 @@ func (h *Handler) handleRepoBlob(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body) //nolint:gosec // upstream JSON metadata response with nosniff
 }
 
+func (h *Handler) handleRepoBlame(w http.ResponseWriter, r *http.Request) {
+	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
+	if !ok {
+		return
+	}
+	pathRef := strings.TrimSpace(r.PathValue("ref"))
+	pathRest := r.PathValue("path")
+	q := url.Values{}
+	if pathRef != "" && !strings.Contains(pathRef, "/") && pathRest != "" {
+		cleanTail, err := review.ValidateRefPathTail(pathRef + "/" + pathRest)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid blame path")
+			return
+		}
+		q.Set("ref_path", cleanTail)
+	} else {
+		ref := pathRef
+		if ref == "" {
+			ref = strings.TrimSpace(r.URL.Query().Get("ref"))
+		}
+		if _, err := review.ValidateRefName(ref); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		repoPath := pathRest
+		if repoPath == "" {
+			repoPath = r.URL.Query().Get("path")
+		}
+		cleanPath, err := review.ValidateRepoPath(repoPath)
+		if err != nil || cleanPath == "" {
+			writeJSONError(w, http.StatusBadRequest, "invalid blame path")
+			return
+		}
+		if ref != "" {
+			q.Set("ref", ref)
+		}
+		q.Set("path", cleanPath)
+	}
+
+	upPath := "/v1/catalog/repos/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/blame"
+	h.forwardReviewJSON(w, r.Context(), tid, sess, upPath, q.Encode())
+}
+
 func (h *Handler) handleRepoReadme(w http.ResponseWriter, r *http.Request) {
 	org, repo, tid, sess, ok := h.authorizeRepoAccess(w, r)
 	if !ok {

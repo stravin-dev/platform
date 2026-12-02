@@ -1232,6 +1232,41 @@ export interface RepoBlobResponse {
   content?: string;
 }
 
+export interface BlamePullRequest {
+  number: number;
+  title: string;
+  state: PRState;
+}
+
+export interface BlameCommit {
+  sha: string;
+  short_sha: string;
+  subject: string;
+  message: string;
+  author_name: string;
+  author_email: string;
+  author_username?: string;
+  author_avatar_url?: string;
+  committed_at: string;
+  additions?: number;
+  deletions?: number;
+  pr?: BlamePullRequest;
+}
+
+export interface BlameHunk {
+  start_line: number;
+  end_line: number;
+  commit: BlameCommit;
+}
+
+export interface RepoBlameResponse {
+  ref: string;
+  path: string;
+  is_binary?: boolean;
+  line_count: number;
+  hunks: BlameHunk[];
+}
+
 export interface RepoReadmeResponse {
   ref: string;
   path: string;
@@ -2584,6 +2619,20 @@ export class StravinApiClient {
     params.set("path", path);
     return this.request<RepoBlobResponse>(
       `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/blob?${params.toString()}`,
+    );
+  }
+
+  getFileBlame(
+    org: string,
+    repo: string,
+    ref: string | undefined,
+    path: string,
+  ): Promise<RepoBlameResponse> {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    params.set("path", path);
+    return this.request<RepoBlameResponse>(
+      `/api/v1/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/blame?${params.toString()}`,
     );
   }
 
