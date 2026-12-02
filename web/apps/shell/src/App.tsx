@@ -80,6 +80,9 @@ const ActionsPage = lazy(() => import("@stravin/run"));
 const MergeQueuePage = lazy(() => import("@stravin/gate"));
 const SearchPage = lazy(() => import("@stravin/index-client"));
 const SettingsPage = lazy(() => import("@stravin/settings"));
+const RepoSettingsPage = lazy(() =>
+  import("@stravin/settings").then((m) => ({ default: m.RepoSettingsPage })),
+);
 
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
@@ -1142,7 +1145,12 @@ function ShellLayout() {
           ) : effectiveRoute.tab === "queue" ? (
             <MergeQueuePage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
           ) : (
-            <SettingsPage repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`} />
+            <RepoSettingsPage
+              org={effectiveRoute.org}
+              repo={effectiveRoute.repo}
+              repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              onNavigate={navigate}
+            />
           )}
         </Suspense>
       </main>
