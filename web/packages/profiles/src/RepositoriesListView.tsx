@@ -39,18 +39,19 @@ export interface RepositoriesListViewProps {
 interface SidebarFilterDef {
   id: RepoSidebarFilter;
   label: string;
+  heading: string;
 }
 
 const SIDEBAR_FILTERS: readonly SidebarFilterDef[] = [
-  { id: "all", label: "All" },
-  { id: "contributed", label: "Contributed by me" },
-  { id: "admin", label: "Admin access" },
-  { id: "public", label: "Public" },
-  { id: "private", label: "Private" },
-  { id: "sources", label: "Sources" },
-  { id: "forks", label: "Forks" },
-  { id: "archived", label: "Archived" },
-  { id: "templates", label: "Templates" },
+  { id: "all", label: "All", heading: "All repositories" },
+  { id: "contributed", label: "Contributed by me", heading: "Contributed by me" },
+  { id: "admin", label: "Admin access", heading: "Admin access" },
+  { id: "public", label: "Public", heading: "Public repositories" },
+  { id: "private", label: "Private", heading: "Private repositories" },
+  { id: "sources", label: "Sources", heading: "Sources" },
+  { id: "forks", label: "Forks", heading: "Forks" },
+  { id: "archived", label: "Archived", heading: "Archived repositories" },
+  { id: "templates", label: "Templates", heading: "Templates" },
 ];
 
 const REPO_SORT_OPTIONS: readonly SelectMenuOption<RepoSortOrder>[] = [
@@ -363,25 +364,62 @@ export function RepositoriesListView({
     setRepoLang("");
   };
 
+  const activeFilterDef =
+    SIDEBAR_FILTERS.find((f) => f.id === sidebarFilter) ?? SIDEBAR_FILTERS[0]!;
+
   const repoCountLabel = hasActiveFilters
     ? `${filteredRepos.length} of ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`
     : `${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`;
 
   const mainColumn = (
-    <div className="min-w-0 flex-1 space-y-4">
+    <div className="min-w-0 space-y-4">
       <div
-        data-testid="repos-toolbar"
-        className="flex flex-wrap items-center justify-between gap-2"
+        data-testid="repos-header-row"
+        className="flex flex-wrap items-center justify-between gap-3"
       >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <input
-            type="search"
-            aria-label="Find a repository"
-            value={repoQuery}
-            onChange={(e) => setRepoQuery(e.target.value)}
-            placeholder={searchPlaceholder}
-            className="min-w-[12rem] flex-1 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
+        <h2
+          data-testid="repos-section-heading"
+          className="font-display text-lg font-semibold text-text-primary"
+        >
+          {showSidebar ? activeFilterDef.heading : "All repositories"}
+        </h2>
+        {canCreateRepo && onCreateRepo && (
+          <Button size="sm" variant="primary" onClick={onCreateRepo}>
+            New repository
+          </Button>
+        )}
+      </div>
+
+      <div data-testid="repos-toolbar">
+        <input
+          type="search"
+          aria-label="Find a repository"
+          value={repoQuery}
+          onChange={(e) => setRepoQuery(e.target.value)}
+          placeholder={searchPlaceholder}
+          className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
+        />
+      </div>
+
+      <div
+        data-testid="repos-list-card"
+        className="rounded-lg border border-border-subtle bg-surface"
+      >
+        <div
+          data-testid="repos-list-header"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-text-primary">
+              {repoCountLabel}
+            </span>
+            {hasActiveFilters && (
+              <Button size="sm" variant="ghost" onClick={resetFilters}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <SelectMenu
               ariaLabel="Filter by language"
@@ -389,7 +427,7 @@ export function RepositoriesListView({
               menuTitle="Select language"
               value={repoLang}
               options={[
-                { value: "", label: "All" },
+                { value: "", label: "All languages" },
                 ...availableLanguages.map((lang) => ({ value: lang, label: lang })),
               ]}
               onChange={setRepoLang}
@@ -404,27 +442,6 @@ export function RepositoriesListView({
               onChange={setRepoSort}
             />
           </div>
-        </div>
-        {canCreateRepo && onCreateRepo && (
-          <Button size="sm" variant="primary" onClick={onCreateRepo}>
-            New repository
-          </Button>
-        )}
-      </div>
-
-      <div
-        data-testid="repos-list-card"
-        className="overflow-hidden rounded-xl border border-border-subtle bg-surface"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
-          <span className="text-xs font-semibold text-text-primary">
-            {repoCountLabel}
-          </span>
-          {hasActiveFilters && (
-            <Button size="sm" variant="ghost" onClick={resetFilters}>
-              Clear filters
-            </Button>
-          )}
         </div>
 
         {filteredRepos.length === 0 ? (
@@ -551,14 +568,14 @@ export function RepositoriesListView({
   return (
     <section
       aria-label={sectionLabel}
-      className="flex w-full flex-col gap-6 lg:flex-row lg:items-start"
+      className="grid w-full gap-6 lg:grid-cols-[210px_minmax(0,1fr)]"
     >
       <aside
         aria-label="Repository filters"
         data-testid="repos-filter-sidebar"
-        className="w-full shrink-0 lg:w-56 xl:w-60"
+        className="space-y-2"
       >
-        <nav className="flex flex-wrap gap-1 lg:flex-col lg:gap-0.5">
+        <nav className="flex flex-wrap gap-1.5 lg:flex-col lg:gap-0.5">
           {SIDEBAR_FILTERS.map((item) => {
             const active = sidebarFilter === item.id;
             return (
@@ -567,18 +584,12 @@ export function RepositoriesListView({
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => setSidebarFilter(item.id)}
-                className={`relative flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
+                className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
                   active
-                    ? "bg-surface-elevated font-medium text-text-primary"
-                    : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                    ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                    : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                 }`}
               >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-y-1 left-0 w-0.5 rounded-full bg-accent-fg"
-                  />
-                )}
                 <span className="flex min-w-0 items-center gap-2">
                   <RepoFilterIcon filter={item.id} />
                   <span className="truncate">{item.label}</span>
