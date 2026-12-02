@@ -1013,49 +1013,76 @@ describe("CreateOrgPage slash blocking", () => {
 
     const repoSection = await screen.findByRole("region", { name: "Organization repositories" });
     expect(repoSection.querySelectorAll("select")).toHaveLength(0);
+    expect(repoSection).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[210px_minmax(0,1fr)]");
 
-    // All 9 left-column sidebar filters render in exact order
+    // All 9 left-column sidebar filters render in exact order with counts and PR-page styling
     const sidebar = within(repoSection).getByTestId("repos-filter-sidebar");
-    const expectedLabels = [
-      "All",
-      "Contributed by me",
-      "Admin access",
-      "Public",
-      "Private",
-      "Sources",
-      "Forks",
-      "Archived",
-      "Templates",
+    const expectedSidebarItems: Array<{ label: string; count: string }> = [
+      { label: "All", count: "4" },
+      { label: "Contributed by me", count: "2" },
+      { label: "Admin access", count: "2" },
+      { label: "Public", count: "3" },
+      { label: "Private", count: "1" },
+      { label: "Sources", count: "3" },
+      { label: "Forks", count: "1" },
+      { label: "Archived", count: "1" },
+      { label: "Templates", count: "1" },
     ];
     const sidebarButtons = within(sidebar).getAllByRole("button");
     expect(sidebarButtons).toHaveLength(9);
-    expectedLabels.forEach((label, idx) => {
+    expectedSidebarItems.forEach(({ label, count }, idx) => {
       expect(sidebarButtons[idx]).toHaveTextContent(label);
+      expect(sidebarButtons[idx]).toHaveTextContent(count);
     });
     expect(sidebarButtons[0]).toHaveAttribute("aria-current", "page");
+    expect(sidebarButtons[0]).toHaveClass(
+      "border",
+      "border-accent-fg/40",
+      "bg-accent-fg-subtle",
+      "font-medium",
+      "text-text-primary",
+    );
+    expect(sidebarButtons[0]?.querySelector(".w-0\\.5")).toBeNull();
+    expect(sidebarButtons[1]).toHaveClass(
+      "border",
+      "border-transparent",
+      "text-text-muted",
+      "hover:bg-surface-elevated/50",
+      "hover:text-text-primary",
+    );
 
-    // Top toolbar has search, Language & Sort SelectMenu, and right-aligned primary New repository button
-    const toolbar = within(repoSection).getByTestId("repos-toolbar");
-    expect(within(toolbar).getByLabelText("Find a repository")).toBeInTheDocument();
-    expect(within(toolbar).getByRole("button", { name: "Filter by language" })).toBeInTheDocument();
-    const sortTrigger = within(toolbar).getByRole("button", { name: "Sort repositories" });
-    expect(sortTrigger).toHaveTextContent("Last updated");
-
-    const newRepoBtn = within(toolbar).getByRole("button", { name: "New repository" });
-    expect(toolbar.lastElementChild).toBe(newRepoBtn);
+    // Top heading row: dynamic heading on the left + right-aligned New repository button above search bar
+    const headerRow = within(repoSection).getByTestId("repos-header-row");
+    const heading = within(headerRow).getByRole("heading", { level: 2, name: "All repositories" });
+    expect(heading).toBeInTheDocument();
+    const newRepoBtn = within(headerRow).getByRole("button", { name: "New repository" });
+    expect(headerRow.lastElementChild).toBe(newRepoBtn);
     fireEvent.click(newRepoBtn);
     expect(onNavigate).toHaveBeenCalledWith("/new?owner=stravin-dev");
 
-    // Bordered list container with count header and divide-y rows
+    // Search bar row sits below heading row and above list container, with no dropdowns or CTA
+    const toolbar = within(repoSection).getByTestId("repos-toolbar");
+    expect(within(toolbar).getByLabelText("Find a repository")).toBeInTheDocument();
+    expect(within(toolbar).queryByRole("button", { name: "Filter by language" })).toBeNull();
+    expect(within(toolbar).queryByRole("button", { name: "Sort repositories" })).toBeNull();
+    expect(within(toolbar).queryByRole("button", { name: "New repository" })).toBeNull();
+
+    // Bordered list container with Language & Sort SelectMenu dropdowns inside the header bar
     const listCard = within(repoSection).getByTestId("repos-list-card");
-    expect(listCard).toHaveClass(
-      "overflow-hidden",
-      "rounded-xl",
-      "border",
-      "border-border-subtle",
-      "bg-surface",
-    );
-    expect(within(listCard).getByText("4 repositories")).toBeInTheDocument();
+    expect(listCard).toHaveClass("rounded-lg", "border", "border-border-subtle", "bg-surface");
+    expect(
+      headerRow.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      toolbar.compareDocumentPosition(listCard) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const listHeader = within(listCard).getByTestId("repos-list-header");
+    expect(within(listHeader).getByText("4 repositories")).toBeInTheDocument();
+    const langTrigger = within(listHeader).getByRole("button", { name: "Filter by language" });
+    expect(langTrigger).toHaveTextContent("All languages");
+    const sortTrigger = within(listHeader).getByRole("button", { name: "Sort repositories" });
+    expect(sortTrigger).toHaveTextContent("Last updated");
 
     const getRowNames = () =>
       Array.from(listCard.querySelectorAll("ul > li")).map((li) =>
@@ -1065,38 +1092,50 @@ describe("CreateOrgPage slash blocking", () => {
     // Default sort: Last updated (forked-lib -> core -> platform -> legacy-cli)
     expect(getRowNames()).toEqual(["forked-lib", "core", "platform", "legacy-cli"]);
 
-    // Click each sidebar filter and verify results
-    fireEvent.click(within(sidebar).getByRole("button", { name: /Private/i }));
+    // Click each sidebar filter and verify results + dynamic heading + active pill styling
+    const privateBtn = within(sidebar).getByRole("button", { name: /Private/i });
+    fireEvent.click(privateBtn);
+    expect(heading).toHaveTextContent("Private repositories");
+    expect(privateBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    expect(sidebarButtons[0]).toHaveClass("border-transparent", "text-text-muted");
     expect(getRowNames()).toEqual(["forked-lib"]);
-    expect(within(listCard).getByText("1 of 4 repositories")).toBeInTheDocument();
+    expect(within(listHeader).getByText("1 of 4 repositories")).toBeInTheDocument();
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Public/i }));
+    expect(heading).toHaveTextContent("Public repositories");
     expect(getRowNames()).toEqual(["core", "platform", "legacy-cli"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Forks/i }));
+    expect(heading).toHaveTextContent("Forks");
     expect(getRowNames()).toEqual(["forked-lib"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Sources/i }));
+    expect(heading).toHaveTextContent("Sources");
     expect(getRowNames()).toEqual(["core", "platform", "legacy-cli"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Archived/i }));
+    expect(heading).toHaveTextContent("Archived repositories");
     expect(getRowNames()).toEqual(["legacy-cli"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Templates/i }));
+    expect(heading).toHaveTextContent("Templates");
     expect(getRowNames()).toEqual(["platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Admin access/i }));
+    expect(heading).toHaveTextContent("Admin access");
     expect(getRowNames()).toEqual(["forked-lib", "core"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Contributed by me/i }));
+    expect(heading).toHaveTextContent("Contributed by me");
     expect(getRowNames()).toEqual(["core", "legacy-cli"]);
 
-    // Clear filters restores all 4 repositories
-    fireEvent.click(within(listCard).getByRole("button", { name: "Clear filters" }));
+    // Clear filters restores all 4 repositories and resets heading to "All repositories"
+    fireEvent.click(within(listHeader).getByRole("button", { name: "Clear filters" }));
+    expect(heading).toHaveTextContent("All repositories");
     expect(getRowNames()).toHaveLength(4);
-    expect(within(listCard).getByText("4 repositories")).toBeInTheDocument();
+    expect(within(listHeader).getByText("4 repositories")).toBeInTheDocument();
 
-    // Sort by Stars and Name
+    // Sort by Stars and Name from list header dropdown
     fireEvent.click(sortTrigger);
     fireEvent.click(
       within(screen.getByRole("menu", { name: "Select order" })).getByRole("menuitemradio", {
@@ -1113,8 +1152,8 @@ describe("CreateOrgPage slash blocking", () => {
     );
     expect(getRowNames()).toEqual(["core", "forked-lib", "legacy-cli", "platform"]);
 
-    // Language filter + empty search state
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Filter by language" }));
+    // Language filter in list header + empty search state
+    fireEvent.click(langTrigger);
     fireEvent.click(
       within(screen.getByRole("menu", { name: "Select language" })).getByRole("menuitemradio", {
         name: "TypeScript",
@@ -1209,21 +1248,17 @@ describe("CreateOrgPage slash blocking", () => {
     const sidebarButtons = within(sidebar).getAllByRole("button");
     expect(sidebarButtons).toHaveLength(9);
 
-    // Top toolbar has New repository button for self
-    const toolbar = within(repoSection).getByTestId("repos-toolbar");
-    const newRepoBtn = within(toolbar).getByRole("button", { name: "New repository" });
-    expect(toolbar.lastElementChild).toBe(newRepoBtn);
+    // Top heading row has dynamic heading + New repository button for self above search bar
+    const headerRow = within(repoSection).getByTestId("repos-header-row");
+    const heading = within(headerRow).getByRole("heading", { level: 2, name: "All repositories" });
+    expect(heading).toBeInTheDocument();
+    const newRepoBtn = within(headerRow).getByRole("button", { name: "New repository" });
+    expect(headerRow.lastElementChild).toBe(newRepoBtn);
     fireEvent.click(newRepoBtn);
     expect(onNavigate).toHaveBeenCalledWith("/new");
 
     const listCard = within(repoSection).getByTestId("repos-list-card");
-    expect(listCard).toHaveClass(
-      "overflow-hidden",
-      "rounded-xl",
-      "border",
-      "border-border-subtle",
-      "bg-surface",
-    );
+    expect(listCard).toHaveClass("rounded-lg", "border", "border-border-subtle", "bg-surface");
 
     const getRowNames = () =>
       Array.from(listCard.querySelectorAll("ul > li")).map((li) =>
@@ -1233,24 +1268,31 @@ describe("CreateOrgPage slash blocking", () => {
     expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Private/i }));
+    expect(heading).toHaveTextContent("Private repositories");
     expect(getRowNames()).toEqual(["platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Templates/i }));
+    expect(heading).toHaveTextContent("Templates");
     expect(getRowNames()).toEqual(["starter-template"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Archived/i }));
+    expect(heading).toHaveTextContent("Archived repositories");
     expect(getRowNames()).toEqual(["platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Forks/i }));
+    expect(heading).toHaveTextContent("Forks");
     expect(getRowNames()).toEqual(["platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Sources/i }));
+    expect(heading).toHaveTextContent("Sources");
     expect(getRowNames()).toEqual(["starter-template", "core"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Contributed by me/i }));
+    expect(heading).toHaveTextContent("Contributed by me");
     expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Admin access/i }));
+    expect(heading).toHaveTextContent("Admin access");
     expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
   });
 });
