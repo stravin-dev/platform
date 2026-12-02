@@ -142,6 +142,7 @@ export {
   type RepoCIStatus,
   type RepositoryItem,
   type CreateRepositoryInput,
+  type UpdateRepositoryInput,
   type CloneURLs,
   type CreateRepositoryResponse,
   type LanguageBreakdown,

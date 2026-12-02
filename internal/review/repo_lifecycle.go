@@ -349,6 +349,19 @@ func canCreateRepoInOrg(access OrgAccessInfo) bool {
 	}
 }
 
+// UpdateRepositoryInput carries mutable metadata fields for PATCH /v1/orgs/{org}/repos/{repo}.
+type UpdateRepositoryInput struct {
+	Description *string         `json:"description,omitempty"`
+	Visibility  *RepoVisibility `json:"visibility,omitempty"`
+}
+
+func canUpdateRepoInOrg(access OrgAccessInfo) bool {
+	if access.IsPersonal {
+		return access.CallerRole == "owner"
+	}
+	return access.CallerRole == "owner" || access.CallerRole == "admin"
+}
+
 func canDeleteRepoInOrg(access OrgAccessInfo) bool {
 	if access.IsPersonal {
 		return access.CallerRole == "owner"
@@ -562,6 +575,66 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// UpdateRepository updates mutable catalog metadata (description, visibility) on an existing
+// repository after verifying caller holds owner/admin permission on its owning org or personal namespace.
+func (s *Service) UpdateRepository(
+	ctx context.Context,
+	orgSlug, repoName, callerPrincipalID, bearerToken string,
+	in UpdateRepositoryInput,
+) (*Repository, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(callerPrincipalID) == "" {
+		return nil, ErrUnauthorized
+	}
+	cleanOrg, err := ValidateOrgPath(orgSlug)
+	if err != nil {
+		return nil, err
+	}
+	cleanName, err := ValidateRepoName(repoName)
+	if err != nil {
+		return nil, err
+	}
+	if s.orgAuthorizer == nil {
+		return nil, ErrForbidden
+	}
+	access, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if !canUpdateRepoInOrg(access) {
+		return nil, ErrForbidden
+	}
+
+	existing, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
+	if err != nil {
+		return nil, err
+	}
+
+	if in.Description != nil {
+		desc := strings.TrimSpace(*in.Description)
+		if utf8.RuneCountInString(desc) > maxRepoDescriptionLen {
+			return nil, fmt.Errorf("%w: description exceeds %d characters", ErrInvalidArgument, maxRepoDescriptionLen)
+		}
+		existing.Description = desc
+	}
+	if in.Visibility != nil {
+		vis, visErr := normalizeRepoVisibility(*in.Visibility)
+		if visErr != nil {
+			return nil, visErr
+		}
+		existing.Visibility = vis
+	}
+	existing.UpdatedAt = s.now().UTC()
+
+	if err := s.store.UpsertRepository(ctx, existing); err != nil {
+		return nil, err
+	}
+	return s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, cleanName)
 }
 
 // DeleteRepository deletes a single repository after verifying caller holds owner/admin permission.

@@ -107,6 +107,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/users/{username}/repos", h.handleListOwnerRepos(RepoOwnerTypeUser, "username"))
 	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
 	api.HandleFunc("POST /v1/orgs/{org}/repos", h.handleCreateOrgRepo)
+	api.HandleFunc("PATCH /v1/orgs/{org}/repos/{repo}", h.handleUpdateOrgRepo)
 	api.HandleFunc("DELETE /v1/orgs/{org}/repos", h.withOrgAdminRBAC(h.handleCascadeDeleteOrgRepos))
 	api.HandleFunc("DELETE /v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
 
@@ -1081,6 +1082,21 @@ func (h *Handler) handleCreateOrgRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (h *Handler) handleUpdateOrgRepo(w http.ResponseWriter, r *http.Request) {
+	var in UpdateRepositoryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	callerID, bearer := extractCallerIdentity(r)
+	repo, err := h.svc.UpdateRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"), callerID, bearer, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repo)
 }
 
 func (h *Handler) handleDeleteOrgRepo(w http.ResponseWriter, r *http.Request) {

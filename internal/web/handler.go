@@ -268,6 +268,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/orgs/{org}/repos", h.handleListOwnerRepos("org", "org"))
 	mux.HandleFunc("GET /api/v1/orgs/{org}/pulls", h.handleListOrgPulls)
 	mux.HandleFunc("POST /api/v1/orgs/{org}/repos", h.handleCreateOrgRepo)
+	mux.HandleFunc("PATCH /api/v1/orgs/{org}/repos/{repo}", h.handleUpdateOrgRepo)
 	mux.HandleFunc("DELETE /api/v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
 	mux.HandleFunc("POST /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)
 	mux.HandleFunc("GET /api/v1/orgs/{org}/invitations", h.handleRequiredAuthProfileProxy)

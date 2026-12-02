@@ -352,8 +352,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                             {repo.name}
                           </a>
                         </div>
-                        {repo.description && (
-                          <p className="text-xs text-text-muted">{repo.description}</p>
+                        {repo.description?.trim() && (
+                          <p className="text-xs text-text-muted">{repo.description.trim()}</p>
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
@@ -702,8 +702,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                           {repo.name}
                         </a>
                       </div>
-                      {repo.description && (
-                        <p className="text-xs text-text-muted">{repo.description}</p>
+                      {repo.description?.trim() && (
+                        <p className="text-xs text-text-muted">{repo.description.trim()}</p>
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">

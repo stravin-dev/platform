@@ -602,3 +602,108 @@ func TestCreateRepository_SubOrgCollisionAndFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestRepoLifecycle_UpdateDescriptionAndVisibility(t *testing.T) {
+	store := NewMemoryStore()
+	authz := NewInMemoryOrgAuthorizer()
+	authz.SetOrg("acme", "alice", true, map[string]string{
+		"usr_alice": "owner",
+	})
+	authz.SetOrg("acme", "stravin-dev", false, map[string]string{
+		"usr_alice": "owner",
+		"usr_bob":   "maintainer",
+	})
+	svc := NewService(store, WithOrgAuthorizer(authz))
+	handler := NewHandler(svc)
+
+	// Create org and personal repositories with initial descriptions.
+	req := httptest.NewRequest(http.MethodPost, "/v1/orgs/stravin-dev/repos", strings.NewReader(`{"name":"platform","description":"Initial platform desc","visibility":"private"}`))
+	req.Header.Set(tenant.HeaderName, "acme")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create org repo = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/orgs/alice/repos", strings.NewReader(`{"name":"notes","description":"Personal notes","visibility":"public"}`))
+	req.Header.Set(tenant.HeaderName, "acme")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create personal repo = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Maintainer cannot PATCH org repo (403).
+	req = httptest.NewRequest(http.MethodPatch, "/v1/orgs/stravin-dev/repos/platform", strings.NewReader(`{"description":"Blocked"}`))
+	req.Header.Set(tenant.HeaderName, "acme")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_bob")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("maintainer PATCH = %d, want 403", rec.Code)
+	}
+
+	// Oversized description -> 400.
+	req = httptest.NewRequest(http.MethodPatch, "/v1/orgs/stravin-dev/repos/platform", strings.NewReader(`{"description":"`+strings.Repeat("x", 501)+`"}`))
+	req.Header.Set(tenant.HeaderName, "acme")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized description PATCH = %d, want 400", rec.Code)
+	}
+
+	// Owner updates description (trimmed) and visibility.
+	req = httptest.NewRequest(http.MethodPatch, "/v1/orgs/stravin-dev/repos/platform", strings.NewReader(`{"description":"  Updated platform desc  ","visibility":"public"}`))
+	req.Header.Set(tenant.HeaderName, "acme")
+	req.Header.Set("X-Stravin-Actor-ID", "usr_alice")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner PATCH = %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated Repository
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal PATCH response: %v", err)
+	}
+	if updated.Description != "Updated platform desc" || updated.Visibility != RepoVisibilityPublic {
+		t.Fatalf("unexpected PATCH response: %+v", updated)
+	}
+
+	// GET org repos and user repos both include description.
+	req = httptest.NewRequest(http.MethodGet, "/v1/orgs/stravin-dev/repos", nil)
+	req.Header.Set(tenant.HeaderName, "acme")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET org repos = %d: %s", rec.Code, rec.Body.String())
+	}
+	var orgList struct {
+		Repositories []Repository `json:"repositories"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &orgList); err != nil {
+		t.Fatalf("unmarshal org repos: %v", err)
+	}
+	if len(orgList.Repositories) != 1 || orgList.Repositories[0].Description != "Updated platform desc" {
+		t.Fatalf("org repos missing updated description: %+v", orgList.Repositories)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/users/alice/repos", nil)
+	req.Header.Set(tenant.HeaderName, "acme")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET user repos = %d: %s", rec.Code, rec.Body.String())
+	}
+	var userList struct {
+		Repositories []Repository `json:"repositories"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &userList); err != nil {
+		t.Fatalf("unmarshal user repos: %v", err)
+	}
+	if len(userList.Repositories) != 1 || userList.Repositories[0].Description != "Personal notes" {
+		t.Fatalf("user repos missing description: %+v", userList.Repositories)
+	}
+}

@@ -106,6 +106,21 @@ function makeClient() {
       });
     }
 
+    if (url === "/api/v1/orgs/acme/repos/platform" && method === "PATCH") {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      return new Response(
+        JSON.stringify({
+          id: "repo-1",
+          owner_slug: "acme",
+          name: "platform",
+          full_name: "acme/platform",
+          description: body.description ?? "Stravin core platform",
+          visibility: body.visibility ?? "private",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     if (url === "/api/v1/orgs/acme/repos/platform" && method === "DELETE") {
       return new Response(null, { status: 204 });
     }
@@ -175,7 +190,7 @@ describe("RepoSettingsPage", () => {
   });
 
   it("keeps Rename and section Save buttons disabled until modified and resets after saving", async () => {
-    const { client } = makeClient();
+    const { client, fetchMock } = makeClient();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
@@ -212,11 +227,21 @@ describe("RepoSettingsPage", () => {
     expect(renameBtn).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent('Repository renamed to "platform-v2".');
 
-    // Modifying description enables Save details and resets after save
+    // Modifying description enables Save details and persists via PATCH /api/v1/orgs/{org}/repos/{repo}
     fireEvent.change(descField, { target: { value: "Updated platform description" } });
     expect(saveDetailsBtn).toBeEnabled();
     fireEvent.click(saveDetailsBtn);
-    expect(saveDetailsBtn).toBeDisabled();
+    await waitFor(() => {
+      expect(saveDetailsBtn).toBeDisabled();
+    });
+    const patchCall = fetchMock.mock.calls.find(
+      ([u, init]) => String(u) === "/api/v1/orgs/acme/repos/platform" && init?.method === "PATCH",
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
+      description: "Updated platform description",
+      visibility: "private",
+    });
 
     // Toggling release immutability enables Save release settings and resets after save
     const immutabilityCheckbox = screen.getByLabelText(/Enable release immutability/i);

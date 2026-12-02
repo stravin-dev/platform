@@ -496,8 +496,8 @@ export function RepositoriesListView({
                       {repo.archived && <Badge variant="neutral">Archived</Badge>}
                       {repo.is_fork && <Badge variant="neutral">Fork</Badge>}
                     </div>
-                    {repo.description && (
-                      <p className="text-xs text-text-muted">{repo.description}</p>
+                    {repo.description?.trim() && (
+                      <p className="text-sm text-text-muted">{repo.description.trim()}</p>
                     )}
                     <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted">
                       {lang && (

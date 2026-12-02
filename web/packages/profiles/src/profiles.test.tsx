@@ -18,6 +18,7 @@ import {
   UserProfilePage,
   intensityLevel,
 } from "./index";
+import { RepositoriesListView } from "./RepositoriesListView";
 
 const SAMPLE_REPOS: RepositoryItem[] = [
   {
@@ -1304,5 +1305,60 @@ describe("CreateOrgPage slash blocking", () => {
     fireEvent.click(within(sidebar).getByRole("button", { name: /Admin access/i }));
     expect(heading).toHaveTextContent("Admin access");
     expect(getRowNames()).toEqual(["starter-template", "core", "platform"]);
+  });
+
+  it("renders trimmed repository description below title/visibility row and omits empty or whitespace descriptions (#316)", () => {
+    const baseRepo = SAMPLE_REPOS[0]!;
+    const repos: RepositoryItem[] = [
+      {
+        ...baseRepo,
+        id: "repo-with-desc",
+        name: "with-desc",
+        full_name: "stravin-dev/with-desc",
+        description: "  Distributed Git engine with packfile caching.  ",
+      },
+      {
+        ...baseRepo,
+        id: "repo-empty-desc",
+        name: "empty-desc",
+        full_name: "stravin-dev/empty-desc",
+        description: "",
+      },
+      {
+        ...baseRepo,
+        id: "repo-ws-desc",
+        name: "ws-desc",
+        full_name: "stravin-dev/ws-desc",
+        description: "   \t\n  ",
+      },
+    ];
+
+    const client = new StravinApiClient({
+      fetchImpl: vi.fn(async () => jsonResponse({ authenticated: false })),
+    });
+    render(
+      <AuthProvider client={client} initialSession={{ authenticated: false }}>
+        <RepositoriesListView
+          repos={repos}
+          sectionLabel="Organization repositories"
+          emptyDescription="No repositories."
+          onSelectRepo={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const withDescRow = screen.getByTestId("repo-row-with-desc");
+    const descEl = within(withDescRow).getByText("Distributed Git engine with packfile caching.");
+    expect(descEl.tagName).toBe("P");
+    expect(descEl).toHaveTextContent("Distributed Git engine with packfile caching.");
+
+    // Description appears directly below the title/visibility row and above the metadata row
+    const contentColumn = descEl.parentElement!;
+    expect(contentColumn.children).toHaveLength(3);
+    expect(contentColumn.children[1]).toBe(descEl);
+
+    // Empty and whitespace-only descriptions render no <p> element
+    expect(screen.getByTestId("repo-row-empty-desc").querySelector("p")).toBeNull();
+    expect(screen.getByTestId("repo-row-ws-desc").querySelector("p")).toBeNull();
   });
 });
