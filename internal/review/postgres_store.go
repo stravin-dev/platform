@@ -449,7 +449,7 @@ func (s *PostgresStore) MarkCommentsOutdated(ctx context.Context, tenantID, prID
 		UPDATE review.inline_comments
 		SET outdated = TRUE
 		WHERE tenant_id = $1 AND pull_request_id = $2
-		  AND commit_oid <> '' AND commit_oid <> $3 AND outdated = FALSE`,
+		  AND file_path <> '' AND commit_oid <> '' AND commit_oid <> $3 AND outdated = FALSE`,
 		tenantID, prID, activeCommitOID,
 	)
 	if err != nil {

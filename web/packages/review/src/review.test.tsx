@@ -726,7 +726,7 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     fireEvent.click(overviewTab);
 
     const descriptionEl = screen.getByText("Adds unified newest-first activity feed on Overview.");
-    const composerEl = screen.getByPlaceholderText(/Leave a review summary/i);
+    const composerEl = screen.getByPlaceholderText(/Add your comment here, be kind/i);
     const timelineEl = screen.getByTestId("pr-overview-timeline");
 
     // Description appears before composer, composer appears before timeline
@@ -1328,5 +1328,154 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     expect(screen.getByRole("tab", { name: /^Checks/i })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText(/No workflow runs/i)).toBeInTheDocument();
     expect(screen.queryByText("Readiness & Policy Checks")).not.toBeInTheDocument();
+  });
+
+  it("replaces PR Overview Submit Review form with Markdown comment box, supports toolbar/safe preview, and posts conversation comments (#245)", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.includes("/diff")) {
+        return new Response(JSON.stringify({ base_oid: "", head_oid: "", files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/commits")) {
+        return new Response(
+          JSON.stringify({ ref: basePr.source_branch, total_commits: 0, commits: [], has_more: false }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/reviews")) {
+        return new Response(JSON.stringify({ reviews: sampleReviews }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments") && method === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        postCalls.push({ url, body: parsed });
+        const created: InlineComment = {
+          id: "cmt-conv-245",
+          tenant_id: "acme",
+          pull_request_id: basePr.id,
+          thread_id: "thr-conv-245",
+          author_id: String(parsed.author_id ?? "user-alice"),
+          author_username: "alice",
+          file_path: String(parsed.file_path ?? ""),
+          line_number: Number(parsed.line_number ?? 0),
+          commit_oid: "",
+          body: String(parsed.body ?? ""),
+          resolved: false,
+          outdated: false,
+          created_at: "2026-11-29T11:00:00Z",
+        };
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/comments")) {
+        return new Response(JSON.stringify({ comments: sampleComments }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/signature")) {
+        return new Response(JSON.stringify({ status: "VERIFIED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/pulls/${basePr.id}`)) {
+        return new Response(JSON.stringify({ pull_request: basePr, stack_members: [basePr] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    const { container } = render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PRDetailView
+          repoId="acme/widgets"
+          prId="pr-131"
+          onBack={vi.fn()}
+          onSelectPr={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    await screen.findByPlaceholderText("Add your comment here, be kind");
+
+    // 1. Submit Review form is removed from PR Overview.
+    expect(screen.queryByText("Submit Review")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Leave a review summary/i)).not.toBeInTheDocument();
+
+    // 2. No file attachment dropzone or file input.
+    expect(screen.queryByText(/Paste, drop, or click to add files/i)).not.toBeInTheDocument();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+
+    // 3. Write / Preview tabs, toolbar, and disabled Comment button when empty.
+    const writeTab = screen.getByRole("tab", { name: /^Write$/i });
+    const previewTab = screen.getByRole("tab", { name: /^Preview$/i });
+    const commentBtn = screen.getByRole("button", { name: /^Comment$/i });
+    expect(writeTab).toHaveAttribute("aria-selected", "true");
+    expect(commentBtn).toBeDisabled();
+
+    // Empty preview shows "Nothing to preview".
+    fireEvent.click(previewTab);
+    expect(screen.getByText("Nothing to preview")).toBeInTheDocument();
+    fireEvent.click(writeTab);
+
+    // 4. Formatting toolbar inserts Markdown syntax.
+    const liveTextarea = screen.getByPlaceholderText(
+      "Add your comment here, be kind",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(liveTextarea, { target: { value: "hello" } });
+    liveTextarea.setSelectionRange(0, 5);
+    fireEvent.click(screen.getByRole("button", { name: /^Bold$/i }));
+    expect(liveTextarea.value).toBe("**hello**");
+
+    // 5. Safe Markdown Preview renders formatting and blocks XSS (<script> + javascript: URLs).
+    const payload =
+      "**Bold note** with [safe](https://stravin.dev) and [bad](javascript:alert(1)) <script>alert(1)</script>";
+    fireEvent.change(liveTextarea, { target: { value: payload } });
+    fireEvent.click(previewTab);
+
+    const preview = screen.getByTestId("markdown-comment-preview");
+    expect(preview.querySelector("strong")?.textContent).toBe("Bold note");
+    const links = Array.from(preview.querySelectorAll("a"));
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://stravin.dev");
+    expect(preview.querySelector("script")).toBeNull();
+    expect(preview.textContent).toContain("<script>alert(1)</script>");
+    expect(preview.textContent).toContain("bad");
+
+    // 6. Submitting posts conversation comment, clears textarea, resets to Write, and renders in Activity feed.
+    expect(commentBtn).not.toBeDisabled();
+    fireEvent.click(commentBtn);
+
+    await screen.findByText("commented");
+    expect(postCalls).toHaveLength(1);
+    expect(postCalls[0]!.body).toEqual({
+      author_id: "user-alice",
+      body: payload,
+    });
+    expect(screen.getByRole("tab", { name: /^Write$/i })).toHaveAttribute("aria-selected", "true");
+    expect(
+      (screen.getByPlaceholderText("Add your comment here, be kind") as HTMLTextAreaElement).value,
+    ).toBe("");
+
+    const commentTimelineItem = container.querySelector('[data-activity-id="comment:cmt-conv-245"]');
+    expect(commentTimelineItem).not.toBeNull();
+    expect(commentTimelineItem?.querySelector("strong")?.textContent).toBe("Bold note");
+    expect(commentTimelineItem?.querySelector("script")).toBeNull();
   });
 });

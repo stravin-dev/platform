@@ -409,7 +409,7 @@ func (m *MemoryStore) MarkCommentsOutdated(_ context.Context, tenantID, prID, ac
 	list := m.comments[k]
 	updated := 0
 	for _, c := range list {
-		if c.CommitOID != "" && c.CommitOID != activeCommitOID && !c.Outdated {
+		if c.FilePath != "" && c.CommitOID != "" && c.CommitOID != activeCommitOID && !c.Outdated {
 			c.Outdated = true
 			updated++
 		}

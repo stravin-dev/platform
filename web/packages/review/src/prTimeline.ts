@@ -165,6 +165,13 @@ export type OverviewActivityItem =
       review: ReviewItem;
     }
   | {
+      kind: "comment";
+      id: string;
+      timestamp: string;
+      timestampMs: number;
+      comment: InlineComment;
+    }
+  | {
       kind: "thread";
       id: string;
       timestamp: string;
@@ -182,8 +189,9 @@ export type OverviewActivityItem =
     };
 
 const ACTIVITY_KIND_PRIORITY: Record<OverviewActivityItem["kind"], number> = {
-  state: 4,
-  review: 3,
+  state: 5,
+  review: 4,
+  comment: 3,
   thread: 2,
   commit: 1,
 };
@@ -193,6 +201,7 @@ export interface BuildOverviewActivityInput {
   commits: VerifiedCommit[];
   reviews: ReviewItem[];
   threads: Map<string, InlineComment[]>;
+  conversationComments?: InlineComment[];
 }
 
 export function buildOverviewActivity({
@@ -200,6 +209,7 @@ export function buildOverviewActivity({
   commits,
   reviews,
   threads,
+  conversationComments = [],
 }: BuildOverviewActivityInput): OverviewActivityItem[] {
   const items: OverviewActivityItem[] = [];
 
@@ -246,6 +256,16 @@ export function buildOverviewActivity({
       timestamp: review.created_at,
       timestampMs: parseTimestampMs(review.created_at),
       review,
+    });
+  }
+
+  for (const comment of conversationComments) {
+    items.push({
+      kind: "comment",
+      id: `comment:${comment.id}`,
+      timestamp: comment.created_at,
+      timestampMs: parseTimestampMs(comment.created_at),
+      comment,
     });
   }
 
