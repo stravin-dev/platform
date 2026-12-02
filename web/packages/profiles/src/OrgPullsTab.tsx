@@ -448,7 +448,10 @@ export function OrgPullsTab({
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
+    <div
+      data-testid="org-pulls-layout"
+      className="grid w-full gap-6 lg:grid-cols-[210px_minmax(0,1fr)]"
+    >
       <aside aria-label="Pull request views" className="space-y-2">
         <nav className="flex flex-wrap gap-1.5 lg:flex-col lg:gap-0.5">
           {SIDEBAR_VIEWS.map((view) => {
@@ -476,7 +479,10 @@ export function OrgPullsTab({
       </aside>
 
       <div className="min-w-0 space-y-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        <header
+          data-testid="org-pulls-header-row"
+          className="flex min-h-8 flex-wrap items-center justify-between gap-3"
+        >
           <h2 className="font-display text-lg font-semibold text-text-primary">
             {activeViewDef.heading}
           </h2>
@@ -511,7 +517,7 @@ export function OrgPullsTab({
           aria-label="Organization pull requests list"
           className="rounded-lg border border-border-subtle bg-surface"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by state">
               {(
                 [

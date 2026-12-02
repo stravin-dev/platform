@@ -375,7 +375,7 @@ export function RepositoriesListView({
     <div className="min-w-0 space-y-4">
       <div
         data-testid="repos-header-row"
-        className="flex flex-wrap items-center justify-between gap-3"
+        className="flex min-h-8 flex-wrap items-center justify-between gap-3"
       >
         <h2
           data-testid="repos-section-heading"
