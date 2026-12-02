@@ -10,6 +10,22 @@ export {
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
 export { PRSidebar, type PRSidebarProps } from "./PRSidebar";
 export {
+  DEFAULT_PR_ACTIVITY_FILTER_STATE,
+  PRActivityFilters,
+  countUnresolvedActivityItems,
+  extractActivityCommentAuthors,
+  filterAndSortOverviewActivity,
+  hasActiveActivityFilters,
+  hasActiveFunnelFilters,
+  isBotOrAIAuthor,
+  type PRActivityAuthorOption,
+  type PRActivityCurrentUser,
+  type PRActivityFilterState,
+  type PRActivityFiltersProps,
+  type PRActivityQuickFilter,
+  type PRActivitySortOrder,
+} from "./PRActivityFilters";
+export {
   MarkdownCommentBox,
   type MarkdownCommentBoxFooterContext,
   type MarkdownCommentBoxProps,
