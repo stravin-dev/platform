@@ -697,26 +697,40 @@ export function PRDetailView({
 
   const commitDateGroups = useMemo(() => groupCommitsByDate(commits), [commits]);
 
+  const handleSubmitInlineComment = useCallback(
+    async (anchor: CommentAnchor, body: string) => {
+      const trimmed = body.trim();
+      if (!trimmed || !pr) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const created = await client.createComment(repoId, pr.id, {
+          author_id: session.user_id ?? "anonymous",
+          file_path: anchor.filePath,
+          line_number: anchor.kind === "line" ? (anchor.endLine ?? anchor.line) : 0,
+          commit_oid: pr.head_commit_oid,
+          body: trimmed,
+        });
+        setComments((prev) => [...prev, created]);
+        setCommentBody("");
+        setActiveAnchor(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to post comment");
+        throw err;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, pr, repoId, session.user_id],
+  );
+
   const handleCreateComment = async (event: FormEvent) => {
     event.preventDefault();
     if (!activeAnchor || !commentBody.trim() || !pr) return;
-    setBusy(true);
-    setError(null);
     try {
-      const created = await client.createComment(repoId, pr.id, {
-        author_id: session.user_id ?? "anonymous",
-        file_path: activeAnchor.filePath,
-        line_number: activeAnchor.kind === "line" ? activeAnchor.line : 0,
-        commit_oid: pr.head_commit_oid,
-        body: commentBody.trim(),
-      });
-      setComments((prev) => [...prev, created]);
-      setCommentBody("");
-      setActiveAnchor(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to post comment");
-    } finally {
-      setBusy(false);
+      await handleSubmitInlineComment(activeAnchor, commentBody);
+    } catch {
+      // Error state already set by handleSubmitInlineComment.
     }
   };
 
@@ -1931,7 +1945,14 @@ export function PRDetailView({
                 onShowAllChanges={() => applyDiffScope({ kind: "all" })}
               />
 
-              {activeAnchor && (
+              {activeAnchor &&
+                !(
+                  activeAnchor.kind === "line" &&
+                  !viewedFiles.has(activeAnchor.filePath) &&
+                  visibleFiles.some(
+                    (f) => f.path === activeAnchor.filePath && !f.isBinary,
+                  )
+                ) && (
                 <Panel
                   title={`New comment on ${activeAnchor.filePath}${
                     activeAnchor.kind === "line" ? `:${activeAnchor.line}` : ""
@@ -2041,14 +2062,17 @@ export function PRDetailView({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() =>
+                                onClick={() => {
+                                  const firstLine = file.hunks[0]?.newStart ?? 1;
                                   setActiveAnchor({
                                     kind: "line",
                                     filePath: file.path,
-                                    line: file.hunks[0]?.newStart ?? 1,
+                                    line: firstLine,
+                                    startLine: firstLine,
+                                    endLine: firstLine,
                                     side: "new",
-                                  })
-                                }
+                                  });
+                                }}
                               >
                                 + Comment
                               </Button>
@@ -2108,6 +2132,10 @@ export function PRDetailView({
                                 viewMode={viewMode}
                                 blobUrl={blobUrl}
                                 onComment={setActiveAnchor}
+                                activeAnchor={activeAnchor}
+                                onCancelComment={() => setActiveAnchor(null)}
+                                onSubmitComment={handleSubmitInlineComment}
+                                commentSubmitting={busy}
                               />
                             </Suspense>
                           )}

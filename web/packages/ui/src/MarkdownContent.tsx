@@ -165,16 +165,33 @@ function renderMarkdownBlocks(markdown: string, keyPrefix: string): ReactNode[] 
       if (i < lines.length) {
         i++; // skip closing fence
       }
-      blocks.push(
-        <pre
-          key={key}
-          className="my-2.5 overflow-x-auto rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed text-link"
-        >
-          <code className={lang ? `language-${lang}` : undefined}>
-            {codeLines.join("\n")}
-          </code>
-        </pre>,
-      );
+      if (lang === "suggestion") {
+        blocks.push(
+          <div
+            key={key}
+            data-testid="markdown-suggestion-block"
+            className="my-2.5 overflow-hidden rounded-lg border border-emerald-500/35 bg-canvas"
+          >
+            <div className="border-b border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-400">
+              Suggested change
+            </div>
+            <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-text-primary">
+              <code className="language-suggestion">{codeLines.join("\n")}</code>
+            </pre>
+          </div>,
+        );
+      } else {
+        blocks.push(
+          <pre
+            key={key}
+            className="my-2.5 overflow-x-auto rounded-lg border border-border-subtle bg-canvas p-3 font-mono text-xs leading-relaxed text-link"
+          >
+            <code className={lang ? `language-${lang}` : undefined}>
+              {codeLines.join("\n")}
+            </code>
+          </pre>,
+        );
+      }
       continue;
     }
 
