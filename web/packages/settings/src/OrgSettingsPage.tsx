@@ -11,6 +11,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  MarkdownEditor,
   Panel,
   ResponsiveDrawer,
   SelectMenu,
@@ -912,21 +913,25 @@ export function OrgSettingsPage({
                     <div>
                       <label
                         htmlFor="org-description"
-                        className="block text-xs font-semibold text-text-primary"
+                        className="mb-1 block text-xs font-semibold text-text-primary"
                       >
                         Description
                       </label>
-                      <textarea
+                      <MarkdownEditor
                         id="org-description"
-                        rows={2}
+                        rows={4}
                         value={generalDraft.description}
-                        onChange={(e) =>
+                        disabled={savingGeneral}
+                        onChange={(next) =>
                           setGeneralDraft((prev) => ({
                             ...prev,
-                            description: e.target.value,
+                            description: next,
                           }))
                         }
-                        className={INPUT_CLASS}
+                        placeholder="Describe your organization (Markdown supported)"
+                        ariaLabel="Description"
+                        tabListAriaLabel="Description editor mode"
+                        previewTestId="org-description-preview"
                       />
                     </div>
 
