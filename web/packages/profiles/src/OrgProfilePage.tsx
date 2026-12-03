@@ -740,23 +740,27 @@ export function OrgProfilePage({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                   {pinnedRepos.map((repo) => {
                     const lang = primaryLanguageOf(repo);
+                    const ownerPath = resolveRepoOwnerPath(repo, orgFullPath);
+                    const repoHref = `/${encodePathSegments(ownerPath)}/${encodeURIComponent(repo.name)}`;
                     return (
-                      <article
+                      <a
                         key={repo.id}
-                        className="flex flex-col justify-between rounded-lg border border-border-subtle bg-surface p-3.5 transition-colors hover:border-strata-teal/60"
+                        href={repoHref}
+                        aria-label={repo.name}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                            return;
+                          }
+                          e.preventDefault();
+                          go(repoHref);
+                        }}
+                        className="group flex cursor-pointer flex-col justify-between rounded-lg border border-border-subtle bg-surface p-3.5 transition-colors hover:border-accent-fg/50 hover:bg-surface-elevated/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const ownerPath = resolveRepoOwnerPath(repo, orgFullPath);
-                                go(`/${encodePathSegments(ownerPath)}/${encodeURIComponent(repo.name)}`);
-                              }}
-                              className="cursor-pointer truncate font-mono text-sm font-semibold text-glacier-mint hover:underline"
-                            >
+                            <span className="truncate font-mono text-sm font-semibold text-glacier-mint group-hover:underline">
                               {repo.name}
-                            </button>
+                            </span>
                             {repo.latest_release_tag ? (
                               <Badge variant="core">{repo.latest_release_tag}</Badge>
                             ) : repo.open_pr_count > 0 ? (
@@ -781,7 +785,7 @@ export function OrgProfilePage({
                           )}
                           {repo.license_spdx && <span>{repo.license_spdx}</span>}
                         </div>
-                      </article>
+                      </a>
                     );
                   })}
                 </div>

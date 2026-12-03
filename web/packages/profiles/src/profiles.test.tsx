@@ -1370,8 +1370,8 @@ describe("CreateOrgPage slash blocking", () => {
     const repoSection = await screen.findByRole("region", { name: "Organization repositories" });
     const pinnedSection = screen.getByRole("region", { name: "Pinned Repositories" });
     expect(within(pinnedSection).getByText("1 pinned")).toBeInTheDocument();
-    expect(within(pinnedSection).getByRole("button", { name: "core" })).toBeInTheDocument();
-    expect(within(pinnedSection).queryByRole("button", { name: "docs" })).toBeNull();
+    expect(within(pinnedSection).getByRole("link", { name: "core" })).toBeInTheDocument();
+    expect(within(pinnedSection).queryByRole("link", { name: "docs" })).toBeNull();
 
     // Pinned repo has filled pin icon on the far right; unpinned repos have outline pin icon
     const coreRow = within(repoSection).getByTestId("repo-row-core");
@@ -1397,7 +1397,7 @@ describe("CreateOrgPage slash blocking", () => {
       "true",
     );
     expect(within(pinnedSection).getByText("2 pinned")).toBeInTheDocument();
-    expect(within(pinnedSection).getByRole("button", { name: "docs" })).toBeInTheDocument();
+    expect(within(pinnedSection).getByRole("link", { name: "docs" })).toBeInTheDocument();
 
     // Unpin core -> calls PATCH updateOrgProfile and removes core from Overview pinned list
     fireEvent.click(within(coreRow).getByRole("button", { name: "Unpin core" }));
@@ -1412,7 +1412,7 @@ describe("CreateOrgPage slash blocking", () => {
       "false",
     );
     expect(within(pinnedSection).getByText("1 pinned")).toBeInTheDocument();
-    expect(within(pinnedSection).queryByRole("button", { name: "core" })).toBeNull();
+    expect(within(pinnedSection).queryByRole("link", { name: "core" })).toBeNull();
   });
 
   it("hides pin controls from non-admin viewers and caps pinned repositories at 4 (#318)", async () => {
@@ -1886,8 +1886,8 @@ describe("CreateOrgPage slash blocking", () => {
 
     // Pinned Repositories strip only includes direct repos, not sub-org repos
     const pinnedSection = screen.getByRole("region", { name: "Pinned Repositories" });
-    expect(within(pinnedSection).getByRole("button", { name: "core" })).toBeInTheDocument();
-    expect(within(pinnedSection).queryByRole("button", { name: "ledger" })).toBeNull();
+    expect(within(pinnedSection).getByRole("link", { name: "core" })).toBeInTheDocument();
+    expect(within(pinnedSection).queryByRole("link", { name: "ledger" })).toBeNull();
     unmount();
 
     // 2. Repositories tab: toggle shows/hides descendant repos, updates counts, navigates to full path
@@ -1939,5 +1939,107 @@ describe("CreateOrgPage slash blocking", () => {
     expect(toggle).toBeChecked();
     expect(within(sidebar).getByRole("button", { name: /All\s*3/i })).toBeInTheDocument();
     expect(screen.getByTestId("repo-row-ledger")).toBeInTheDocument();
+  });
+
+  it("makes the entire pinned repository card clickable on OrgProfilePage Overview without nested buttons (#329)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse(SAMPLE_ORG);
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const pinnedSection = await screen.findByRole("region", { name: "Pinned Repositories" });
+    const coreCard = within(pinnedSection).getByRole("link", { name: "core" });
+    expect(coreCard).toHaveAttribute("href", "/stravin-dev/core");
+    expect(coreCard.querySelector("button")).toBeNull();
+
+    // Clicking the description inside the card navigates to the repo
+    fireEvent.click(within(coreCard).getByText("High-throughput multi-region Git storage engine."));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
+
+    // Clicking the footer metadata inside the card navigates to the repo
+    onNavigate.mockClear();
+    fireEvent.click(within(coreCard).getByText("Apache-2.0"));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
+
+    // Clicking the outer card box itself navigates to the repo
+    onNavigate.mockClear();
+    fireEvent.click(coreCard);
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
+
+    // Modifier-click (Cmd/Ctrl) does not hijack native browser open-in-new-tab
+    onNavigate.mockClear();
+    fireEvent.click(coreCard, { metaKey: true });
+    fireEvent.click(coreCard, { ctrlKey: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("makes the entire pinned repository card clickable on UserProfilePage Overview without nested buttons (#329)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(SAMPLE_USER);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    const pinnedSection = await screen.findByRole("region", { name: "Pinned Repositories" });
+    const coreCard = within(pinnedSection).getByRole("link", { name: "stravin-dev/core" });
+    expect(coreCard).toHaveAttribute("href", "/stravin-dev/core");
+    expect(coreCard.querySelector("button")).toBeNull();
+
+    fireEvent.click(within(coreCard).getByText("High-throughput multi-region Git storage engine."));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
+
+    onNavigate.mockClear();
+    fireEvent.click(coreCard, { metaKey: true });
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 });
