@@ -8,6 +8,21 @@ export {
   type PullRequestListRowProps,
 } from "./PullRequestListRow";
 export { PRDetailView, type PRDetailTab, type PRDetailViewProps } from "./PRDetailView";
+export {
+  PRFilesTreeSidebar,
+  type PRFilesTreeSidebarProps,
+} from "./PRFilesTreeSidebar";
+export {
+  buildPRFileTree,
+  collectDirectoryPaths,
+  countTreeFiles,
+  diffFileAnchorId,
+  filterPRFileTree,
+  type BuildPRFileTreeOptions,
+  type PRFileTreeDirNode,
+  type PRFileTreeFileNode,
+  type PRFileTreeNode,
+} from "./prFilesTree";
 export { PRSidebar, type PRSidebarProps } from "./PRSidebar";
 export {
   DEFAULT_PR_ACTIVITY_FILTER_STATE,
