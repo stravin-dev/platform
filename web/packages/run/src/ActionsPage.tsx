@@ -248,6 +248,65 @@ function MoreIcon() {
   );
 }
 
+type ActionsSidebarIconKind = "all" | "workflow";
+
+function ActionsSidebarIcon({ kind }: { kind: ActionsSidebarIconKind }) {
+  const cls = "h-4 w-4 shrink-0";
+  switch (kind) {
+    case "all":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M6.75 5.5L10.75 8L6.75 10.5V5.5Z"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "workflow":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <rect
+            x="2"
+            y="2.5"
+            width="4.25"
+            height="4.25"
+            rx="1"
+            stroke="currentColor"
+            strokeWidth="1.3"
+          />
+          <rect
+            x="9.75"
+            y="2.5"
+            width="4.25"
+            height="4.25"
+            rx="1"
+            stroke="currentColor"
+            strokeWidth="1.3"
+          />
+          <rect
+            x="9.75"
+            y="9.25"
+            width="4.25"
+            height="4.25"
+            rx="1"
+            stroke="currentColor"
+            strokeWidth="1.3"
+          />
+          <path
+            d="M6.25 4.625H9.75M4.125 6.75V11.375H9.75"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+  }
+}
+
 export function ActionsPage({
   repoId,
   selectedRunId: controlledRunId,
@@ -544,15 +603,19 @@ export function ActionsPage({
         <div className="space-y-1">
           <button
             type="button"
+            aria-current={selectedWorkflow === "ALL" ? "page" : undefined}
             onClick={() => setSelectedWorkflow("ALL")}
-            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-1.5 text-left text-sm font-medium transition-colors ${
+            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
               selectedWorkflow === "ALL"
-                ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
-                : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
+                : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
             }`}
           >
-            <span>All workflows</span>
-            <span className="font-mono text-xs text-text-muted">{runs.length}</span>
+            <span className="flex min-w-0 items-center gap-2">
+              <ActionsSidebarIcon kind="all" />
+              <span className="truncate">All workflows</span>
+            </span>
+            <span className="shrink-0 font-mono text-xs text-text-muted">{runs.length}</span>
           </button>
         </div>
 
@@ -568,15 +631,19 @@ export function ActionsPage({
                 <li key={name}>
                   <button
                     type="button"
+                    aria-current={selectedWorkflow === name ? "page" : undefined}
                     onClick={() => setSelectedWorkflow(name)}
-                    className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-1.5 text-left transition-colors ${
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left transition-colors ${
                       selectedWorkflow === name
                         ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
+                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                     }`}
                   >
-                    <span className="truncate">{name}</span>
-                    <span className="ml-2 shrink-0 font-mono text-xs text-text-muted">{count}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ActionsSidebarIcon kind="workflow" />
+                      <span className="truncate">{name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-xs text-text-muted">{count}</span>
                   </button>
                 </li>
               ))}

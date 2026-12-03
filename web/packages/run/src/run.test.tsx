@@ -799,4 +799,88 @@ describe("@stravin/run", () => {
       "border",
     );
   });
+
+  it("renders a 16x16 sidebar filter icon for All workflows and every workflow item (#346)", async () => {
+    const runs: WorkflowRun[] = [
+      {
+        id: "run-icon-1",
+        tenant_id: "default",
+        repo_id: "acme/demo",
+        workflow_path: ".stravin/workflows/ci.cue",
+        workflow_name: "CI",
+        trigger_event: "push",
+        ref_name: "refs/heads/main",
+        commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        tree_oid: "1111111111111111111111111111111111111111",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        temporal_workflow_id: "wf-icon-1",
+        temporal_run_id: "tr-icon-1",
+        actor_id: "usr-alice",
+        created_at: "2026-12-02T10:00:00Z",
+        updated_at: "2026-12-02T10:01:00Z",
+      },
+      {
+        id: "run-icon-2",
+        tenant_id: "default",
+        repo_id: "acme/demo",
+        workflow_path: ".stravin/workflows/release.cue",
+        workflow_name: "Release",
+        trigger_event: "workflow_dispatch",
+        ref_name: "refs/heads/main",
+        commit_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        tree_oid: "2222222222222222222222222222222222222222",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        temporal_workflow_id: "wf-icon-2",
+        temporal_run_id: "tr-icon-2",
+        actor_id: "usr-alice",
+        created_at: "2026-12-02T11:00:00Z",
+        updated_at: "2026-12-02T11:01:00Z",
+      },
+    ];
+
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue(runs);
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByTestId("workflow-run-row-run-icon-1")).toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", { name: "Workflow navigation" });
+    const buttons = within(sidebar).getAllByRole("button");
+    expect(buttons).toHaveLength(3);
+
+    for (const button of buttons) {
+      const icon = button.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon).toHaveAttribute("aria-hidden", "true");
+      expect(icon).toHaveAttribute("viewBox", "0 0 16 16");
+      expect(icon).toHaveClass("h-4", "w-4", "shrink-0");
+      expect(icon?.parentElement).toHaveClass("flex", "min-w-0", "items-center", "gap-2");
+    }
+
+    const allBtn = within(sidebar).getByRole("button", { name: /All workflows/i });
+    const ciBtn = within(sidebar).getByRole("button", { name: /CI/i });
+    const releaseBtn = within(sidebar).getByRole("button", { name: /Release/i });
+
+    expect(allBtn).toHaveAttribute("aria-current", "page");
+    expect(allBtn).toHaveClass("text-text-primary");
+    expect(ciBtn).not.toHaveAttribute("aria-current");
+    expect(ciBtn).toHaveClass("text-text-muted");
+    expect(releaseBtn).not.toHaveAttribute("aria-current");
+    expect(releaseBtn).toHaveClass("text-text-muted");
+
+    fireEvent.click(ciBtn);
+    expect(ciBtn).toHaveAttribute("aria-current", "page");
+    expect(ciBtn).toHaveClass("text-text-primary");
+    expect(allBtn).not.toHaveAttribute("aria-current");
+    expect(allBtn).toHaveClass("text-text-muted");
+    expect(screen.getByTestId("workflow-run-row-run-icon-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-run-row-run-icon-2")).not.toBeInTheDocument();
+  });
 });
