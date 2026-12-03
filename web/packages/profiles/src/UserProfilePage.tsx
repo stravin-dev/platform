@@ -7,6 +7,7 @@ import {
   EmptyState,
   OrgPathLabel,
   apiClient,
+  encodePathSegments,
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
@@ -640,20 +641,27 @@ export function UserProfilePage({
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     {pinnedRepos.map((repo) => {
                       const lang = primaryLanguageOf(repo);
+                      const repoHref = `/${encodePathSegments(repo.owner_slug)}/${encodeURIComponent(repo.name)}`;
+                      const repoLabel = repo.full_name || `${repo.owner_slug}/${repo.name}`;
                       return (
-                        <article
+                        <a
                           key={repo.id}
-                          className="flex flex-col justify-between rounded-lg border border-border-subtle bg-surface p-4 transition-colors hover:border-strata-teal/60"
+                          href={repoHref}
+                          aria-label={repoLabel}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                              return;
+                            }
+                            e.preventDefault();
+                            go(repoHref);
+                          }}
+                          className="group flex cursor-pointer flex-col justify-between rounded-lg border border-border-subtle bg-surface p-4 transition-colors hover:border-accent-fg/50 hover:bg-surface-elevated/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link"
                         >
                           <div>
                             <div className="flex items-start justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => go(`/${repo.owner_slug}/${repo.name}`)}
-                                className="cursor-pointer truncate text-left font-mono text-sm font-semibold text-glacier-mint hover:underline"
-                              >
+                              <span className="truncate text-left font-mono text-sm font-semibold text-glacier-mint group-hover:underline">
                                 {repo.full_name || `${repo.owner_slug}/${repo.name}`}
-                              </button>
+                              </span>
                               <Badge variant="neutral">
                                 {repo.visibility === "private" ? "Private" : "Public"}
                               </Badge>
@@ -698,7 +706,7 @@ export function UserProfilePage({
                               )}
                             </div>
                           </div>
-                        </article>
+                        </a>
                       );
                     })}
                   </div>
