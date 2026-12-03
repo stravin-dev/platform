@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AuthProvider,
@@ -359,5 +359,44 @@ describe("Organization Pull Requests tab (#223)", () => {
     expect(onNavigate).not.toHaveBeenCalled();
     expect(labelsTrigger).toHaveTextContent("Labels:enhancement");
     expect(getRowIds()).toEqual(["org-pr-row-102"]);
+  });
+
+  it("renders a sidebar filter icon for every left-column Pull request view (#340)", async () => {
+    const client = makeClient(SAMPLE_ORG_PRS);
+    render(
+      <AuthProvider client={client} initialSession={SESSION}>
+        <OrgProfilePage org="acme" initialTab="pulls" client={client} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByTestId("org-pr-row-11")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(client.listWorkflowRuns).toHaveBeenCalled();
+    });
+
+    const sidebar = screen.getByRole("complementary", { name: "Pull request views" });
+    const buttons = within(sidebar).getAllByRole("button");
+    expect(buttons).toHaveLength(4);
+
+    for (const button of buttons) {
+      const icon = button.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon).toHaveAttribute("aria-hidden", "true");
+      expect(icon).toHaveClass("h-4", "w-4", "shrink-0");
+      expect(icon?.parentElement).toHaveClass("flex", "min-w-0", "items-center", "gap-2");
+    }
+
+    // Active vs inactive color styling and click switching remain intact
+    const allBtn = within(sidebar).getByRole("button", { name: /Pull requests/i });
+    const authoredBtn = within(sidebar).getByRole("button", { name: /Authored by me/i });
+    expect(allBtn).toHaveAttribute("aria-current", "page");
+    expect(allBtn).toHaveClass("text-text-primary");
+    expect(authoredBtn).not.toHaveAttribute("aria-current");
+    expect(authoredBtn).toHaveClass("text-text-muted");
+
+    fireEvent.click(authoredBtn);
+    expect(authoredBtn).toHaveAttribute("aria-current", "page");
+    expect(authoredBtn).toHaveClass("text-text-primary");
+    expect(allBtn).toHaveClass("text-text-muted");
   });
 });

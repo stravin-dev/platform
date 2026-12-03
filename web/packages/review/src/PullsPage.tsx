@@ -21,8 +21,10 @@ import {
 import { PRDetailView, type PRDetailTab } from "./PRDetailView";
 import {
   PullRequestListRow,
+  PullRequestSidebarIcon,
   summarizeLatestCommitChecks,
   type LatestCommitCheckSummary,
+  type PullRequestSidebarView,
 } from "./PullRequestListRow";
 import {
   parseTimestampMs,
@@ -41,7 +43,7 @@ export interface PullsPageProps {
   buildPrCommitUrl?: (prId: string, sha: string) => string;
 }
 
-type SidebarView = "all" | "authored" | "involves" | "review_requests";
+type SidebarView = PullRequestSidebarView;
 type StateTab = "OPEN" | "CLOSED" | "MERGED" | "ALL";
 type ReviewFilter = "ALL" | "READY" | "DRAFT" | "VERIFIED" | "NEEDS_REBASE";
 type SortOrder =
@@ -591,7 +593,10 @@ export function PullsPage({
                     : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
                 }`}
               >
-                <span className="truncate">{view.label}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <PullRequestSidebarIcon view={view.id} />
+                  <span className="truncate">{view.label}</span>
+                </span>
                 <span className="shrink-0 font-mono text-xs text-text-muted">
                   {sidebarCounts[view.id]}
                 </span>

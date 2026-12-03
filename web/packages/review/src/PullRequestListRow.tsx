@@ -20,6 +20,66 @@ import {
 
 export { summarizeLatestCommitChecks, type LatestCommitCheckSummary };
 
+export type PullRequestSidebarView = "all" | "authored" | "involves" | "review_requests";
+
+export function PullRequestSidebarIcon({ view }: { view: PullRequestSidebarView }) {
+  const cls = "h-4 w-4 shrink-0";
+  switch (view) {
+    case "all":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="4.5" cy="3.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <circle cx="4.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <circle cx="11.5" cy="12.5" r="1.5" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M4.5 5V11M11.5 11V6.25C11.5 4.8 10.35 3.5 8.9 3.5H7.75M9.25 2L7.75 3.5L9.25 5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "authored":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="8" cy="5.25" r="2.75" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M3 13.5C3.4 10.9 5.45 9.5 8 9.5C10.55 9.5 12.6 10.9 13 13.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "involves":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <circle cx="8" cy="8" r="2.25" stroke="currentColor" strokeWidth="1.3" />
+          <path
+            d="M10.25 8V8.75C10.25 9.75 11 10.5 12 10.5C13 10.5 13.75 9.6 13.75 8C13.75 4.82 11.18 2.25 8 2.25C4.82 2.25 2.25 4.82 2.25 8C2.25 11.18 4.82 13.75 8 13.75C9.3 13.75 10.5 13.32 11.45 12.6"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "review_requests":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
+          <path
+            d="M1.75 8C2.9 5.35 5.25 3.75 8 3.75C10.75 3.75 13.1 5.35 14.25 8C13.1 10.65 10.75 12.25 8 12.25C5.25 12.25 2.9 10.65 1.75 8Z"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+          <circle cx="8" cy="8" r="2" stroke="currentColor" strokeWidth="1.3" />
+        </svg>
+      );
+  }
+}
+
 export interface PullRequestListRowProps {
   pr: PullRequest;
   checkSummary?: LatestCommitCheckSummary | null;
