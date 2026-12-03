@@ -560,11 +560,22 @@ describe("OrgProfilePage", () => {
       </AuthProvider>,
     );
 
-    expect(await screen.findByText("DNS Verified")).toBeInTheDocument();
+    expect(await screen.findByText("Top Languages")).toBeInTheDocument();
     expect(container.querySelector("header")).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Organization sections" })).toBeNull();
-    expect(screen.getByText("Top Languages")).toBeInTheDocument();
     expect(screen.getByText("Run: Passing")).toBeInTheDocument();
+
+    // Right column: Verified Domain & Auth box is removed; People box keeps heading, count, and avatars without "View all"
+    expect(screen.queryByText(/Verified Domain/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("DNS Verified")).not.toBeInTheDocument();
+    expect(screen.queryByText("Unverified")).not.toBeInTheDocument();
+    const peopleCard = screen.getByRole("region", { name: "People" });
+    expect(within(peopleCard).getByRole("heading", { name: "People" })).toBeInTheDocument();
+    expect(within(peopleCard).getByText("6")).toBeInTheDocument();
+    expect(within(peopleCard).getByTitle("Ben Wart (@benwart)")).toBeInTheDocument();
+    expect(within(peopleCard).getByTitle("Elena Lin (@elena)")).toBeInTheDocument();
+    expect(within(peopleCard).queryByText(/View all/i)).not.toBeInTheDocument();
+    expect(within(peopleCard).queryByRole("button", { name: /View all/i })).not.toBeInTheDocument();
 
     // Filter repos by language using custom SelectMenu
     const langTrigger = screen.getByRole("button", { name: "Filter by language" });
