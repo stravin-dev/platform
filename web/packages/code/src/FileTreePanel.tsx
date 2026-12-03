@@ -480,8 +480,8 @@ export function FileTreePanel({
         data-theme={resolvedTheme}
         className="flex h-full flex-col overflow-hidden bg-surface"
       >
-        <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2.5">
-          <span className="truncate font-mono text-xs font-semibold text-text-primary">
+        <header className="flex min-h-[53px] items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2.5">
+          <span className="truncate font-display text-sm font-semibold text-text-primary">
             Files
           </span>
           <div className="flex items-center gap-2">
@@ -522,7 +522,7 @@ export function FileTreePanel({
           onClick={() => setCollapsed(false)}
           aria-label="Expand file tree"
           title="Show file tree"
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 font-mono text-xs text-text-muted transition-colors hover:border-link hover:text-text-primary"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 font-display text-xs font-semibold text-text-muted transition-colors hover:border-link hover:text-text-primary"
         >
           <span aria-hidden="true">▸</span>
           <span>Files</span>
@@ -546,8 +546,8 @@ export function FileTreePanel({
       }}
       className="hidden shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
-        <span className="truncate font-mono text-xs font-semibold text-text-primary">
+      <header className="flex min-h-[53px] items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2.5">
+        <span className="truncate font-display text-sm font-semibold text-text-primary">
           Files
         </span>
         <div className="flex items-center gap-2">

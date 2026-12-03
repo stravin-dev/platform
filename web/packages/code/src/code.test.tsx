@@ -4180,3 +4180,73 @@ describe("Per-repo persisted branch/ref behavior (#240)", () => {
     expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
   });
 });
+
+describe("FileTreePanel Files header font and height alignment (#353)", () => {
+  it("renders non-monospace Files header matching the file viewer header height in sidebar, drawer, and collapsed states", () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    const { rerender } = render(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const sidebarPanel = screen.getByTestId("file-tree-panel");
+    const sidebarHeader = sidebarPanel.querySelector("header");
+    expect(sidebarHeader).not.toBeNull();
+    expect(sidebarHeader!.className).toContain("min-h-[53px]");
+    const sidebarLabel = within(sidebarHeader!).getByText("Files");
+    expect(sidebarLabel.className).not.toContain("font-mono");
+    expect(sidebarLabel.className).toContain("font-display");
+
+    rerender(
+      <FileTreePanel
+        variant="drawer"
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        onSelectFile={vi.fn()}
+        onCloseDrawer={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const drawerPanel = screen.getByTestId("mobile-file-tree-panel");
+    const drawerHeader = drawerPanel.querySelector("header");
+    expect(drawerHeader).not.toBeNull();
+    expect(drawerHeader!.className).toContain("min-h-[53px]");
+    const drawerLabel = within(drawerHeader!).getByText("Files");
+    expect(drawerLabel.className).not.toContain("font-mono");
+    expect(drawerLabel.className).toContain("font-display");
+
+    rerender(
+      <FileTreePanel
+        org="stravin-dev"
+        repo="core"
+        activeRef="main"
+        currentPath="README.md"
+        rootEntries={SAMPLE_OVERVIEW.entries}
+        resolvedTheme="dark"
+        collapsed
+        onSelectFile={vi.fn()}
+        client={client}
+      />,
+    );
+
+    const expandBtn = screen.getByRole("button", { name: "Expand file tree" });
+    expect(expandBtn.className).not.toContain("font-mono");
+  });
+});

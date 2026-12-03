@@ -1900,7 +1900,7 @@ export function RepoOverviewPage({
                     activeFileViewMode === "blame" ? "overflow-visible" : "overflow-hidden"
                   }`}
                 >
-                <header className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface px-4 py-2.5">
+                <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface px-4 py-2.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                     {mobileTreeToggleButton}
                     {!blob.is_binary && !blob.is_svg && (
@@ -2160,7 +2160,7 @@ export function RepoOverviewPage({
                   aria-label={`File viewer for ${currentPath}`}
                   className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
                 >
-                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
+                  <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                       {mobileTreeToggleButton}
                       <span className="truncate font-mono font-semibold text-text-primary">
@@ -2176,7 +2176,7 @@ export function RepoOverviewPage({
                   data-testid="file-viewer-empty-state"
                   className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
                 >
-                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
+                  <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                       {mobileTreeToggleButton}
                       <span className="truncate font-mono font-semibold text-text-primary">
