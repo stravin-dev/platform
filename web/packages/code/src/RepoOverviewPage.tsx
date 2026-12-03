@@ -252,6 +252,8 @@ export function RepoOverviewPage({
 
   const [treeEntries, setTreeEntries] = useState<TreeEntryWithCommit[]>([]);
   const [treeCommit, setTreeCommit] = useState<VerifiedCommit | null>(null);
+  const [fileCommit, setFileCommit] = useState<VerifiedCommit | null>(null);
+  const [fileCommitLoading, setFileCommitLoading] = useState(false);
   const [blob, setBlob] = useState<RepoBlobResponse | null>(null);
   const [readme, setReadme] = useState<RepoReadmeResponse | null>(null);
   const [refs, setRefs] = useState<RefEntry[]>([]);
@@ -737,6 +739,41 @@ export function RepoOverviewPage({
   useEffect(() => {
     void loadOverview(initialRef);
   }, [loadOverview, initialRef, isAuthenticated]);
+
+  const hasOverview = Boolean(overview);
+  const overviewDefaultBranch = overview?.default_branch;
+
+  useEffect(() => {
+    if (
+      mode !== "blob" ||
+      !currentPath ||
+      !hasOverview ||
+      typeof client.getRepoCommits !== "function"
+    ) {
+      setFileCommit(null);
+      setFileCommitLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setFileCommit(null);
+    setFileCommitLoading(true);
+    const refParam = activeRef || overviewDefaultBranch || undefined;
+    client
+      .getRepoCommits(org, repo, { ref: refParam, path: currentPath, limit: 1 })
+      .then((res) => {
+        if (cancelled) return;
+        setFileCommit(res.commits?.[0] ?? null);
+        setFileCommitLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFileCommit(null);
+        setFileCommitLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, currentPath, activeRef, overviewDefaultBranch, hasOverview, org, repo, client]);
 
   const openTree = async (targetPath: string, targetRef = activeRef) => {
     setContentLoading(true);
@@ -1773,83 +1810,7 @@ export function RepoOverviewPage({
             </div>
           )}
 
-          {/* Path Breadcrumb (when in subdirectory or blob) */}
-          {pathSegments.length > 0 && (
-            <nav
-              aria-label="Repository path breadcrumb"
-              className="flex flex-wrap items-center gap-1.5 text-xs font-mono"
-            >
-              <button
-                type="button"
-                onClick={() => void openTree("")}
-                className="cursor-pointer font-semibold text-glacier-mint hover:underline"
-              >
-                {repo}
-              </button>
-              {pathSegments.map((seg, idx) => {
-                const segPath = pathSegments.slice(0, idx + 1).join("/");
-                const isLast = idx === pathSegments.length - 1;
-                return (
-                  <span key={segPath} className="inline-flex items-center gap-1.5">
-                    <span className="text-text-muted">/</span>
-                    {isLast ? (
-                      <span className="font-semibold text-text-primary">{seg}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void openTree(segPath)}
-                        className="cursor-pointer text-link hover:underline"
-                      >
-                        {seg}
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => void handleCopyPath(relativePath)}
-                aria-label={copiedPath ? "Copied path" : "Copy path"}
-                title={copiedPath ? "Copied" : "Copy path"}
-                data-copied={copiedPath ? "true" : undefined}
-                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-              >
-                {copiedPath ? (
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 16 16"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="text-strata-teal"
-                  >
-                    <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                  </svg>
-                ) : (
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 16 16"
-                    width="14"
-                    height="14"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-                    <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-                  </svg>
-                )}
-              </button>
-            </nav>
-          )}
-
-          {/* Root File Table OR Split File View (Persistent File Tree Sidebar + Blob Viewer / Empty State) (#54, #55, #178, #231) */}
+          {/* Root File Table OR Split File View (Persistent File Tree Sidebar + Path Bar + Latest File Commit + Blob Viewer) (#54, #55, #178, #231, #357) */}
           {isSplitFileView ? (
             <div className="flex flex-col lg:flex-row lg:items-start">
               <FileTreePanel
@@ -1893,86 +1854,231 @@ export function RepoOverviewPage({
                 </div>
               )}
 
-              {mode === "blob" && blob ? (
-                <section
-                  aria-label={`File viewer for ${blob.path}`}
-                  className={`min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface ${
-                    activeFileViewMode === "blame" ? "overflow-visible" : "overflow-hidden"
-                  }`}
-                >
-                <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface px-4 py-2.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                    {mobileTreeToggleButton}
-                    {!blob.is_binary && !blob.is_svg && (
-                      <div
-                        role="group"
-                        aria-label="File view mode"
-                        data-testid="file-view-mode-toggle"
-                        className="inline-flex h-7 shrink-0 items-stretch overflow-hidden rounded-md border border-border-subtle bg-canvas p-0.5 text-xs"
+              <div className="flex min-w-0 flex-1 flex-col gap-3">
+                {/* Top row: Path Breadcrumb + Copy button aligned with Files tree header (#357) */}
+                {pathSegments.length > 0 && (
+                  <nav
+                    aria-label="Repository path breadcrumb"
+                    data-testid="file-viewer-path-bar"
+                    className="flex min-h-[53px] flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void openTree("")}
+                      className="cursor-pointer font-semibold text-glacier-mint hover:underline"
+                    >
+                      {repo}
+                    </button>
+                    {pathSegments.map((seg, idx) => {
+                      const segPath = pathSegments.slice(0, idx + 1).join("/");
+                      const isLast = idx === pathSegments.length - 1;
+                      return (
+                        <span key={segPath} className="inline-flex items-center gap-1.5">
+                          <span className="font-normal text-text-muted">/</span>
+                          {isLast ? (
+                            <span className="font-semibold text-text-primary">{seg}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void openTree(segPath)}
+                              className="cursor-pointer font-semibold text-link hover:underline"
+                            >
+                              {seg}
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPath(relativePath)}
+                      aria-label={copiedPath ? "Copied path" : "Copy path"}
+                      title={copiedPath ? "Copied" : "Copy path"}
+                      data-copied={copiedPath ? "true" : undefined}
+                      className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                    >
+                      {copiedPath ? (
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="text-strata-teal"
+                        >
+                          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                        </svg>
+                      ) : (
+                        <svg
+                          aria-hidden="true"
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+                          <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+                        </svg>
+                      )}
+                    </button>
+                  </nav>
+                )}
+
+                {/* Middle row: Single-line latest commit bar for the viewed file (#357) */}
+                {mode === "blob" && fileCommitLoading && !fileCommit && (
+                  <div
+                    data-testid="file-latest-commit-bar"
+                    data-loading="true"
+                    className="flex min-h-[44px] items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs text-text-muted"
+                  >
+                    <span>Loading latest commit…</span>
+                  </div>
+                )}
+                {mode === "blob" && fileCommit && (
+                  <div
+                    data-testid="file-latest-commit-bar"
+                    className="flex min-h-[44px] items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-4 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+                      <Avatar
+                        kind="user"
+                        src={commitAuthorAvatarUrl(
+                          fileCommit.author_name,
+                          fileCommit.author_email,
+                          fileCommit.author_avatar_url,
+                        )}
+                        name={fileCommit.author_name || "Unknown author"}
+                        size="xs"
+                      />
+                      <span className="shrink-0 font-mono font-semibold text-text-primary">
+                        {fileCommit.author_name}
+                      </span>
+                      <a
+                        href={buildCommitPath(org, repo, fileCommit.oid)}
+                        onClick={(e) => {
+                          if (
+                            !onNavigate ||
+                            e.metaKey ||
+                            e.ctrlKey ||
+                            e.shiftKey ||
+                            e.altKey ||
+                            e.button !== 0
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          onNavigate(buildCommitPath(org, repo, fileCommit.oid));
+                        }}
+                        className="min-w-0 truncate text-text-muted transition-colors hover:text-link hover:underline"
                       >
-                        {isMarkdownBlob && (
+                        <ConventionalTitle text={resolveCommitDisplayMessage(fileCommit).title} />
+                      </a>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <CommitShaActions
+                        org={org}
+                        repo={repo}
+                        oid={fileCommit.oid}
+                        shortOid={fileCommit.short_oid}
+                        onCommitClick={
+                          onNavigate
+                            ? () => onNavigate(buildCommitPath(org, repo, fileCommit.oid))
+                            : undefined
+                        }
+                      />
+                      {fileCommit.author_time && (
+                        <span className="shrink-0 whitespace-nowrap text-text-muted">
+                          {formatRelativeTime(fileCommit.author_time)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {mode === "blob" && blob ? (
+                  <section
+                    aria-label={`File viewer for ${blob.path}`}
+                    className={`min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface ${
+                      activeFileViewMode === "blame" ? "overflow-visible" : "overflow-hidden"
+                    }`}
+                  >
+                  <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface px-4 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                      {mobileTreeToggleButton}
+                      {!blob.is_binary && !blob.is_svg && (
+                        <div
+                          role="group"
+                          aria-label="File view mode"
+                          data-testid="file-view-mode-toggle"
+                          className="inline-flex h-7 shrink-0 items-stretch overflow-hidden rounded-md border border-border-subtle bg-canvas p-0.5 text-xs"
+                        >
+                          {isMarkdownBlob && (
+                            <button
+                              type="button"
+                              aria-pressed={activeFileViewMode === "preview"}
+                              onClick={() =>
+                                setFileViewOverride({ key: blobViewKey, mode: "preview" })
+                              }
+                              className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
+                                activeFileViewMode === "preview"
+                                  ? "bg-surface text-text-primary shadow-xs"
+                                  : "text-text-muted hover:text-text-primary"
+                              }`}
+                            >
+                              Preview
+                            </button>
+                          )}
                           <button
                             type="button"
-                            aria-pressed={activeFileViewMode === "preview"}
+                            aria-pressed={activeFileViewMode === "code"}
                             onClick={() =>
-                              setFileViewOverride({ key: blobViewKey, mode: "preview" })
+                              setFileViewOverride({ key: blobViewKey, mode: "code" })
                             }
                             className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
-                              activeFileViewMode === "preview"
+                              activeFileViewMode === "code"
                                 ? "bg-surface text-text-primary shadow-xs"
                                 : "text-text-muted hover:text-text-primary"
                             }`}
                           >
-                            Preview
+                            Code
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          aria-pressed={activeFileViewMode === "code"}
-                          onClick={() =>
-                            setFileViewOverride({ key: blobViewKey, mode: "code" })
-                          }
-                          className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
-                            activeFileViewMode === "code"
-                              ? "bg-surface text-text-primary shadow-xs"
-                              : "text-text-muted hover:text-text-primary"
-                          }`}
-                        >
-                          Code
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={activeFileViewMode === "blame"}
-                          onClick={() =>
-                            setFileViewOverride({ key: blobViewKey, mode: "blame" })
-                          }
-                          className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
-                            activeFileViewMode === "blame"
-                              ? "bg-surface text-text-primary shadow-xs"
-                              : "text-text-muted hover:text-text-primary"
-                          }`}
-                        >
-                          Blame
-                        </button>
-                      </div>
-                    )}
-                    <span className="truncate font-mono font-semibold text-text-primary">
-                      {blob.path}
-                    </span>
-                    <span className="text-text-muted">·</span>
-                    <span className="font-mono text-text-muted">
-                      {formatBytes(blob.size_bytes)}
-                    </span>
-                    {!blob.is_binary && !blob.is_svg && (
-                      <>
-                        <span className="text-text-muted">·</span>
-                        <span className="font-mono text-text-muted">
-                          {blobLines.length} lines
-                        </span>
-                      </>
-                    )}
-                    {blob.truncated && <Badge variant="warning">Truncated</Badge>}
-                  </div>
+                          <button
+                            type="button"
+                            aria-pressed={activeFileViewMode === "blame"}
+                            onClick={() =>
+                              setFileViewOverride({ key: blobViewKey, mode: "blame" })
+                            }
+                            className={`inline-flex cursor-pointer items-center rounded-[4px] px-2.5 font-medium transition-colors ${
+                              activeFileViewMode === "blame"
+                                ? "bg-surface text-text-primary shadow-xs"
+                                : "text-text-muted hover:text-text-primary"
+                            }`}
+                          >
+                            Blame
+                          </button>
+                        </div>
+                      )}
+                      {!blob.is_binary && !blob.is_svg && (
+                        <>
+                          <span className="font-mono text-text-muted">
+                            {blobLines.length} lines
+                          </span>
+                          <span className="text-text-muted">·</span>
+                        </>
+                      )}
+                      <span className="font-mono text-text-muted">
+                        {formatBytes(blob.size_bytes)}
+                      </span>
+                      {blob.truncated && <Badge variant="warning">Truncated</Badge>}
+                    </div>
 
                   <div className="flex shrink-0 items-center gap-2">
                     <div
@@ -2163,9 +2269,6 @@ export function RepoOverviewPage({
                   <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                       {mobileTreeToggleButton}
-                      <span className="truncate font-mono font-semibold text-text-primary">
-                        {currentPath}
-                      </span>
                     </div>
                   </header>
                   <div className="p-6 text-center text-xs text-text-muted">Loading file…</div>
@@ -2179,9 +2282,6 @@ export function RepoOverviewPage({
                   <header className="flex min-h-[53px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-4 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                       {mobileTreeToggleButton}
-                      <span className="truncate font-mono font-semibold text-text-primary">
-                        {currentPath}
-                      </span>
                     </div>
                   </header>
                   <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-6 py-12 text-center">
@@ -2201,6 +2301,7 @@ export function RepoOverviewPage({
                   </div>
                 </section>
               )}
+              </div>
 
               {outlineSymbolsOpen && blobPanelMode !== null && (
                 <FileOutlineSymbolsPanel

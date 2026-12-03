@@ -4250,3 +4250,172 @@ describe("FileTreePanel Files header font and height alignment (#353)", () => {
     expect(expandBtn.className).not.toContain("font-mono");
   });
 });
+
+describe("Repo file viewer top path bar and single-line latest commit bar (#357)", () => {
+  const FILE_COMMIT_OID = "f023e9f1234567890abcdef1234567890abcdef1";
+  const SAMPLE_FILE_COMMIT = {
+    oid: FILE_COMMIT_OID,
+    short_oid: "f023e9f",
+    author_name: "benwart",
+    author_email: "ben@stravin.dev",
+    author_time: "2026-11-27T10:00:00Z",
+    committer_name: "benwart",
+    committer_email: "ben@stravin.dev",
+    committer_time: "2026-11-27T10:00:00Z",
+    subject: "chore: add pre-commit config",
+    verified: true,
+    verification_status: "VERIFIED" as const,
+  };
+
+  function createFileViewerFetchMock(options?: {
+    commitsHandler?: (url: string) => Promise<Response>;
+  }) {
+    return vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/overview")) return jsonResponse(SAMPLE_OVERVIEW);
+      if (url.includes("/blob")) return jsonResponse(SAMPLE_TEXT_BLOB);
+      if (url.includes("/tree")) return jsonResponse(SAMPLE_SUBTREE);
+      if (url.includes("/commits")) {
+        if (options?.commitsHandler) return options.commitsHandler(url);
+        return jsonResponse({
+          ref: "main",
+          path: "cmd/main.go",
+          total_commits: 1,
+          commits: [SAMPLE_FILE_COMMIT],
+          has_more: false,
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+  }
+
+  it("renders path breadcrumb + copy above file box aligned with Files header, single-line commit bar below it, and removes duplicate path from file box header", async () => {
+    const fetchMock = createFileViewerFetchMock();
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    const fileViewer = await screen.findByLabelText("File viewer for cmd/main.go");
+    const pathBar = screen.getByRole("navigation", { name: "Repository path breadcrumb" });
+    const commitBar = await screen.findByTestId("file-latest-commit-bar");
+    const treePanel = screen.getByTestId("file-tree-panel");
+
+    // 1. Path bar sits in the right column alongside FileTreePanel, above commit bar & file viewer
+    expect(treePanel.contains(pathBar)).toBe(false);
+    expect(fileViewer.contains(pathBar)).toBe(false);
+    expect(
+      pathBar.compareDocumentPosition(commitBar) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      commitBar.compareDocumentPosition(fileViewer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Matches Files header height and font classes
+    expect(pathBar.className).toContain("min-h-[53px]");
+    expect(pathBar.className).toContain("items-center");
+    expect(pathBar.className).toContain("font-display");
+    expect(pathBar.className).toContain("text-sm");
+    expect(pathBar.className).toContain("font-semibold");
+    expect(pathBar.className).not.toContain("font-mono");
+    expect(within(pathBar).getByRole("button", { name: "core" })).toBeInTheDocument();
+    expect(within(pathBar).getByRole("button", { name: "cmd" })).toBeInTheDocument();
+    expect(within(pathBar).getByText("main.go")).toBeInTheDocument();
+    expect(within(pathBar).getByRole("button", { name: "Copy path" })).toBeInTheDocument();
+
+    // 2. Single-line latest-commit bar fetches commits filtered by path with limit=1
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/v1\/repos\/stravin-dev\/core\/commits\?.*ref=main.*path=cmd%2Fmain\.go.*limit=1/),
+      expect.anything(),
+    );
+    expect(commitBar.className).toContain("rounded-lg");
+    expect(commitBar.className).toContain("border-border-subtle");
+    expect(commitBar.className).toContain("bg-surface");
+    expect(within(commitBar).getByText("benwart")).toBeInTheDocument();
+    const subjectLink = within(commitBar).getByRole("link", {
+      name: /add pre-commit config/i,
+    });
+    expect(subjectLink).toHaveAttribute(
+      "href",
+      `/stravin-dev/core/commit/${FILE_COMMIT_OID}`,
+    );
+    fireEvent.click(subjectLink);
+    expect(onNavigate).toHaveBeenCalledWith(`/stravin-dev/core/commit/${FILE_COMMIT_OID}`);
+
+    // Stravin-styled CommitShaActions pill + relative timestamp
+    const shaLink = within(commitBar).getByRole("link", { name: "f023e9f" });
+    expect(shaLink).toHaveAttribute("href", `/stravin-dev/core/commit/${FILE_COMMIT_OID}`);
+    expect(
+      within(commitBar).getByRole("button", { name: "Copy full commit SHA" }),
+    ).toBeInTheDocument();
+    expect(commitBar.textContent).toMatch(/ago|just now/);
+
+    // 3. File box header has mode toggle, metadata, actions — and NO duplicate path or Copy path button
+    const fileBoxHeader = fileViewer.querySelector("header");
+    expect(fileBoxHeader).not.toBeNull();
+    expect(within(fileBoxHeader!).getByTestId("file-view-mode-toggle")).toBeInTheDocument();
+    expect(within(fileBoxHeader!).getByText(/3 lines/i)).toBeInTheDocument();
+    expect(within(fileBoxHeader!).getByText("42 B")).toBeInTheDocument();
+    expect(within(fileBoxHeader!).getByTestId("file-blob-actions")).toBeInTheDocument();
+    expect(within(fileBoxHeader!).queryByText("cmd/main.go")).not.toBeInTheDocument();
+    expect(
+      within(fileBoxHeader!).queryByRole("button", { name: "Copy path" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("handles loading and missing file commit gracefully without errors or layout shift", async () => {
+    let resolveCommits!: (res: Response) => void;
+    const commitsPromise = new Promise<Response>((resolve) => {
+      resolveCommits = resolve;
+    });
+
+    const fetchMock = createFileViewerFetchMock({
+      commitsHandler: () => commitsPromise,
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        client={client}
+      />,
+    );
+
+    await screen.findByLabelText("File viewer for cmd/main.go");
+
+    // Loading state renders a placeholder bar with matching height
+    const loadingBar = screen.getByTestId("file-latest-commit-bar");
+    expect(loadingBar).toHaveAttribute("data-loading", "true");
+    expect(loadingBar.className).toContain("min-h-[44px]");
+
+    // Resolve with empty commits -> bar disappears cleanly with no error alert
+    resolveCommits(
+      jsonResponse({
+        ref: "main",
+        path: "cmd/main.go",
+        total_commits: 0,
+        commits: [],
+        has_more: false,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("file-latest-commit-bar")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
