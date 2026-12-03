@@ -2,6 +2,14 @@ export { UserProfilePage, type UserProfilePageProps } from "./UserProfilePage";
 export { OrgProfilePage, type OrgProfilePageProps } from "./OrgProfilePage";
 export { OrgPullsTab, type OrgPullsTabProps } from "./OrgPullsTab";
 export {
+  PeopleListView,
+  sortPeopleEntries,
+  type OrgPersonEntry,
+  type PeopleListViewProps,
+  type PeopleSidebarFilter,
+  type PeopleSortOrder,
+} from "./PeopleListView";
+export {
   RepositoriesListView,
   type RepoSidebarFilter,
   type RepoSortOrder,

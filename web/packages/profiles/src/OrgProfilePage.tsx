@@ -25,7 +25,6 @@ import {
 import {
   DeleteOrgModal,
   InviteMemberModal,
-  ORG_ROLES,
   ORG_SLASH_HINT,
   blockSlashKeyDown,
   canCreateRepoWithRole,
@@ -35,7 +34,7 @@ import {
   validateOrgSlug,
 } from "./OrgLifecycleModals";
 import { OrgPullsTab } from "./OrgPullsTab";
-import { PermissionProvenanceBadge } from "./PermissionProvenanceBadge";
+import { PeopleListView } from "./PeopleListView";
 import {
   RepositoriesListView,
   resolveRepoOwnerPath,
@@ -880,190 +879,25 @@ export function OrgProfilePage({
       )}
 
       {effectiveTab === "people" && (
-        <div className="space-y-5">
-          {memberError && (
-            <div
-              role="alert"
-              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-            >
-              {memberError}
-            </div>
-          )}
-
-          <section className="rounded-lg border border-border-subtle bg-surface">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
-              <h2 className="font-display text-sm font-semibold text-text-primary">
-                Organization Members ({members.length})
-              </h2>
-              {isAdmin && !isPersonalOrg && (
-                <Button size="sm" variant="secondary" onClick={() => setInviteModalOpen(true)}>
-                  Invite member
-                </Button>
-              )}
-            </div>
-            {members.length === 0 ? (
-              <div className="p-6">
-                <EmptyState
-                  title="No visible members"
-                  description="Public organization members will appear here."
-                />
-              </div>
-            ) : (
-              <ul className="divide-y divide-border-subtle">
-                {members.map((m) => {
-                  const normalizedRole = (m.role ?? "read").toLowerCase() as OrgRole;
-                  const isSelfMember =
-                    session.authenticated &&
-                    m.username.toLowerCase() === session.username?.toLowerCase();
-                  const isSoleOwner = normalizedRole === "owner" && ownerCount <= 1;
-                  const canManageMember =
-                    !isPersonalOrg &&
-                    (isOwner ||
-                      (isAdmin && normalizedRole !== "owner") ||
-                      isSelfMember);
-                  const busy = memberBusy === m.username;
-                  const roleOptions = isOwner
-                    ? ORG_ROLES
-                    : ORG_ROLES.filter((r) => r !== "owner");
-
-                  return (
-                    <li
-                      key={m.principal_id}
-                      className="flex flex-col justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => go(`/${encodeURIComponent(m.username)}`)}
-                        className="flex cursor-pointer items-center gap-3 text-left"
-                      >
-                        <Avatar
-                          kind="user"
-                          src={m.avatar_url}
-                          seed={m.username}
-                          name={m.display_name || m.username}
-                          size="lg"
-                        />
-                        <div>
-                          <div className="text-sm font-medium text-text-primary hover:text-link">
-                            {m.display_name || m.username}
-                          </div>
-                          <div className="font-mono text-xs text-text-muted">@{m.username}</div>
-                        </div>
-                      </button>
-
-                      <div className="flex flex-col items-start gap-1.5 sm:items-end">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {canManageMember ? (
-                            <>
-                              <select
-                                aria-label={`Role for ${m.username}`}
-                                value={ORG_ROLES.includes(normalizedRole) ? normalizedRole : "read"}
-                                disabled={isSoleOwner || busy}
-                                title={
-                                  isSoleOwner
-                                    ? "Promote another member to Owner before demoting or leaving"
-                                    : undefined
-                                }
-                                onChange={(e) =>
-                                  void handleRoleChange(m, e.target.value as OrgRole)
-                                }
-                                className="rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary outline-none focus:border-link disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                {(isSoleOwner ? ORG_ROLES : roleOptions).map((r) => (
-                                  <option key={r} value={r}>
-                                    {r}
-                                  </option>
-                                ))}
-                              </select>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                disabled={isSoleOwner || busy}
-                                title={
-                                  isSoleOwner
-                                    ? "Promote another member to Owner before demoting or leaving"
-                                    : undefined
-                                }
-                                onClick={() => void handleRemoveMember(m)}
-                              >
-                                {isSelfMember ? "Leave organization" : "Remove"}
-                              </Button>
-                            </>
-                          ) : (
-                            <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
-                          )}
-                          <Badge variant="neutral">{m.visibility}</Badge>
-                          <PermissionProvenanceBadge
-                            entries={provenanceByPrincipal[m.principal_id]}
-                          />
-                        </div>
-                        {canManageMember && isSoleOwner && (
-                          <p className="text-[11px] text-accent-index">
-                            Promote another member to Owner before demoting or leaving
-                          </p>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {isAdmin && !isPersonalOrg && (
-            <section className="rounded-lg border border-border-subtle bg-surface">
-              <div className="border-b border-border-subtle px-4 py-3">
-                <h2 className="font-display text-sm font-semibold text-text-primary">
-                  Pending Invitations ({invitations.length})
-                </h2>
-              </div>
-              {invitations.length === 0 ? (
-                <div className="p-6">
-                  <EmptyState
-                    title="No pending invitations"
-                    description="Invite teammates by email. They will appear here until they accept or you revoke the invite."
-                  />
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-border-subtle text-[11px] uppercase tracking-wider text-text-muted">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">Email</th>
-                        <th className="px-4 py-2.5 font-medium">Role</th>
-                        <th className="px-4 py-2.5 font-medium">Expires</th>
-                        <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border-subtle">
-                      {invitations.map((inv) => (
-                        <tr key={inv.id}>
-                          <td className="px-4 py-3 font-mono text-text-primary">{inv.email}</td>
-                          <td className="px-4 py-3">
-                            <Badge variant="core">{inv.role}</Badge>
-                          </td>
-                          <td className="px-4 py-3 text-text-muted">
-                            {inv.expires_at ? inv.expires_at.slice(0, 10) : "—"}
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              disabled={inviteBusy === inv.id}
-                              onClick={() => void handleRevokeInvitation(inv.id)}
-                            >
-                              {inviteBusy === inv.id ? "Revoking…" : "Revoke"}
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          )}
-        </div>
+        <PeopleListView
+          members={members}
+          invitations={invitations}
+          provenanceByPrincipal={provenanceByPrincipal}
+          sectionLabel="Organization people"
+          searchPlaceholder={`Find a member or invitation in ${profile.slug}…`}
+          isPersonalOrg={isPersonalOrg}
+          isOwner={isOwner}
+          isAdmin={isAdmin}
+          ownerCount={ownerCount}
+          memberBusy={memberBusy}
+          inviteBusy={inviteBusy}
+          errorMessage={memberError}
+          onSelectMember={(m) => go(`/${encodeURIComponent(m.username)}`)}
+          onInviteMember={() => setInviteModalOpen(true)}
+          onRoleChange={handleRoleChange}
+          onRemoveMember={handleRemoveMember}
+          onRevokeInvitation={handleRevokeInvitation}
+        />
       )}
 
       {effectiveTab === "settings" && (
