@@ -1657,8 +1657,8 @@ describe("CreateOrgPage slash blocking", () => {
       "eng/payments",
     );
 
-    // Unchecking "Show child-of-child orgs" hides nested descendant
-    const toggle = within(overviewList).getByLabelText("Show child-of-child orgs");
+    // Unchecking "Show nested" hides nested descendant
+    const toggle = within(overviewList).getByLabelText("Show nested");
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(within(overviewList).getByTestId("sub-org-row-eng")).toBeInTheDocument();
@@ -1786,8 +1786,8 @@ describe("CreateOrgPage slash blocking", () => {
       "sub-org-row-zeta",
     ]);
 
-    // Toggle off Show child-of-child orgs -> hides Beta Payments
-    fireEvent.click(screen.getByLabelText("Show child-of-child orgs"));
+    // Toggle off Show nested -> hides Beta Payments
+    fireEvent.click(screen.getByLabelText("Show nested"));
     expect(getRowOrder()).toEqual(["sub-org-row-alpha", "sub-org-row-zeta"]);
 
     // Click Nested sub-orgs in sidebar -> re-enables nested & shows only Beta Payments
@@ -1887,7 +1887,8 @@ describe("CreateOrgPage slash blocking", () => {
     expect(
       within(subOrgsSection).getAllByRole("button", { name: "New sub-organization" }).length,
     ).toBeGreaterThanOrEqual(1);
-    expect(within(subOrgsSection).getByLabelText("Show child-of-child orgs")).toBeInTheDocument();
+    expect(within(subOrgsSection).getByLabelText("Show nested")).toBeInTheDocument();
+    expect(within(screen.getByTestId("repos-list-header")).getByLabelText("Show nested")).toBeInTheDocument();
     expect(
       within(subOrgsSection).queryByRole("button", { name: /view all|show all sub-organizations/i }),
     ).toBeNull();
@@ -1916,7 +1917,7 @@ describe("CreateOrgPage slash blocking", () => {
     const sidebar = await screen.findByTestId("repos-filter-sidebar");
     expect(requestedUrls.some((u) => u.includes("/api/v1/orgs/stravin-dev/repos?recursive=true"))).toBe(true);
 
-    const toggle = screen.getByLabelText("Show sub-org repositories");
+    const toggle = screen.getByLabelText("Show nested");
     expect(toggle).toBeChecked();
     expect(within(sidebar).getByRole("button", { name: /All\s*3/i })).toBeInTheDocument();
     expect(within(sidebar).getByRole("button", { name: /Private\s*1/i })).toBeInTheDocument();
@@ -2150,10 +2151,10 @@ describe("CreateOrgPage slash blocking", () => {
     const searchInput = within(subOrgsSection).getByLabelText("Find an organization");
     expect(searchInput).toHaveAttribute("placeholder", "Find an organization in stravin-dev…");
 
-    // Bordered list header bar with count, child-of-child toggle, and Sort SelectMenu
+    // Bordered list header bar with count, nested toggle, and Sort SelectMenu
     const listHeader = within(subOrgsSection).getByTestId("sub-orgs-list-header");
     expect(within(listHeader).getByText("3 organizations")).toBeInTheDocument();
-    const toggle = within(listHeader).getByLabelText("Show child-of-child orgs");
+    const toggle = within(listHeader).getByLabelText("Show nested");
     expect(toggle).toBeChecked();
 
     const getRowOrder = () =>
@@ -2194,7 +2195,7 @@ describe("CreateOrgPage slash blocking", () => {
       "sub-org-row-zeta",
     ]);
 
-    // Unchecking Show child-of-child orgs hides nested descendant
+    // Unchecking Show nested hides nested descendant
     fireEvent.click(toggle);
     expect(getRowOrder()).toEqual(["sub-org-row-alpha", "sub-org-row-zeta"]);
   });

@@ -542,7 +542,7 @@ export function RepositoriesListView({
                   onChange={(e) => handleToggleSubOrgRepos(e.target.checked)}
                   className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
                 />
-                <span>Show sub-org repositories</span>
+                <span>Show nested</span>
               </label>
             )}
             <SelectMenu

@@ -451,7 +451,7 @@ export function SubOrgsListView({
             onChange={(e) => handleToggleShowNested(e.target.checked)}
             className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
           />
-          <span>Show child-of-child orgs</span>
+          <span>Show nested</span>
         </label>
         <SelectMenu
           ariaLabel="Sort organizations"
