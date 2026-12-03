@@ -847,3 +847,40 @@ func TestListOrgChildrenRecursiveAndViewerRole(t *testing.T) {
 		t.Fatalf("include_descendants=true children: expected 3, got %d", len(got))
 	}
 }
+
+func TestOrganizations_MarkdownDescriptionLengthLimit(t *testing.T) {
+	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
+	svc, handler := newProfileTestHarness(t, now)
+
+	_, ownerTok := createUserAndSession(t, svc, "acme", "owner")
+
+	longMarkdown := "## Overview\n\n" + strings.Repeat("Stravin builds fast Git infrastructure. ", 30)
+	if len(longMarkdown) <= maxBioRunes {
+		t.Fatalf("test fixture must exceed maxBioRunes (%d), got %d", maxBioRunes, len(longMarkdown))
+	}
+
+	rec := doAuthJSONReq(t, handler, http.MethodPost, "/v1/orgs", "acme", ownerTok, map[string]any{
+		"slug":         "markdown-org",
+		"display_name": "Markdown Org",
+		"description":  longMarkdown,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create org with markdown description (>500 chars) = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	updatedMarkdown := "## Updated\n\n" + strings.Repeat("**bold** item\n", 100)
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/markdown-org", "acme", ownerTok, map[string]any{
+		"description": updatedMarkdown,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch org with markdown description = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	tooLong := strings.Repeat("a", maxOrgDescriptionRunes+1)
+	rec = doAuthJSONReq(t, handler, http.MethodPatch, "/v1/orgs/markdown-org", "acme", ownerTok, map[string]any{
+		"description": tooLong,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for description exceeding %d runes, got %d: %s", maxOrgDescriptionRunes, rec.Code, rec.Body.String())
+	}
+}

@@ -2187,4 +2187,118 @@ describe("CreateOrgPage slash blocking", () => {
     fireEvent.click(toggle);
     expect(getRowOrder()).toEqual(["sub-org-row-alpha", "sub-org-row-zeta"]);
   });
+
+  it("renders org description as safe Markdown under a Description header above Sub-organizations (#332)", async () => {
+    const markdownDesc = [
+      "### Welcome to Stravin",
+      "",
+      "Building **fast** Git infrastructure with [docs](https://stravin.dev/docs) and [bad](javascript:alert(1)).",
+      "",
+      "- Multi-region storage",
+      "- Code review",
+    ].join("\n");
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, description: markdownDesc });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} />
+      </AuthProvider>,
+    );
+
+    const descSection = await screen.findByRole("region", { name: "Description" });
+    const subOrgsSection = screen.getByRole("region", { name: "Sub-organizations" });
+
+    // Description section and header appear above Sub-organizations section and header
+    expect(
+      descSection.compareDocumentPosition(subOrgsSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const descHeading = within(descSection).getByRole("heading", { level: 2, name: "Description" });
+    const subOrgsHeading = within(subOrgsSection).getByRole("heading", {
+      level: 2,
+      name: "Sub-organizations",
+    });
+    expect(
+      descHeading.compareDocumentPosition(subOrgsHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Markdown elements rendered safely
+    expect(within(descSection).getByRole("heading", { name: "Welcome to Stravin" })).toBeInTheDocument();
+    expect(within(descSection).getByText("fast").tagName).toBe("STRONG");
+    const docsLink = within(descSection).getByRole("link", { name: "docs" });
+    expect(docsLink).toHaveAttribute("href", "https://stravin.dev/docs");
+    expect(within(descSection).queryByRole("link", { name: "bad" })).toBeNull();
+    expect(within(descSection).getByText("Multi-region storage")).toBeInTheDocument();
+    expect(within(descSection).getByText("Code review")).toBeInTheDocument();
+  });
+
+  it.each(["", "   \n\t  "])(
+    "omits the Description section on Org Overview when description is empty or whitespace (%j) (#332)",
+    async (emptyDesc) => {
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/me")) {
+          return jsonResponse({ authenticated: false });
+        }
+        if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+          return jsonResponse({ ...SAMPLE_ORG, description: emptyDesc });
+        }
+        if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+          return jsonResponse({ repositories: SAMPLE_REPOS });
+        }
+        if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+          return jsonResponse({ members: SAMPLE_MEMBERS });
+        }
+        if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+          return jsonResponse({ teams: SAMPLE_TEAMS });
+        }
+        if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+          return jsonResponse({ invitations: [] });
+        }
+        if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+          return jsonResponse({ organizations: [] });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+      render(
+        <AuthProvider client={client}>
+          <OrgProfilePage org="stravin-dev" client={client} />
+        </AuthProvider>,
+      );
+
+      await screen.findByRole("region", { name: "Sub-organizations" });
+      expect(screen.queryByRole("region", { name: "Description" })).toBeNull();
+      expect(screen.queryByTestId("org-description-markdown")).toBeNull();
+    },
+  );
 });

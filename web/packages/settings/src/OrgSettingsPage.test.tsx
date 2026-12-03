@@ -290,4 +290,67 @@ describe("OrgSettingsPage", () => {
     const generalBtn = within(sidebar).getByRole("button", { name: "General" });
     expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
   });
+
+  it("edits org description with Write/Preview Markdown tabs and persists via PATCH (#332)", async () => {
+    const { client, fetchMock } = makeClient({
+      description: "Initial **org** description",
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" />
+      </AuthProvider>,
+    );
+
+    const descInput = await screen.findByLabelText("Description");
+    expect(descInput).toHaveValue("Initial **org** description");
+
+    const tablist = screen.getByRole("tablist", { name: "Description editor mode" });
+    const writeTab = within(tablist).getByRole("tab", { name: "Write" });
+    const previewTab = within(tablist).getByRole("tab", { name: "Preview" });
+    expect(writeTab).toHaveAttribute("aria-selected", "true");
+    expect(previewTab).toHaveAttribute("aria-selected", "false");
+
+    const markdown = "## About Us\n\nWe build **Stravin** at [stravin.dev](https://stravin.dev).";
+    fireEvent.change(descInput, { target: { value: markdown } });
+
+    const saveBtn = screen.getByRole("button", { name: "Save" });
+    expect(saveBtn).toBeEnabled();
+
+    // Switch to Preview tab and verify rendered Markdown
+    fireEvent.click(previewTab);
+    expect(previewTab).toHaveAttribute("aria-selected", "true");
+    const preview = screen.getByTestId("org-description-preview");
+    expect(within(preview).getByRole("heading", { name: "About Us" })).toBeInTheDocument();
+    expect(within(preview).getByText("Stravin").tagName).toBe("STRONG");
+    expect(within(preview).getByRole("link", { name: "stravin.dev" })).toHaveAttribute(
+      "href",
+      "https://stravin.dev",
+    );
+
+    // Switch back to Write tab and verify value is preserved
+    fireEvent.click(writeTab);
+    expect(screen.getByLabelText("Description")).toHaveValue(markdown);
+
+    // Save and verify PATCH payload persists the Markdown description
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Saved general organization settings.",
+      );
+    });
+    expect(saveBtn).toBeDisabled();
+
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/api/v1/orgs/stravin-dev" && init?.method === "PATCH",
+    );
+    expect(patchCall).toBeDefined();
+    const sentBody = JSON.parse(String(patchCall?.[1]?.body));
+    expect(sentBody.description).toBe(markdown);
+
+    // Empty description preview shows fallback message
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "   " } });
+    fireEvent.click(previewTab);
+    expect(within(screen.getByTestId("org-description-preview")).getByText("Nothing to preview")).toBeInTheDocument();
+  });
 });

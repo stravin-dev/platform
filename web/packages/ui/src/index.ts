@@ -341,6 +341,12 @@ export {
 } from "./MarkdownContent";
 
 export {
+  MarkdownEditor,
+  type MarkdownEditorMode,
+  type MarkdownEditorProps,
+} from "./MarkdownEditor";
+
+export {
   DOCUMENT_TITLE_SEPARATOR,
   DOCUMENT_TITLE_SUFFIX,
   formatDocumentTitle,

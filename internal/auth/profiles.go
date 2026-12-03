@@ -18,6 +18,7 @@ import (
 
 const (
 	maxBioRunes            = 500
+	maxOrgDescriptionRunes = 10000
 	maxShortFieldRunes     = 120
 	maxPinnedRepos         = 6
 	contributionWindowDays = 364 // 365 days inclusive (52 weeks + 1 day)
@@ -360,20 +361,24 @@ func validatePinnedRepos(repos []string) ([]string, error) {
 	return out, nil
 }
 
-func validateLongText(field, raw string) (string, error) {
+func validateMaxRunes(field, raw string, maxRunes int) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	if utf8.RuneCountInString(trimmed) > maxBioRunes {
-		return "", fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidInput, field, maxBioRunes)
+	if utf8.RuneCountInString(trimmed) > maxRunes {
+		return "", fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidInput, field, maxRunes)
 	}
 	return trimmed, nil
 }
 
+func validateLongText(field, raw string) (string, error) {
+	return validateMaxRunes(field, raw, maxBioRunes)
+}
+
+func validateOrgDescription(raw string) (string, error) {
+	return validateMaxRunes("description", raw, maxOrgDescriptionRunes)
+}
+
 func validateShortText(field, raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if utf8.RuneCountInString(trimmed) > maxShortFieldRunes {
-		return "", fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidInput, field, maxShortFieldRunes)
-	}
-	return trimmed, nil
+	return validateMaxRunes(field, raw, maxShortFieldRunes)
 }
 
 func validateOrgDisplayName(raw string) (string, error) {
@@ -941,7 +946,7 @@ func (s *Service) CreateOrganization(ctx context.Context, callerPrincipalID stri
 	if displayName == "" {
 		displayName = slug
 	}
-	desc, err := validateLongText("description", req.Description)
+	desc, err := validateOrgDescription(req.Description)
 	if err != nil {
 		return OrganizationView{}, err
 	}
@@ -1344,7 +1349,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, orgRef, callerPrincipa
 		org.DisplayName = v
 	}
 	if req.Description != nil {
-		v, err := validateLongText("description", *req.Description)
+		v, err := validateOrgDescription(*req.Description)
 		if err != nil {
 			return OrganizationView{}, err
 		}

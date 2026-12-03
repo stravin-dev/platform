@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  MarkdownContent,
   apiClient,
   encodePathSegments,
   formatDocumentTitle,
@@ -659,6 +660,21 @@ export function OrgProfilePage({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_250px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
           {/* Left Main Column */}
           <div className="min-w-0 space-y-5">
+            {/* Organization Description */}
+            {profile.description?.trim() && (
+              <section aria-label="Description" className="space-y-3">
+                <h2 className="font-display text-sm font-semibold text-text-primary">
+                  Description
+                </h2>
+                <div
+                  data-testid="org-description-markdown"
+                  className="rounded-lg border border-border-subtle bg-surface p-4"
+                >
+                  <MarkdownContent content={profile.description} />
+                </div>
+              </section>
+            )}
+
             {/* Sub-Organizations (Nested Org Hierarchy — layers 1–3) */}
             {supportsSubOrgs && renderSubOrgsList(false)}
 
