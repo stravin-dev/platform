@@ -2042,4 +2042,149 @@ describe("CreateOrgPage slash blocking", () => {
     fireEvent.click(coreCard, { metaKey: true });
     expect(onNavigate).not.toHaveBeenCalled();
   });
+
+  it("renders matching header, search bar, and list header bar for Sub-organizations on Overview (#330)", async () => {
+    const subOrgs: OrganizationView[] = [
+      {
+        ...SAMPLE_ORG,
+        id: "org-zeta",
+        parent_id: SAMPLE_ORG.id,
+        depth: 1,
+        full_path: "stravin-dev/zeta",
+        slug: "zeta",
+        display_name: "Zeta Platform",
+        description: "Core services",
+        repo_count: 3,
+        last_commit_at: "2026-12-02T11:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+        viewer_role: "admin",
+      },
+      {
+        ...SAMPLE_ORG,
+        id: "org-alpha",
+        parent_id: SAMPLE_ORG.id,
+        depth: 1,
+        full_path: "stravin-dev/alpha",
+        slug: "alpha",
+        display_name: "Alpha Ops",
+        description: "Operations and SRE",
+        repo_count: 0,
+        updated_at: "2026-11-15T00:00:00Z",
+        viewer_role: "read",
+      },
+      {
+        ...SAMPLE_ORG,
+        id: "org-payments",
+        parent_id: "org-zeta",
+        depth: 2,
+        full_path: "stravin-dev/zeta/payments",
+        slug: "payments",
+        display_name: "Beta Payments",
+        description: "Billing pipelines",
+        repo_count: 1,
+        last_commit_at: "2026-12-01T10:00:00Z",
+        updated_at: "2026-11-20T00:00:00Z",
+        viewer_role: "owner",
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, depth: 0, full_path: "stravin-dev" });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: subOrgs });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="overview" client={client} />
+      </AuthProvider>,
+    );
+
+    const subOrgsSection = await screen.findByRole("region", { name: "Sub-organizations" });
+
+    // Overview mode hides the 210px left sidebar
+    expect(within(subOrgsSection).queryByTestId("sub-orgs-filter-sidebar")).toBeNull();
+
+    // Matching top heading row (Sub-organizations + New sub-organization button)
+    const headerRow = within(subOrgsSection).getByTestId("sub-orgs-header-row");
+    expect(within(headerRow).getByTestId("sub-orgs-section-heading")).toHaveTextContent(
+      "Sub-organizations",
+    );
+    expect(
+      within(headerRow).getByRole("button", { name: "New sub-organization" }),
+    ).toBeInTheDocument();
+
+    // Full-width search bar above bordered list card
+    const searchInput = within(subOrgsSection).getByLabelText("Find an organization");
+    expect(searchInput).toHaveAttribute("placeholder", "Find an organization in stravin-dev…");
+
+    // Bordered list header bar with count, child-of-child toggle, and Sort SelectMenu
+    const listHeader = within(subOrgsSection).getByTestId("sub-orgs-list-header");
+    expect(within(listHeader).getByText("3 organizations")).toBeInTheDocument();
+    const toggle = within(listHeader).getByLabelText("Show child-of-child orgs");
+    expect(toggle).toBeChecked();
+
+    const getRowOrder = () =>
+      Array.from(
+        within(subOrgsSection)
+          .getByTestId("overview-sub-orgs-list")
+          .querySelectorAll("li[data-testid^='sub-org-row-']"),
+      ).map((el) => el.getAttribute("data-testid"));
+
+    // Default sort: Most recent commits
+    expect(getRowOrder()).toEqual([
+      "sub-org-row-zeta",
+      "sub-org-row-payments",
+      "sub-org-row-alpha",
+    ]);
+
+    // Switch sort to Name
+    fireEvent.click(within(listHeader).getByRole("button", { name: "Sort organizations" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name" }));
+    expect(getRowOrder()).toEqual([
+      "sub-org-row-alpha",
+      "sub-org-row-payments",
+      "sub-org-row-zeta",
+    ]);
+
+    // Search filters by description and updates count + Clear filters
+    fireEvent.change(searchInput, { target: { value: "billing" } });
+    expect(within(listHeader).getByText("1 of 3 organizations")).toBeInTheDocument();
+    expect(getRowOrder()).toEqual(["sub-org-row-payments"]);
+
+    // Non-matching search shows empty state with Clear filters
+    fireEvent.change(searchInput, { target: { value: "nonexistent-org" } });
+    expect(within(subOrgsSection).getByText("No matching organizations")).toBeInTheDocument();
+    fireEvent.click(within(listHeader).getByRole("button", { name: "Clear filters" }));
+    expect(getRowOrder()).toEqual([
+      "sub-org-row-alpha",
+      "sub-org-row-payments",
+      "sub-org-row-zeta",
+    ]);
+
+    // Unchecking Show child-of-child orgs hides nested descendant
+    fireEvent.click(toggle);
+    expect(getRowOrder()).toEqual(["sub-org-row-alpha", "sub-org-row-zeta"]);
+  });
 });
