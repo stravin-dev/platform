@@ -36,22 +36,9 @@ export function computeFileTreeHeight(
   return Math.max(minHeight, available);
 }
 
-const FILE_TREE_SEARCH_UNSAFE_CSS = `
+const FILE_TREE_HOST_UNSAFE_CSS = `
 :host {
   min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-}
-[data-file-tree-search-container] {
-  min-width: 0;
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-  padding-inline: var(--trees-padding-inline);
-}
-[data-file-tree-search-input] {
-  min-width: 0;
-  width: 100%;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -267,8 +254,8 @@ export function FileTreePanel({
     initialExpandedPaths,
     initialSelectedPaths: currentPath && currentPathKind === "file" ? [currentPath] : [],
     flattenEmptyDirectories: true,
-    search: true,
-    unsafeCSS: FILE_TREE_SEARCH_UNSAFE_CSS,
+    search: false,
+    unsafeCSS: FILE_TREE_HOST_UNSAFE_CSS,
     onSelectionChange: handleSelectionChange,
   });
 
@@ -364,7 +351,6 @@ export function FileTreePanel({
   useEffect(() => {
     return model.subscribe(() => {
       const activeSession = getOrCreateFileTreeSessionState(cacheKeyRef.current);
-      const isSearching = Boolean(model.getSearchValue().trim());
       const count = model.getVisibleCount();
       const rows = model.getVisibleRows(0, count);
       for (const row of rows) {
@@ -372,22 +358,18 @@ export function FileTreePanel({
         const cleanDir = row.path.replace(/\/+$/, "");
         if (!cleanDir) continue;
         if (row.isExpanded) {
-          if (!isSearching) {
-            activeSession.expandedDirs.add(cleanDir);
-          }
+          activeSession.expandedDirs.add(cleanDir);
           if (!activeSession.loadedDirs.has(cleanDir)) {
             void loadDirectory(cleanDir);
           }
-        } else if (!isSearching) {
+        } else {
           activeSession.expandedDirs.delete(cleanDir);
         }
       }
-      if (!isSearching) {
-        for (const dir of Array.from(activeSession.expandedDirs)) {
-          const item = model.getItem(dir);
-          if (item && isDirectoryHandle(item) && !item.isExpanded()) {
-            activeSession.expandedDirs.delete(dir);
-          }
+      for (const dir of Array.from(activeSession.expandedDirs)) {
+        const item = model.getItem(dir);
+        if (item && isDirectoryHandle(item) && !item.isExpanded()) {
+          activeSession.expandedDirs.delete(dir);
         }
       }
     });
@@ -465,9 +447,6 @@ export function FileTreePanel({
         "--trees-selected-bg-override": "var(--color-surface)",
         "--trees-selected-fg-override": "var(--color-link)",
         "--trees-selected-focused-border-color-override": "var(--color-link)",
-        "--trees-search-bg-override": "var(--color-canvas)",
-        "--trees-input-bg-override": "var(--color-canvas)",
-        "--trees-search-fg-override": "var(--color-text-primary)",
         "--trees-border-radius-override": "0px",
       }) as CSSProperties,
     [resolvedTheme],
@@ -515,7 +494,7 @@ export function FileTreePanel({
         data-testid="file-tree-panel"
         data-collapsed="true"
         data-theme={resolvedTheme}
-        className="hidden items-start lg:sticky lg:top-16 lg:mr-4 lg:flex"
+        className="hidden min-h-[53px] items-center lg:sticky lg:top-16 lg:mr-4 lg:flex"
       >
         <button
           type="button"
@@ -544,9 +523,12 @@ export function FileTreePanel({
         width: `${resolvedWidth}px`,
         ...(panelHeight !== null ? { height: `${panelHeight}px` } : {}),
       }}
-      className="hidden shrink-0 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
+      className="hidden shrink-0 flex-col gap-3 lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
     >
-      <header className="flex min-h-[53px] items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2.5">
+      <header
+        data-testid="file-tree-header"
+        className="flex min-h-[53px] shrink-0 items-center justify-between gap-2 px-1"
+      >
         <span className="truncate font-display text-sm font-semibold text-text-primary">
           Files
         </span>
@@ -566,10 +548,15 @@ export function FileTreePanel({
         </div>
       </header>
       <div
-        data-testid="file-tree-scroll"
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
+        data-testid="file-tree-box"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface"
       >
-        <FileTree model={model} style={treeStyle} />
+        <div
+          data-testid="file-tree-scroll"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
+        >
+          <FileTree model={model} style={treeStyle} />
+        </div>
       </div>
     </aside>
   );
