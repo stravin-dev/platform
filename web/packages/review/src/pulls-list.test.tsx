@@ -680,4 +680,40 @@ describe("PullsPage layout upgrade (#179)", () => {
     const unlabeledRow = screen.getByTestId("pr-row-21");
     expect(within(unlabeledRow).queryByTestId("pr-labels-row")).not.toBeInTheDocument();
   });
+
+  it("renders a sidebar filter icon for every left-column Pull request view (#340)", async () => {
+    const client = createPullsListClient(samplePrs, []);
+
+    render(
+      <AuthProvider client={client} initialSession={authedSession}>
+        <PullsPage repoId="acme/widgets" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByTestId("pr-row-10")).toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", { name: "Pull request views" });
+    const buttons = within(sidebar).getAllByRole("button");
+    expect(buttons).toHaveLength(4);
+
+    for (const button of buttons) {
+      const icon = button.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon).toHaveAttribute("aria-hidden", "true");
+      expect(icon).toHaveClass("h-4", "w-4", "shrink-0");
+      expect(icon?.parentElement).toHaveClass("flex", "min-w-0", "items-center", "gap-2");
+    }
+
+    const allBtn = within(sidebar).getByRole("button", { name: /Pull requests/i });
+    const reviewBtn = within(sidebar).getByRole("button", { name: /Review requests/i });
+    expect(allBtn).toHaveAttribute("aria-current", "page");
+    expect(allBtn).toHaveClass("text-text-primary");
+    expect(reviewBtn).not.toHaveAttribute("aria-current");
+    expect(reviewBtn).toHaveClass("text-text-muted");
+
+    fireEvent.click(reviewBtn);
+    expect(reviewBtn).toHaveAttribute("aria-current", "page");
+    expect(reviewBtn).toHaveClass("text-text-primary");
+    expect(allBtn).toHaveClass("text-text-muted");
+  });
 });
