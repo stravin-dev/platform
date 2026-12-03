@@ -327,3 +327,111 @@ describe("PeopleListView (#333)", () => {
     expect(screen.getByTestId("person-invite-row-inv_1")).toBeInTheDocument();
   });
 });
+
+describe("PeopleListView member row controls (#337)", () => {
+  const SOLE_OWNER_MSG = "Promote another member to Owner before demoting or leaving";
+
+  it("renders zero native <select> elements and changes member role via SelectMenu", () => {
+    const client = makeClient();
+    const onRoleChange = vi.fn();
+
+    const { container } = render(
+      <AuthProvider client={client} initialSession={OWNER_SESSION}>
+        <PeopleListView
+          members={SAMPLE_MEMBERS}
+          invitations={SAMPLE_INVITATIONS}
+          isOwner
+          isAdmin
+          ownerCount={1}
+          onSelectMember={vi.fn()}
+          onRoleChange={onRoleChange}
+          onRemoveMember={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    const bobRow = screen.getByTestId("person-member-row-bob");
+    const roleTrigger = within(bobRow).getByRole("button", { name: "Role for bob" });
+    expect(roleTrigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(roleTrigger).not.toBeDisabled();
+
+    fireEvent.click(roleTrigger);
+    fireEvent.click(within(bobRow).getByRole("menuitemradio", { name: "Owner" }));
+
+    expect(onRoleChange).toHaveBeenCalledTimes(1);
+    expect(onRoleChange).toHaveBeenCalledWith(SAMPLE_MEMBERS[1], "owner");
+  });
+
+  it("shows sole-owner message only as a tooltip on disabled Leave button, never as inline helper text", () => {
+    const client = makeClient();
+
+    render(
+      <AuthProvider client={client} initialSession={OWNER_SESSION}>
+        <PeopleListView
+          members={SAMPLE_MEMBERS}
+          isOwner
+          isAdmin
+          ownerCount={1}
+          onSelectMember={vi.fn()}
+          onRoleChange={vi.fn()}
+          onRemoveMember={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const aliceRow = screen.getByTestId("person-member-row-alice");
+
+    // No inline <p> helper text rendered in the row
+    expect(aliceRow.querySelector("p")).toBeNull();
+
+    // Sole-owner role SelectMenu and Leave button are both disabled
+    const roleTrigger = within(aliceRow).getByRole("button", { name: "Role for alice" });
+    const leaveBtn = within(aliceRow).getByRole("button", { name: "Leave organization" });
+    expect(roleTrigger).toBeDisabled();
+    expect(leaveBtn).toBeDisabled();
+
+    // Tooltip wrapper carries native title and hidden-until-hover role="tooltip"
+    const tooltipWrapper = within(aliceRow).getByTestId("sole-owner-leave-tooltip-trigger-alice");
+    expect(tooltipWrapper).toHaveAttribute("title", SOLE_OWNER_MSG);
+    expect(tooltipWrapper).toContainElement(leaveBtn);
+
+    const tooltip = within(tooltipWrapper).getByRole("tooltip");
+    expect(tooltip).toHaveTextContent(SOLE_OWNER_MSG);
+    expect(tooltip.className).toContain("invisible");
+    expect(tooltip.className).toContain("group-hover/leave:visible");
+  });
+
+  it("matches h-8 height and items-center vertical alignment between SelectMenu trigger and Leave/Remove buttons", () => {
+    const client = makeClient();
+
+    render(
+      <AuthProvider client={client} initialSession={OWNER_SESSION}>
+        <PeopleListView
+          members={SAMPLE_MEMBERS}
+          isOwner
+          isAdmin
+          ownerCount={1}
+          onSelectMember={vi.fn()}
+          onRoleChange={vi.fn()}
+          onRemoveMember={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+
+    const aliceActions = screen.getByTestId("person-member-actions-alice");
+    expect(aliceActions.className).toContain("items-center");
+    const aliceRoleTrigger = within(aliceActions).getByRole("button", { name: "Role for alice" });
+    const aliceLeaveBtn = within(aliceActions).getByRole("button", { name: "Leave organization" });
+    expect(aliceRoleTrigger.className).toContain("h-8");
+    expect(aliceLeaveBtn.className).toContain("h-8");
+
+    const bobActions = screen.getByTestId("person-member-actions-bob");
+    expect(bobActions.className).toContain("items-center");
+    const bobRoleTrigger = within(bobActions).getByRole("button", { name: "Role for bob" });
+    const bobRemoveBtn = within(bobActions).getByRole("button", { name: "Remove" });
+    expect(bobRoleTrigger.className).toContain("h-8");
+    expect(bobRemoveBtn.className).toContain("h-8");
+  });
+});

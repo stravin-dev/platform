@@ -489,23 +489,26 @@ describe("OrgProfilePage Invitations, Role Guard, and Double-Verified Delete", (
       </AuthProvider>,
     );
 
-    // Sole owner controls must be disabled with inline explanation
-    const benRoleSelect = await screen.findByLabelText("Role for benwart");
+    // Sole owner controls must be disabled with tooltip explanation on disabled Leave button
+    const benRoleSelect = await screen.findByRole("button", { name: "Role for benwart" });
     const leaveBtn = screen.getByRole("button", { name: "Leave organization" });
     expect(benRoleSelect).toBeDisabled();
     expect(leaveBtn).toBeDisabled();
-    expect(
-      screen.getByText(/Promote another member to Owner before demoting or leaving/i),
-    ).toBeInTheDocument();
+    const soleOwnerTooltip = screen.getByRole("tooltip");
+    expect(soleOwnerTooltip).toHaveTextContent(
+      /Promote another member to Owner before demoting or leaving/i,
+    );
 
-    // Promote elena to owner -> now >= 2 owners, so benwart controls unlock
-    const elenaRoleSelect = screen.getByLabelText("Role for elena");
-    fireEvent.change(elenaRoleSelect, { target: { value: "owner" } });
+    // Promote elena to owner via SelectMenu -> now >= 2 owners, so benwart controls unlock
+    const elenaRoleSelect = screen.getByRole("button", { name: "Role for elena" });
+    fireEvent.click(elenaRoleSelect);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Owner" }));
 
     await waitFor(() => {
       expect(benRoleSelect).not.toBeDisabled();
       expect(leaveBtn).not.toBeDisabled();
     });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
   it("requires exact org slug in Double-Verified Delete Org modal and hides Danger Zone on personal orgs", async () => {

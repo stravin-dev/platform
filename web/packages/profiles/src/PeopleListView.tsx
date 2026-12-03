@@ -57,6 +57,17 @@ const PEOPLE_SORT_OPTIONS: readonly SelectMenuOption<PeopleSortOrder>[] = [
   { value: "role", label: "Role" },
 ];
 
+const SOLE_OWNER_TOOLTIP =
+  "Promote another member to Owner before demoting or leaving";
+
+const MEMBER_ROLE_LABELS: Record<OrgRole, string> = {
+  read: "Read",
+  write: "Write",
+  maintainer: "Maintainer",
+  admin: "Admin",
+  owner: "Owner",
+};
+
 const ROLE_FILTER_OPTIONS: readonly SelectMenuOption<string>[] = [
   { value: "", label: "All roles" },
   { value: "owner", label: "Owner" },
@@ -582,6 +593,14 @@ export function PeopleListView({
                 const roleOptions = isOwner
                   ? ORG_ROLES
                   : ORG_ROLES.filter((r) => r !== "owner");
+                const memberRoleOptions: SelectMenuOption<OrgRole>[] = (
+                  isSoleOwner ? ORG_ROLES : roleOptions
+                ).map((role) => ({
+                  value: role,
+                  label: MEMBER_ROLE_LABELS[role],
+                }));
+                const leaveLabel = isSelfMember ? "Leave organization" : "Remove";
+                const soleOwnerTooltipId = `sole-owner-tooltip-${m.principal_id}`;
 
                 return (
                   <li
@@ -612,57 +631,64 @@ export function PeopleListView({
                       </div>
                     </button>
 
-                    <div className="flex shrink-0 flex-col items-start gap-1.5 sm:items-end">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {canManageMember && onRoleChange && onRemoveMember ? (
-                          <>
-                            <select
-                              aria-label={`Role for ${m.username}`}
-                              value={ORG_ROLES.includes(normalizedRole) ? normalizedRole : "read"}
-                              disabled={isSoleOwner || busy}
-                              title={
-                                isSoleOwner
-                                  ? "Promote another member to Owner before demoting or leaving"
-                                  : undefined
-                              }
-                              onChange={(e) =>
-                                void onRoleChange(m, e.target.value as OrgRole)
-                              }
-                              className="rounded-md border border-border-subtle bg-canvas px-2 py-1 font-mono text-xs text-text-primary outline-none focus:border-link disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              {(isSoleOwner ? ORG_ROLES : roleOptions).map((r) => (
-                                <option key={r} value={r}>
-                                  {r}
-                                </option>
-                              ))}
-                            </select>
+                    <div
+                      data-testid={`person-member-actions-${m.username}`}
+                      className="flex shrink-0 flex-wrap items-center gap-2"
+                    >
+                      {canManageMember && onRoleChange && onRemoveMember ? (
+                        <>
+                          <SelectMenu
+                            ariaLabel={`Role for ${m.username}`}
+                            menuTitle="Select role"
+                            align="right"
+                            value={
+                              ORG_ROLES.includes(normalizedRole) ? normalizedRole : "read"
+                            }
+                            options={memberRoleOptions}
+                            disabled={isSoleOwner || busy}
+                            onChange={(nextRole) => void onRoleChange(m, nextRole)}
+                            className="inline-flex items-center"
+                          />
+                          <span
+                            data-testid={
+                              isSoleOwner
+                                ? `sole-owner-leave-tooltip-trigger-${m.username}`
+                                : undefined
+                            }
+                            title={isSoleOwner ? SOLE_OWNER_TOOLTIP : undefined}
+                            tabIndex={isSoleOwner ? 0 : undefined}
+                            aria-describedby={isSoleOwner ? soleOwnerTooltipId : undefined}
+                            className={`relative inline-flex h-8 items-center ${
+                              isSoleOwner ? "group/leave cursor-not-allowed" : ""
+                            }`.trim()}
+                          >
                             <Button
                               size="sm"
                               variant="danger"
                               disabled={isSoleOwner || busy}
-                              title={
-                                isSoleOwner
-                                  ? "Promote another member to Owner before demoting or leaving"
-                                  : undefined
-                              }
+                              className={isSoleOwner ? "pointer-events-none" : ""}
                               onClick={() => void onRemoveMember(m)}
                             >
-                              {isSelfMember ? "Leave organization" : "Remove"}
+                              {leaveLabel}
                             </Button>
-                          </>
-                        ) : (
-                          <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
-                        )}
-                        <Badge variant="neutral">{m.visibility}</Badge>
-                        <PermissionProvenanceBadge
-                          entries={provenanceByPrincipal[m.principal_id]}
-                        />
-                      </div>
-                      {canManageMember && isSoleOwner && (
-                        <p className="text-[11px] text-accent-index">
-                          Promote another member to Owner before demoting or leaving
-                        </p>
+                            {isSoleOwner && (
+                              <span
+                                id={soleOwnerTooltipId}
+                                role="tooltip"
+                                className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-1.5 w-max max-w-xs rounded-md border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-[11px] font-medium text-text-primary opacity-0 shadow-lg transition-opacity group-hover/leave:visible group-hover/leave:opacity-100 group-focus-within/leave:visible group-focus-within/leave:opacity-100"
+                              >
+                                {SOLE_OWNER_TOOLTIP}
+                              </span>
+                            )}
+                          </span>
+                        </>
+                      ) : (
+                        <Badge variant="core">{formatRoleLabel(m.role)}</Badge>
                       )}
+                      <Badge variant="neutral">{m.visibility}</Badge>
+                      <PermissionProvenanceBadge
+                        entries={provenanceByPrincipal[m.principal_id]}
+                      />
                     </div>
                   </li>
                 );
