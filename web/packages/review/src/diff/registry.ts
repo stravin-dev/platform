@@ -31,7 +31,10 @@ export interface LineAnchor {
   kind: "line";
   filePath: string;
   line: number;
+  startLine?: number;
+  endLine?: number;
   side: "old" | "new";
+  endSide?: "old" | "new";
 }
 
 export interface RegionAnchor {
@@ -55,6 +58,10 @@ export interface DiffRendererProps {
   viewMode: string;
   blobUrl: (blobOid: string) => string;
   onComment: (anchor: CommentAnchor) => void;
+  activeAnchor?: CommentAnchor | null;
+  onCancelComment?: () => void;
+  onSubmitComment?: (anchor: CommentAnchor, body: string) => Promise<void> | void;
+  commentSubmitting?: boolean;
 }
 
 export interface DiffRenderer {
