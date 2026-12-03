@@ -2312,4 +2312,65 @@ describe("CreateOrgPage slash blocking", () => {
       expect(screen.queryByTestId("org-description-markdown")).toBeNull();
     },
   );
+
+  it("unifies all left-column section headings on Org Overview to the larger heading size (#339)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, description: "Unified org description." });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" client={client} />
+      </AuthProvider>,
+    );
+
+    const descSection = await screen.findByRole("region", { name: "Description" });
+    const subOrgsSection = screen.getByRole("region", { name: "Sub-organizations" });
+    const pinnedSection = screen.getByRole("region", { name: "Pinned Repositories" });
+    const reposSection = screen.getByRole("region", { name: "Organization repositories" });
+
+    const headings = [
+      within(descSection).getByRole("heading", { level: 2, name: "Description" }),
+      within(subOrgsSection).getByRole("heading", { level: 2, name: "Sub-organizations" }),
+      within(pinnedSection).getByRole("heading", { level: 2, name: "Pinned Repositories" }),
+      within(reposSection).getByRole("heading", { level: 2, name: "All repositories" }),
+    ];
+
+    const expectedClasses = ["font-display", "text-lg", "font-semibold", "text-text-primary"];
+    for (const heading of headings) {
+      for (const cls of expectedClasses) {
+        expect(heading).toHaveClass(cls);
+      }
+      expect(heading).not.toHaveClass("text-sm");
+    }
+
+    const firstClassName = headings[0]!.className;
+    for (const heading of headings.slice(1)) {
+      expect(heading.className).toBe(firstClassName);
+    }
+  });
 });

@@ -662,7 +662,7 @@ export function OrgProfilePage({
             {/* Organization Description */}
             {profile.description?.trim() && (
               <section aria-label="Description" className="space-y-3">
-                <h2 className="font-display text-sm font-semibold text-text-primary">
+                <h2 className="font-display text-lg font-semibold text-text-primary">
                   Description
                 </h2>
                 <div
@@ -680,7 +680,7 @@ export function OrgProfilePage({
             {/* Pinned Repositories Strip */}
             <section aria-label="Pinned Repositories" className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-text-primary">
+                <h2 className="font-display text-lg font-semibold text-text-primary">
                   Pinned Repositories
                 </h2>
                 <span className="text-xs text-text-muted">{pinnedRepos.length} pinned</span>
