@@ -287,7 +287,7 @@ describe("PeopleListView (#333)", () => {
     expect(screen.getByTestId("people-list-header")).toHaveTextContent("3 people");
   });
 
-  it("leaves Org Overview People card completely unchanged while rendering PeopleListView on People tab", async () => {
+  it("renders Overview People card without View all link while rendering PeopleListView on People tab", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/me")) return jsonResponse(OWNER_SESSION);
@@ -305,21 +305,30 @@ describe("PeopleListView (#333)", () => {
 
     const client = new StravinApiClient({ fetchImpl: fetchMock });
 
-    render(
+    const { rerender } = render(
       <AuthProvider client={client}>
         <OrgProfilePage org="acme" initialTab="overview" client={client} />
       </AuthProvider>,
     );
 
-    // Overview People card remains unchanged: heading "People", "View all 3", member avatar buttons, role summary
-    expect(await screen.findByRole("button", { name: "View all 3" })).toBeInTheDocument();
-    expect(screen.getByTitle("Alice Chen (@alice)")).toBeInTheDocument();
-    expect(screen.getByText(/2 Owners · 1 Maintainers · 2 Teams/)).toBeInTheDocument();
+    // Overview People card shows heading "People", count "3", member avatar buttons, role summary, and no "View all" link
+    const peopleCard = await screen.findByRole("region", { name: "People" });
+    expect(within(peopleCard).getByRole("heading", { name: "People" })).toBeInTheDocument();
+    expect(within(peopleCard).getByText("3")).toBeInTheDocument();
+    expect(within(peopleCard).queryByText(/View all/i)).not.toBeInTheDocument();
+    expect(within(peopleCard).queryByRole("button", { name: /View all/i })).not.toBeInTheDocument();
+    expect(within(peopleCard).getByTitle("Alice Chen (@alice)")).toBeInTheDocument();
+    expect(within(peopleCard).getByText(/2 Owners · 1 Maintainers · 2 Teams/)).toBeInTheDocument();
+    expect(screen.queryByText(/Verified Domain/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("people-filter-sidebar")).not.toBeInTheDocument();
     expect(screen.queryByText("dave@acme.dev")).not.toBeInTheDocument();
 
-    // Clicking "View all 3" switches to People tab with redesigned PeopleListView
-    fireEvent.click(screen.getByRole("button", { name: "View all 3" }));
+    // Switching to People tab renders redesigned PeopleListView
+    rerender(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="acme" initialTab="people" client={client} />
+      </AuthProvider>,
+    );
     await waitFor(() => {
       expect(screen.getByTestId("people-filter-sidebar")).toBeInTheDocument();
     });

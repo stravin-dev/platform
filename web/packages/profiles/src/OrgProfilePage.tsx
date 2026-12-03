@@ -753,18 +753,14 @@ export function OrgProfilePage({
           {/* Right Metadata Rail */}
           <aside className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:flex lg:flex-col">
             {/* People Card */}
-            <section className="rounded-lg border border-border-subtle bg-surface p-4">
+            <section aria-label="People" className="rounded-lg border border-border-subtle bg-surface p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="font-display text-sm font-semibold text-text-primary">
                   People
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => selectTab("people")}
-                  className="cursor-pointer text-xs text-glacier-mint hover:underline"
-                >
-                  View all {profile.member_count || members.length}
-                </button>
+                <span className="text-xs text-text-muted">
+                  {profile.member_count || members.length}
+                </span>
               </div>
 
               {members.length === 0 ? (
@@ -838,27 +834,6 @@ export function OrgProfilePage({
                   </ul>
                 </div>
               )}
-            </section>
-
-            {/* Verified Domain & Auth Card */}
-            <section className="rounded-lg border border-border-subtle bg-surface p-4 md:col-span-2 lg:col-span-1">
-              <h2 className="mb-2.5 font-display text-sm font-semibold text-text-primary">
-                Verified Domain &amp; Auth
-              </h2>
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-xs text-text-primary">
-                  {profile.verified_domain || "No domain configured"}
-                </span>
-                {profile.domain_verified ? (
-                  <Badge variant="success">DNS Verified</Badge>
-                ) : (
-                  <Badge variant="neutral">Unverified</Badge>
-                )}
-              </div>
-              <p className="mt-2.5 text-xs leading-relaxed text-text-muted">
-                Standalone <code className="font-mono text-text-primary">stravin-auth</code>{" "}
-                active with GPG/SSH commit verification and optional OIDC/SCIM add-on.
-              </p>
             </section>
           </aside>
         </div>
