@@ -1411,7 +1411,7 @@ describe("CodeBlobViewer & language detection (#55)", () => {
 });
 
 describe("FileTreePanel theme colors", () => {
-  it("applies resolvedTheme colorScheme, search/input overrides, and matching selected/tree backgrounds", () => {
+  it("applies resolvedTheme colorScheme and matching selected/tree backgrounds without search overrides", () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
     );
@@ -1431,18 +1431,12 @@ describe("FileTreePanel theme colors", () => {
     );
 
     const panel = screen.getByTestId("file-tree-panel");
-    const treeHost = panel.querySelector("[style]") as HTMLElement | null;
+    const treeHost = panel.querySelector("file-tree-container") as HTMLElement | null;
     expect(treeHost).not.toBeNull();
     expect(treeHost!.style.colorScheme).toBe("light");
-    expect(treeHost!.style.getPropertyValue("--trees-search-bg-override")).toBe(
-      "var(--color-canvas)",
-    );
-    expect(treeHost!.style.getPropertyValue("--trees-input-bg-override")).toBe(
-      "var(--color-canvas)",
-    );
-    expect(treeHost!.style.getPropertyValue("--trees-search-fg-override")).toBe(
-      "var(--color-text-primary)",
-    );
+    expect(treeHost!.style.getPropertyValue("--trees-search-bg-override")).toBe("");
+    expect(treeHost!.style.getPropertyValue("--trees-input-bg-override")).toBe("");
+    expect(treeHost!.style.getPropertyValue("--trees-search-fg-override")).toBe("");
     expect(treeHost!.style.getPropertyValue("--trees-bg-override")).toBe(
       "var(--color-surface)",
     );
@@ -1469,7 +1463,7 @@ describe("FileTreePanel theme colors", () => {
     );
   });
 
-  it("shrinks search box cleanly with symmetric margins at MIN_FILE_TREE_WIDTH and keeps search filtering working (#213)", async () => {
+  it("shrinks cleanly at MIN_FILE_TREE_WIDTH without rendering a file tree search box (#213, #359)", () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ ref: "main", path: "", entries: SAMPLE_OVERVIEW.entries }),
     );
@@ -1507,33 +1501,14 @@ describe("FileTreePanel theme colors", () => {
     const unsafeStyle = shadowRoot!.querySelector("style[data-file-tree-unsafe-css]");
     expect(unsafeStyle).not.toBeNull();
     const cssText = unsafeStyle!.textContent ?? "";
-    expect(cssText).toContain("[data-file-tree-search-container]");
-    expect(cssText).toContain("[data-file-tree-search-input]");
     expect(cssText).toContain("min-width: 0;");
-    expect(cssText).toContain("width: 100%;");
     expect(cssText).toContain("max-width: 100%;");
     expect(cssText).toContain("box-sizing: border-box;");
+    expect(cssText).not.toContain("[data-file-tree-search-container]");
+    expect(cssText).not.toContain("[data-file-tree-search-input]");
 
-    const searchContainer = shadowRoot!.querySelector(
-      "[data-file-tree-search-container]",
-    ) as HTMLElement | null;
-    expect(searchContainer).not.toBeNull();
-
-    const searchInput = shadowRoot!.querySelector(
-      "[data-file-tree-search-input]",
-    ) as HTMLInputElement | null;
-    expect(searchInput).not.toBeNull();
-
-    fireEvent.input(searchInput!, { target: { value: "README" } });
-
-    await waitFor(() => {
-      expect(searchContainer!.getAttribute("data-open")).toBe("true");
-      const itemPaths = Array.from(shadowRoot!.querySelectorAll("[data-item-path]")).map((el) =>
-        el.getAttribute("data-item-path"),
-      );
-      expect(itemPaths).toContain("README.md");
-      expect(itemPaths).not.toContain("icon.svg");
-    });
+    expect(shadowRoot!.querySelector("[data-file-tree-search-container]")).toBeNull();
+    expect(shadowRoot!.querySelector("[data-file-tree-search-input]")).toBeNull();
   });
 });
 
@@ -4417,5 +4392,81 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
       expect(screen.queryByTestId("file-latest-commit-bar")).not.toBeInTheDocument();
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("places Files header above the bordered file tree box aligned with the path bar, omits tree search input, and keeps collapse/expand & file click working (#359)", async () => {
+    const fetchMock = createFileViewerFetchMock();
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="cmd/main.go"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    await screen.findByLabelText("File viewer for cmd/main.go");
+
+    const treePanel = screen.getByTestId("file-tree-panel");
+    const treeHeader = screen.getByTestId("file-tree-header");
+    const treeBox = screen.getByTestId("file-tree-box");
+    const pathBar = screen.getByTestId("file-viewer-path-bar");
+    const rightColumn = pathBar.parentElement!;
+
+    // 1. Files header sits outside & above the bordered file tree box
+    expect(treeBox.contains(treeHeader)).toBe(false);
+    expect(
+      treeHeader.compareDocumentPosition(treeBox) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Border/surface card styling lives on the file tree box, not the outer aside or header
+    expect(treePanel.className).not.toContain("border-border-subtle");
+    expect(treePanel.className).toContain("gap-3");
+    expect(rightColumn.className).toContain("gap-3");
+    expect(treeHeader.className).toContain("min-h-[53px]");
+    expect(pathBar.className).toContain("min-h-[53px]");
+    expect(treeHeader.className).not.toContain("border-b");
+    expect(treeBox.className).toContain("rounded-lg");
+    expect(treeBox.className).toContain("border");
+    expect(treeBox.className).toContain("border-border-subtle");
+    expect(treeBox.className).toContain("bg-surface");
+
+    // 2. No file tree search input rendered in shadow DOM
+    const treeHost = treeBox.querySelector("file-tree-container") as HTMLElement | null;
+    expect(treeHost).not.toBeNull();
+    expect(treeHost!.shadowRoot?.querySelector("[data-file-tree-search-container]")).toBeNull();
+    expect(treeHost!.shadowRoot?.querySelector("[data-file-tree-search-input]")).toBeNull();
+
+    // 3. Collapse and expand keep top-row alignment cleanly
+    fireEvent.click(within(treeHeader).getByRole("button", { name: "Collapse file tree" }));
+    const collapsedPanel = screen.getByTestId("file-tree-panel");
+    expect(collapsedPanel).toHaveAttribute("data-collapsed", "true");
+    expect(collapsedPanel.className).toContain("min-h-[53px]");
+    expect(collapsedPanel.className).toContain("items-center");
+    expect(screen.queryByTestId("file-tree-box")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand file tree" }));
+    expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "false");
+    expect(screen.getByTestId("file-tree-box")).toBeInTheDocument();
+
+    // 4. Clicking a file in the tree still navigates and loads it
+    const refreshedHost = screen
+      .getByTestId("file-tree-box")
+      .querySelector("file-tree-container") as HTMLElement | null;
+    const readmeItem = await waitFor(() => {
+      const item = refreshedHost?.shadowRoot?.querySelector(
+        '[data-item-path="README.md"]',
+      ) as HTMLElement | null;
+      expect(item).not.toBeNull();
+      return item!;
+    });
+    fireEvent.click(readmeItem);
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/blob/main/README.md");
   });
 });
