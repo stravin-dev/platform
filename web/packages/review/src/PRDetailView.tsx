@@ -2011,7 +2011,7 @@ export function PRDetailView({
                           data-file-path={file.path}
                           className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
                         >
-                          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2 text-xs">
+                          <header className="flex min-h-[49px] flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2 text-xs">
                             <div className="flex min-w-0 items-center gap-2">
                               <span className="truncate font-mono font-medium text-text-primary">
                                 {file.path}

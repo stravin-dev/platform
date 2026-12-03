@@ -421,8 +421,8 @@ export function PRFilesTreeSidebar({
       className="hidden 2xl:block"
     >
       <div className="sticky top-16 flex max-h-[calc(100dvh-5.25rem)] flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface">
-        <header className="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
-          <span className="truncate font-mono text-xs font-semibold text-text-primary">
+        <header className="flex min-h-[49px] items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-3 py-2">
+          <span className="truncate font-display text-sm font-semibold text-text-primary">
             {isFiltering ? `Files (${matchingCount}/${files.length})` : `Files (${files.length})`}
           </span>
           {selectedFile && (

@@ -345,6 +345,25 @@ describe("PRFilesTreeSidebar (#349)", () => {
     expect(searchInput.className).toContain("text-[13px]");
     expect(searchInput.className).not.toContain("font-mono");
   });
+
+  it("renders non-monospace Files header matching the PR diff file header height (#353)", () => {
+    render(
+      <PRFilesTreeSidebar
+        files={sampleFiles}
+        selectedFile={null}
+        viewedFiles={new Set()}
+        onSelectFile={vi.fn()}
+      />,
+    );
+
+    const sidebar = screen.getByTestId("pr-files-tree-sidebar");
+    const header = sidebar.querySelector("header");
+    expect(header).not.toBeNull();
+    expect(header!.className).toContain("min-h-[49px]");
+    const label = within(header!).getByText("Files (4)");
+    expect(label.className).not.toContain("font-mono");
+    expect(label.className).toContain("font-display");
+  });
 });
 
 describe("PRDetailView Files Changed directory tree integration (#349)", () => {
