@@ -330,6 +330,8 @@ export interface SubOrgsListViewProps {
   emptyDescription?: string;
   canCreateSubOrg?: boolean;
   canAdmin?: boolean;
+  showSidebar?: boolean;
+  listCardTestId?: string;
   createFormSlot?: ReactNode;
   onSelectOrg: (org: OrganizationView) => void;
   onCreateSubOrg?: () => void;
@@ -344,6 +346,8 @@ export function SubOrgsListView({
   emptyDescription = "Create a sub-organization to get started in this organization.",
   canCreateSubOrg = false,
   canAdmin = false,
+  showSidebar = true,
+  listCardTestId = "sub-orgs-list-card",
   createFormSlot,
   onSelectOrg,
   onCreateSubOrg,
@@ -374,7 +378,7 @@ export function SubOrgsListView({
   const filteredOrgs = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = orgs.filter((org) => {
-      if (!matchesSubOrgSidebarFilter(org, sidebarFilter, parentDepth, session, canAdmin)) {
+      if (showSidebar && !matchesSubOrgSidebarFilter(org, sidebarFilter, parentDepth, session, canAdmin)) {
         return false;
       }
       const depth = resolveSubOrgDepth(org, parentDepth + 1);
@@ -389,10 +393,10 @@ export function SubOrgsListView({
       return true;
     });
     return sortSubOrgs(list, sortOrder);
-  }, [canAdmin, orgs, parentDepth, parentFullPath, query, session, showNested, sidebarFilter, sortOrder]);
+  }, [canAdmin, orgs, parentDepth, parentFullPath, query, session, showNested, showSidebar, sidebarFilter, sortOrder]);
 
   const hasActiveFilters =
-    sidebarFilter !== "all" ||
+    (showSidebar && sidebarFilter !== "all") ||
     query.trim() !== "" ||
     !showNested;
 
@@ -462,6 +466,74 @@ export function SubOrgsListView({
     </div>
   );
 
+  const mainColumn = (
+    <div className="min-w-0 space-y-4">
+      <div
+        data-testid="sub-orgs-header-row"
+        className="flex min-h-8 flex-wrap items-center justify-between gap-3"
+      >
+        <h2
+          data-testid="sub-orgs-section-heading"
+          className="font-display text-lg font-semibold text-text-primary"
+        >
+          {showSidebar ? activeFilterDef.heading : sectionLabel}
+        </h2>
+        {canCreateSubOrg && onCreateSubOrg && (
+          <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
+            New sub-organization
+          </Button>
+        )}
+      </div>
+
+      {createFormSlot}
+
+      <div data-testid="sub-orgs-toolbar">
+        <input
+          type="search"
+          aria-label="Find an organization"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={searchPlaceholder}
+          className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
+        />
+      </div>
+
+      <SubOrgListContainer
+        orgs={filteredOrgs}
+        parentFullPath={parentFullPath}
+        parentDepth={parentDepth}
+        testId={listCardTestId}
+        header={listHeader}
+        emptyTitle={hasActiveFilters ? "No matching organizations" : "No sub-organizations yet"}
+        emptyDescription={
+          hasActiveFilters
+            ? "Try adjusting or clearing your search and filter selections."
+            : emptyDescription
+        }
+        emptyAction={
+          hasActiveFilters ? (
+            <Button size="sm" variant="ghost" onClick={resetFilters}>
+              Clear filters
+            </Button>
+          ) : canCreateSubOrg && onCreateSubOrg ? (
+            <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
+              New sub-organization
+            </Button>
+          ) : undefined
+        }
+        onSelectOrg={onSelectOrg}
+      />
+    </div>
+  );
+
+  if (!showSidebar) {
+    return (
+      <section aria-label={sectionLabel} className="w-full">
+        {mainColumn}
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label={sectionLabel}
@@ -500,62 +572,7 @@ export function SubOrgsListView({
         </nav>
       </aside>
 
-      <div className="min-w-0 space-y-4">
-        <div
-          data-testid="sub-orgs-header-row"
-          className="flex min-h-8 flex-wrap items-center justify-between gap-3"
-        >
-          <h2
-            data-testid="sub-orgs-section-heading"
-            className="font-display text-lg font-semibold text-text-primary"
-          >
-            {activeFilterDef.heading}
-          </h2>
-          {canCreateSubOrg && onCreateSubOrg && (
-            <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
-              New sub-organization
-            </Button>
-          )}
-        </div>
-
-        {createFormSlot}
-
-        <div data-testid="sub-orgs-toolbar">
-          <input
-            type="search"
-            aria-label="Find an organization"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={searchPlaceholder}
-            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
-        </div>
-
-        <SubOrgListContainer
-          orgs={filteredOrgs}
-          parentFullPath={parentFullPath}
-          parentDepth={parentDepth}
-          header={listHeader}
-          emptyTitle={hasActiveFilters ? "No matching organizations" : "No sub-organizations yet"}
-          emptyDescription={
-            hasActiveFilters
-              ? "Try adjusting or clearing your search and filter selections."
-              : emptyDescription
-          }
-          emptyAction={
-            hasActiveFilters ? (
-              <Button size="sm" variant="ghost" onClick={resetFilters}>
-                Clear filters
-              </Button>
-            ) : canCreateSubOrg && onCreateSubOrg ? (
-              <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
-                New sub-organization
-              </Button>
-            ) : undefined
-          }
-          onSelectOrg={onSelectOrg}
-        />
-      </div>
+      {mainColumn}
     </section>
   );
 }

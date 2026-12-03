@@ -40,12 +40,7 @@ import {
   resolveRepoOwnerPath,
   resolveRepoRelativeSubOrgPath,
 } from "./RepositoriesListView";
-import {
-  SubOrgListContainer,
-  SubOrgsListView,
-  resolveSubOrgDepth,
-  sortSubOrgs,
-} from "./SubOrgsListView";
+import { SubOrgsListView } from "./SubOrgsListView";
 import {
   aggregateLanguages,
   formatRoleLabel,
@@ -123,7 +118,6 @@ export function OrgProfilePage({
   const [subOrgNameSlashBlocked, setSubOrgNameSlashBlocked] = useState(false);
   const [subOrgBusy, setSubOrgBusy] = useState(false);
   const [subOrgError, setSubOrgError] = useState<string | null>(null);
-  const [overviewShowNested, setOverviewShowNested] = useState(true);
   const [showSubOrgRepos, setShowSubOrgRepos] = useState(true);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -363,13 +357,6 @@ export function OrgProfilePage({
   const effectiveTab: OrgTab =
     tab === "organizations" && !supportsSubOrgs ? "overview" : tab;
 
-  const overviewSubOrgs = sortSubOrgs(
-    overviewShowNested
-      ? childOrgs
-      : childOrgs.filter((child) => resolveSubOrgDepth(child, orgDepth + 1) === orgDepth + 1),
-    "recent_commits",
-  );
-
   const selectTab = (next: OrgTab) => {
     setTab(next);
     if (onNavigate) {
@@ -516,6 +503,29 @@ export function OrgProfilePage({
     }
   };
 
+  const renderSubOrgsList = (showSidebar: boolean) => (
+    <SubOrgsListView
+      orgs={childOrgs}
+      parentFullPath={orgFullPath}
+      parentDepth={orgDepth}
+      sectionLabel="Sub-organizations"
+      searchPlaceholder={`Find an organization in ${profile.slug}…`}
+      emptyDescription="Create a sub-organization to organize teams and repositories under this organization."
+      canCreateSubOrg={canCreateSubOrg}
+      canAdmin={isAdmin}
+      showSidebar={showSidebar}
+      listCardTestId={showSidebar ? "sub-orgs-list-card" : "overview-sub-orgs-list"}
+      createFormSlot={subOrgFormOpen && canCreateSubOrg ? renderCreateSubOrgForm() : undefined}
+      onSelectOrg={(child) =>
+        go(`/${child.full_path || `${orgFullPath}/${child.slug}`}`)
+      }
+      onCreateSubOrg={() => {
+        setSubOrgError(null);
+        setSubOrgFormOpen((prev) => !prev);
+      }}
+    />
+  );
+
   const renderRepoList = (showSidebar: boolean) => (
     <RepositoriesListView
       repos={repos}
@@ -650,77 +660,7 @@ export function OrgProfilePage({
           {/* Left Main Column */}
           <div className="min-w-0 space-y-5">
             {/* Sub-Organizations (Nested Org Hierarchy — layers 1–3) */}
-            {supportsSubOrgs && (
-              <section aria-label="Sub-organizations" className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-sm font-semibold text-text-primary">
-                      Sub-Organizations
-                    </h2>
-                    <span className="font-mono text-xs text-text-muted">
-                      ({overviewSubOrgs.length})
-                    </span>
-                  </div>
-                  {canCreateSubOrg && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => {
-                        setSubOrgError(null);
-                        setSubOrgFormOpen((prev) => !prev);
-                      }}
-                    >
-                      New sub-organization
-                    </Button>
-                  )}
-                </div>
-
-                {subOrgFormOpen && canCreateSubOrg && renderCreateSubOrgForm()}
-
-                <SubOrgListContainer
-                  orgs={overviewSubOrgs}
-                  parentFullPath={orgFullPath}
-                  parentDepth={orgDepth}
-                  testId="overview-sub-orgs-list"
-                  header={
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
-                      <span className="text-xs font-semibold text-text-primary">
-                        {overviewSubOrgs.length}{" "}
-                        {overviewSubOrgs.length === 1 ? "organization" : "organizations"}
-                      </span>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
-                        <input
-                          type="checkbox"
-                          checked={overviewShowNested}
-                          onChange={(e) => setOverviewShowNested(e.target.checked)}
-                          className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
-                        />
-                        <span>Show child-of-child orgs</span>
-                      </label>
-                    </div>
-                  }
-                  emptyTitle="No sub-organizations yet"
-                  emptyDescription="Create a sub-organization to organize teams and repositories under this organization."
-                  emptyAction={
-                    canCreateSubOrg ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          setSubOrgError(null);
-                          setSubOrgFormOpen(true);
-                        }}
-                      >
-                        New sub-organization
-                      </Button>
-                    ) : undefined
-                  }
-                  onSelectOrg={(child) =>
-                    go(`/${child.full_path || `${orgFullPath}/${child.slug}`}`)
-                  }
-                />
-              </section>
-            )}
+            {supportsSubOrgs && renderSubOrgsList(false)}
 
             {/* Pinned Repositories Strip */}
             <section aria-label="Pinned Repositories" className="space-y-3">
@@ -909,26 +849,7 @@ export function OrgProfilePage({
         </div>
       )}
 
-      {effectiveTab === "organizations" && supportsSubOrgs && (
-        <SubOrgsListView
-          orgs={childOrgs}
-          parentFullPath={orgFullPath}
-          parentDepth={orgDepth}
-          sectionLabel="Sub-organizations"
-          searchPlaceholder={`Find an organization in ${profile.slug}…`}
-          emptyDescription="Create a sub-organization to organize teams and repositories under this organization."
-          canCreateSubOrg={canCreateSubOrg}
-          canAdmin={isAdmin}
-          createFormSlot={subOrgFormOpen && canCreateSubOrg ? renderCreateSubOrgForm() : undefined}
-          onSelectOrg={(child) =>
-            go(`/${child.full_path || `${orgFullPath}/${child.slug}`}`)
-          }
-          onCreateSubOrg={() => {
-            setSubOrgError(null);
-            setSubOrgFormOpen((prev) => !prev);
-          }}
-        />
-      )}
+      {effectiveTab === "organizations" && supportsSubOrgs && renderSubOrgsList(true)}
 
       {effectiveTab === "repositories" && renderRepoList(true)}
 
