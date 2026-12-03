@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { createFileTreeIconResolver, getBuiltInSpriteSheet } from "@pierre/trees";
 import type { DiffFileDescriptor } from "./diff/registry";
 import {
   buildPRFileTree,
@@ -9,8 +10,82 @@ import {
   type PRFileTreeNode,
 } from "./prFilesTree";
 
+// Match @pierre/trees row geometry & typography used by FileTreePanel (web/packages/code/src/FileTreePanel.tsx)
 const INDENT_BASE_PX = 8;
-const INDENT_STEP_PX = 12;
+const INDENT_STEP_PX = 16;
+
+const TREE_ICON_RESOLVER = createFileTreeIconResolver("complete");
+const TREE_ICON_SPRITE_SHEET = getBuiltInSpriteSheet("complete");
+
+// Exact @pierre/trees colored icon palette (mirrors @pierre/trees/dist/style.js)
+const TREE_ICON_COLORS = {
+  gray: "light-dark(#84848a, #adadb1)",
+  red: "light-dark(#d52c36, #ff6762)",
+  vermilion: "light-dark(#ff8c5b, #d5512f)",
+  orange: "light-dark(#d47628, #ffa359)",
+  yellow: "light-dark(#d5a910, #ffd452)",
+  green: "light-dark(#199f43, #5ecc71)",
+  teal: "light-dark(#17a5af, #64d1db)",
+  cyan: "light-dark(#1ca1c7, #68cdf2)",
+  blue: "light-dark(#1a85d4, #69b1ff)",
+  indigo: "light-dark(#693acf, #9d6afb)",
+  purple: "light-dark(#a631be, #d568ea)",
+  pink: "light-dark(#d32a61, #ff678d)",
+  mauve: "light-dark(#594c5b, #79697b)",
+} as const;
+
+const FILE_ICON_TOKEN_COLORS: Record<string, string> = {
+  astro: TREE_ICON_COLORS.purple,
+  babel: TREE_ICON_COLORS.yellow,
+  bash: TREE_ICON_COLORS.green,
+  biome: TREE_ICON_COLORS.blue,
+  bootstrap: TREE_ICON_COLORS.indigo,
+  browserslist: TREE_ICON_COLORS.yellow,
+  bun: TREE_ICON_COLORS.mauve,
+  c: TREE_ICON_COLORS.blue,
+  claude: TREE_ICON_COLORS.orange,
+  cpp: TREE_ICON_COLORS.blue,
+  css: TREE_ICON_COLORS.indigo,
+  database: TREE_ICON_COLORS.purple,
+  default: TREE_ICON_COLORS.gray,
+  docker: TREE_ICON_COLORS.blue,
+  eslint: TREE_ICON_COLORS.indigo,
+  git: TREE_ICON_COLORS.vermilion,
+  go: TREE_ICON_COLORS.cyan,
+  graphql: TREE_ICON_COLORS.pink,
+  html: TREE_ICON_COLORS.orange,
+  image: TREE_ICON_COLORS.pink,
+  javascript: TREE_ICON_COLORS.yellow,
+  json: TREE_ICON_COLORS.orange,
+  markdown: TREE_ICON_COLORS.green,
+  mcp: TREE_ICON_COLORS.teal,
+  npm: TREE_ICON_COLORS.red,
+  oxc: TREE_ICON_COLORS.cyan,
+  postcss: TREE_ICON_COLORS.red,
+  prettier: TREE_ICON_COLORS.teal,
+  python: TREE_ICON_COLORS.blue,
+  react: TREE_ICON_COLORS.cyan,
+  ruby: TREE_ICON_COLORS.red,
+  rust: TREE_ICON_COLORS.orange,
+  sass: TREE_ICON_COLORS.pink,
+  svelte: TREE_ICON_COLORS.red,
+  svg: TREE_ICON_COLORS.orange,
+  svgo: TREE_ICON_COLORS.green,
+  swift: TREE_ICON_COLORS.orange,
+  table: TREE_ICON_COLORS.teal,
+  tailwind: TREE_ICON_COLORS.cyan,
+  terraform: TREE_ICON_COLORS.indigo,
+  text: TREE_ICON_COLORS.gray,
+  typescript: TREE_ICON_COLORS.blue,
+  vite: TREE_ICON_COLORS.purple,
+  vscode: TREE_ICON_COLORS.blue,
+  vue: TREE_ICON_COLORS.green,
+  wasm: TREE_ICON_COLORS.indigo,
+  webpack: TREE_ICON_COLORS.blue,
+  yml: TREE_ICON_COLORS.red,
+  zig: TREE_ICON_COLORS.orange,
+  zip: TREE_ICON_COLORS.orange,
+};
 
 const CHANGE_KIND_META: Record<
   DiffFileDescriptor["changeKind"],
@@ -23,72 +98,42 @@ const CHANGE_KIND_META: Record<
 };
 
 function ChevronIcon({ expanded }: { expanded: boolean }) {
+  const icon = TREE_ICON_RESOLVER.resolveIcon("file-tree-icon-chevron");
   return (
     <svg
       aria-hidden="true"
+      data-icon-name="file-tree-icon-chevron"
       viewBox="0 0 16 16"
-      className={`h-3 w-3 shrink-0 text-text-muted transition-transform duration-150 ${
-        expanded ? "rotate-90" : ""
+      width={16}
+      height={16}
+      fill="currentColor"
+      className={`h-4 w-4 shrink-0 text-text-muted transition-transform duration-150 ${
+        expanded ? "translate-y-px" : "-rotate-90"
       }`}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
     >
-      <path d="M6 3.5L10.5 8L6 12.5" />
+      <use href={`#${icon.name}`} />
     </svg>
   );
 }
 
-function FolderIcon({ open }: { open: boolean }) {
-  if (open) {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 16 16"
-        className="h-3.5 w-3.5 shrink-0 text-text-muted"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M1.75 4.25C1.75 3.42 2.42 2.75 3.25 2.75H6.1L7.45 4.25H12.75C13.58 4.25 14.25 4.92 14.25 5.75V6.5H3.35L1.95 12.25H1.75V4.25Z" />
-        <path d="M2.25 12.5L3.65 6.5H14.5L13.1 12.5H2.25Z" />
-      </svg>
-    );
-  }
+function FileIcon({ path, selected }: { path: string; selected: boolean }) {
+  const icon = TREE_ICON_RESOLVER.resolveIcon("file-tree-icon-file", path);
+  const iconColor = selected
+    ? "var(--color-link)"
+    : (icon.token ? FILE_ICON_TOKEN_COLORS[icon.token] : undefined) ?? "var(--color-text-muted)";
   return (
     <svg
       aria-hidden="true"
+      data-icon-name="file-tree-icon-file"
+      data-icon-token={icon.token}
       viewBox="0 0 16 16"
-      className="h-3.5 w-3.5 shrink-0 text-text-muted"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      width={16}
+      height={16}
+      fill="currentColor"
+      style={{ color: iconColor }}
+      className="h-4 w-4 shrink-0"
     >
-      <path d="M1.75 4.25C1.75 3.42 2.42 2.75 3.25 2.75H6.1L7.45 4.25H12.75C13.58 4.25 14.25 4.92 14.25 5.75V11.75C14.25 12.58 13.58 13.25 12.75 13.25H3.25C2.42 13.25 1.75 12.58 1.75 11.75V4.25Z" />
-    </svg>
-  );
-}
-
-function FileIcon({ selected }: { selected: boolean }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      className={`h-3.5 w-3.5 shrink-0 ${selected ? "text-link" : "text-text-muted"}`}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M4 1.75H9.5L12.75 5V13.25C12.75 13.8 12.3 14.25 11.75 14.25H4C3.45 14.25 3 13.8 3 13.25V2.75C3 2.2 3.45 1.75 4 1.75Z" />
-      <path d="M9.25 1.75V5.25H12.75" />
+      <use href={`#${icon.name}`} />
     </svg>
   );
 }
@@ -136,7 +181,7 @@ function IndentGuides({ depth }: { depth: number }) {
         <span
           key={level}
           aria-hidden="true"
-          style={{ left: `${INDENT_BASE_PX + level * INDENT_STEP_PX + 5}px` }}
+          style={{ left: `${INDENT_BASE_PX + level * INDENT_STEP_PX + 8}px` }}
           className="pointer-events-none absolute inset-y-0 w-px bg-border-subtle/70"
         />
       ))}
@@ -227,15 +272,14 @@ function TreeDirItem({
         title={node.path}
         onClick={() => onToggleDir(node.path)}
         style={{ paddingLeft: `${INDENT_BASE_PX + depth * INDENT_STEP_PX}px` }}
-        className="relative flex w-full cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-left font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated/40 hover:text-text-primary"
+        className="relative flex h-[30px] w-full cursor-pointer items-center gap-1.5 rounded-none px-2 text-left font-[system-ui] text-[13px] font-normal leading-[30px] text-text-primary transition-colors hover:bg-canvas"
       >
         <IndentGuides depth={depth} />
         <ChevronIcon expanded={isExpanded} />
-        <FolderIcon open={isExpanded} />
-        <span className="min-w-0 flex-1 truncate text-text-primary">{node.name}</span>
+        <span className="min-w-0 flex-1 truncate">{node.name}</span>
       </button>
       {isExpanded && (
-        <ul role="group" className="space-y-0.5">
+        <ul role="group">
           <TreeBranch
             nodes={node.children}
             depth={depth + 1}
@@ -282,21 +326,21 @@ function TreeFileItem({
         aria-current={isSelected ? "page" : undefined}
         title={file.path}
         onClick={() => onSelectFile(isSelected ? null : file.path)}
-        style={{ paddingLeft: `${INDENT_BASE_PX + depth * INDENT_STEP_PX + 16}px` }}
-        className={`relative flex w-full cursor-pointer items-center justify-between gap-1.5 rounded px-2 py-1 text-left font-mono text-xs transition-colors ${
+        style={{ paddingLeft: `${INDENT_BASE_PX + depth * INDENT_STEP_PX}px` }}
+        className={`relative flex h-[30px] w-full cursor-pointer items-center justify-between gap-1.5 rounded-none px-2 text-left font-[system-ui] text-[13px] font-normal leading-[30px] transition-colors ${
           isSelected
-            ? "bg-surface-elevated text-link"
-            : "text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
+            ? "bg-surface text-link hover:bg-canvas"
+            : "text-text-primary hover:bg-canvas"
         }`}
       >
         <IndentGuides depth={depth} />
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <FileIcon selected={isSelected} />
+          <FileIcon path={file.path} selected={isSelected} />
           <span className={`truncate ${isViewed && !isSelected ? "opacity-65" : ""}`}>
             {node.name}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1 text-[10px]">
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] leading-none">
           {isViewed && (
             <span
               data-testid={`tree-file-viewed-${node.path}`}
@@ -403,7 +447,7 @@ export function PRFilesTreeSidebar({
               onChange={(e) => setFilterQuery(e.target.value)}
               aria-label="Filter changed files"
               placeholder="Filter files…"
-              className="w-full min-w-0 rounded border border-border-subtle bg-canvas py-1 pl-7 pr-6 font-mono text-xs text-text-primary placeholder:text-text-muted outline-none transition-colors focus:border-link"
+              className="h-[30px] w-full min-w-0 rounded-none border border-border-subtle bg-canvas pl-7 pr-6 font-[system-ui] text-[13px] leading-[30px] text-text-primary placeholder:text-text-muted outline-none transition-colors focus:border-link"
             />
             {filterQuery && (
               <button
@@ -420,12 +464,17 @@ export function PRFilesTreeSidebar({
 
         <div
           data-testid="pr-files-tree-scroll"
-          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
+          className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-1 font-[system-ui] text-[13px]"
         >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute h-0 w-0 overflow-hidden"
+            dangerouslySetInnerHTML={{ __html: TREE_ICON_SPRITE_SHEET }}
+          />
           {visibleTree.length === 0 ? (
-            <p className="px-2 py-3 text-center text-xs text-text-muted">No matching files</p>
+            <p className="px-2 py-3 text-center text-[13px] text-text-muted">No matching files</p>
           ) : (
-            <ul role="tree" aria-label="Changed files" className="space-y-0.5 text-xs">
+            <ul role="tree" aria-label="Changed files" className="font-[system-ui] text-[13px]">
               <TreeBranch
                 nodes={visibleTree}
                 depth={0}

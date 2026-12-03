@@ -171,20 +171,23 @@ describe("PRFilesTreeSidebar (#349)", () => {
 
     const srcDirBtn = screen.getByTestId("tree-dir-src");
     expect(srcDirBtn).toHaveAttribute("aria-expanded", "true");
-    expect(srcDirBtn.querySelector("svg")?.getAttribute("class")).toContain("rotate-90");
+    const chevron = srcDirBtn.querySelector('svg[data-icon-name="file-tree-icon-chevron"]');
+    expect(chevron).not.toBeNull();
+    expect(chevron?.getAttribute("class")).not.toContain("-rotate-90");
     expect(screen.getByTestId("tree-file-src/components/Button.tsx")).toBeInTheDocument();
     expect(screen.getByTestId("tree-file-src/utils/format.ts")).toBeInTheDocument();
 
     // Collapse `src`
     fireEvent.click(srcDirBtn);
     expect(srcDirBtn).toHaveAttribute("aria-expanded", "false");
-    expect(srcDirBtn.querySelector("svg")?.getAttribute("class")).not.toContain("rotate-90");
+    expect(chevron?.getAttribute("class")).toContain("-rotate-90");
     expect(screen.queryByTestId("tree-file-src/components/Button.tsx")).not.toBeInTheDocument();
     expect(screen.queryByTestId("tree-file-src/utils/format.ts")).not.toBeInTheDocument();
 
     // Re-expand `src`
     fireEvent.click(srcDirBtn);
     expect(srcDirBtn).toHaveAttribute("aria-expanded", "true");
+    expect(chevron?.getAttribute("class")).not.toContain("-rotate-90");
     expect(screen.getByTestId("tree-file-src/components/Button.tsx")).toBeInTheDocument();
   });
 
@@ -275,6 +278,72 @@ describe("PRFilesTreeSidebar (#349)", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: "All" })).not.toBeInTheDocument();
+  });
+
+  it("matches FileTreePanel (@pierre/trees) icons and typography (#352)", () => {
+    render(
+      <PRFilesTreeSidebar
+        files={sampleFiles}
+        selectedFile="src/components/Button.tsx"
+        viewedFiles={new Set()}
+        onSelectFile={vi.fn()}
+      />,
+    );
+
+    const sidebar = screen.getByTestId("pr-files-tree-sidebar");
+    // Built-in @pierre/trees sprite sheet is mounted
+    const sprite = sidebar.querySelector("svg[data-icon-sprite]");
+    expect(sprite).not.toBeNull();
+    expect(sprite?.querySelector("#file-tree-icon-chevron")).not.toBeNull();
+    expect(sprite?.querySelector("#file-tree-builtin-react")).not.toBeNull();
+    expect(sprite?.querySelector("#file-tree-builtin-typescript")).not.toBeNull();
+
+    // Directory rows use @pierre/trees system-ui 13px font and chevron-only icon
+    const srcDirBtn = screen.getByTestId("tree-dir-src");
+    expect(srcDirBtn.className).toContain("font-[system-ui]");
+    expect(srcDirBtn.className).toContain("text-[13px]");
+    expect(srcDirBtn.className).toContain("font-normal");
+    expect(srcDirBtn.className).toContain("h-[30px]");
+    expect(srcDirBtn.className).toContain("text-text-primary");
+    expect(srcDirBtn.className).not.toContain("font-mono");
+    const dirSvgs = srcDirBtn.querySelectorAll("svg");
+    expect(dirSvgs).toHaveLength(1);
+    expect(dirSvgs[0]?.getAttribute("data-icon-name")).toBe("file-tree-icon-chevron");
+    expect(dirSvgs[0]?.querySelector("use")?.getAttribute("href")).toBe("#file-tree-icon-chevron");
+
+    // File rows use @pierre/trees system-ui 13px font and resolved per-type icons
+    const reactFileBtn = screen.getByTestId("tree-file-src/components/Button.tsx");
+    expect(reactFileBtn.className).toContain("font-[system-ui]");
+    expect(reactFileBtn.className).toContain("text-[13px]");
+    expect(reactFileBtn.className).toContain("font-normal");
+    expect(reactFileBtn.className).toContain("h-[30px]");
+    expect(reactFileBtn.className).not.toContain("font-mono");
+    const reactIcon = reactFileBtn.querySelector('svg[data-icon-name="file-tree-icon-file"]');
+    expect(reactIcon?.getAttribute("data-icon-token")).toBe("react");
+    expect(reactIcon?.querySelector("use")?.getAttribute("href")).toBe("#file-tree-builtin-react");
+    expect(reactIcon?.getAttribute("style")).toContain("var(--color-link)");
+
+    const tsFileBtn = screen.getByTestId("tree-file-src/utils/format.ts");
+    expect(tsFileBtn.className).toContain("text-text-primary");
+    const tsIcon = tsFileBtn.querySelector('svg[data-icon-name="file-tree-icon-file"]');
+    expect(tsIcon?.getAttribute("data-icon-token")).toBe("typescript");
+    expect(tsIcon?.querySelector("use")?.getAttribute("href")).toBe("#file-tree-builtin-typescript");
+
+    const imgFileBtn = screen.getByTestId("tree-file-assets/logo.png");
+    const imgIcon = imgFileBtn.querySelector('svg[data-icon-name="file-tree-icon-file"]');
+    expect(imgIcon?.getAttribute("data-icon-token")).toBe("image");
+    expect(imgIcon?.querySelector("use")?.getAttribute("href")).toBe("#file-tree-builtin-image");
+
+    const mdFileBtn = screen.getByTestId("tree-file-OLD_NOTES.md");
+    const mdIcon = mdFileBtn.querySelector('svg[data-icon-name="file-tree-icon-file"]');
+    expect(mdIcon?.getAttribute("data-icon-token")).toBe("markdown");
+    expect(mdIcon?.querySelector("use")?.getAttribute("href")).toBe("#file-tree-builtin-markdown");
+
+    // Filter input matches @pierre/trees search input font
+    const searchInput = screen.getByRole("searchbox", { name: "Filter changed files" });
+    expect(searchInput.className).toContain("font-[system-ui]");
+    expect(searchInput.className).toContain("text-[13px]");
+    expect(searchInput.className).not.toContain("font-mono");
   });
 });
 
