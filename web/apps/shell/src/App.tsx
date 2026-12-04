@@ -96,6 +96,17 @@ const OrgSettingsPage = lazy(() =>
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
 
+const DRAWER_NAV_LINK_BASE =
+  "box-border inline-flex h-9 cursor-pointer items-center justify-start gap-1.5 whitespace-nowrap rounded-md px-3.5 py-0 text-sm transition-colors";
+const DRAWER_NAV_LINK_ACTIVE =
+  "border border-transparent bg-strata-teal text-limestone-50 font-medium hover:bg-abyss-teal focus-visible:ring-2 focus-visible:ring-link";
+const DRAWER_NAV_LINK_IDLE =
+  "border border-border-subtle bg-surface text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-link";
+
+function drawerNavLinkClass(active: boolean): string {
+  return `${DRAWER_NAV_LINK_BASE} ${active ? DRAWER_NAV_LINK_ACTIVE : DRAWER_NAV_LINK_IDLE}`;
+}
+
 function formatRepoVisibilityLabel(visibility: string | undefined): string | null {
   switch (visibility?.toLowerCase()) {
     case "public":
@@ -771,55 +782,69 @@ function ShellLayout() {
     }
   }, [effectiveRoute, locationPath, matchedOwnerRepo?.default_branch]);
 
-  const navigateRepoTab = (tab: "code" | RepoTabKind) => {
-    if (!activeOrg || !activeRepo) return;
+  const repoNavTabs: Array<{
+    id: "code" | RepoTabKind;
+    label: string;
+    activeBorder: string;
+  }> = [
+    { id: "code", label: "Code", activeBorder: "border-strata-teal" },
+    { id: "pulls", label: "Pull Requests", activeBorder: "border-accent-review" },
+    { id: "actions", label: "Actions", activeBorder: "border-accent-run" },
+    { id: "settings", label: "Settings", activeBorder: "border-strata-teal" },
+  ];
+
+  const userNavTabs: Array<{ id: UserTabKind | "settings"; label: string }> = [
+    { id: "overview", label: "Overview" },
+    { id: "repositories", label: "Repositories" },
+    { id: "activity", label: "Activity" },
+    ...(showUserSettingsTab ? [{ id: "settings" as const, label: "Settings" }] : []),
+  ];
+
+  const getRepoTabHref = (tab: "code" | RepoTabKind): string | null => {
+    if (!activeOrg || !activeRepo) return null;
     const orgUrl = encodePathSegments(activeOrg);
     const repoUrl = encodeURIComponent(activeRepo);
     if (tab === "code") {
-      navigate(
-        persistedRepoRef
-          ? buildCodePath(
-              activeOrg,
-              activeRepo,
-              "tree",
-              persistedRepoRef,
-              "",
-              matchedOwnerRepo?.default_branch,
-            )
-          : `/${orgUrl}/${repoUrl}`,
-      );
-    } else if (activeOrg.includes("/")) {
-      navigate(`/${orgUrl}/${repoUrl}/-/${tab}`);
-    } else {
-      navigate(`/${orgUrl}/${repoUrl}/${tab}`);
+      return persistedRepoRef
+        ? buildCodePath(
+            activeOrg,
+            activeRepo,
+            "tree",
+            persistedRepoRef,
+            "",
+            matchedOwnerRepo?.default_branch,
+          )
+        : `/${orgUrl}/${repoUrl}`;
     }
+    return activeOrg.includes("/")
+      ? `/${orgUrl}/${repoUrl}/-/${tab}`
+      : `/${orgUrl}/${repoUrl}/${tab}`;
   };
 
-  const navigateOrgTab = (tab: OrgTabKind) => {
-    if (!activeOrg) return;
+  const getOrgTabHref = (tab: OrgTabKind): string | null => {
+    if (!activeOrg) return null;
     const orgUrl = encodePathSegments(activeOrg);
     if (tab === "overview") {
-      navigate(`/${orgUrl}`);
-    } else if (tab === "settings") {
-      navigate(activeOrg.includes("/") ? `/${orgUrl}/-/org/settings` : `/${orgUrl}/-/settings`);
-    } else {
-      navigate(`/${orgUrl}?tab=${tab}`);
+      return `/${orgUrl}`;
     }
-  };
-
-  const navigateUserTab = (tab: UserTabKind | "settings") => {
     if (tab === "settings") {
-      navigate("/settings");
-      return;
+      return activeOrg.includes("/") ? `/${orgUrl}/-/org/settings` : `/${orgUrl}/-/settings`;
     }
-    if (!activeUser) return;
-    const userUrl = encodeURIComponent(activeUser);
-    navigate(tab === "overview" ? `/${userUrl}` : `/${userUrl}?tab=${tab}`);
+    return `/${orgUrl}?tab=${tab}`;
   };
 
-  const handleSelectRepo = (nextRepo: string) => {
-    if (!activeOrg || !nextRepo) return;
-    navigate(`/${encodePathSegments(activeOrg)}/${encodeURIComponent(nextRepo)}`);
+  const getUserTabHref = (tab: UserTabKind | "settings"): string | null => {
+    if (tab === "settings") {
+      return "/settings";
+    }
+    if (!activeUser) return null;
+    const userUrl = encodeURIComponent(activeUser);
+    return tab === "overview" ? `/${userUrl}` : `/${userUrl}?tab=${tab}`;
+  };
+
+  const getRepoHref = (nextRepo: string): string | null => {
+    if (!activeOrg || !nextRepo) return null;
+    return `/${encodePathSegments(activeOrg)}/${encodeURIComponent(nextRepo)}`;
   };
 
   const mobileRepoEntries = useMemo(() => {
@@ -1094,59 +1119,30 @@ function ShellLayout() {
         </div>
 
         {/* Repository tab bar with product-layer 2px underlines */}
-        {isRepoSurface && (
+        {isRepoSurface && activeOrg && activeRepo && (
           <nav
             aria-label="Primary"
             className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
           >
-            <button
-              type="button"
-              onClick={() => navigateRepoTab("code")}
-              aria-current={activeRepoTab === "code" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "code"
-                  ? "border-strata-teal text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Code
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateRepoTab("pulls")}
-              aria-current={activeRepoTab === "pulls" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "pulls"
-                  ? "border-accent-review text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Pull Requests
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateRepoTab("actions")}
-              aria-current={activeRepoTab === "actions" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "actions"
-                  ? "border-accent-run text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Actions
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateRepoTab("settings")}
-              aria-current={activeRepoTab === "settings" ? "page" : undefined}
-              className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                activeRepoTab === "settings"
-                  ? "border-strata-teal text-text-primary"
-                  : "border-transparent text-text-muted hover:text-accent-fg"
-              }`}
-            >
-              Settings
-            </button>
+            {repoNavTabs.map((item) => {
+              const href = getRepoTabHref(item.id);
+              if (!href) return null;
+              return (
+                <a
+                  key={item.id}
+                  href={href}
+                  onClick={(e) => handleLinkClick(e, href)}
+                  aria-current={activeRepoTab === item.id ? "page" : undefined}
+                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                    activeRepoTab === item.id
+                      ? `${item.activeBorder} text-text-primary`
+                      : "border-transparent text-text-muted hover:text-accent-fg"
+                  }`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </nav>
         )}
 
@@ -1156,21 +1152,25 @@ function ShellLayout() {
             aria-label="Primary"
             className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
           >
-            {orgNavTabs.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateOrgTab(item.id)}
-                aria-current={activeOrgTab === item.id ? "page" : undefined}
-                className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                  activeOrgTab === item.id
-                    ? `${item.activeBorder} text-text-primary`
-                    : "border-transparent text-text-muted hover:text-accent-fg"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            {orgNavTabs.map((item) => {
+              const href = getOrgTabHref(item.id);
+              if (!href) return null;
+              return (
+                <a
+                  key={item.id}
+                  href={href}
+                  onClick={(e) => handleLinkClick(e, href)}
+                  aria-current={activeOrgTab === item.id ? "page" : undefined}
+                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                    activeOrgTab === item.id
+                      ? `${item.activeBorder} text-text-primary`
+                      : "border-transparent text-text-muted hover:text-accent-fg"
+                  }`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </nav>
         )}
 
@@ -1180,30 +1180,25 @@ function ShellLayout() {
             aria-label="Primary"
             className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
           >
-            {(
-              [
-                { id: "overview", label: "Overview" },
-                { id: "repositories", label: "Repositories" },
-                { id: "activity", label: "Activity" },
-                ...(showUserSettingsTab
-                  ? [{ id: "settings" as const, label: "Settings" }]
-                  : []),
-              ] as Array<{ id: UserTabKind | "settings"; label: string }>
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateUserTab(item.id)}
-                aria-current={activeUserTab === item.id ? "page" : undefined}
-                className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                  activeUserTab === item.id
-                    ? "border-strata-teal text-text-primary"
-                    : "border-transparent text-text-muted hover:text-accent-fg"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            {userNavTabs.map((item) => {
+              const href = getUserTabHref(item.id);
+              if (!href) return null;
+              return (
+                <a
+                  key={item.id}
+                  href={href}
+                  onClick={(e) => handleLinkClick(e, href)}
+                  aria-current={activeUserTab === item.id ? "page" : undefined}
+                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                    activeUserTab === item.id
+                      ? "border-strata-teal text-text-primary"
+                      : "border-transparent text-text-muted hover:text-accent-fg"
+                  }`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </nav>
         )}
       </header>
@@ -1227,12 +1222,14 @@ function ShellLayout() {
                 >
                   {mobileRepoEntries.map((entry) => {
                     const isActive = entry.name === activeRepo;
+                    const repoHref = getRepoHref(entry.name);
+                    if (!repoHref) return null;
                     return (
-                      <button
+                      <a
                         key={entry.name}
-                        type="button"
+                        href={repoHref}
                         aria-current={isActive ? "page" : undefined}
-                        onClick={() => handleSelectRepo(entry.name)}
+                        onClick={(e) => handleLinkClick(e, repoHref)}
                         className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-2 text-left font-mono text-xs transition-colors hover:bg-surface-elevated ${
                           isActive
                             ? "bg-surface-elevated font-semibold text-link"
@@ -1243,40 +1240,28 @@ function ShellLayout() {
                         <span className="min-w-0 flex-1 truncate">
                           {activeOrg}/{entry.name}
                         </span>
-                      </button>
+                      </a>
                     );
                   })}
                 </div>
               </div>
               <div className="flex flex-col gap-1">
-                <Button
-                  variant={activeRepoTab === "code" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("code")}
-                  className="justify-start"
-                >
-                  Code
-                </Button>
-                <Button
-                  variant={activeRepoTab === "pulls" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("pulls")}
-                  className="justify-start"
-                >
-                  Pull Requests
-                </Button>
-                <Button
-                  variant={activeRepoTab === "actions" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("actions")}
-                  className="justify-start"
-                >
-                  Actions
-                </Button>
-                <Button
-                  variant={activeRepoTab === "settings" ? "secondary" : "ghost"}
-                  onClick={() => navigateRepoTab("settings")}
-                  className="justify-start"
-                >
-                  Settings
-                </Button>
+                {repoNavTabs.map((item) => {
+                  const href = getRepoTabHref(item.id);
+                  if (!href) return null;
+                  const isActive = activeRepoTab === item.id;
+                  return (
+                    <a
+                      key={item.id}
+                      href={href}
+                      onClick={(e) => handleLinkClick(e, href)}
+                      aria-current={isActive ? "page" : undefined}
+                      className={drawerNavLinkClass(isActive)}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })}
               </div>
               <hr className="my-2 border-border-subtle" />
             </>
@@ -1289,16 +1274,22 @@ function ShellLayout() {
                   Organization
                 </div>
                 <div className="flex flex-col gap-1">
-                  {orgNavTabs.map((item) => (
-                    <Button
-                      key={item.id}
-                      variant={activeOrgTab === item.id ? "secondary" : "ghost"}
-                      onClick={() => navigateOrgTab(item.id)}
-                      className="justify-start"
-                    >
-                      {item.label}
-                    </Button>
-                  ))}
+                  {orgNavTabs.map((item) => {
+                    const href = getOrgTabHref(item.id);
+                    if (!href) return null;
+                    const isActive = activeOrgTab === item.id;
+                    return (
+                      <a
+                        key={item.id}
+                        href={href}
+                        onClick={(e) => handleLinkClick(e, href)}
+                        aria-current={isActive ? "page" : undefined}
+                        className={drawerNavLinkClass(isActive)}
+                      >
+                        {item.label}
+                      </a>
+                    );
+                  })}
                 </div>
               </div>
               <hr className="my-2 border-border-subtle" />
@@ -1312,25 +1303,22 @@ function ShellLayout() {
                   Profile
                 </div>
                 <div className="flex flex-col gap-1">
-                  {(
-                    [
-                      { id: "overview", label: "Overview" },
-                      { id: "repositories", label: "Repositories" },
-                      { id: "activity", label: "Activity" },
-                      ...(showUserSettingsTab
-                        ? [{ id: "settings" as const, label: "Settings" }]
-                        : []),
-                    ] as Array<{ id: UserTabKind | "settings"; label: string }>
-                  ).map((item) => (
-                    <Button
-                      key={item.id}
-                      variant={activeUserTab === item.id ? "secondary" : "ghost"}
-                      onClick={() => navigateUserTab(item.id)}
-                      className="justify-start"
-                    >
-                      {item.label}
-                    </Button>
-                  ))}
+                  {userNavTabs.map((item) => {
+                    const href = getUserTabHref(item.id);
+                    if (!href) return null;
+                    const isActive = activeUserTab === item.id;
+                    return (
+                      <a
+                        key={item.id}
+                        href={href}
+                        onClick={(e) => handleLinkClick(e, href)}
+                        aria-current={isActive ? "page" : undefined}
+                        className={drawerNavLinkClass(isActive)}
+                      >
+                        {item.label}
+                      </a>
+                    );
+                  })}
                 </div>
               </div>
               <hr className="my-2 border-border-subtle" />
@@ -1338,67 +1326,79 @@ function ShellLayout() {
           )}
 
           <div className="flex flex-col gap-1">
-            {activeOrg && (
-              <Button
-                variant={effectiveRoute.kind === "org" ? "secondary" : "ghost"}
-                onClick={() => navigate(`/${encodePathSegments(activeOrg)}`)}
-                className="justify-start"
-              >
-                Org: {activeOrg}
-              </Button>
-            )}
-            <Button
-              variant={effectiveRoute.kind === "home" ? "secondary" : "ghost"}
-              onClick={() => navigate("/")}
-              className="justify-start"
+            {activeOrg && (() => {
+              const orgHref = `/${encodePathSegments(activeOrg)}`;
+              const isActive = effectiveRoute.kind === "org";
+              return (
+                <a
+                  href={orgHref}
+                  onClick={(e) => handleLinkClick(e, orgHref)}
+                  aria-current={isActive ? "page" : undefined}
+                  className={drawerNavLinkClass(isActive)}
+                >
+                  Org: {activeOrg}
+                </a>
+              );
+            })()}
+            <a
+              href="/"
+              onClick={(e) => handleLinkClick(e, "/")}
+              aria-current={effectiveRoute.kind === "home" ? "page" : undefined}
+              className={drawerNavLinkClass(effectiveRoute.kind === "home")}
             >
               Home
-            </Button>
-            <Button
-              variant={effectiveRoute.kind === "search" ? "secondary" : "ghost"}
-              onClick={() => navigate("/search")}
-              className="justify-start"
+            </a>
+            <a
+              href="/search"
+              onClick={(e) => handleLinkClick(e, "/search")}
+              aria-current={effectiveRoute.kind === "search" ? "page" : undefined}
+              className={drawerNavLinkClass(effectiveRoute.kind === "search")}
             >
               Search
-            </Button>
-            <Button
-              variant={effectiveRoute.kind === "settings" ? "secondary" : "ghost"}
-              onClick={() => navigate("/settings")}
-              className="justify-start"
+            </a>
+            <a
+              href="/settings"
+              onClick={(e) => handleLinkClick(e, "/settings")}
+              aria-current={effectiveRoute.kind === "settings" ? "page" : undefined}
+              className={drawerNavLinkClass(effectiveRoute.kind === "settings")}
             >
               Settings
-            </Button>
-            {session.authenticated && session.username && (
-              <>
-                <Button
-                  variant={effectiveRoute.kind === "user" ? "secondary" : "ghost"}
-                  onClick={() => navigate(`/${encodeURIComponent(session.username ?? "")}`)}
-                  className="justify-start"
-                >
-                  Profile: {session.username}
-                </Button>
-                <Button
-                  variant={effectiveRoute.kind === "new-repo" ? "secondary" : "ghost"}
-                  onClick={() =>
-                    navigate(
-                      effectiveRoute.kind === "new-repo"
-                        ? "/new"
-                        : `/new?returnTo=${encodeURIComponent(locationPath)}`,
-                    )
-                  }
-                  className="justify-start"
-                >
-                  + New Repository
-                </Button>
-                <Button
-                  variant={effectiveRoute.kind === "new-org" ? "secondary" : "ghost"}
-                  onClick={() => navigate("/orgs/new")}
-                  className="justify-start"
-                >
-                  + New Organization
-                </Button>
-              </>
-            )}
+            </a>
+            {session.authenticated && session.username && (() => {
+              const profileHref = `/${encodeURIComponent(session.username)}`;
+              const newRepoHref =
+                effectiveRoute.kind === "new-repo"
+                  ? "/new"
+                  : `/new?returnTo=${encodeURIComponent(locationPath)}`;
+              return (
+                <>
+                  <a
+                    href={profileHref}
+                    onClick={(e) => handleLinkClick(e, profileHref)}
+                    aria-current={effectiveRoute.kind === "user" ? "page" : undefined}
+                    className={drawerNavLinkClass(effectiveRoute.kind === "user")}
+                  >
+                    Profile: {session.username}
+                  </a>
+                  <a
+                    href={newRepoHref}
+                    onClick={(e) => handleLinkClick(e, newRepoHref)}
+                    aria-current={effectiveRoute.kind === "new-repo" ? "page" : undefined}
+                    className={drawerNavLinkClass(effectiveRoute.kind === "new-repo")}
+                  >
+                    + New Repository
+                  </a>
+                  <a
+                    href="/orgs/new"
+                    onClick={(e) => handleLinkClick(e, "/orgs/new")}
+                    aria-current={effectiveRoute.kind === "new-org" ? "page" : undefined}
+                    className={drawerNavLinkClass(effectiveRoute.kind === "new-org")}
+                  >
+                    + New Organization
+                  </a>
+                </>
+              );
+            })()}
           </div>
         </div>
       </ResponsiveDrawer>
