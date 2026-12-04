@@ -173,14 +173,14 @@ describe("Global header search bar, modal overlay, and repo Code Search tab remo
     render(<App client={client} initialSession={ALICE_SESSION} />);
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
       "Code",
       "Pull Requests",
       "Actions",
       "Settings",
     ]);
-    expect(within(nav).queryByRole("button", { name: "Merge Queue" })).not.toBeInTheDocument();
-    expect(within(nav).queryByRole("button", { name: "Code Search" })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("link", { name: "Merge Queue" })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("link", { name: "Code Search" })).not.toBeInTheDocument();
   });
 
   it("redirects legacy /{org}/{repo}/search and nested-org /-/search to /search?q=repo:...&type=code", async () => {

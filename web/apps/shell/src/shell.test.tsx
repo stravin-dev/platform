@@ -275,7 +275,7 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
     );
     const orgHeader = screen.getByRole("banner");
     expect(await within(orgHeader).findByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
-    expect(await within(orgHeader).findByRole("button", { name: "Overview" })).toHaveAttribute(
+    expect(await within(orgHeader).findByRole("link", { name: "Overview" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -515,14 +515,14 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       window.history.pushState(null, "", queueRoute);
       const { unmount } = render(<App client={client} initialSession={authedSession} />);
       const nav = screen.getByRole("navigation", { name: "Primary" });
-      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
         "Code",
         "Pull Requests",
         "Actions",
         "Settings",
       ]);
-      expect(within(nav).queryByRole("button", { name: "Merge Queue" })).toBeNull();
-      expect(within(nav).getByRole("button", { name: "Code" })).toHaveAttribute(
+      expect(within(nav).queryByRole("link", { name: "Merge Queue" })).toBeNull();
+      expect(within(nav).getByRole("link", { name: "Code" })).toHaveAttribute(
         "aria-current",
         "page",
       );
@@ -1355,7 +1355,7 @@ describe("Persist selected branch across repo sections (#240)", () => {
 
     // Click Code nav tab -> should navigate to /acme/widgets/tree/feat/lsm-pack, NOT /acme/widgets
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Code" }));
 
     await waitFor(() => {
       expect(window.location.pathname).toBe("/acme/widgets/tree/feat/lsm-pack");
@@ -1372,13 +1372,13 @@ describe("Persist selected branch across repo sections (#240)", () => {
     });
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Pull Requests" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Pull Requests" }));
     expect(window.location.pathname).toBe("/acme/widgets/pulls");
 
-    fireEvent.click(within(nav).getByRole("button", { name: "Actions" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Actions" }));
     expect(window.location.pathname).toBe("/acme/widgets/actions");
 
-    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Code" }));
     await waitFor(() => {
       expect(window.location.pathname).toBe("/acme/widgets/tree/feat/lsm-pack");
     });
@@ -1395,7 +1395,7 @@ describe("Persist selected branch across repo sections (#240)", () => {
     });
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Code" }));
     await waitFor(() => {
       expect(window.location.pathname).toBe("/acme/widgets/tree/release/v2");
     });
@@ -1408,7 +1408,7 @@ describe("Persist selected branch across repo sections (#240)", () => {
     render(<App client={client} initialSession={{ authenticated: false }} />);
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Code" }));
 
     await waitFor(() => {
       expect(window.location.pathname).toBe("/acme/gadgets");
@@ -1567,7 +1567,7 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
 
     const nav = within(header).getByRole("navigation", { name: "Primary" });
     expect(nav.className).toContain("border-t border-border-subtle/60");
-    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
       "Overview",
       "Organizations",
       "Repositories",
@@ -1575,8 +1575,8 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
       "People",
       "Settings",
     ]);
-    expect(within(nav).queryByRole("button", { name: "Teams" })).toBeNull();
-    expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
+    expect(within(nav).queryByRole("link", { name: "Teams" })).toBeNull();
+    expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -1590,18 +1590,18 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
     expect(within(main).queryByRole("navigation", { name: "Organization sections" })).toBeNull();
 
     // Clicking shell Repositories tab updates URL & active state
-    fireEvent.click(within(nav).getByRole("button", { name: "Repositories" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Repositories" }));
     expect(window.location.pathname + window.location.search).toBe("/acme?tab=repositories");
-    expect(within(nav).getByRole("button", { name: "Repositories" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Repositories" })).toHaveAttribute(
       "aria-current",
       "page",
     );
 
     // Clicking shell Settings tab navigates to /acme/-/settings, keeps org breadcrumb & shell tabs, and omits in-page header/context switcher
-    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Settings" }));
     expect(window.location.pathname).toBe("/acme/-/settings");
     expect(within(header).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/acme");
-    expect(within(nav).getByRole("button", { name: "Settings" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Settings" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -1626,13 +1626,13 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
 
     const nav = within(header).getByRole("navigation", { name: "Primary" });
     expect(nav.className).toContain("border-t border-border-subtle/60");
-    expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
       "Overview",
       "Repositories",
       "Activity",
       "Settings",
     ]);
-    expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -1643,18 +1643,18 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
     expect(within(main).queryByRole("navigation", { name: "User profile sections" })).toBeNull();
 
     // Clicking shell Repositories tab updates URL and renders repo search
-    fireEvent.click(within(nav).getByRole("button", { name: "Repositories" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Repositories" }));
     expect(window.location.pathname + window.location.search).toBe("/alice?tab=repositories");
-    expect(within(nav).getByRole("button", { name: "Repositories" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Repositories" })).toHaveAttribute(
       "aria-current",
       "page",
     );
 
     // Clicking shell Settings tab navigates to /settings, keeps Stravin / alice breadcrumb and shell user tabs
-    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Settings" }));
     expect(window.location.pathname).toBe("/settings");
     expect(within(header).getByRole("link", { name: "alice" })).toHaveAttribute("href", "/alice");
-    expect(within(nav).getByRole("button", { name: "Settings" })).toHaveAttribute(
+    expect(within(nav).getByRole("link", { name: "Settings" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -1673,11 +1673,172 @@ describe("Unified shell header & attached tab navigation (#287)", () => {
     const bobHeader = screen.getByRole("banner");
     expect(await within(bobHeader).findByRole("link", { name: "bob" })).toHaveAttribute("href", "/bob");
     const bobNav = within(bobHeader).getByRole("navigation", { name: "Primary" });
-    expect(within(bobNav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect(within(bobNav).getAllByRole("link").map((b) => b.textContent)).toEqual([
       "Overview",
       "Repositories",
       "Activity",
     ]);
+  });
+
+  it("supports native modifier-click and middle-click on Repo, Org, and User section tabs (#378)", async () => {
+    const client = createUnifiedNavStubClient();
+    const authedSession = { authenticated: true, username: "alice", role: "admin" };
+
+    const assertModifierClicksDoNotHijack = (
+      link: HTMLElement,
+      expectedPath: string,
+      activeTab: HTMLElement,
+    ) => {
+      const modifierCases: Array<MouseEventInit> = [
+        { metaKey: true, button: 0 },
+        { ctrlKey: true, button: 0 },
+        { shiftKey: true, button: 0 },
+        { altKey: true, button: 0 },
+        { button: 1 },
+      ];
+      for (const init of modifierCases) {
+        const ev = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        fireEvent(link, ev);
+        expect(ev.defaultPrevented).toBe(false);
+        expect(window.location.pathname + window.location.search).toBe(expectedPath);
+        expect(activeTab).toHaveAttribute("aria-current", "page");
+      }
+    };
+
+    const assertPrimaryClickNavigates = (link: HTMLElement, expectedNextPath: string) => {
+      const ev = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      });
+      fireEvent(link, ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(window.location.pathname + window.location.search).toBe(expectedNextPath);
+    };
+
+    // 1. Repository section tabs (top-level org) + mobile drawer
+    window.history.pushState(null, "", "/acme/widgets");
+    const { unmount: unmountRepo } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const repoHeader = screen.getByRole("banner");
+    const repoNav = await within(repoHeader).findByRole("navigation", { name: "Primary" });
+
+    const codeTab = within(repoNav).getByRole("link", { name: "Code" });
+    const pullsTab = within(repoNav).getByRole("link", { name: "Pull Requests" });
+    const actionsTab = within(repoNav).getByRole("link", { name: "Actions" });
+    const repoSettingsTab = within(repoNav).getByRole("link", { name: "Settings" });
+
+    expect(codeTab.tagName).toBe("A");
+    expect(codeTab).toHaveAttribute("href", "/acme/widgets");
+    expect(pullsTab).toHaveAttribute("href", "/acme/widgets/pulls");
+    expect(actionsTab).toHaveAttribute("href", "/acme/widgets/actions");
+    expect(repoSettingsTab).toHaveAttribute("href", "/acme/widgets/settings");
+    expect(codeTab).toHaveAttribute("aria-current", "page");
+
+    assertModifierClicksDoNotHijack(pullsTab, "/acme/widgets", codeTab);
+
+    // Check mobile drawer repo section links too
+    fireEvent.click(within(repoHeader).getByRole("button", { name: "Open navigation menu" }));
+    const drawer = screen.getByRole("dialog", { name: "Stravin Navigation" });
+    const drawerPullsLink = within(drawer).getByRole("link", { name: "Pull Requests" });
+    expect(drawerPullsLink).toHaveAttribute("href", "/acme/widgets/pulls");
+    assertModifierClicksDoNotHijack(drawerPullsLink, "/acme/widgets", codeTab);
+
+    // Primary click navigates in-app
+    assertPrimaryClickNavigates(pullsTab, "/acme/widgets/pulls");
+    expect(pullsTab).toHaveAttribute("aria-current", "page");
+    unmountRepo();
+
+    // 2. Repository section tabs (nested org uses /-/<tab>)
+    window.history.pushState(null, "", "/acme/eng/api");
+    const { unmount: unmountNestedRepo } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const nestedRepoNav = await within(screen.getByRole("banner")).findByRole("navigation", {
+      name: "Primary",
+    });
+    expect(within(nestedRepoNav).getByRole("link", { name: "Code" })).toHaveAttribute(
+      "href",
+      "/acme/eng/api",
+    );
+    expect(within(nestedRepoNav).getByRole("link", { name: "Pull Requests" })).toHaveAttribute(
+      "href",
+      "/acme/eng/api/-/pulls",
+    );
+    expect(within(nestedRepoNav).getByRole("link", { name: "Actions" })).toHaveAttribute(
+      "href",
+      "/acme/eng/api/-/actions",
+    );
+    expect(within(nestedRepoNav).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/acme/eng/api/-/settings",
+    );
+    unmountNestedRepo();
+
+    // 3. Organization section tabs (top-level org)
+    window.history.pushState(null, "", "/acme");
+    const { unmount: unmountOrg } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const orgHeader = screen.getByRole("banner");
+    expect(await within(orgHeader).findByRole("link", { name: "acme" })).toHaveAttribute(
+      "href",
+      "/acme",
+    );
+    const orgNav = within(orgHeader).getByRole("navigation", { name: "Primary" });
+
+    const orgOverview = within(orgNav).getByRole("link", { name: "Overview" });
+    const orgOrgs = within(orgNav).getByRole("link", { name: "Organizations" });
+    const orgRepos = within(orgNav).getByRole("link", { name: "Repositories" });
+    const orgPulls = within(orgNav).getByRole("link", { name: "Pull Requests" });
+    const orgPeople = within(orgNav).getByRole("link", { name: "People" });
+    const orgSettings = within(orgNav).getByRole("link", { name: "Settings" });
+
+    expect(orgOverview).toHaveAttribute("href", "/acme");
+    expect(orgOrgs).toHaveAttribute("href", "/acme?tab=organizations");
+    expect(orgRepos).toHaveAttribute("href", "/acme?tab=repositories");
+    expect(orgPulls).toHaveAttribute("href", "/acme?tab=pulls");
+    expect(orgPeople).toHaveAttribute("href", "/acme?tab=people");
+    expect(orgSettings).toHaveAttribute("href", "/acme/-/settings");
+    expect(orgOverview).toHaveAttribute("aria-current", "page");
+
+    assertModifierClicksDoNotHijack(orgRepos, "/acme", orgOverview);
+    assertPrimaryClickNavigates(orgRepos, "/acme?tab=repositories");
+    expect(orgRepos).toHaveAttribute("aria-current", "page");
+    unmountOrg();
+
+    // 4. User section tabs (own profile with Settings)
+    window.history.pushState(null, "", "/alice");
+    const { unmount: unmountUser } = render(
+      <App client={client} initialSession={authedSession} />,
+    );
+    const userHeader = screen.getByRole("banner");
+    expect(await within(userHeader).findByRole("link", { name: "alice" })).toHaveAttribute(
+      "href",
+      "/alice",
+    );
+    const userNav = within(userHeader).getByRole("navigation", { name: "Primary" });
+
+    const userOverview = within(userNav).getByRole("link", { name: "Overview" });
+    const userRepos = within(userNav).getByRole("link", { name: "Repositories" });
+    const userActivity = within(userNav).getByRole("link", { name: "Activity" });
+    const userSettings = within(userNav).getByRole("link", { name: "Settings" });
+
+    expect(userOverview).toHaveAttribute("href", "/alice");
+    expect(userRepos).toHaveAttribute("href", "/alice?tab=repositories");
+    expect(userActivity).toHaveAttribute("href", "/alice?tab=activity");
+    expect(userSettings).toHaveAttribute("href", "/settings");
+    expect(userOverview).toHaveAttribute("aria-current", "page");
+
+    assertModifierClicksDoNotHijack(userActivity, "/alice", userOverview);
+    assertPrimaryClickNavigates(userActivity, "/alice?tab=activity");
+    expect(userActivity).toHaveAttribute("aria-current", "page");
+    unmountUser();
   });
 });
 
@@ -2111,7 +2272,7 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
 
     // 2. Org settings
     const nav = within(header).getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Settings" }));
     expect(window.location.pathname).toBe("/acme/-/settings");
     expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
     const settingsOrgAvatar = header.querySelector('[data-avatar-kind="org"]') as HTMLImageElement | null;
@@ -2288,7 +2449,7 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
 
     // 2. User settings keeps user avatar beside username
     const nav = within(header).getByRole("navigation", { name: "Primary" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "Settings" }));
     expect(window.location.pathname).toBe("/settings");
     expect(within(header).queryByText("/", { selector: "span" })).not.toBeInTheDocument();
     const settingsOwnerAvatar = header.querySelector(
@@ -2491,7 +2652,7 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
       const header = screen.getByRole("banner");
       await waitFor(() => {
         const nav = within(header).getByRole("navigation", { name: "Primary" });
-        expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
           "Overview",
           "Organizations",
           "Repositories",
@@ -2509,7 +2670,7 @@ describe("Header icon-only brand & org/user avatars (#290)", () => {
     const l4Header = screen.getByRole("banner");
     await waitFor(() => {
       const nav = within(l4Header).getByRole("navigation", { name: "Primary" });
-      expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      expect(within(nav).getAllByRole("link").map((b) => b.textContent)).toEqual([
         "Overview",
         "Repositories",
         "Pull Requests",
