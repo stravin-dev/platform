@@ -406,9 +406,11 @@ describe("RepoOverviewPage", () => {
     expect(screen.getByText("a8f31c9")).toBeInTheDocument();
     expect(screen.getByText("412 commits")).toBeInTheDocument();
 
-    // About sidebar
-    expect(screen.getByText("v1.12.1")).toBeInTheDocument();
-    expect(screen.getByText("Latest")).toBeInTheDocument();
+    // About sidebar (Releases section is not rendered on Repo Overview #369)
+    expect(screen.getByRole("heading", { name: "About" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Releases" })).not.toBeInTheDocument();
+    expect(screen.queryByText("v1.12.1")).not.toBeInTheDocument();
+    expect(screen.queryByText("Latest")).not.toBeInTheDocument();
     expect(screen.getByText("88.4%")).toBeInTheDocument();
 
     // README card
@@ -3104,7 +3106,7 @@ describe("File viewer Outline/Symbols panel & blob rail removal (#229)", () => {
     return new StravinApiClient({ fetchImpl });
   }
 
-  it("hides About/Releases/Contributors/Languages rail on blob view while keeping it on tree view", async () => {
+  it("hides About/Contributors/Languages rail on blob view while keeping it on tree view", async () => {
     const pyBlob: RepoBlobResponse = {
       ...BASE_TEST_BLOB,
       path: "src/__main__.py",
@@ -3113,12 +3115,12 @@ describe("File viewer Outline/Symbols panel & blob rail removal (#229)", () => {
     };
     const client = makeMockClient({ "src/__main__.py": pyBlob });
 
-    // Tree view keeps right rail
+    // Tree view keeps right rail (without Releases #369)
     const { unmount } = render(
       <RepoOverviewPage org="stravin-dev" repo="core" initialMode="tree" client={client} />,
     );
     expect(await screen.findByRole("heading", { name: "About" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Releases" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Releases" })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Contributors" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Languages" })).toBeInTheDocument();
     expect(screen.getByTestId("repo-overview-layout").className).toContain(

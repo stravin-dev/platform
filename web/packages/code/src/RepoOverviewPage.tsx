@@ -2698,44 +2698,6 @@ export function RepoOverviewPage({
             </ul>
           </section>
 
-          {/* Releases Card */}
-          <section className="rounded-lg border border-border-subtle bg-surface p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-text-primary">
-                Releases
-              </h2>
-              <span className="rounded-full bg-surface-elevated px-2 py-0.5 font-mono text-[10px] text-text-muted">
-                {repository.release_count}
-              </span>
-            </div>
-
-            {repository.latest_release_tag ? (
-              <div className="mt-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-text-primary">
-                      {repository.latest_release_tag}
-                    </span>
-                    <Badge variant="success">Latest</Badge>
-                  </div>
-                  {repository.latest_release_published_at && (
-                    <span className="text-[11px] text-text-muted">
-                      {formatRelativeTime(repository.latest_release_published_at)}
-                    </span>
-                  )}
-                </div>
-                {repository.release_count > 1 && (
-                  <p className="text-xs text-link">
-                    + {repository.release_count - 1} release
-                    {repository.release_count - 1 === 1 ? "" : "s"}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="mt-2 text-xs text-text-muted">No releases published yet.</p>
-            )}
-          </section>
-
           {/* Contributors Card */}
           <section className="rounded-lg border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between">
