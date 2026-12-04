@@ -492,4 +492,45 @@ describe("TeamSettingsPage", () => {
 
     expect(await screen.findByDisplayValue("Persisted team charter")).toBeInTheDocument();
   });
+
+  it("never writes team settings or members to localStorage or sessionStorage", async () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    const { client } = makeTeamSettingsClient();
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <TeamSettingsPage org="acme" team="core-eng" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Team name")).toHaveValue("Core Engineering");
+    });
+
+    fireEvent.click(screen.getByLabelText(/Secret/i));
+    fireEvent.click(screen.getByRole("button", { name: /Save general settings/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(/Team general settings saved/i);
+    });
+
+    const nav = screen.getByRole("navigation", { name: /Team settings navigation/i });
+    fireEvent.click(within(nav).getByRole("button", { name: "Code review" }));
+    fireEvent.click(screen.getByLabelText(/Enable auto assignment/i));
+    fireEvent.click(screen.getByRole("button", { name: /Save code review settings/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(/Code review assignment settings saved/i);
+    });
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Notifications" }));
+    fireEvent.click(screen.getByLabelText("Digest cadence"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Daily summary" }));
+    fireEvent.click(screen.getByRole("button", { name: /Save notification settings/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(/Team notification settings saved/i);
+    });
+
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
 });

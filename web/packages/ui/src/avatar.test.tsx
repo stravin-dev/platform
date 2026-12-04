@@ -1,9 +1,29 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Avatar, AvatarUploader, MAX_AVATAR_BYTES } from "./Avatar";
+import { Avatar, AvatarUploader, isSafeAvatarSrc, MAX_AVATAR_BYTES } from "./Avatar";
+
+describe("isSafeAvatarSrc", () => {
+  it("allows relative avatar API paths and https URLs, and rejects blob/data/javascript/http", () => {
+    expect(isSafeAvatarSrc("/api/v1/avatars/users/alice?v=1")).toBe("/api/v1/avatars/users/alice?v=1");
+    expect(isSafeAvatarSrc("https://cdn.example.com/a.png")).toBe("https://cdn.example.com/a.png");
+
+    expect(isSafeAvatarSrc("blob:https://example.com/1234")).toBeNull();
+    expect(isSafeAvatarSrc("javascript:alert(1)")).toBeNull();
+    expect(isSafeAvatarSrc("data:image/svg+xml,<svg/>")).toBeNull();
+    expect(isSafeAvatarSrc("http://example.com/a.png")).toBeNull();
+    expect(isSafeAvatarSrc("//evil.example/a.png")).toBeNull();
+  });
+});
 
 describe("Avatar", () => {
+  it("rejects unsafe blob/javascript src and falls back to initials when no seed is provided", () => {
+    render(<Avatar kind="user" src="blob:https://example.com/1234" name="Alice Builder" size="md" />);
+    const fallback = screen.getByRole("img", { name: "Alice Builder avatar" });
+    expect(fallback.tagName).toBe("SPAN");
+    expect(fallback).toHaveTextContent("AB");
+  });
+
   it("renders user avatar as a circle (rounded-full) and falls back to initials on error", () => {
     render(<Avatar kind="user" seed="alice" name="Alice Builder" size="md" />);
     const img = screen.getByRole("img", { name: "Alice Builder avatar" });
@@ -82,9 +102,16 @@ describe("AvatarUploader", () => {
     const validWebp = new File([new Uint8Array([1, 2, 3, 4])], "me.webp", {
       type: "image/webp",
     });
+    const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL");
     fireEvent.change(screen.getByLabelText("Upload profile avatar"), {
       target: { files: [validWebp] },
     });
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("img", { name: "alice avatar preview" })).toHaveAttribute(
+      "src",
+      "/api/v1/avatars/users/alice",
+    );
+    createObjectUrlSpy.mockRestore();
     await waitFor(() => expect(onUpload).toHaveBeenCalledWith(validWebp));
     expect(await screen.findByRole("status")).toHaveTextContent("Avatar updated.");
 

@@ -44,7 +44,7 @@ export function isSafeAvatarSrc(raw?: string | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/api/v1/avatars/") || trimmed.startsWith("blob:")) {
+  if (trimmed.startsWith("/api/v1/avatars/")) {
     return trimmed;
   }
   try {
@@ -174,18 +174,9 @@ export function AvatarUploader({
   disabled = false,
 }: AvatarUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-      }
-    };
-  }, [previewUrl]);
 
   const isCustom = hasCustomAvatarVersion(avatarUrl);
   const entityLabel = kind === "user" ? "Profile avatar" : "Organization avatar";
@@ -203,25 +194,11 @@ export function AvatarUploader({
       return;
     }
 
-    let objectUrl: string | null = null;
-    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-      objectUrl = URL.createObjectURL(file);
-      setPreviewUrl(objectUrl);
-    }
-
     setBusy(true);
     try {
       await onUpload(file);
       setStatus("Avatar updated.");
-      setPreviewUrl(null);
-      if (objectUrl && typeof URL.revokeObjectURL === "function") {
-        URL.revokeObjectURL(objectUrl);
-      }
     } catch (err) {
-      setPreviewUrl(null);
-      if (objectUrl && typeof URL.revokeObjectURL === "function") {
-        URL.revokeObjectURL(objectUrl);
-      }
       setError(err instanceof Error ? err.message : "Failed to upload avatar.");
     } finally {
       setBusy(false);
@@ -247,7 +224,7 @@ export function AvatarUploader({
       <div className="flex flex-wrap items-center gap-4">
         <Avatar
           kind={kind}
-          src={previewUrl ?? avatarUrl}
+          src={avatarUrl}
           name={name}
           seed={seed}
           size="xl"

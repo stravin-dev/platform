@@ -185,30 +185,6 @@ function buildTeamSettingsUrl(org: string, teamSlug: string): string {
   return `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(teamSlug)}/settings`;
 }
 
-function readLocalJson<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(fallback)) {
-      return (Array.isArray(parsed) ? parsed : fallback) as T;
-    }
-    return { ...fallback, ...(parsed as Partial<T>) };
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocalJson(key: string, value: unknown): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
-}
-
 function SectionIcon({ id }: { id: TeamSettingsSection }) {
   const cls = "h-4 w-4 shrink-0";
   switch (id) {
@@ -277,12 +253,6 @@ export function TeamSettingsPage({
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const storagePrefix = `stravin:team-settings:${org}:${team}`;
-  const generalStorageKey = `${storagePrefix}:general`;
-  const membersStorageKey = `${storagePrefix}:members`;
-  const codeReviewStorageKey = `${storagePrefix}:code-review`;
-  const notificationsStorageKey = `${storagePrefix}:notifications`;
-
   const navigate = useCallback(
     (path: string) => {
       if (onNavigate) {
@@ -305,23 +275,20 @@ export function TeamSettingsPage({
 
   // General state (dirty-tracked)
   const defaultGeneral = useMemo<GeneralFormState>(
-    () =>
-      readLocalJson<GeneralFormState>(generalStorageKey, {
-        name: team,
-        description: "",
-        visibility: "visible",
-        parentTeam: "",
-      }),
-    [generalStorageKey, team],
+    () => ({
+      name: team,
+      description: "",
+      visibility: "visible",
+      parentTeam: "",
+    }),
+    [team],
   );
   const [generalForm, setGeneralForm] = useState<GeneralFormState>(defaultGeneral);
   const [savedGeneralForm, setSavedGeneralForm] = useState<GeneralFormState>(defaultGeneral);
   const [savingGeneral, setSavingGeneral] = useState(false);
 
   // Members state
-  const [members, setMembers] = useState<TeamMemberEntry[]>(() =>
-    readLocalJson<TeamMemberEntry[]>(membersStorageKey, []),
-  );
+  const [members, setMembers] = useState<TeamMemberEntry[]>([]);
   const [newMemberUsername, setNewMemberUsername] = useState("");
   const [newMemberRole, setNewMemberRole] = useState<TeamMemberRole>("member");
 
@@ -333,21 +300,15 @@ export function TeamSettingsPage({
   const [removingBindingId, setRemovingBindingId] = useState<string | null>(null);
 
   // Code review state (dirty-tracked)
-  const initialCodeReview = useMemo(
-    () => readLocalJson<CodeReviewPrefsState>(codeReviewStorageKey, DEFAULT_CODE_REVIEW),
-    [codeReviewStorageKey],
-  );
-  const [codeReview, setCodeReview] = useState<CodeReviewPrefsState>(initialCodeReview);
-  const [savedCodeReview, setSavedCodeReview] = useState<CodeReviewPrefsState>(initialCodeReview);
+  const [codeReview, setCodeReview] = useState<CodeReviewPrefsState>(DEFAULT_CODE_REVIEW);
+  const [savedCodeReview, setSavedCodeReview] =
+    useState<CodeReviewPrefsState>(DEFAULT_CODE_REVIEW);
 
   // Notifications state (dirty-tracked)
-  const initialNotifications = useMemo(
-    () => readLocalJson<TeamNotificationsState>(notificationsStorageKey, DEFAULT_NOTIFICATIONS),
-    [notificationsStorageKey],
-  );
-  const [notifications, setNotifications] = useState<TeamNotificationsState>(initialNotifications);
+  const [notifications, setNotifications] =
+    useState<TeamNotificationsState>(DEFAULT_NOTIFICATIONS);
   const [savedNotifications, setSavedNotifications] =
-    useState<TeamNotificationsState>(initialNotifications);
+    useState<TeamNotificationsState>(DEFAULT_NOTIFICATIONS);
 
   // Danger Zone state
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -440,7 +401,7 @@ export function TeamSettingsPage({
     return () => {
       active = false;
     };
-  }, [client, generalStorageKey, membersStorageKey, org, session.authenticated, session.username, team]);
+  }, [client, org, session.authenticated, session.username, team]);
 
   // Dirty flags
   const isGeneralDirty = useMemo(
@@ -512,7 +473,6 @@ export function TeamSettingsPage({
         },
       });
       setMatchedTeam(updated);
-      writeLocalJson(generalStorageKey, normalized);
       setGeneralForm(normalized);
       setSavedGeneralForm(normalized);
       setStatusMsg("Team general settings saved.");
@@ -551,7 +511,6 @@ export function TeamSettingsPage({
         },
       ];
       setMembers(nextList);
-      writeLocalJson(membersStorageKey, nextList);
       setNewMemberUsername("");
       setNewMemberRole("member");
       setStatusMsg(`Added @${username} as ${newMemberRole}.`);
@@ -570,7 +529,6 @@ export function TeamSettingsPage({
       await client.addOrgTeamMember(org, team, username, role);
       const nextList = members.map((m) => (m.username === username ? { ...m, role } : m));
       setMembers(nextList);
-      writeLocalJson(membersStorageKey, nextList);
       setStatusMsg(`Updated @${username} role to ${role}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update team member role");
@@ -587,7 +545,6 @@ export function TeamSettingsPage({
       await client.removeOrgTeamMember(org, team, username);
       const nextList = members.filter((m) => m.username !== username);
       setMembers(nextList);
-      writeLocalJson(membersStorageKey, nextList);
       setStatusMsg(`Removed @${username} from ${team}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove team member");
@@ -665,7 +622,6 @@ export function TeamSettingsPage({
       await client.updateOrgTeam(org, team, {
         settings: { code_review: normalized },
       });
-      writeLocalJson(codeReviewStorageKey, normalized);
       setCodeReview(normalized);
       setSavedCodeReview(normalized);
       setStatusMsg("Code review assignment settings saved.");
@@ -690,7 +646,6 @@ export function TeamSettingsPage({
       await client.updateOrgTeam(org, team, {
         settings: { notifications: normalized },
       });
-      writeLocalJson(notificationsStorageKey, normalized);
       setNotifications(normalized);
       setSavedNotifications(normalized);
       setStatusMsg("Team notification settings saved.");
@@ -709,7 +664,6 @@ export function TeamSettingsPage({
       if (session.username) {
         const nextList = members.filter((m) => m.username !== session.username);
         setMembers(nextList);
-        writeLocalJson(membersStorageKey, nextList);
       }
       setConfirmLeave(false);
       setStatusMsg(`Left team "${org} / ${team}".`);
