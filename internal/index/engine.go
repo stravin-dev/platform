@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -390,8 +391,11 @@ func (e *Engine) resolveSymbol(
 		if pErr != nil {
 			return nil, FreshnessUnspecified, nil, "", fmt.Errorf("%w: invalid path %q", ErrInvalidArgument, req.Path)
 		}
-		if doc, ok := part.Docs[normPath]; ok && int(req.Line) < len(doc.Lines) {
-			symName = identifierAtByteCol(doc.Lines[req.Line], req.Col)
+		if doc, ok := part.Docs[normPath]; ok && req.Line <= math.MaxInt32 {
+			lineIdx := int(req.Line)
+			if lineIdx < len(doc.Lines) {
+				symName = identifierAtByteCol(doc.Lines[lineIdx], req.Col)
+			}
 		}
 	}
 	if symName == "" {

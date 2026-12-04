@@ -119,7 +119,7 @@ func (s *LocalBlobStorage) MintUploadParts(_ context.Context, objectKey, uploadI
 	if _, err := s.safeObjectPath(objectKey); err != nil {
 		return nil, err
 	}
-	if startPart < 1 || count < 1 || startPart+count-1 > MaxMultipartParts {
+	if startPart < 1 || startPart > MaxMultipartParts || count < 1 || count > MaxMultipartParts || count > MaxMultipartParts-startPart+1 {
 		return nil, fmt.Errorf("%w: invalid part range start=%d count=%d", ErrInvalidArgument, startPart, count)
 	}
 	if _, err := s.safePartPath(uploadID, startPart); err != nil {
@@ -353,12 +353,18 @@ func (s *LocalBlobStorage) HandleDownload(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid or expired signature", http.StatusForbidden)
 		return
 	}
-	objPath, err := s.safeObjectPath(key)
+	cleanKey, err := cleanObjectKey(key)
 	if err != nil {
 		http.Error(w, "invalid key", http.StatusBadRequest)
 		return
 	}
-	f, err := os.Open(objPath) //#nosec G304,G703 -- validated path under rootDir
+	objectsRoot, err := os.OpenRoot(filepath.Join(s.rootDir, "objects"))
+	if err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = objectsRoot.Close() }()
+	f, err := objectsRoot.Open(cleanKey)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "object not found", http.StatusNotFound)
@@ -438,13 +444,21 @@ func validateObjectKey(objectKey string) error {
 	return nil
 }
 
-func (s *LocalBlobStorage) safeObjectPath(objectKey string) (string, error) {
+func cleanObjectKey(objectKey string) (string, error) {
 	if err := validateObjectKey(objectKey); err != nil {
 		return "", err
 	}
 	clean := filepath.Clean(objectKey)
 	if clean == "." || clean == "" || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
 		return "", fmt.Errorf("%w: invalid object key", ErrInvalidArgument)
+	}
+	return clean, nil
+}
+
+func (s *LocalBlobStorage) safeObjectPath(objectKey string) (string, error) {
+	clean, err := cleanObjectKey(objectKey)
+	if err != nil {
+		return "", err
 	}
 	objectsRoot := filepath.Join(s.rootDir, "objects")
 	joined := filepath.Join(objectsRoot, clean)
@@ -632,7 +646,7 @@ func (s *S3PresignedBlobStorage) MintUploadParts(_ context.Context, objectKey, u
 	if err := validateObjectKey(objectKey); err != nil {
 		return nil, err
 	}
-	if startPart < 1 || count < 1 || startPart+count-1 > MaxMultipartParts {
+	if startPart < 1 || startPart > MaxMultipartParts || count < 1 || count > MaxMultipartParts || count > MaxMultipartParts-startPart+1 {
 		return nil, fmt.Errorf("%w: invalid part range", ErrInvalidArgument)
 	}
 	if ttl <= 0 || ttl > MaxUploadURLTTL {

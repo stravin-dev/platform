@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -683,5 +684,78 @@ func TestBlobStorage_RejectsTraversalAndMalformedObjectKeys(t *testing.T) {
 	blobs.HandleDownload(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("HandleDownload signed traversal key: status = %d, want 400", rec.Code)
+	}
+
+	// Symlink inside objects/ pointing outside rootDir must be blocked by os.OpenRoot containment.
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	symlinkDir := filepath.Join(blobs.rootDir, "objects", "tenants", "a")
+	if err := os.MkdirAll(symlinkDir, 0o750); err != nil {
+		t.Fatalf("mkdir symlink dir: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(symlinkDir, "escape.tar.zst")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	escapeKey := "tenants/a/escape.tar.zst"
+	qEscape := url.Values{}
+	qEscape.Set("key", escapeKey)
+	qEscape.Set("exp", strconv.FormatInt(exp, 10))
+	qEscape.Set("sig", blobs.signURL(http.MethodGet, downloadResource(escapeKey), exp))
+	reqEscape := httptest.NewRequest(http.MethodGet, "/v1/blobs/download?"+qEscape.Encode(), nil)
+	recEscape := httptest.NewRecorder()
+	blobs.HandleDownload(recEscape, reqEscape)
+	if recEscape.Code == http.StatusOK || strings.Contains(recEscape.Body.String(), "top-secret") {
+		t.Fatalf("HandleDownload followed symlink outside root: status=%d body=%q", recEscape.Code, recEscape.Body.String())
+	}
+}
+
+func TestBlobStorage_MintUploadParts_BoundsAndOverflow(t *testing.T) {
+	blobs, err := NewLocalBlobStorage(t.TempDir(), "http://127.0.0.1", WithBlobSigningSecret([]byte("secret-32bytes-for-bounds-tests!")))
+	if err != nil {
+		t.Fatalf("NewLocalBlobStorage: %v", err)
+	}
+	s3Blobs := NewS3PresignedBlobStorage("", "bucket", "us-east-1", "AKIA", []byte("secret"))
+	ctx := context.Background()
+
+	invalidCases := []struct {
+		name      string
+		startPart int
+		count     int
+	}{
+		{name: "zero_start", startPart: 0, count: 1},
+		{name: "negative_start", startPart: -1, count: 1},
+		{name: "zero_count", startPart: 1, count: 0},
+		{name: "negative_count", startPart: 1, count: -5},
+		{name: "count_exceeds_max", startPart: 1, count: MaxMultipartParts + 1},
+		{name: "start_exceeds_max", startPart: MaxMultipartParts + 1, count: 1},
+		{name: "range_exceeds_max", startPart: MaxMultipartParts, count: 2},
+		{name: "start_plus_count_overflow", startPart: math.MaxInt, count: 2},
+		{name: "count_max_int_overflow", startPart: 2, count: math.MaxInt},
+		{name: "both_max_int_overflow", startPart: math.MaxInt, count: math.MaxInt},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("local_"+tc.name, func(t *testing.T) {
+			if _, err := blobs.MintUploadParts(ctx, "tenants/a/art/1.tar.zst", "up-1", tc.startPart, tc.count, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("Local.MintUploadParts(%d, %d): got %v, want ErrInvalidArgument", tc.startPart, tc.count, err)
+			}
+		})
+		t.Run("s3_"+tc.name, func(t *testing.T) {
+			if _, err := s3Blobs.MintUploadParts(ctx, "tenants/a/art/1.tar.zst", "up-1", tc.startPart, tc.count, 60*time.Second); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("S3.MintUploadParts(%d, %d): got %v, want ErrInvalidArgument", tc.startPart, tc.count, err)
+			}
+		})
+	}
+
+	// Exact upper boundary must still succeed.
+	localParts, err := blobs.MintUploadParts(ctx, "tenants/a/art/1.tar.zst", "up-1", MaxMultipartParts, 1, 60*time.Second)
+	if err != nil || len(localParts) != 1 || localParts[0].PartNumber != MaxMultipartParts {
+		t.Fatalf("Local.MintUploadParts boundary: parts=%v err=%v", localParts, err)
+	}
+	s3Parts, err := s3Blobs.MintUploadParts(ctx, "tenants/a/art/1.tar.zst", "up-1", MaxMultipartParts, 1, 60*time.Second)
+	if err != nil || len(s3Parts) != 1 || s3Parts[0].PartNumber != MaxMultipartParts {
+		t.Fatalf("S3.MintUploadParts boundary: parts=%v err=%v", s3Parts, err)
 	}
 }
