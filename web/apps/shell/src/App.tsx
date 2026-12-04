@@ -119,6 +119,7 @@ function ShellLayout() {
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
+  const [searchModalInitialQuery, setSearchModalInitialQuery] = useState<string | null>(null);
   const [ownerReposState, setOwnerReposState] = useState<{
     org: string;
     repos: RepositoryItem[];
@@ -528,6 +529,7 @@ function ShellLayout() {
       setRepoMenuOpen(false);
       setCreateMenuOpen(false);
       setUserMenuOpen(false);
+      setSearchModalInitialQuery(null);
       setSearchModalOpen(true);
     };
     document.addEventListener("keydown", onGlobalKeyDown);
@@ -975,6 +977,7 @@ function ShellLayout() {
                 setRepoMenuOpen(false);
                 setCreateMenuOpen(false);
                 setUserMenuOpen(false);
+                setSearchModalInitialQuery(null);
                 setSearchModalOpen(true);
               }}
               className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-canvas px-2.5 text-xs text-text-muted transition-colors hover:border-accent-fg/60 hover:text-text-primary sm:min-w-[13rem]"
@@ -1470,6 +1473,13 @@ function ShellLayout() {
               initialMode={effectiveRoute.mode}
               initialPath={effectiveRoute.path}
               onNavigate={navigate}
+              onSearchRepo={(query) => {
+                setRepoMenuOpen(false);
+                setCreateMenuOpen(false);
+                setUserMenuOpen(false);
+                setSearchModalInitialQuery(query);
+                setSearchModalOpen(true);
+              }}
             />
           ) : effectiveRoute.kind === "commits" ? (
             <CommitLogPage
@@ -1583,10 +1593,16 @@ function ShellLayout() {
 
       <GlobalSearchModal
         open={searchModalOpen}
-        onClose={() => setSearchModalOpen(false)}
+        onClose={() => {
+          setSearchModalOpen(false);
+          setSearchModalInitialQuery(null);
+        }}
         activeOrg={activeOrg}
         activeRepo={activeRepo}
-        initialQuery={effectiveRoute.kind === "search" ? (effectiveRoute.query ?? "") : ""}
+        initialQuery={
+          searchModalInitialQuery ??
+          (effectiveRoute.kind === "search" ? (effectiveRoute.query ?? "") : "")
+        }
         onSubmitSearch={(query, type) => {
           const params = new URLSearchParams();
           params.set("q", query);
