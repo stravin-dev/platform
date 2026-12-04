@@ -114,11 +114,82 @@ export function getBlobPanelMode(blob: RepoBlobResponse | null | undefined): Blo
   return isMarkdownFile(blob.path) ? "outline" : "symbols";
 }
 
+function stripTrailingHeadingHashes(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && /\s/.test(raw[end - 1]!)) {
+    end -= 1;
+  }
+  const hashEnd = end;
+  while (end > 0 && raw.charCodeAt(end - 1) === 35) {
+    end -= 1;
+  }
+  if (end === hashEnd || end === 0 || !/\s/.test(raw[end - 1]!)) {
+    return raw;
+  }
+  while (end > 0 && /\s/.test(raw[end - 1]!)) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function stripMarkdownLinks(input: string, requireBang: boolean): string {
+  const prefix = requireBang ? "![" : "[";
+  let result = "";
+  let cursor = 0;
+  let pos = 0;
+
+  while (pos < input.length) {
+    const open = input.indexOf(prefix, pos);
+    if (open === -1) break;
+    const textStart = open + prefix.length;
+    const closeBracket = input.indexOf("]", textStart);
+    if (closeBracket === -1) break;
+
+    if (
+      input.charCodeAt(closeBracket + 1) !== 40 ||
+      (!requireBang && closeBracket === textStart)
+    ) {
+      pos = closeBracket + 1;
+      continue;
+    }
+
+    const closeParen = input.indexOf(")", closeBracket + 2);
+    if (closeParen === -1) break;
+
+    result += input.slice(cursor, open) + input.slice(textStart, closeBracket);
+    cursor = closeParen + 1;
+    pos = cursor;
+  }
+
+  return cursor === 0 ? input : result + input.slice(cursor);
+}
+
+function parseAtxHeading(line: string): { level: number; rawText: string } | null {
+  let idx = 0;
+  while (idx < 3 && idx < line.length && /\s/.test(line[idx]!)) {
+    idx += 1;
+  }
+  const hashStart = idx;
+  while (idx < line.length && line.charCodeAt(idx) === 35) {
+    idx += 1;
+  }
+  const level = idx - hashStart;
+  if (level < 1 || level > 6) return null;
+
+  if (idx < line.length) {
+    if (!/\s/.test(line[idx]!)) return null;
+    while (idx < line.length && /\s/.test(line[idx]!)) {
+      idx += 1;
+    }
+  }
+  return { level, rawText: line.slice(idx) };
+}
+
 function cleanMarkdownHeadingText(raw: string): string {
-  return raw
-    .replace(/\s+#+\s*$/, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  const withoutHashes = stripTrailingHeadingHashes(raw);
+  const withoutImages = stripMarkdownLinks(withoutHashes, true);
+  const withoutLinks = stripMarkdownLinks(withoutImages, false);
+  return withoutLinks
     .replace(/`([^`]+)`/g, "$1")
     .replace(/(\*\*|__)(.*?)\1/g, "$2")
     .replace(/(\*|_)(.*?)\1/g, "$2")
@@ -158,16 +229,15 @@ export function extractMarkdownHeadings(content: string): MarkdownHeading[] {
       continue;
     }
 
-    const match = line.match(/^\s{0,3}(#{1,6})(?:\s+|$)(.*)$/);
-    if (!match) continue;
+    const parsed = parseAtxHeading(line);
+    if (!parsed) continue;
 
-    const hashes = match[1] ?? "#";
-    const text = cleanMarkdownHeadingText(match[2] ?? "");
+    const text = cleanMarkdownHeadingText(parsed.rawText);
     if (!text) continue;
 
     headings.push({
       text,
-      level: hashes.length,
+      level: parsed.level,
       line: i + 1,
     });
   }

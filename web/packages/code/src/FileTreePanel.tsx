@@ -110,8 +110,22 @@ function dirsToExpandOf(targetPath: string, kind: "file" | "dir"): string[] {
   return dirs;
 }
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 function toTreePath(entry: TreeEntryWithCommit): string {
-  const clean = entry.path.replace(/^\/+|\/+$/g, "");
+  const clean = trimSlashes(entry.path);
   return entry.type === "tree" ? `${clean}/` : clean;
 }
 
@@ -157,7 +171,7 @@ function buildInitialTreePaths(
   for (const path of knownPaths) {
     set.add(path);
   }
-  const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, "");
+  const cleanCurrent = trimSlashes(currentPath);
   if (cleanCurrent) {
     set.add(currentPathKind === "dir" ? `${cleanCurrent}/` : cleanCurrent);
   }
@@ -245,7 +259,7 @@ export function FileTreePanel({
     const target = selectedPaths[0];
     if (!target) return;
     if (target.endsWith("/")) {
-      const cleanDir = target.replace(/\/+$/, "");
+      const cleanDir = trimTrailingSlashes(target);
       void loadDirectoryRef.current(cleanDir);
       return;
     }
@@ -274,7 +288,7 @@ export function FileTreePanel({
 
   const loadDirectory = useCallback(
     async (rawDirPath: string) => {
-      const dirPath = rawDirPath.replace(/^\/+|\/+$/g, "");
+      const dirPath = trimSlashes(rawDirPath);
       if (!dirPath) return;
       const requestCacheKey = buildFileTreeCacheKey(org, repo, activeRef);
       const targetSession = getOrCreateFileTreeSessionState(requestCacheKey);
@@ -293,7 +307,7 @@ export function FileTreePanel({
         }
         if (cacheKeyRef.current === requestCacheKey) {
           const ops = treePaths
-            .filter((p) => !model.getItem(p.replace(/\/+$/, "")))
+            .filter((p) => !model.getItem(trimTrailingSlashes(p)))
             .map((path) => ({ type: "add" as const, path }));
           if (ops.length > 0) {
             model.batch(ops);
@@ -331,7 +345,7 @@ export function FileTreePanel({
 
   // Ensure ancestors (and target dir when currentPathKind === "dir") are expanded, lazy-loaded, and file is selected
   useEffect(() => {
-    const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, "");
+    const cleanCurrent = trimSlashes(currentPath);
     if (!cleanCurrent) return;
     const activeSession = getOrCreateFileTreeSessionState(cacheKeyRef.current);
     const treePath = currentPathKind === "dir" ? `${cleanCurrent}/` : cleanCurrent;
@@ -373,7 +387,7 @@ export function FileTreePanel({
       const rows = model.getVisibleRows(0, count);
       for (const row of rows) {
         if (row.kind !== "directory") continue;
-        const cleanDir = row.path.replace(/\/+$/, "");
+        const cleanDir = trimTrailingSlashes(row.path);
         if (!cleanDir) continue;
         if (row.isExpanded) {
           activeSession.expandedDirs.add(cleanDir);

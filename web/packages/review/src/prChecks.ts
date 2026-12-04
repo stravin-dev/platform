@@ -17,17 +17,68 @@ export interface LatestCommitCheckSummary {
   state: LatestCommitCheckState;
 }
 
-const LINKED_ISSUE_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
+const LINKED_ISSUE_KEYWORD_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi;
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  );
+}
 
 export function countLinkedIssues(description?: string | null): number {
   if (!description) return 0;
   const uniqueIssues = new Set<number>();
-  for (const match of description.matchAll(LINKED_ISSUE_RE)) {
-    const num = Number(match[1]);
+  const len = description.length;
+  LINKED_ISSUE_KEYWORD_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = LINKED_ISSUE_KEYWORD_RE.exec(description)) !== null) {
+    let i = match.index + match[0].length;
+    const afterKeyword = i;
+    while (i < len && /\s/.test(description[i]!)) {
+      i += 1;
+    }
+    const hadSpaceBeforeColon = i > afterKeyword;
+
+    if (i < len && description.charCodeAt(i) === 58) {
+      i += 1;
+      const afterColon = i;
+      while (i < len && /\s/.test(description[i]!)) {
+        i += 1;
+      }
+      if (i === afterColon) {
+        LINKED_ISSUE_KEYWORD_RE.lastIndex = i;
+        continue;
+      }
+    } else if (!hadSpaceBeforeColon) {
+      continue;
+    }
+
+    if (i >= len || description.charCodeAt(i) !== 35) {
+      LINKED_ISSUE_KEYWORD_RE.lastIndex = i;
+      continue;
+    }
+    i += 1;
+
+    const digitStart = i;
+    while (i < len && description.charCodeAt(i) >= 48 && description.charCodeAt(i) <= 57) {
+      i += 1;
+    }
+    if (i === digitStart || (i < len && isWordCharCode(description.charCodeAt(i)))) {
+      LINKED_ISSUE_KEYWORD_RE.lastIndex = i;
+      continue;
+    }
+
+    const num = Number(description.slice(digitStart, i));
     if (Number.isInteger(num) && num > 0) {
       uniqueIssues.add(num);
     }
+    LINKED_ISSUE_KEYWORD_RE.lastIndex = i;
   }
+
   return uniqueIssues.size;
 }
 

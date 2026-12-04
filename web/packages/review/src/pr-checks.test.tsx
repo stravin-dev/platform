@@ -10,7 +10,7 @@ import {
 } from "@stravin/ui";
 import { PRDetailView } from "./PRDetailView";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
-import { buildRepoActionRunPath } from "./prChecks";
+import { buildRepoActionRunPath, countLinkedIssues } from "./prChecks";
 
 const authedSession = {
   authenticated: true,
@@ -644,5 +644,19 @@ describe("PRWorkflowChecksPanel per-run deep links (#172, #191)", () => {
     expect(
       within(screen.getByTestId("pr-workflow-run")).getByRole("link", { name: "CI" }),
     ).toHaveAttribute("href", "/hello/world/bar/-/actions/runs/run_123?pr=42");
+  });
+
+  it("counts linked issues accurately including long whitespace inputs", () => {
+    expect(countLinkedIssues(null)).toBe(0);
+    expect(
+      countLinkedIssues(
+        "Closes #12, fixes: #34, resolved : #56, closes #12, fixes:#78, fixes #90abc",
+      ),
+    ).toBe(3);
+
+    const start = performance.now();
+    expect(countLinkedIssues(`fixes${" ".repeat(50_000)}not-an-issue`)).toBe(0);
+    expect(countLinkedIssues(`fixes:${" ".repeat(50_000)}#42`)).toBe(1);
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

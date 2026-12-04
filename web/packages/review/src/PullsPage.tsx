@@ -82,11 +82,19 @@ const SORT_OPTIONS: readonly SelectMenuOption<SortOrder>[] = [
   { value: "title_desc", label: "Title (Z-A)" },
 ];
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
 function splitRepoId(
   repoId: string,
   fallbackOrg?: string,
 ): { org: string; repo: string } | null {
-  const trimmed = repoId.trim().replace(/^\/+|\/+$/g, "");
+  const trimmed = trimSlashes(repoId.trim());
   if (!trimmed) return null;
   const lastSlash = trimmed.lastIndexOf("/");
   if (lastSlash > 0 && lastSlash < trimmed.length - 1) {
