@@ -2681,21 +2681,22 @@ export function RepoOverviewPage({
               </div>
             )}
 
-            <ul className="mt-4 space-y-1.5 border-t border-border-subtle pt-3 text-xs text-text-muted">
-              {repository.license_spdx && <li>{repository.license_spdx} license</li>}
-              {overview.readme?.present && (
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => void openBlob(overview.readme.path || "README.md")}
-                    className="cursor-pointer hover:text-link hover:underline"
-                  >
-                    {overview.readme.path || "README.md"}
-                  </button>
-                </li>
-              )}
-              <li>Security policy</li>
-            </ul>
+            {(repository.license_spdx || overview.readme?.present) && (
+              <ul className="mt-4 space-y-1.5 border-t border-border-subtle pt-3 text-xs text-text-muted">
+                {repository.license_spdx && <li>{repository.license_spdx} license</li>}
+                {overview.readme?.present && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => void openBlob(overview.readme.path || "README.md")}
+                      className="cursor-pointer hover:text-link hover:underline"
+                    >
+                      {overview.readme.path || "README.md"}
+                    </button>
+                  </li>
+                )}
+              </ul>
+            )}
           </section>
 
           {/* Contributors Card */}

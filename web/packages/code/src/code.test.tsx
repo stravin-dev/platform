@@ -406,8 +406,17 @@ describe("RepoOverviewPage", () => {
     expect(screen.getByText("a8f31c9")).toBeInTheDocument();
     expect(screen.getByText("412 commits")).toBeInTheDocument();
 
-    // About sidebar (Releases section is not rendered on Repo Overview #369)
-    expect(screen.getByRole("heading", { name: "About" })).toBeInTheDocument();
+    // About sidebar (Releases section #369 and Security policy line #372 are not rendered)
+    const aboutHeading = screen.getByRole("heading", { name: "About" });
+    expect(aboutHeading).toBeInTheDocument();
+    const aboutSection = aboutHeading.closest("section");
+    expect(aboutSection).not.toBeNull();
+    expect(
+      within(aboutSection!).getByText("High-throughput multi-region Git storage engine."),
+    ).toBeInTheDocument();
+    expect(within(aboutSection!).getByText("git-engine")).toBeInTheDocument();
+    expect(within(aboutSection!).getByText("Apache-2.0 license")).toBeInTheDocument();
+    expect(within(aboutSection!).queryByText(/security policy/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Releases" })).not.toBeInTheDocument();
     expect(screen.queryByText("v1.12.1")).not.toBeInTheDocument();
     expect(screen.queryByText("Latest")).not.toBeInTheDocument();
