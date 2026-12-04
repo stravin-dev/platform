@@ -529,9 +529,9 @@ describe("RepoOverviewPage", () => {
     expect(screen.queryByRole("heading", { name: "About" })).not.toBeInTheDocument();
 
     // Clicking intermediate directory breadcrumb navigates back to that folder in split view,
-    // and repo name is omitted from the file path breadcrumb (#363)
+    // and repo name is shown as the root breadcrumb button (#375)
     const pathNav = screen.getByRole("navigation", { name: "Repository path breadcrumb" });
-    expect(within(pathNav).queryByRole("button", { name: "core" })).not.toBeInTheDocument();
+    expect(within(pathNav).getByRole("button", { name: "core" })).toBeInTheDocument();
     fireEvent.click(within(pathNav).getByRole("button", { name: "cmd" }));
     expect(await screen.findByTestId("file-viewer-empty-state")).toBeInTheDocument();
   });
@@ -4323,7 +4323,7 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(pathBar.className).toContain("text-sm");
     expect(pathBar.className).toContain("font-semibold");
     expect(pathBar.className).not.toContain("font-mono");
-    expect(within(pathBar).queryByRole("button", { name: "core" })).not.toBeInTheDocument();
+    expect(within(pathBar).getByRole("button", { name: "core" })).toBeInTheDocument();
     expect(within(pathBar).getByRole("button", { name: "cmd" })).toBeInTheDocument();
     expect(within(pathBar).getByText("main.go")).toBeInTheDocument();
     expect(within(pathBar).getByRole("button", { name: "Copy path" })).toBeInTheDocument();
@@ -4488,7 +4488,7 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/blob/main/README.md");
   });
 
-  it("moves branch selector, Search this repo, and Jump to file under Files header, omits repo prefix, right-aligns '...' on path row, and matches left/right top spacing (#363)", async () => {
+  it("moves branch selector, Search this repo, and Jump to file under Files header, shows repo prefix + '/', right-aligns '...' on path row, and matches left/right top spacing (#363, #375)", async () => {
     const fetchMock = createFileViewerFetchMock();
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     const onNavigate = vi.fn();
@@ -4546,17 +4546,17 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
       branchBtn.compareDocumentPosition(goToFileInput) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // 3. Right column file path header row: omits repo name + leading '/', keeps dir link + copy + right-aligned '...' menu
+    // 3. Right column file path header row: shows repo name + '/' + dir link + file + copy + right-aligned '...' menu (#363, #375)
     const pathRow = screen.getByTestId("file-viewer-path-bar");
     const breadcrumbNav = within(pathRow).getByRole("navigation", {
       name: "Repository path breadcrumb",
     });
-    expect(within(breadcrumbNav).queryByRole("button", { name: "core" })).not.toBeInTheDocument();
+    expect(within(breadcrumbNav).getByRole("button", { name: "core" })).toBeInTheDocument();
     expect(within(breadcrumbNav).getByRole("button", { name: "cmd" })).toBeInTheDocument();
     expect(within(breadcrumbNav).getByText("main.go")).toBeInTheDocument();
     expect(within(breadcrumbNav).getByRole("button", { name: "Copy path" })).toBeInTheDocument();
-    // Only a single '/' separator between 'cmd' and 'main.go' (no leading '/')
-    expect(within(breadcrumbNav).getAllByText("/")).toHaveLength(1);
+    // Two '/' separators: 'core / cmd / main.go'
+    expect(within(breadcrumbNav).getAllByText("/")).toHaveLength(2);
 
     const moreBtn = within(pathRow).getByRole("button", { name: "More options" });
     expect(moreBtn.parentElement?.className).toContain("ml-auto");
@@ -4578,7 +4578,7 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
 
     unmount();
 
-    // 5. Fallback navigation when onSearchRepo is not provided + top-level file omits all '/' separators
+    // 5. Fallback navigation when onSearchRepo is not provided + top-level file shows 'core / README.md' (#375)
     onNavigate.mockClear();
     const { unmount: unmountFallback } = render(
       <RepoOverviewPage
@@ -4594,12 +4594,17 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     const rootFileNav = await screen.findByRole("navigation", {
       name: "Repository path breadcrumb",
     });
-    expect(within(rootFileNav).queryByRole("button", { name: "core" })).not.toBeInTheDocument();
-    expect(within(rootFileNav).queryByText("/")).not.toBeInTheDocument();
+    expect(within(rootFileNav).getByRole("button", { name: "core" })).toBeInTheDocument();
+    expect(within(rootFileNav).getAllByText("/")).toHaveLength(1);
     expect(within(rootFileNav).getByText("README.md")).toBeInTheDocument();
+    expect(within(rootFileNav).getByRole("button", { name: "Copy path" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Search this repository" }));
     expect(onNavigate).toHaveBeenCalledWith("/search?q=repo%3Astravin-dev%2Fcore");
+
+    // Clicking repo name navigates back to repo overview root
+    fireEvent.click(within(rootFileNav).getByRole("button", { name: "core" }));
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
     unmountFallback();
 
     // 6. Repo Overview (directory view) keeps its normal top toolbar unchanged
@@ -4837,13 +4842,30 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /^main/i }));
 
-    // 3. Viewer resets to split empty state at repo root on main with zero errors
-    await screen.findByTestId("file-viewer-empty-state");
+    // 3. Viewer resets to split empty state at repo root on main with zero errors,
+    // keeping file-viewer-path-bar rendered with repo name only (no '/' or Copy path) to prevent vertical shift (#366, #375)
+    const emptyState = await screen.findByTestId("file-viewer-empty-state");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(
       screen.queryByLabelText("File viewer for .stravin/workflows/pre-commit.yml"),
     ).not.toBeInTheDocument();
-    expect(screen.queryByTestId("file-viewer-path-bar")).not.toBeInTheDocument();
+    const rootPathBar = screen.getByTestId("file-viewer-path-bar");
+    expect(rootPathBar.className).toContain("min-h-8");
+    expect(screen.getByTestId("file-viewer-main-column").className).toContain("gap-2");
+    expect(
+      rootPathBar.compareDocumentPosition(emptyState) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const rootBreadcrumb = within(rootPathBar).getByRole("navigation", {
+      name: "Repository path breadcrumb",
+    });
+    expect(within(rootBreadcrumb).getByRole("button", { name: "core" })).toBeInTheDocument();
+    expect(within(rootBreadcrumb).queryByText("/")).not.toBeInTheDocument();
+    expect(within(rootBreadcrumb).queryByRole("button", { name: "Copy path" })).not.toBeInTheDocument();
+    const rootMoreBtn = within(rootPathBar).getByRole("button", { name: "More options" });
+    expect(rootMoreBtn.parentElement?.className).toContain("ml-auto");
+    expect(
+      within(emptyState).getByText("Select a file from the tree to view its contents."),
+    ).toBeInTheDocument();
     expect(screen.queryByTestId("file-latest-commit-bar")).not.toBeInTheDocument();
     expect(
       within(screen.getByTestId("file-tree-controls")).getByRole("button", {
