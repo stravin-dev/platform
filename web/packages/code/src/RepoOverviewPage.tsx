@@ -71,6 +71,7 @@ export interface RepoOverviewPageProps {
   initialMode?: "tree" | "blob";
   initialPath?: string;
   onNavigate?: (path: string) => void;
+  onSearchRepo?: (query: string) => void;
   client?: StravinApiClient;
 }
 
@@ -232,6 +233,7 @@ export function RepoOverviewPage({
   initialMode = "tree",
   initialPath = "",
   onNavigate,
+  onSearchRepo,
   client: clientProp,
 }: RepoOverviewPageProps) {
   const auth = useOptionalAuth();
@@ -1124,6 +1126,22 @@ export function RepoOverviewPage({
     [buildPermalink],
   );
 
+  const handleSearchRepo = useCallback(() => {
+    const scopedPrefix = `repo:${org}/${repo}`;
+    if (onSearchRepo) {
+      onSearchRepo(`${scopedPrefix} `);
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set("q", scopedPrefix);
+    const searchUrl = `/search?${params.toString()}`;
+    if (onNavigate) {
+      onNavigate(searchUrl);
+    } else if (typeof window !== "undefined") {
+      window.history.pushState(null, "", searchUrl);
+    }
+  }, [org, repo, onSearchRepo, onNavigate]);
+
   const openJumpToLineModal = useCallback(() => {
     setMoreMenuOpen(false);
     setJumpLineInput(activeBlobLine != null ? String(activeBlobLine) : "");
@@ -1292,6 +1310,368 @@ export function RepoOverviewPage({
     </button>
   );
 
+  const renderRefSwitcher = (fullWidth: boolean) => (
+    <div
+      ref={refMenuContainerRef}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && !refMenuContainerRef.current?.contains(next)) {
+          setRefMenuOpen(false);
+        }
+      }}
+      className={fullWidth ? "relative min-w-0 flex-1" : "relative"}
+    >
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={refMenuOpen}
+        aria-label={`Switch branch or tag, current ref ${displayRef}`}
+        onClick={() => void handleOpenRefMenu()}
+        className={
+          fullWidth
+            ? "box-border flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-2.5 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
+            : "box-border inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-3 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
+        }
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span aria-hidden="true" className="shrink-0 text-link">
+            ⎇
+          </span>
+          <span className="truncate">{displayRef}</span>
+        </span>
+        <span aria-hidden="true" className="shrink-0 text-[10px] text-text-muted">
+          ▾
+        </span>
+      </button>
+
+      {refMenuOpen && (
+        <div
+          role="menu"
+          aria-label="Branches and tags"
+          className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xl"
+        >
+          <input
+            type="search"
+            aria-label="Filter branches or tags"
+            value={refSearch}
+            onChange={(e) => setRefSearch(e.target.value)}
+            placeholder="Find a branch or tag…"
+            className="w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
+          />
+          <div className="mt-2 flex border-b border-border-subtle text-xs">
+            <button
+              type="button"
+              onClick={() => setRefTab("branch")}
+              className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
+                refTab === "branch"
+                  ? "border-strata-teal text-text-primary"
+                  : "border-transparent text-text-muted"
+              }`}
+            >
+              Branches ({overview.branch_count})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRefTab("tag")}
+              className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
+                refTab === "tag"
+                  ? "border-strata-teal text-text-primary"
+                  : "border-transparent text-text-muted"
+              }`}
+            >
+              Tags ({overview.tag_count})
+            </button>
+          </div>
+          <ul className="mt-2 max-h-52 space-y-0.5 overflow-y-auto">
+            {filteredRefs.length === 0 ? (
+              <li className="px-2 py-2 text-xs text-text-muted">No matching refs.</li>
+            ) : (
+              filteredRefs.map((item) => (
+                <li key={item.name}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleSelectRef(item.short_name)}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-surface-elevated ${
+                      item.short_name === displayRef ? "text-link" : "text-text-primary"
+                    }`}
+                  >
+                    <span className="truncate">{item.short_name}</span>
+                    {item.is_default && <Badge variant="neutral">default</Badge>}
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderMoreMenu = () => (
+    <div
+      ref={moreMenuContainerRef}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && !moreMenuContainerRef.current?.contains(next)) {
+          setMoreMenuOpen(false);
+        }
+      }}
+      className="relative ml-auto shrink-0"
+    >
+      <button
+        type="button"
+        aria-label="More options"
+        aria-haspopup="menu"
+        aria-expanded={moreMenuOpen}
+        onClick={() => {
+          setMoreMenuOpen((prev) => !prev);
+          setRefMenuOpen(false);
+        }}
+        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+      >
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
+          <circle cx="3.5" cy="8" r="1.25" />
+          <circle cx="8" cy="8" r="1.25" />
+          <circle cx="12.5" cy="8" r="1.25" />
+        </svg>
+      </button>
+
+      {moreMenuOpen && (
+        <div
+          role="menu"
+          aria-label={mode === "blob" ? "File options" : "Directory options"}
+          className="absolute right-0 top-full z-20 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-2xl"
+        >
+          {mode === "blob" && blob ? (
+            <>
+              <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
+                Raw file content
+              </div>
+              <a
+                href={blobRawUrl}
+                download={blobFileName}
+                role="menuitem"
+                onClick={() => setMoreMenuOpen(false)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+              >
+                <span>Download</span>
+                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                  ⌘ ⇧ S
+                </kbd>
+              </a>
+
+              {!blob.is_binary && !blob.is_svg && (
+                <>
+                  <div role="separator" className="my-1 border-t border-border-subtle" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openJumpToLineModal}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                  >
+                    <span>Jump to line</span>
+                    <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                      L
+                    </kbd>
+                  </button>
+                </>
+              )}
+
+              <div role="separator" className="my-1 border-t border-border-subtle" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void handleCopyPath(blob.path);
+                  setMoreMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+              >
+                <span>Copy path</span>
+                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                  ⌘ ⇧ &gt;
+                </kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void handleCopyPermalink("blob", blob.path);
+                  setMoreMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+              >
+                <span>Copy permalink</span>
+                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                  ⌘ ⇧ &lt;
+                </kbd>
+              </button>
+
+              <div role="separator" className="my-1 border-t border-border-subtle" />
+              <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">View options</div>
+              {(
+                [
+                  {
+                    key: "showCodeFolding" as const,
+                    label: "Show code folding buttons",
+                  },
+                  {
+                    key: "wrapLines" as const,
+                    label: "Wrap lines",
+                  },
+                  {
+                    key: "openSymbolsOnClick" as const,
+                    label: "Open symbols on click",
+                  },
+                ] as const
+              ).map((opt) => {
+                const checked = viewOptions[opt.key];
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={checked}
+                    onClick={() => toggleViewOption(opt.key)}
+                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-text-muted"
+                    >
+                      {checked && (
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="13"
+                          height="13"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                        </svg>
+                      )}
+                    </span>
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            <>
+              {directoryDownloadUrl ? (
+                <a
+                  href={directoryDownloadUrl}
+                  download={directoryDownloadFilename}
+                  role="menuitem"
+                  onClick={() => setMoreMenuOpen(false)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+                >
+                  <span>Download directory</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled
+                  className="flex w-full cursor-not-allowed items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-muted"
+                >
+                  <span>Download directory</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void handleCopyPath(relativePath);
+                  setMoreMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+              >
+                <span>Copy path</span>
+                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                  ⌘ ⇧ &gt;
+                </kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void handleCopyPermalink("tree", relativePath);
+                  setMoreMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
+              >
+                <span>Copy permalink</span>
+                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
+                  ⌘ ⇧ &lt;
+                </kbd>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const fileTreeSidebarControls = (
+    <div data-testid="file-tree-controls" className="flex shrink-0 flex-col gap-2">
+      <div className="flex items-center gap-1.5">
+        {renderRefSwitcher(true)}
+        <button
+          type="button"
+          aria-label="Search this repository"
+          title="Search this repository"
+          onClick={handleSearchRepo}
+          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:border-link hover:bg-surface-elevated hover:text-text-primary"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+          >
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          setGoToFileOpen((prev) => !prev);
+          setCloneMenuOpen(false);
+          setMoreMenuOpen(false);
+          setTimeout(() => fileFilterInputRef.current?.focus(), 0);
+        }}
+        className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-2.5 text-xs text-text-muted transition-colors hover:border-link hover:bg-surface-elevated hover:text-text-primary"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0"
+          >
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" strokeLinecap="round" />
+          </svg>
+          <span className="truncate">Go to file</span>
+        </span>
+        <kbd className="inline-flex h-4 shrink-0 items-center justify-center rounded border border-border-subtle bg-canvas px-1 font-mono text-[10px] leading-none text-text-muted">
+          T
+        </kbd>
+      </button>
+    </div>
+  );
+
   return (
     <div className="w-full space-y-5">
       {error && (
@@ -1317,386 +1697,72 @@ export function RepoOverviewPage({
           data-testid="repo-code-column"
           className={isSplitFileView ? "min-w-0 space-y-2" : "min-w-0 space-y-4"}
         >
-          {/* Ref Switcher & Primary Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-3">
-              {/* Branch / Tag Switcher */}
-              <div
-                ref={refMenuContainerRef}
-                onBlur={(e) => {
-                  const next = e.relatedTarget as Node | null;
-                  if (next && !refMenuContainerRef.current?.contains(next)) {
-                    setRefMenuOpen(false);
-                  }
-                }}
-                className="relative"
-              >
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={refMenuOpen}
-                  aria-label={`Switch branch or tag, current ref ${displayRef}`}
-                  onClick={() => void handleOpenRefMenu()}
-                  className="box-border inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-3 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
-                >
-                  <span aria-hidden="true" className="text-link">
-                    ⎇
-                  </span>
-                  <span>{displayRef}</span>
-                  <span aria-hidden="true" className="text-[10px] text-text-muted">
-                    ▾
-                  </span>
-                </button>
+          {/* Ref Switcher & Primary Toolbar (Repo Overview directory view only; split file view moves controls under Files header #363) */}
+          {!isSplitFileView && (
+            <div
+              data-testid="repo-overview-toolbar"
+              className="flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Branch / Tag Switcher */}
+                {renderRefSwitcher(false)}
 
-                {refMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Branches and tags"
-                    className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xl"
-                  >
-                    <input
-                      type="search"
-                      aria-label="Filter branches or tags"
-                      value={refSearch}
-                      onChange={(e) => setRefSearch(e.target.value)}
-                      placeholder="Find a branch or tag…"
-                      className="w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
-                    />
-                    <div className="mt-2 flex border-b border-border-subtle text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setRefTab("branch")}
-                        className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
-                          refTab === "branch"
-                            ? "border-strata-teal text-text-primary"
-                            : "border-transparent text-text-muted"
-                        }`}
-                      >
-                        Branches ({overview.branch_count})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRefTab("tag")}
-                        className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
-                          refTab === "tag"
-                            ? "border-strata-teal text-text-primary"
-                            : "border-transparent text-text-muted"
-                        }`}
-                      >
-                        Tags ({overview.tag_count})
-                      </button>
-                    </div>
-                    <ul className="mt-2 max-h-52 space-y-0.5 overflow-y-auto">
-                      {filteredRefs.length === 0 ? (
-                        <li className="px-2 py-2 text-xs text-text-muted">No matching refs.</li>
-                      ) : (
-                        filteredRefs.map((item) => (
-                          <li key={item.name}>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => void handleSelectRef(item.short_name)}
-                              className={`flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-surface-elevated ${
-                                item.short_name === displayRef
-                                  ? "text-link"
-                                  : "text-text-primary"
-                              }`}
-                            >
-                              <span className="truncate">{item.short_name}</span>
-                              {item.is_default && (
-                                <Badge variant="neutral">default</Badge>
-                              )}
-                            </button>
-                          </li>
-                        ))
-                      )}
-                    </ul>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center gap-3 text-xs text-text-muted">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const branchesUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/branches`;
-                    if (onNavigate) {
-                      onNavigate(branchesUrl);
-                    } else if (typeof window !== "undefined") {
-                      window.history.pushState(null, "", branchesUrl);
-                    }
-                  }}
-                  className="cursor-pointer transition-colors hover:text-link hover:underline"
-                >
-                  <strong className="font-semibold text-text-primary">
-                    {overview.branch_count}
-                  </strong>{" "}
-                  branch{overview.branch_count === 1 ? "" : "es"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const tagsUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/tags`;
-                    if (onNavigate) {
-                      onNavigate(tagsUrl);
-                    } else if (typeof window !== "undefined") {
-                      window.history.pushState(null, "", tagsUrl);
-                    }
-                  }}
-                  className="cursor-pointer transition-colors hover:text-link hover:underline"
-                >
-                  <strong className="font-semibold text-text-primary">
-                    {overview.tag_count}
-                  </strong>{" "}
-                  tag{overview.tag_count === 1 ? "" : "s"}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setGoToFileOpen((prev) => !prev);
-                  setCloneMenuOpen(false);
-                  setMoreMenuOpen(false);
-                  setTimeout(() => fileFilterInputRef.current?.focus(), 0);
-                }}
-              >
-                <span>Go to file</span>
-                <kbd className="inline-flex h-4 items-center justify-center rounded border border-border-subtle bg-canvas px-1 font-mono text-[10px] leading-none text-text-muted">
-                  t
-                </kbd>
-              </Button>
-
-              {isSplitFileView ? (
-                /* File / Folder More (•••) Menu (#239) */
-                <div
-                  ref={moreMenuContainerRef}
-                  onBlur={(e) => {
-                    const next = e.relatedTarget as Node | null;
-                    if (next && !moreMenuContainerRef.current?.contains(next)) {
-                      setMoreMenuOpen(false);
-                    }
-                  }}
-                  className="relative"
-                >
+                <div className="flex items-center gap-3 text-xs text-text-muted">
                   <button
                     type="button"
-                    aria-label="More options"
-                    aria-haspopup="menu"
-                    aria-expanded={moreMenuOpen}
                     onClick={() => {
-                      setMoreMenuOpen((prev) => !prev);
-                      setRefMenuOpen(false);
+                      const branchesUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/branches`;
+                      if (onNavigate) {
+                        onNavigate(branchesUrl);
+                      } else if (typeof window !== "undefined") {
+                        window.history.pushState(null, "", branchesUrl);
+                      }
                     }}
-                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                    className="cursor-pointer transition-colors hover:text-link hover:underline"
                   >
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 16 16"
-                      width="16"
-                      height="16"
-                      fill="currentColor"
-                    >
-                      <circle cx="3.5" cy="8" r="1.25" />
-                      <circle cx="8" cy="8" r="1.25" />
-                      <circle cx="12.5" cy="8" r="1.25" />
-                    </svg>
+                    <strong className="font-semibold text-text-primary">
+                      {overview.branch_count}
+                    </strong>{" "}
+                    branch{overview.branch_count === 1 ? "" : "es"}
                   </button>
-
-                  {moreMenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label={mode === "blob" ? "File options" : "Directory options"}
-                      className="absolute right-0 top-full z-20 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-2xl"
-                    >
-                      {mode === "blob" && blob ? (
-                        <>
-                          <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
-                            Raw file content
-                          </div>
-                          <a
-                            href={blobRawUrl}
-                            download={blobFileName}
-                            role="menuitem"
-                            onClick={() => setMoreMenuOpen(false)}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                          >
-                            <span>Download</span>
-                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                              ⌘ ⇧ S
-                            </kbd>
-                          </a>
-
-                          {!blob.is_binary && !blob.is_svg && (
-                            <>
-                              <div
-                                role="separator"
-                                className="my-1 border-t border-border-subtle"
-                              />
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={openJumpToLineModal}
-                                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                              >
-                                <span>Jump to line</span>
-                                <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                                  L
-                                </kbd>
-                              </button>
-                            </>
-                          )}
-
-                          <div
-                            role="separator"
-                            className="my-1 border-t border-border-subtle"
-                          />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              void handleCopyPath(blob.path);
-                              setMoreMenuOpen(false);
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                          >
-                            <span>Copy path</span>
-                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                              ⌘ ⇧ &gt;
-                            </kbd>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              void handleCopyPermalink("blob", blob.path);
-                              setMoreMenuOpen(false);
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                          >
-                            <span>Copy permalink</span>
-                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                              ⌘ ⇧ &lt;
-                            </kbd>
-                          </button>
-
-                          <div
-                            role="separator"
-                            className="my-1 border-t border-border-subtle"
-                          />
-                          <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
-                            View options
-                          </div>
-                          {(
-                            [
-                              {
-                                key: "showCodeFolding" as const,
-                                label: "Show code folding buttons",
-                              },
-                              {
-                                key: "wrapLines" as const,
-                                label: "Wrap lines",
-                              },
-                              {
-                                key: "openSymbolsOnClick" as const,
-                                label: "Open symbols on click",
-                              },
-                            ] as const
-                          ).map((opt) => {
-                            const checked = viewOptions[opt.key];
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={checked}
-                                onClick={() => toggleViewOption(opt.key)}
-                                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-text-muted"
-                                >
-                                  {checked && (
-                                    <svg
-                                      viewBox="0 0 16 16"
-                                      width="13"
-                                      height="13"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="1.75"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                    >
-                                      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                                    </svg>
-                                  )}
-                                </span>
-                                <span>{opt.label}</span>
-                              </button>
-                            );
-                          })}
-                        </>
-                      ) : (
-                        <>
-                          {directoryDownloadUrl ? (
-                            <a
-                              href={directoryDownloadUrl}
-                              download={directoryDownloadFilename}
-                              role="menuitem"
-                              onClick={() => setMoreMenuOpen(false)}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                            >
-                              <span>Download directory</span>
-                            </a>
-                          ) : (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled
-                              className="flex w-full cursor-not-allowed items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-muted"
-                            >
-                              <span>Download directory</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              void handleCopyPath(relativePath);
-                              setMoreMenuOpen(false);
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                          >
-                            <span>Copy path</span>
-                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                              ⌘ ⇧ &gt;
-                            </kbd>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              void handleCopyPermalink("tree", relativePath);
-                              setMoreMenuOpen(false);
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated"
-                          >
-                            <span>Copy permalink</span>
-                            <kbd className="inline-flex items-center rounded border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10px] leading-none text-text-muted">
-                              ⌘ ⇧ &lt;
-                            </kbd>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tagsUrl = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/tags`;
+                      if (onNavigate) {
+                        onNavigate(tagsUrl);
+                      } else if (typeof window !== "undefined") {
+                        window.history.pushState(null, "", tagsUrl);
+                      }
+                    }}
+                    className="cursor-pointer transition-colors hover:text-link hover:underline"
+                  >
+                    <strong className="font-semibold text-text-primary">
+                      {overview.tag_count}
+                    </strong>{" "}
+                    tag{overview.tag_count === 1 ? "" : "s"}
+                  </button>
                 </div>
-              ) : (
-                /* Strata Teal Clone Popover (root repository overview only) */
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setGoToFileOpen((prev) => !prev);
+                    setCloneMenuOpen(false);
+                    setMoreMenuOpen(false);
+                    setTimeout(() => fileFilterInputRef.current?.focus(), 0);
+                  }}
+                >
+                  <span>Go to file</span>
+                  <kbd className="inline-flex h-4 items-center justify-center rounded border border-border-subtle bg-canvas px-1 font-mono text-[10px] leading-none text-text-muted">
+                    t
+                  </kbd>
+                </Button>
+
+                {/* Strata Teal Clone Popover (root repository overview only) */}
                 <div
                   ref={cloneMenuContainerRef}
                   onBlur={(e) => {
@@ -1783,9 +1849,9 @@ export function RepoOverviewPage({
                     </div>
                   )}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Go to file quick filter bar */}
           {goToFileOpen && (
@@ -1830,6 +1896,7 @@ export function RepoOverviewPage({
                 collapsed={sidebarCollapsed}
                 onCollapsedChange={setSidebarCollapsed}
                 onHeightChange={setSidebarHeight}
+                controls={fileTreeSidebarControls}
               />
 
               {!sidebarCollapsed && (
@@ -1857,82 +1924,84 @@ export function RepoOverviewPage({
                 </div>
               )}
 
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                {/* Top row: Path Breadcrumb + Copy button aligned with Files tree header (#357, #361) */}
+              <div
+                data-testid="file-viewer-main-column"
+                className="flex min-w-0 flex-1 flex-col gap-2"
+              >
+                {/* Top row: Path Breadcrumb + Copy button + right-aligned More (•••) menu aligned with Files tree header (#357, #361, #363) */}
                 {pathSegments.length > 0 && (
-                  <nav
-                    aria-label="Repository path breadcrumb"
+                  <div
                     data-testid="file-viewer-path-bar"
-                    className="flex min-h-8 flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
+                    className="flex min-h-8 items-center gap-2"
                   >
-                    <button
-                      type="button"
-                      onClick={() => void openTree("")}
-                      className="cursor-pointer font-semibold text-glacier-mint hover:underline"
+                    <nav
+                      aria-label="Repository path breadcrumb"
+                      className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
                     >
-                      {repo}
-                    </button>
-                    {pathSegments.map((seg, idx) => {
-                      const segPath = pathSegments.slice(0, idx + 1).join("/");
-                      const isLast = idx === pathSegments.length - 1;
-                      return (
-                        <span key={segPath} className="inline-flex items-center gap-1.5">
-                          <span className="font-normal text-text-muted">/</span>
-                          {isLast ? (
-                            <span className="font-semibold text-text-primary">{seg}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void openTree(segPath)}
-                              className="cursor-pointer font-semibold text-link hover:underline"
-                            >
-                              {seg}
-                            </button>
-                          )}
-                        </span>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyPath(relativePath)}
-                      aria-label={copiedPath ? "Copied path" : "Copy path"}
-                      title={copiedPath ? "Copied" : "Copy path"}
-                      data-copied={copiedPath ? "true" : undefined}
-                      className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-                    >
-                      {copiedPath ? (
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.75"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          className="text-strata-teal"
-                        >
-                          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                        </svg>
-                      ) : (
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-                          <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-                        </svg>
-                      )}
-                    </button>
-                  </nav>
+                      {pathSegments.map((seg, idx) => {
+                        const segPath = pathSegments.slice(0, idx + 1).join("/");
+                        const isLast = idx === pathSegments.length - 1;
+                        return (
+                          <span key={segPath} className="inline-flex items-center gap-1.5">
+                            {idx > 0 && <span className="font-normal text-text-muted">/</span>}
+                            {isLast ? (
+                              <span className="font-semibold text-text-primary">{seg}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void openTree(segPath)}
+                                className="cursor-pointer font-semibold text-link hover:underline"
+                              >
+                                {seg}
+                              </button>
+                            )}
+                          </span>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPath(relativePath)}
+                        aria-label={copiedPath ? "Copied path" : "Copy path"}
+                        title={copiedPath ? "Copied" : "Copy path"}
+                        data-copied={copiedPath ? "true" : undefined}
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+                      >
+                        {copiedPath ? (
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.75"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="text-strata-teal"
+                          >
+                            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                          </svg>
+                        ) : (
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+                            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
+                          </svg>
+                        )}
+                      </button>
+                    </nav>
+
+                    {renderMoreMenu()}
+                  </div>
                 )}
 
                 {/* Middle row: Single-line latest commit bar for the viewed file (#357) */}

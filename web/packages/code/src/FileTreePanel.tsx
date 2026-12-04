@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { FileTreeDirectoryHandle, FileTreeItemHandle } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import type { ResolvedTheme, StravinApiClient, TreeEntryWithCommit } from "@stravin/ui";
@@ -88,6 +96,7 @@ export interface FileTreePanelProps {
   onCollapsedChange?: (collapsed: boolean) => void;
   onHeightChange?: (height: number) => void;
   onCloseDrawer?: () => void;
+  controls?: ReactNode;
 }
 
 function dirsToExpandOf(targetPath: string, kind: "file" | "dir"): string[] {
@@ -182,6 +191,7 @@ export function FileTreePanel({
   onCollapsedChange,
   onHeightChange,
   onCloseDrawer,
+  controls,
 }: FileTreePanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const collapsed = collapsedProp ?? internalCollapsed;
@@ -547,6 +557,7 @@ export function FileTreePanel({
           </button>
         </div>
       </header>
+      {controls}
       <div
         data-testid="file-tree-box"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface"
