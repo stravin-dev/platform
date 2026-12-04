@@ -4179,7 +4179,8 @@ describe("FileTreePanel Files header font and height alignment (#353)", () => {
     const sidebarPanel = screen.getByTestId("file-tree-panel");
     const sidebarHeader = sidebarPanel.querySelector("header");
     expect(sidebarHeader).not.toBeNull();
-    expect(sidebarHeader!.className).toContain("min-h-[53px]");
+    expect(sidebarHeader!.className).toContain("min-h-8");
+    expect(sidebarHeader!.className).not.toContain("min-h-[53px]");
     const sidebarLabel = within(sidebarHeader!).getByText("Files");
     expect(sidebarLabel.className).not.toContain("font-mono");
     expect(sidebarLabel.className).toContain("font-display");
@@ -4296,8 +4297,9 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
       commitBar.compareDocumentPosition(fileViewer) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // Matches Files header height and font classes
-    expect(pathBar.className).toContain("min-h-[53px]");
+    // Matches compact Files header height and font classes (#361)
+    expect(pathBar.className).toContain("min-h-8");
+    expect(pathBar.className).not.toContain("min-h-[53px]");
     expect(pathBar.className).toContain("items-center");
     expect(pathBar.className).toContain("font-display");
     expect(pathBar.className).toContain("text-sm");
@@ -4425,12 +4427,16 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
       treeHeader.compareDocumentPosition(treeBox) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // Border/surface card styling lives on the file tree box, not the outer aside or header
+    // Border/surface card styling lives on the file tree box, not the outer aside or header;
+    // compact spacing matches Repo Overview rhythm (#359, #361)
+    expect(screen.getByTestId("repo-code-column").className).toContain("space-y-2");
     expect(treePanel.className).not.toContain("border-border-subtle");
-    expect(treePanel.className).toContain("gap-3");
-    expect(rightColumn.className).toContain("gap-3");
-    expect(treeHeader.className).toContain("min-h-[53px]");
-    expect(pathBar.className).toContain("min-h-[53px]");
+    expect(treePanel.className).toContain("gap-2");
+    expect(rightColumn.className).toContain("gap-2");
+    expect(treeHeader.className).toContain("min-h-8");
+    expect(pathBar.className).toContain("min-h-8");
+    expect(treeHeader.className).not.toContain("min-h-[53px]");
+    expect(pathBar.className).not.toContain("min-h-[53px]");
     expect(treeHeader.className).not.toContain("border-b");
     expect(treeBox.className).toContain("rounded-lg");
     expect(treeBox.className).toContain("border");
@@ -4447,7 +4453,8 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     fireEvent.click(within(treeHeader).getByRole("button", { name: "Collapse file tree" }));
     const collapsedPanel = screen.getByTestId("file-tree-panel");
     expect(collapsedPanel).toHaveAttribute("data-collapsed", "true");
-    expect(collapsedPanel.className).toContain("min-h-[53px]");
+    expect(collapsedPanel.className).toContain("min-h-8");
+    expect(collapsedPanel.className).not.toContain("min-h-[53px]");
     expect(collapsedPanel.className).toContain("items-center");
     expect(screen.queryByTestId("file-tree-box")).not.toBeInTheDocument();
 

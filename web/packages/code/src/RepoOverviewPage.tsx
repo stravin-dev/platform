@@ -1313,7 +1313,10 @@ export function RepoOverviewPage({
         }
       >
         {/* Main Code Browser Column */}
-        <div className="min-w-0 space-y-4">
+        <div
+          data-testid="repo-code-column"
+          className={isSplitFileView ? "min-w-0 space-y-2" : "min-w-0 space-y-4"}
+        >
           {/* Ref Switcher & Primary Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-3">
@@ -1854,13 +1857,13 @@ export function RepoOverviewPage({
                 </div>
               )}
 
-              <div className="flex min-w-0 flex-1 flex-col gap-3">
-                {/* Top row: Path Breadcrumb + Copy button aligned with Files tree header (#357) */}
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                {/* Top row: Path Breadcrumb + Copy button aligned with Files tree header (#357, #361) */}
                 {pathSegments.length > 0 && (
                   <nav
                     aria-label="Repository path breadcrumb"
                     data-testid="file-viewer-path-bar"
-                    className="flex min-h-[53px] flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
+                    className="flex min-h-8 flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
                   >
                     <button
                       type="button"
