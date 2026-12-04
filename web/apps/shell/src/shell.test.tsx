@@ -1349,7 +1349,7 @@ describe("Persist selected branch across repo sections (#240)", () => {
     fireEvent.click(featureOption);
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe("/acme/widgets/tree/feat/lsm-pack");
+      expect(window.location.pathname).toBe("/acme/widgets/blob/feat/lsm-pack/README.md");
       expect(getPersistedRepoRef("acme", "widgets")).toBe("feat/lsm-pack");
     });
 

@@ -4855,9 +4855,9 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
     expect(overviewRequests).toEqual(["main"]);
 
-    // 5. No ListTree or GetBlob request fired for the old branch's nested path on main
+    // 5. GetBlob probed main for the old file (404 swallowed silently); no ListTree fired for old nested dirs
     expect(treeRequests).toEqual([]);
-    expect(blobRequests).toEqual([]);
+    expect(blobRequests).toEqual([{ ref: "main", path: ".stravin/workflows/pre-commit.yml" }]);
 
     // 6. File tree shows ONLY main's files — layer2-only files are completely gone and nothing is selected
     await waitFor(() => {
@@ -4882,7 +4882,412 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(helloItem).not.toBeNull();
     fireEvent.click(helloItem!);
     await screen.findByLabelText("File viewer for hello.md");
-    expect(blobRequests).toEqual([{ ref: "main", path: "hello.md" }]);
+    expect(blobRequests).toEqual([
+      { ref: "main", path: ".stravin/workflows/pre-commit.yml" },
+      { ref: "main", path: "hello.md" },
+    ]);
+  });
+
+  it("keeps current file open and reloads content, latest-commit bar, blame, and tree selection when file exists on new branch (#376)", async () => {
+    clearFileTreeSessionCache();
+    const refs = [
+      {
+        name: "refs/heads/main",
+        short_name: "main",
+        kind: "branch",
+        target_oid: "5c923c7d1d46ddcf99519153a5725e296745c8fb",
+        is_default: true,
+      },
+      {
+        name: "refs/heads/layer2",
+        short_name: "layer2",
+        kind: "branch",
+        target_oid: "9f8e7d6c5b4a3210fedcba9876543210abcdef12",
+      },
+    ];
+
+    const mainCommit = {
+      ...SAMPLE_OVERVIEW.latest_commit!,
+      oid: "1111111222222233333334444444555555566666",
+      short_oid: "1111111",
+      subject: "docs: update guide on main",
+      message: "docs: update guide on main\n",
+    };
+
+    const layer2Commit = {
+      ...SAMPLE_OVERVIEW.latest_commit!,
+      oid: "aaaaaaa111111122222223333333444444455555",
+      short_oid: "aaaaaaa",
+      subject: "docs: update guide on layer2",
+      message: "docs: update guide on layer2\n",
+    };
+
+    const mainEntries = [
+      {
+        name: "docs",
+        path: "docs",
+        type: "tree" as const,
+        oid: "main_docs_dir",
+        size_bytes: 0,
+        last_commit: mainCommit,
+      },
+      {
+        name: "README.md",
+        path: "README.md",
+        type: "blob" as const,
+        oid: "main_readme",
+        size_bytes: 42,
+        last_commit: mainCommit,
+      },
+    ];
+
+    const layer2Entries = [
+      {
+        name: ".stravin",
+        path: ".stravin",
+        type: "tree" as const,
+        oid: "layer2_stravin_dir",
+        size_bytes: 0,
+        last_commit: layer2Commit,
+      },
+      ...mainEntries,
+    ];
+
+    const blameRequests: Array<{ ref: string | null; path: string | null }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const ref = url.searchParams.get("ref");
+      const path = url.searchParams.get("path");
+
+      if (url.pathname.endsWith("/overview")) {
+        if (ref === "layer2") {
+          return jsonResponse({
+            ...SAMPLE_OVERVIEW,
+            ref: "layer2",
+            head_oid: layer2Commit.oid,
+            latest_commit: layer2Commit,
+            refs,
+            entries: layer2Entries,
+          });
+        }
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: "main",
+          head_oid: mainCommit.oid,
+          latest_commit: mainCommit,
+          refs,
+          entries: mainEntries,
+        });
+      }
+
+      if (url.pathname.endsWith("/tree")) {
+        if (path === "docs") {
+          return jsonResponse({
+            ref: ref ?? "main",
+            path: "docs",
+            entries: [
+              {
+                name: "guide.md",
+                path: "docs/guide.md",
+                type: "blob",
+                oid: ref === "layer2" ? "layer2_guide_oid" : "main_guide_oid",
+                size_bytes: 32,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ error: "tree not found" }, 404);
+      }
+
+      if (url.pathname.endsWith("/blob")) {
+        if (path === "docs/guide.md" && ref === "layer2") {
+          return jsonResponse({
+            ref: "layer2",
+            path: "docs/guide.md",
+            name: "guide.md",
+            oid: "layer2_guide_oid",
+            size_bytes: 28,
+            is_binary: false,
+            is_svg: false,
+            truncated: false,
+            content_type: "text/markdown",
+            content: "# Guide on layer2\n",
+          });
+        }
+        if (path === "docs/guide.md" && ref === "main") {
+          return jsonResponse({
+            ref: "main",
+            path: "docs/guide.md",
+            name: "guide.md",
+            oid: "main_guide_oid",
+            size_bytes: 26,
+            is_binary: false,
+            is_svg: false,
+            truncated: false,
+            content_type: "text/markdown",
+            content: "# Guide on main\n",
+          });
+        }
+        return jsonResponse({ error: "blob not found" }, 404);
+      }
+
+      if (url.pathname.endsWith("/commits")) {
+        if (ref === "layer2" && path === "docs/guide.md") {
+          return jsonResponse({ commits: [layer2Commit], total_count: 1 });
+        }
+        if (ref === "main" && path === "docs/guide.md") {
+          return jsonResponse({ commits: [mainCommit], total_count: 1 });
+        }
+        return jsonResponse({ commits: [mainCommit], total_count: 1 });
+      }
+
+      if (url.pathname.endsWith("/blame")) {
+        blameRequests.push({ ref, path });
+        const commit = ref === "layer2" ? layer2Commit : mainCommit;
+        return jsonResponse({
+          ref: ref ?? "main",
+          path: path ?? "docs/guide.md",
+          lines: [
+            {
+              line_number: 1,
+              content: ref === "layer2" ? "# Guide on layer2" : "# Guide on main",
+              commit_oid: commit.oid,
+              short_oid: commit.short_oid,
+              author_name: commit.author_name,
+              author_email: commit.author_email,
+              authored_at: commit.author_time,
+              summary: commit.subject,
+            },
+          ],
+        });
+      }
+
+      if (url.pathname.endsWith("/readme")) {
+        return jsonResponse({ error: "not found" }, 404);
+      }
+
+      return jsonResponse({ error: `unhandled ${url.pathname}` }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="layer2"
+        initialMode="blob"
+        initialPath="docs/guide.md"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    // 1. File is loaded on layer2 with layer2 content and commit bar
+    await screen.findByLabelText("File viewer for docs/guide.md");
+    await screen.findByText("Guide on layer2");
+    const commitBar = await screen.findByTestId("file-latest-commit-bar");
+    expect(within(commitBar).getByText("update guide on layer2")).toBeInTheDocument();
+    expect(within(commitBar).getByText("aaaaaaa")).toBeInTheDocument();
+
+    // Activate Blame mode before switching branches to verify blame reloads for new branch
+    fireEvent.click(screen.getByRole("button", { name: "Blame" }));
+    await waitFor(() => {
+      expect(blameRequests).toContainEqual({ ref: "layer2", path: "docs/guide.md" });
+    });
+
+    onNavigate.mockClear();
+    blameRequests.length = 0;
+
+    // 2. Switch branch from layer2 -> main
+    const treeControls = screen.getByTestId("file-tree-controls");
+    fireEvent.click(
+      within(treeControls).getByRole("button", {
+        name: /Switch branch or tag, current ref layer2/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /^main/i }));
+
+    // 3. Stays on docs/guide.md with main's content, commit bar, blame, and URL; zero errors
+    await waitFor(() => {
+      expect(screen.getByLabelText("File viewer for docs/guide.md")).toBeInTheDocument();
+      expect(blameRequests).toContainEqual({ ref: "main", path: "docs/guide.md" });
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("file-viewer-empty-state")).not.toBeInTheDocument();
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/blob/main/docs/guide.md");
+
+    const updatedCommitBar = await screen.findByTestId("file-latest-commit-bar");
+    await waitFor(() => {
+      expect(within(updatedCommitBar).getByText("update guide on main")).toBeInTheDocument();
+      expect(within(updatedCommitBar).getByText("1111111")).toBeInTheDocument();
+    });
+
+    // Switch back to Preview to verify blob contents are main's version
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByText("Guide on main");
+    expect(screen.queryByText("Guide on layer2")).not.toBeInTheDocument();
+
+    // 4. File tree shows main's tree with docs/guide.md expanded & selected, and no layer2-only files
+    const getVisibleTreePaths = (): string[] => {
+      const panel = screen.getByTestId("file-tree-panel");
+      const host = panel.querySelector("file-tree-container") as HTMLElement | null;
+      const shadow = host?.shadowRoot;
+      if (!shadow) return [];
+      return Array.from(shadow.querySelectorAll("[data-item-path]"))
+        .map((el) => el.getAttribute("data-item-path"))
+        .filter((p): p is string => Boolean(p));
+    };
+
+    await waitFor(() => {
+      const paths = getVisibleTreePaths();
+      expect(paths).toContain("docs/guide.md");
+      expect(paths).toContain("README.md");
+      expect(paths).not.toContain(".stravin");
+      expect(paths).not.toContain(".stravin/");
+    });
+
+    const panel = screen.getByTestId("file-tree-panel");
+    const shadow = (panel.querySelector("file-tree-container") as HTMLElement).shadowRoot!;
+    const selectedItem = shadow.querySelector(
+      '[data-item-path="docs/guide.md"][aria-selected="true"], [data-item-path="docs/guide.md"][data-selected="true"]',
+    );
+    expect(selectedItem).not.toBeNull();
+  });
+
+  it("ignores stale responses when switching branches rapidly (#376)", async () => {
+    clearFileTreeSessionCache();
+    const refs = [
+      {
+        name: "refs/heads/main",
+        short_name: "main",
+        kind: "branch",
+        target_oid: "5c923c7d1d46ddcf99519153a5725e296745c8fb",
+        is_default: true,
+      },
+      {
+        name: "refs/heads/layer2",
+        short_name: "layer2",
+        kind: "branch",
+        target_oid: "9f8e7d6c5b4a3210fedcba9876543210abcdef12",
+      },
+      {
+        name: "refs/heads/slow-branch",
+        short_name: "slow-branch",
+        kind: "branch",
+        target_oid: "2222222222222222222222222222222222222222",
+      },
+    ];
+
+    let resolveSlowBlob!: (value: Response) => void;
+    const slowBlobPromise = new Promise<Response>((resolve) => {
+      resolveSlowBlob = resolve;
+    });
+
+    const entries = [
+      {
+        name: "README.md",
+        path: "README.md",
+        type: "blob" as const,
+        oid: "readme_oid",
+        size_bytes: 30,
+        last_commit: SAMPLE_OVERVIEW.latest_commit,
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const ref = url.searchParams.get("ref");
+      const path = url.searchParams.get("path");
+
+      if (url.pathname.endsWith("/overview")) {
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: ref ?? "main",
+          refs,
+          entries,
+        });
+      }
+
+      if (url.pathname.endsWith("/blob") && path === "README.md") {
+        if (ref === "slow-branch") {
+          return slowBlobPromise;
+        }
+        return jsonResponse({
+          ref: ref ?? "main",
+          path: "README.md",
+          name: "README.md",
+          oid: `${ref ?? "main"}_readme_oid`,
+          size_bytes: 30,
+          is_binary: false,
+          is_svg: false,
+          truncated: false,
+          content_type: "text/markdown",
+          content: `# README on ${ref ?? "main"}\n`,
+        });
+      }
+
+      if (url.pathname.endsWith("/commits")) {
+        return jsonResponse({ commits: [SAMPLE_OVERVIEW.latest_commit], total_count: 1 });
+      }
+
+      return jsonResponse({ error: `unhandled ${url.pathname}` }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="layer2"
+        initialMode="blob"
+        initialPath="README.md"
+        client={client}
+      />,
+    );
+
+    await screen.findByText("README on layer2");
+
+    // Rapidly switch layer2 -> slow-branch -> main
+    fireEvent.click(
+      within(screen.getByTestId("file-tree-controls")).getByRole("button", {
+        name: /Switch branch or tag, current ref layer2/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /^slow-branch/i }));
+
+    fireEvent.click(
+      within(screen.getByTestId("file-tree-controls")).getByRole("button", {
+        name: /Switch branch or tag, current ref slow-branch/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /^main/i }));
+
+    await screen.findByText("README on main");
+
+    // Resolve stale slow-branch response after main already rendered
+    resolveSlowBlob(
+      jsonResponse({
+        ref: "slow-branch",
+        path: "README.md",
+        name: "README.md",
+        oid: "slow_readme_oid",
+        size_bytes: 30,
+        is_binary: false,
+        is_svg: false,
+        truncated: false,
+        content_type: "text/markdown",
+        content: "# README on slow-branch\n",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("README on main")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("README on slow-branch")).not.toBeInTheDocument();
   });
 });
 

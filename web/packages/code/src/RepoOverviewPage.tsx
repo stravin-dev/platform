@@ -251,6 +251,7 @@ export function RepoOverviewPage({
   const [isSwitchingRef, setIsSwitchingRef] = useState(false);
   const [fileTreeVersion, setFileTreeVersion] = useState(0);
   const refSwitchSeqRef = useRef(0);
+  const pendingBlameModeRef = useRef(false);
   useDocumentTitle(
     currentPath
       ? formatDocumentTitle(currentPath, `${org}/${repo}`)
@@ -615,14 +616,19 @@ export function RepoOverviewPage({
   }, [isSplitFileView]);
 
   const syncUrl = useCallback(
-    (nextMode: "tree" | "blob", nextRef: string, nextPath: string) => {
+    (
+      nextMode: "tree" | "blob",
+      nextRef: string,
+      nextPath: string,
+      defaultBranchOverride?: string,
+    ) => {
       const url = buildCodePath(
         org,
         repo,
         nextMode,
         nextRef,
         nextPath,
-        overview?.default_branch,
+        defaultBranchOverride ?? overview?.default_branch,
       );
       if (onNavigate) {
         onNavigate(url);
@@ -767,6 +773,7 @@ export function RepoOverviewPage({
       mode !== "blob" ||
       !currentPath ||
       !hasOverview ||
+      isSwitchingRef ||
       typeof client.getRepoCommits !== "function"
     ) {
       setFileCommit(null);
@@ -792,9 +799,22 @@ export function RepoOverviewPage({
     return () => {
       cancelled = true;
     };
-  }, [mode, currentPath, activeRef, overviewDefaultBranch, hasOverview, org, repo, client]);
+  }, [
+    mode,
+    currentPath,
+    activeRef,
+    overviewDefaultBranch,
+    hasOverview,
+    isSwitchingRef,
+    org,
+    repo,
+    client,
+  ]);
 
   const openTree = async (targetPath: string, targetRef = activeRef) => {
+    refSwitchSeqRef.current += 1;
+    pendingBlameModeRef.current = false;
+    setIsSwitchingRef(false);
     setContentLoading(true);
     setError(null);
     setSplitFileViewRoot(false);
@@ -828,6 +848,9 @@ export function RepoOverviewPage({
   };
 
   const openBlob = async (targetPath: string, targetRef = activeRef) => {
+    refSwitchSeqRef.current += 1;
+    pendingBlameModeRef.current = false;
+    setIsSwitchingRef(false);
     setContentLoading(true);
     setError(null);
     setSplitFileViewRoot(false);
@@ -857,6 +880,13 @@ export function RepoOverviewPage({
 
     const switchSeq = ++refSwitchSeqRef.current;
     const keepSplitFileView = isSplitFileView;
+    const targetBlobPath = mode === "blob" ? (currentPath || blob?.path || "") : "";
+    const preserveBlame = Boolean(
+      targetBlobPath &&
+        (activeFileViewMode === "blame" || (isSwitchingRef && pendingBlameModeRef.current)),
+    );
+    pendingBlameModeRef.current = preserveBlame;
+
     clearFileTreeSessionCache();
     setIsSwitchingRef(true);
     setActiveRef(nextRef);
@@ -869,9 +899,6 @@ export function RepoOverviewPage({
     setReadme(null);
 
     if (keepSplitFileView) {
-      setSplitFileViewRoot(true);
-      setMode("tree");
-      setCurrentPath("");
       setBlob(null);
       setFileCommit(null);
       setFileCommitLoading(false);
@@ -883,21 +910,66 @@ export function RepoOverviewPage({
       setSelectedSymbol(null);
       setActiveBlobLine(null);
       setActiveSymbolRefIndex(0);
+      if (!targetBlobPath) {
+        setSplitFileViewRoot(true);
+        setMode("tree");
+        setCurrentPath("");
+      }
     }
-    syncUrl("tree", nextRef, "");
+    if (!targetBlobPath) {
+      syncUrl("tree", nextRef, "");
+    }
 
     try {
-      const data = await client.getRepoOverview(org, repo, nextRef);
+      const overviewPromise = client.getRepoOverview(org, repo, nextRef);
+      const blobPromise: Promise<RepoBlobResponse | null> = targetBlobPath
+        ? client
+            .getRepoBlob(org, repo, nextRef, targetBlobPath)
+            .catch((blobErr: unknown) => {
+              if (blobErr instanceof ApiError && blobErr.status === 404) {
+                return null;
+              }
+              throw blobErr;
+            })
+        : Promise.resolve(null);
+
+      const [data, nextBlob] = await Promise.all([overviewPromise, blobPromise]);
       if (refSwitchSeqRef.current !== switchSeq) {
         return;
       }
+      pendingBlameModeRef.current = false;
+      const resolvedRef = data.ref || nextRef;
       setOverview(data);
-      setPersistedRepoRef(org, repo, data.ref || nextRef, data.default_branch);
+      setPersistedRepoRef(org, repo, resolvedRef, data.default_branch);
       const nextRefs = data.refs ?? [];
       loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
       setRefs(nextRefs);
       setTreeCommit(data.latest_commit ?? null);
       setTreeEntries(sortTreeEntries(data.entries ?? []));
+
+      if (targetBlobPath && nextBlob) {
+        setSplitFileViewRoot(false);
+        setMode("blob");
+        setCurrentPath(targetBlobPath);
+        setBlob(nextBlob);
+        if (preserveBlame && !nextBlob.is_binary && !nextBlob.is_svg) {
+          setFileViewOverride({
+            key: `${nextRef}:${nextBlob.path}:${nextBlob.oid}`,
+            mode: "blame",
+          });
+        } else {
+          setFileViewOverride(null);
+        }
+        syncUrl("blob", resolvedRef, targetBlobPath, data.default_branch);
+      } else if (targetBlobPath) {
+        setSplitFileViewRoot(true);
+        setMode("tree");
+        setCurrentPath("");
+        setBlob(null);
+        setFileViewOverride(null);
+        syncUrl("tree", resolvedRef, "", data.default_branch);
+      }
+
       setIsSwitchingRef(false);
       setFileTreeVersion((v) => v + 1);
 
@@ -917,6 +989,7 @@ export function RepoOverviewPage({
       if (refSwitchSeqRef.current !== switchSeq) {
         return;
       }
+      pendingBlameModeRef.current = false;
       setIsSwitchingRef(false);
       setError(err instanceof Error ? err.message : "Failed to switch ref");
     } finally {
@@ -1347,7 +1420,11 @@ export function RepoOverviewPage({
   const directoryDownloadFilename = `${pathSegments[pathSegments.length - 1] || repo}.zip`;
   const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
   const showRightRail = !isSplitFileView;
-  const activeTreePath = mode === "blob" ? (currentPath || blob?.path || "") : currentPath;
+  const activeTreePath = isSwitchingRef
+    ? ""
+    : mode === "blob"
+      ? (currentPath || blob?.path || "")
+      : currentPath;
   const activeTreeKind: "file" | "dir" = mode === "blob" ? "file" : "dir";
   const fileTreeRootEntries = isSwitchingRef ? [] : (overview.entries ?? []);
   const fileTreeKey = `${org}/${repo}@${displayRef}:${fileTreeVersion}`;
