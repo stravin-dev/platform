@@ -1,6 +1,7 @@
 package index
 
 import (
+	"math"
 	"regexp"
 	"strings"
 )
@@ -273,12 +274,14 @@ func identifierAtByteCol(line string, col uint32) string {
 	if len(line) == 0 {
 		return ""
 	}
-	idx := int(col)
-	if idx >= len(line) {
+	var idx int
+	if col > math.MaxInt32 {
 		idx = len(line) - 1
-	}
-	if idx < 0 {
-		return ""
+	} else {
+		idx = int(col)
+		if idx >= len(line) {
+			idx = len(line) - 1
+		}
 	}
 	if !isIdentByte(line[idx]) {
 		// Allow cursor positioned immediately after an identifier.
