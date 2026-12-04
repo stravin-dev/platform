@@ -494,14 +494,14 @@ export function FileTreePanel({
         data-testid="file-tree-panel"
         data-collapsed="true"
         data-theme={resolvedTheme}
-        className="hidden min-h-[53px] items-center lg:sticky lg:top-16 lg:mr-4 lg:flex"
+        className="hidden min-h-8 items-center lg:sticky lg:top-16 lg:mr-4 lg:flex"
       >
         <button
           type="button"
           onClick={() => setCollapsed(false)}
           aria-label="Expand file tree"
           title="Show file tree"
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 font-display text-xs font-semibold text-text-muted transition-colors hover:border-link hover:text-text-primary"
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 font-display text-xs font-semibold text-text-muted transition-colors hover:border-link hover:text-text-primary"
         >
           <span aria-hidden="true">▸</span>
           <span>Files</span>
@@ -523,11 +523,11 @@ export function FileTreePanel({
         width: `${resolvedWidth}px`,
         ...(panelHeight !== null ? { height: `${panelHeight}px` } : {}),
       }}
-      className="hidden shrink-0 flex-col gap-3 lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
+      className="hidden shrink-0 flex-col gap-2 lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
     >
       <header
         data-testid="file-tree-header"
-        className="flex min-h-[53px] shrink-0 items-center justify-between gap-2 px-1"
+        className="flex min-h-8 shrink-0 items-center justify-between gap-2 px-1"
       >
         <span className="truncate font-display text-sm font-semibold text-text-primary">
           Files
