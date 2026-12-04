@@ -59,6 +59,7 @@ import {
   MAX_FILE_TREE_WIDTH,
   MIN_FILE_TREE_WIDTH,
   clampFileTreeWidth,
+  clearFileTreeSessionCache,
   readStoredFileTreeWidth,
   writeStoredFileTreeWidth,
 } from "./FileTreePanel";
@@ -245,12 +246,17 @@ export function RepoOverviewPage({
   );
   const [mode, setMode] = useState<"tree" | "blob">(initialMode);
   const [currentPath, setCurrentPath] = useState<string>(initialPath);
+  const [splitFileViewRoot, setSplitFileViewRoot] = useState(false);
+  const [isSwitchingRef, setIsSwitchingRef] = useState(false);
+  const [fileTreeVersion, setFileTreeVersion] = useState(0);
+  const refSwitchSeqRef = useRef(0);
   useDocumentTitle(
     currentPath
       ? formatDocumentTitle(currentPath, `${org}/${repo}`)
       : formatDocumentTitle(`${org}/${repo}`, "Code"),
   );
-  const isSplitFileView = mode === "blob" || (mode === "tree" && currentPath !== "");
+  const isSplitFileView =
+    mode === "blob" || (mode === "tree" && (currentPath !== "" || splitFileViewRoot));
 
   const [treeEntries, setTreeEntries] = useState<TreeEntryWithCommit[]>([]);
   const [treeCommit, setTreeCommit] = useState<VerifiedCommit | null>(null);
@@ -554,6 +560,10 @@ export function RepoOverviewPage({
     };
   }, [jumpToLineOpen]);
 
+  useEffect(() => {
+    setSplitFileViewRoot(false);
+  }, [org, repo]);
+
   // Sync props when route changes from shell
   useEffect(() => {
     let nextRef = initialRef || getPersistedRepoRef(org, repo) || "";
@@ -780,6 +790,7 @@ export function RepoOverviewPage({
   const openTree = async (targetPath: string, targetRef = activeRef) => {
     setContentLoading(true);
     setError(null);
+    setSplitFileViewRoot(false);
     setMode("tree");
     setCurrentPath(targetPath);
     setBlob(null);
@@ -812,6 +823,7 @@ export function RepoOverviewPage({
   const openBlob = async (targetPath: string, targetRef = activeRef) => {
     setContentLoading(true);
     setError(null);
+    setSplitFileViewRoot(false);
     setMode("blob");
     setCurrentPath(targetPath);
     setGoToFileOpen(false);
@@ -831,44 +843,79 @@ export function RepoOverviewPage({
   const handleSelectRef = async (nextRef: string) => {
     setRefMenuOpen(false);
     setRefSearch("");
+    const currentRefName = shortenRefName(activeRef || overview?.default_branch || "main");
+    if (shortenRefName(nextRef) === currentRefName) {
+      return;
+    }
+
+    const switchSeq = ++refSwitchSeqRef.current;
+    const keepSplitFileView = isSplitFileView;
+    clearFileTreeSessionCache();
+    setIsSwitchingRef(true);
     setActiveRef(nextRef);
     setPersistedRepoRef(org, repo, nextRef, overview?.default_branch);
-    syncUrl(mode, nextRef, currentPath);
     setContentLoading(true);
     setError(null);
+    setGoToFileOpen(false);
+    setFileFilter("");
+    setTreeEntries([]);
+    setReadme(null);
+
+    if (keepSplitFileView) {
+      setSplitFileViewRoot(true);
+      setMode("tree");
+      setCurrentPath("");
+      setBlob(null);
+      setFileCommit(null);
+      setFileCommitLoading(false);
+      setBlameData(null);
+      setBlameLoading(false);
+      setBlameError(null);
+      setFileViewOverride(null);
+      setOutlineSymbolsOpen(false);
+      setSelectedSymbol(null);
+      setActiveBlobLine(null);
+      setActiveSymbolRefIndex(0);
+    }
+    syncUrl("tree", nextRef, "");
 
     try {
       const data = await client.getRepoOverview(org, repo, nextRef);
+      if (refSwitchSeqRef.current !== switchSeq) {
+        return;
+      }
       setOverview(data);
       setPersistedRepoRef(org, repo, data.ref || nextRef, data.default_branch);
       const nextRefs = data.refs ?? [];
       loadedRefsRef.current = { key: `${org}/${repo}`, refs: nextRefs };
       setRefs(nextRefs);
       setTreeCommit(data.latest_commit ?? null);
-      if (mode === "blob" && currentPath) {
-        const blobData = await client.getRepoBlob(org, repo, nextRef, currentPath);
-        setBlob(blobData);
-      } else if (currentPath) {
-        const treeData = await client.getRepoTree(org, repo, nextRef, currentPath);
-        setTreeEntries(sortTreeEntries(treeData.entries ?? []));
-        if (treeData.latest_commit) setTreeCommit(treeData.latest_commit);
-      } else {
-        setTreeEntries(sortTreeEntries(data.entries ?? []));
-        if (data.readme?.present) {
-          try {
-            const rm = await client.getRepoReadme(org, repo, nextRef);
+      setTreeEntries(sortTreeEntries(data.entries ?? []));
+      setIsSwitchingRef(false);
+      setFileTreeVersion((v) => v + 1);
+
+      if (!keepSplitFileView && data.readme?.present) {
+        try {
+          const rm = await client.getRepoReadme(org, repo, nextRef);
+          if (refSwitchSeqRef.current === switchSeq) {
             setReadme(rm);
-          } catch {
+          }
+        } catch {
+          if (refSwitchSeqRef.current === switchSeq) {
             setReadme(null);
           }
-        } else {
-          setReadme(null);
         }
       }
     } catch (err) {
+      if (refSwitchSeqRef.current !== switchSeq) {
+        return;
+      }
+      setIsSwitchingRef(false);
       setError(err instanceof Error ? err.message : "Failed to switch ref");
     } finally {
-      setContentLoading(false);
+      if (refSwitchSeqRef.current === switchSeq) {
+        setContentLoading(false);
+      }
     }
   };
 
@@ -1295,6 +1342,8 @@ export function RepoOverviewPage({
   const showRightRail = !isSplitFileView;
   const activeTreePath = mode === "blob" ? (blob?.path ?? currentPath) : currentPath;
   const activeTreeKind: "file" | "dir" = mode === "blob" ? "file" : "dir";
+  const fileTreeRootEntries = isSwitchingRef ? [] : (overview.entries ?? []);
+  const fileTreeKey = `${org}/${repo}@${displayRef}:${fileTreeVersion}`;
   const mobileTreeToggleButton = (
     <button
       ref={mobileTreeToggleRef}
@@ -1883,12 +1932,13 @@ export function RepoOverviewPage({
           {isSplitFileView ? (
             <div className="flex flex-col lg:flex-row lg:items-start">
               <FileTreePanel
+                key={fileTreeKey}
                 org={org}
                 repo={repo}
                 activeRef={displayRef}
                 currentPath={activeTreePath}
                 currentPathKind={activeTreeKind}
-                rootEntries={overview.entries ?? []}
+                rootEntries={fileTreeRootEntries}
                 resolvedTheme={resolvedTheme}
                 onSelectFile={(nextPath) => void openBlob(nextPath)}
                 client={client}
@@ -2347,7 +2397,9 @@ export function RepoOverviewPage({
                 </section>
               ) : (
                 <section
-                  aria-label={`File viewer for ${currentPath}`}
+                  aria-label={
+                    currentPath ? `File viewer for ${currentPath}` : `File viewer for ${org}/${repo}`
+                  }
                   data-testid="file-viewer-empty-state"
                   className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface"
                 >
@@ -2416,13 +2468,14 @@ export function RepoOverviewPage({
                     className="relative z-10 flex h-full w-80 max-w-[85vw] flex-col border-r border-border-subtle bg-surface shadow-2xl"
                   >
                     <FileTreePanel
+                      key={`drawer:${fileTreeKey}`}
                       variant="drawer"
                       org={org}
                       repo={repo}
                       activeRef={displayRef}
                       currentPath={activeTreePath}
                       currentPathKind={activeTreeKind}
-                      rootEntries={overview.entries ?? []}
+                      rootEntries={fileTreeRootEntries}
                       resolvedTheme={resolvedTheme}
                       onSelectFile={(nextPath) => {
                         setMobileTreeOpen(false);

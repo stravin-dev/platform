@@ -4621,4 +4621,265 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "More options" })).not.toBeInTheDocument();
   });
+
+  it("clears loaded file, resets to repo root empty viewer, and resets file tree to new branch files when switching branches (#366)", async () => {
+    clearFileTreeSessionCache();
+    const treeRequests: Array<{ ref: string | null; path: string | null }> = [];
+    const blobRequests: Array<{ ref: string | null; path: string | null }> = [];
+    const overviewRequests: Array<string | null> = [];
+
+    const refs = [
+      {
+        name: "refs/heads/main",
+        short_name: "main",
+        kind: "branch",
+        target_oid: "5c923c7d1d46ddcf99519153a5725e296745c8fb",
+        is_default: true,
+      },
+      {
+        name: "refs/heads/layer2",
+        short_name: "layer2",
+        kind: "branch",
+        target_oid: "9f8e7d6c5b4a3210fedcba9876543210abcdef12",
+      },
+    ];
+
+    const mainEntries = [
+      {
+        name: "hello.md",
+        path: "hello.md",
+        type: "blob" as const,
+        oid: "main_hello",
+        size_bytes: 24,
+        last_commit: SAMPLE_OVERVIEW.latest_commit,
+      },
+      {
+        name: "README.md",
+        path: "README.md",
+        type: "blob" as const,
+        oid: "main_readme",
+        size_bytes: 42,
+        last_commit: SAMPLE_OVERVIEW.latest_commit,
+      },
+    ];
+
+    const layer2Entries = [
+      {
+        name: ".stravin",
+        path: ".stravin",
+        type: "tree" as const,
+        oid: "layer2_stravin_dir",
+        size_bytes: 0,
+        last_commit: SAMPLE_OVERVIEW.latest_commit,
+      },
+      ...mainEntries,
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const ref = url.searchParams.get("ref");
+      const path = url.searchParams.get("path");
+
+      if (url.pathname.endsWith("/overview")) {
+        overviewRequests.push(ref);
+        if (ref === "layer2") {
+          return jsonResponse({
+            ...SAMPLE_OVERVIEW,
+            ref: "layer2",
+            head_oid: "9f8e7d6c5b4a3210fedcba9876543210abcdef12",
+            refs,
+            entries: layer2Entries,
+          });
+        }
+        return jsonResponse({
+          ...SAMPLE_OVERVIEW,
+          ref: "main",
+          head_oid: "5c923c7d1d46ddcf99519153a5725e296745c8fb",
+          refs,
+          entries: mainEntries,
+        });
+      }
+
+      if (url.pathname.endsWith("/tree")) {
+        treeRequests.push({ ref, path });
+        if (ref === "layer2" && path === ".stravin") {
+          return jsonResponse({
+            ref: "layer2",
+            path: ".stravin",
+            entries: [
+              {
+                name: "workflows",
+                path: ".stravin/workflows",
+                type: "tree",
+                oid: "layer2_workflows_dir",
+                size_bytes: 0,
+              },
+            ],
+          });
+        }
+        if (ref === "layer2" && path === ".stravin/workflows") {
+          return jsonResponse({
+            ref: "layer2",
+            path: ".stravin/workflows",
+            entries: [
+              {
+                name: "pre-commit.yml",
+                path: ".stravin/workflows/pre-commit.yml",
+                type: "blob",
+                oid: "layer2_precommit_blob",
+                size_bytes: 175,
+              },
+            ],
+          });
+        }
+        return jsonResponse(
+          {
+            error: `gitdata ListTree: rpc error: code = NotFound desc = gitdata: tree 5c923c7d1d46ddcf99519153a5725e296745c8fb:${path} not found`,
+          },
+          404,
+        );
+      }
+
+      if (url.pathname.endsWith("/blob")) {
+        blobRequests.push({ ref, path });
+        if (ref === "layer2" && path === ".stravin/workflows/pre-commit.yml") {
+          return jsonResponse({
+            ref: "layer2",
+            path: ".stravin/workflows/pre-commit.yml",
+            name: "pre-commit.yml",
+            oid: "layer2_precommit_blob",
+            size_bytes: 175,
+            is_binary: false,
+            is_svg: false,
+            truncated: false,
+            content_type: "text/yaml",
+            content: "name: Pre-commit\non: push\n",
+          });
+        }
+        if (ref === "main" && path === "hello.md") {
+          return jsonResponse({
+            ref: "main",
+            path: "hello.md",
+            name: "hello.md",
+            oid: "main_hello",
+            size_bytes: 24,
+            is_binary: false,
+            is_svg: false,
+            truncated: false,
+            content_type: "text/markdown",
+            content: "# Hello on main\n",
+          });
+        }
+        return jsonResponse(
+          {
+            error: `gitdata GetBlob: rpc error: code = NotFound desc = gitdata: path ${path} not found`,
+          },
+          404,
+        );
+      }
+
+      if (url.pathname.endsWith("/commits")) {
+        return jsonResponse({ commits: [SAMPLE_OVERVIEW.latest_commit], total_count: 1 });
+      }
+
+      if (url.pathname.endsWith("/readme")) {
+        return jsonResponse({ error: "not found" }, 404);
+      }
+
+      return jsonResponse({ error: `unhandled ${url.pathname}` }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="layer2"
+        initialMode="blob"
+        initialPath=".stravin/workflows/pre-commit.yml"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    // 1. Nested file is loaded on branch layer2 and visible in the file tree
+    await screen.findByLabelText("File viewer for .stravin/workflows/pre-commit.yml");
+    const getVisibleTreePaths = (): string[] => {
+      const panel = screen.getByTestId("file-tree-panel");
+      const host = panel.querySelector("file-tree-container") as HTMLElement | null;
+      const shadow = host?.shadowRoot;
+      if (!shadow) return [];
+      return Array.from(shadow.querySelectorAll("[data-item-path]"))
+        .map((el) => el.getAttribute("data-item-path"))
+        .filter((p): p is string => Boolean(p));
+    };
+
+    await waitFor(() => {
+      expect(getVisibleTreePaths()).toContain(".stravin/workflows/pre-commit.yml");
+    });
+
+    // Clear request trackers before switching branch
+    treeRequests.length = 0;
+    blobRequests.length = 0;
+    overviewRequests.length = 0;
+    onNavigate.mockClear();
+
+    // 2. Switch branch from layer2 -> main
+    const treeControls = screen.getByTestId("file-tree-controls");
+    fireEvent.click(
+      within(treeControls).getByRole("button", {
+        name: /Switch branch or tag, current ref layer2/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /^main/i }));
+
+    // 3. Viewer resets to split empty state at repo root on main with zero errors
+    await screen.findByTestId("file-viewer-empty-state");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("File viewer for .stravin/workflows/pre-commit.yml"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("file-viewer-path-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("file-latest-commit-bar")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("file-tree-controls")).getByRole("button", {
+        name: /Switch branch or tag, current ref main/i,
+      }),
+    ).toBeInTheDocument();
+
+    // 4. URL updated cleanly to repo root (default branch) and overview loaded for main
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core");
+    expect(overviewRequests).toEqual(["main"]);
+
+    // 5. No ListTree or GetBlob request fired for the old branch's nested path on main
+    expect(treeRequests).toEqual([]);
+    expect(blobRequests).toEqual([]);
+
+    // 6. File tree shows ONLY main's files — layer2-only files are completely gone and nothing is selected
+    await waitFor(() => {
+      const paths = getVisibleTreePaths();
+      expect(paths).toContain("hello.md");
+      expect(paths).toContain("README.md");
+      expect(paths).not.toContain(".stravin");
+      expect(paths).not.toContain(".stravin/");
+      expect(paths).not.toContain(".stravin/workflows");
+      expect(paths).not.toContain(".stravin/workflows/");
+      expect(paths).not.toContain(".stravin/workflows/pre-commit.yml");
+    });
+
+    const panel = screen.getByTestId("file-tree-panel");
+    const shadow = (panel.querySelector("file-tree-container") as HTMLElement).shadowRoot!;
+    expect(shadow.querySelectorAll('[aria-selected="true"], [data-selected="true"]')).toHaveLength(
+      0,
+    );
+
+    // 7. Clicking a file on main opens it cleanly on main
+    const helloItem = shadow.querySelector('[data-item-path="hello.md"]');
+    expect(helloItem).not.toBeNull();
+    fireEvent.click(helloItem!);
+    await screen.findByLabelText("File viewer for hello.md");
+    expect(blobRequests).toEqual([{ ref: "main", path: "hello.md" }]);
+  });
 });
