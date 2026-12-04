@@ -62,6 +62,7 @@ import {
   readStoredFileTreeWidth,
   writeStoredFileTreeWidth,
 } from "./FileTreePanel";
+import { GoToFileInput } from "./GoToFileInput";
 import { useResolvedTheme } from "./useResolvedTheme";
 
 export interface RepoOverviewPageProps {
@@ -286,6 +287,7 @@ export function RepoOverviewPage({
   const [goToFileOpen, setGoToFileOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
+  const goToFileInputRef = useRef<HTMLInputElement>(null);
   const refMenuContainerRef = useRef<HTMLDivElement>(null);
   const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
   const moreMenuContainerRef = useRef<HTMLDivElement>(null);
@@ -296,7 +298,6 @@ export function RepoOverviewPage({
   // Desktop file tree width resize & narrow-screen drawer state (#178)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredFileTreeWidth());
   const [sidebarHeight, setSidebarHeight] = useState<number | undefined>(undefined);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isResizingTree, setIsResizingTree] = useState(false);
   const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
   const mobileTreeToggleRef = useRef<HTMLButtonElement>(null);
@@ -590,12 +591,18 @@ export function RepoOverviewPage({
         return;
       }
       e.preventDefault();
+      if (isSplitFileView) {
+        setRefMenuOpen(false);
+        setMoreMenuOpen(false);
+        goToFileInputRef.current?.focus();
+        return;
+      }
       setGoToFileOpen(true);
       setTimeout(() => fileFilterInputRef.current?.focus(), 0);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isSplitFileView]);
 
   const syncUrl = useCallback(
     (nextMode: "tree" | "blob", nextRef: string, nextPath: string) => {
@@ -1293,7 +1300,7 @@ export function RepoOverviewPage({
   const directoryDownloadFilename = `${pathSegments[pathSegments.length - 1] || repo}.zip`;
   const canCopyBlob = Boolean(blob && !blob.is_binary && !blob.is_svg && blob.content !== undefined);
   const showRightRail = !isSplitFileView;
-  const activeTreePath = mode === "blob" ? (blob?.path ?? currentPath) : currentPath;
+  const activeTreePath = mode === "blob" ? (currentPath || blob?.path || "") : currentPath;
   const activeTreeKind: "file" | "dir" = mode === "blob" ? "file" : "dir";
   const mobileTreeToggleButton = (
     <button
@@ -1641,34 +1648,20 @@ export function RepoOverviewPage({
           </svg>
         </button>
       </div>
-      <button
-        type="button"
-        onClick={() => {
-          setGoToFileOpen((prev) => !prev);
-          setCloneMenuOpen(false);
+      <GoToFileInput
+        org={org}
+        repo={repo}
+        activeRef={displayRef}
+        rootEntries={overview.entries ?? []}
+        currentFilePath={mode === "blob" ? activeTreePath : undefined}
+        client={client}
+        inputRef={goToFileInputRef}
+        onFocusInput={() => {
+          setRefMenuOpen(false);
           setMoreMenuOpen(false);
-          setTimeout(() => fileFilterInputRef.current?.focus(), 0);
         }}
-        className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-2.5 text-xs text-text-muted transition-colors hover:border-link hover:bg-surface-elevated hover:text-text-primary"
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0"
-          >
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="m10.5 10.5 3 3" strokeLinecap="round" />
-          </svg>
-          <span className="truncate">Go to file</span>
-        </span>
-        <kbd className="inline-flex h-4 shrink-0 items-center justify-center rounded border border-border-subtle bg-canvas px-1 font-mono text-[10px] leading-none text-text-muted">
-          T
-        </kbd>
-      </button>
+        onSelectFile={(nextPath) => void openBlob(nextPath)}
+      />
     </div>
   );
 
@@ -1853,8 +1846,8 @@ export function RepoOverviewPage({
             </div>
           )}
 
-          {/* Go to file quick filter bar */}
-          {goToFileOpen && (
+          {/* Go to file quick filter bar (root overview only; split file view uses inline GoToFileInput #365) */}
+          {goToFileOpen && !isSplitFileView && (
             <div className="flex items-center gap-2 rounded-lg border border-strata-teal/60 bg-surface px-3 py-2">
               <span className="font-mono text-xs text-link">Go to file</span>
               <input
@@ -1893,36 +1886,32 @@ export function RepoOverviewPage({
                 onSelectFile={(nextPath) => void openBlob(nextPath)}
                 client={client}
                 width={sidebarWidth}
-                collapsed={sidebarCollapsed}
-                onCollapsedChange={setSidebarCollapsed}
                 onHeightChange={setSidebarHeight}
                 controls={fileTreeSidebarControls}
               />
 
-              {!sidebarCollapsed && (
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="Resize file tree"
-                  aria-valuenow={sidebarWidth}
-                  aria-valuemin={MIN_FILE_TREE_WIDTH}
-                  aria-valuemax={MAX_FILE_TREE_WIDTH}
-                  tabIndex={0}
-                  onPointerDown={handleResizePointerDown}
-                  onKeyDown={handleResizeKeyDown}
-                  style={sidebarHeight !== undefined ? { height: `${sidebarHeight}px` } : undefined}
-                  className="group hidden w-4 shrink-0 cursor-col-resize select-none items-center justify-center outline-none lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-10 w-1 rounded-full transition-colors ${
-                      isResizingTree
-                        ? "bg-link"
-                        : "bg-border-subtle group-hover:bg-link group-focus-visible:bg-link"
-                    }`}
-                  />
-                </div>
-              )}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize file tree"
+                aria-valuenow={sidebarWidth}
+                aria-valuemin={MIN_FILE_TREE_WIDTH}
+                aria-valuemax={MAX_FILE_TREE_WIDTH}
+                tabIndex={0}
+                onPointerDown={handleResizePointerDown}
+                onKeyDown={handleResizeKeyDown}
+                style={sidebarHeight !== undefined ? { height: `${sidebarHeight}px` } : undefined}
+                className="group hidden w-4 shrink-0 cursor-col-resize select-none items-center justify-center outline-none lg:sticky lg:top-16 lg:flex lg:h-[calc(100dvh-5.25rem)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-10 w-1 rounded-full transition-colors ${
+                    isResizingTree
+                      ? "bg-link"
+                      : "bg-border-subtle group-hover:bg-link group-focus-visible:bg-link"
+                  }`}
+                />
+              </div>
 
               <div
                 data-testid="file-viewer-main-column"
