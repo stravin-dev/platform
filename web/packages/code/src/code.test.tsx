@@ -645,7 +645,7 @@ describe("RepoOverviewPage", () => {
     expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/commits/main");
   });
 
-  it("collapses and expands persistent file tree sidebar on blob view (#54)", async () => {
+  it("keeps persistent file tree sidebar always open (non-collapsible) on blob view (#54, #365)", async () => {
     const { client, fetchMock } = createMockClient();
     render(
       <RepoOverviewPage
@@ -669,11 +669,9 @@ describe("RepoOverviewPage", () => {
       );
     });
 
-    // Collapse and re-expand
-    fireEvent.click(screen.getByLabelText("Collapse file tree"));
-    expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "true");
-    fireEvent.click(screen.getByLabelText("Expand file tree"));
-    expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "false");
+    // No collapse/expand toggle on repo file viewer (#365)
+    expect(screen.queryByLabelText("Collapse file tree")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Expand file tree")).not.toBeInTheDocument();
   });
 
   it("supports sticky viewport-height scrollable sidebar, horizontal resize with clamping, and narrow-screen drawer (#178)", async () => {
@@ -758,10 +756,8 @@ describe("RepoOverviewPage", () => {
     expect(separator).toHaveAttribute("aria-valuenow", "180");
     expect(window.localStorage.getItem("stravin.fileTreeWidth")).toBe("180");
 
-    // Collapsing sidebar hides separator; expanding restores it
-    fireEvent.click(screen.getByLabelText("Collapse file tree"));
-    expect(screen.queryByRole("separator", { name: "Resize file tree" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("Expand file tree"));
+    // Sidebar stays always open (non-collapsible) and keeps separator visible (#365)
+    expect(screen.queryByLabelText("Collapse file tree")).not.toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "Resize file tree" })).toBeInTheDocument();
 
     // 4. Narrow-screen file tree toggle & drawer overlay
@@ -4222,6 +4218,7 @@ describe("FileTreePanel Files header font and height alignment (#353)", () => {
         currentPath="README.md"
         rootEntries={SAMPLE_OVERVIEW.entries}
         resolvedTheme="dark"
+        collapsible
         collapsed
         onSelectFile={vi.fn()}
         client={client}
@@ -4290,7 +4287,11 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
 
     const fileViewer = await screen.findByLabelText("File viewer for cmd/main.go");
     const pathBar = screen.getByRole("navigation", { name: "Repository path breadcrumb" });
-    const commitBar = await screen.findByTestId("file-latest-commit-bar");
+    const commitBar = await waitFor(() => {
+      const bar = screen.getByTestId("file-latest-commit-bar");
+      expect(bar).not.toHaveAttribute("data-loading", "true");
+      return bar;
+    });
     const treePanel = screen.getByTestId("file-tree-panel");
 
     // 1. Path bar sits in the right column alongside FileTreePanel, above commit bar & file viewer
@@ -4455,16 +4456,9 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(treeHost!.shadowRoot?.querySelector("[data-file-tree-search-container]")).toBeNull();
     expect(treeHost!.shadowRoot?.querySelector("[data-file-tree-search-input]")).toBeNull();
 
-    // 3. Collapse and expand keep top-row alignment cleanly
-    fireEvent.click(within(treeHeader).getByRole("button", { name: "Collapse file tree" }));
-    const collapsedPanel = screen.getByTestId("file-tree-panel");
-    expect(collapsedPanel).toHaveAttribute("data-collapsed", "true");
-    expect(collapsedPanel.className).toContain("min-h-8");
-    expect(collapsedPanel.className).not.toContain("min-h-[53px]");
-    expect(collapsedPanel.className).toContain("items-center");
-    expect(screen.queryByTestId("file-tree-box")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Expand file tree" }));
+    // 3. Files sidebar is non-collapsible (no collapse/expand button) (#365)
+    expect(within(treeHeader).queryByRole("button", { name: "Collapse file tree" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand file tree" })).not.toBeInTheDocument();
     expect(screen.getByTestId("file-tree-panel")).toHaveAttribute("data-collapsed", "false");
     expect(screen.getByTestId("file-tree-box")).toBeInTheDocument();
 
@@ -4535,14 +4529,11 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     fireEvent.click(searchRepoBtn);
     expect(onSearchRepo).toHaveBeenCalledWith("repo:stravin-dev/core ");
 
-    const goToFileBtn = within(treeControls).getByRole("button", { name: /Go to file/i });
+    const goToFileInput = within(treeControls).getByRole("combobox", { name: "Go to file" });
+    expect(goToFileInput).toHaveAttribute("placeholder", "Go to file");
     expect(
-      branchBtn.compareDocumentPosition(goToFileBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+      branchBtn.compareDocumentPosition(goToFileInput) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    fireEvent.click(goToFileBtn);
-    expect(
-      screen.getByRole("searchbox", { name: "Filter files in current directory" }),
-    ).toBeInTheDocument();
 
     // 3. Right column file path header row: omits repo name + leading '/', keeps dir link + copy + right-aligned '...' menu
     const pathRow = screen.getByTestId("file-viewer-path-bar");
@@ -4620,5 +4611,310 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
       screen.queryByRole("button", { name: "Search this repository" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "More options" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Repo file viewer non-collapsible Files sidebar & Go to file prefix dropdown (#365)", () => {
+  function createNestedRepoClient() {
+    const overview: RepoOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      entries: [
+        {
+          name: "README.md",
+          path: "README.md",
+          mode: "100644",
+          type: "blob",
+          oid: "b_readme",
+          size_bytes: 120,
+        },
+        {
+          name: "cmd",
+          path: "cmd",
+          mode: "040000",
+          type: "tree",
+          oid: "t_cmd",
+          size_bytes: 0,
+        },
+        {
+          name: "pkg",
+          path: "pkg",
+          mode: "040000",
+          type: "tree",
+          oid: "t_pkg",
+          size_bytes: 0,
+        },
+        {
+          name: "icon.svg",
+          path: "icon.svg",
+          mode: "100644",
+          type: "blob",
+          oid: "b_svg",
+          size_bytes: 64,
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/overview") {
+        return jsonResponse(overview);
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/tree") {
+        const path = url.searchParams.get("path") || "";
+        if (path === "cmd") {
+          return jsonResponse({
+            ref: "main",
+            path: "cmd",
+            entries: [
+              {
+                name: "main.go",
+                path: "cmd/main.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_main",
+                size_bytes: 42,
+              },
+              {
+                name: "stravin-run",
+                path: "cmd/stravin-run",
+                mode: "040000",
+                type: "tree",
+                oid: "t_run",
+                size_bytes: 0,
+              },
+            ],
+          });
+        }
+        if (path === "cmd/stravin-run") {
+          return jsonResponse({
+            ref: "main",
+            path: "cmd/stravin-run",
+            entries: [
+              {
+                name: "main.go",
+                path: "cmd/stravin-run/main.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_run_main",
+                size_bytes: 58,
+              },
+            ],
+          });
+        }
+        if (path === "pkg") {
+          return jsonResponse({
+            ref: "main",
+            path: "pkg",
+            entries: [
+              {
+                name: "api",
+                path: "pkg/api",
+                mode: "040000",
+                type: "tree",
+                oid: "t_api",
+                size_bytes: 0,
+              },
+            ],
+          });
+        }
+        if (path === "pkg/api") {
+          return jsonResponse({
+            ref: "main",
+            path: "pkg/api",
+            entries: [
+              {
+                name: "server.go",
+                path: "pkg/api/server.go",
+                mode: "100644",
+                type: "blob",
+                oid: "b_server",
+                size_bytes: 64,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ref: "main", path: "", entries: overview.entries });
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/blob") {
+        const path = url.searchParams.get("path") || "";
+        if (path === "cmd/main.go") return jsonResponse(SAMPLE_TEXT_BLOB);
+        if (path === "cmd/stravin-run/main.go") {
+          return jsonResponse({
+            ...SAMPLE_TEXT_BLOB,
+            path: "cmd/stravin-run/main.go",
+            name: "main.go",
+            oid: "b_run_main",
+            content: "package main\n\nfunc run() {}",
+          });
+        }
+        if (path === "pkg/api/server.go") {
+          return jsonResponse({
+            ...SAMPLE_TEXT_BLOB,
+            path: "pkg/api/server.go",
+            name: "server.go",
+            oid: "b_server",
+            content: "package api\n\nfunc Serve() {}",
+          });
+        }
+        if (path === "README.md") {
+          return jsonResponse({
+            ...SAMPLE_TEXT_BLOB,
+            path: "README.md",
+            name: "README.md",
+            oid: "b_readme",
+            content: "# Stravin Core",
+          });
+        }
+      }
+      if (url.pathname === "/api/v1/repos/stravin-dev/core/commits") {
+        return jsonResponse({
+          ref: "main",
+          path: url.searchParams.get("path") || "",
+          total_commits: 0,
+          commits: [],
+          has_more: false,
+        });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    return { fetchMock, client: new StravinApiClient({ fetchImpl: fetchMock }) };
+  }
+
+  it("renders non-collapsible Files sidebar, filters strictly by prefix with bold highlight, and opens clicked file while revealing it in tree", async () => {
+    const { client } = createNestedRepoClient();
+    const onNavigate = vi.fn();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="README.md"
+        onNavigate={onNavigate}
+        client={client}
+      />,
+    );
+
+    await screen.findByLabelText("File viewer for README.md");
+
+    // 1. No collapse/expand button on Files sidebar
+    expect(screen.queryByRole("button", { name: "Collapse file tree" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand file tree" })).not.toBeInTheDocument();
+
+    // 2. Inline Go to file input shows T kbd badge when empty
+    const controls = screen.getByTestId("file-tree-controls");
+    const input = within(controls).getByRole("combobox", { name: "Go to file" });
+    expect(within(controls).getByText("T")).toBeInTheDocument();
+    expect(screen.queryByTestId("go-to-file-dropdown")).not.toBeInTheDocument();
+
+    // 3. Typing a prefix matches only files starting with that prefix (handles optional leading '/')
+    fireEvent.change(input, { target: { value: "/cmd" } });
+    const dropdown = await screen.findByTestId("go-to-file-dropdown");
+    expect(within(controls).getByRole("button", { name: "Clear Go to file" })).toBeInTheDocument();
+
+    const options = await waitFor(() => {
+      const opts = within(dropdown).getAllByRole("option");
+      expect(opts).toHaveLength(2);
+      return opts;
+    });
+    expect(options[0]?.textContent).toBe("cmd/main.go");
+    expect(options[1]?.textContent).toBe("cmd/stravin-run/main.go");
+    // Bold matched prefix
+    expect(options[0]?.querySelector("strong")?.textContent).toBe("cmd");
+    expect(options[1]?.querySelector("strong")?.textContent).toBe("cmd");
+
+    // 4. Typing a middle-of-path substring does NOT match (prefix-only)
+    fireEvent.change(input, { target: { value: "main.go" } });
+    await waitFor(() => {
+      expect(within(screen.getByTestId("go-to-file-dropdown")).getByText("No matching files")).toBeInTheDocument();
+    });
+
+    // 5. Typing nested prefix & clicking selects file in tree (expanding ancestors) and opens it in viewer
+    fireEvent.change(input, { target: { value: "pkg/api" } });
+    const serverOption = await waitFor(() =>
+      within(screen.getByTestId("go-to-file-dropdown")).getByRole("option", {
+        name: "pkg/api/server.go",
+      }),
+    );
+    expect(serverOption.querySelector("strong")?.textContent).toBe("pkg/api");
+    fireEvent.click(serverOption);
+
+    // Dropdown closes and input clears
+    expect(screen.queryByTestId("go-to-file-dropdown")).not.toBeInTheDocument();
+    expect((input as HTMLInputElement).value).toBe("");
+
+    // File opens in file viewer & URL updates
+    expect(await screen.findByLabelText("File viewer for pkg/api/server.go")).toBeInTheDocument();
+    expect(await screen.findByText(/func Serve/)).toBeInTheDocument();
+    expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/blob/main/pkg/api/server.go");
+
+    // FileTreePanel expands ancestor directories and selects pkg/api/server.go
+    const treeHost = screen
+      .getByTestId("file-tree-box")
+      .querySelector("file-tree-container") as HTMLElement | null;
+    await waitFor(() => {
+      const item = treeHost?.shadowRoot?.querySelector(
+        '[data-item-path="pkg/api/server.go"]',
+      ) as HTMLElement | null;
+      expect(item).not.toBeNull();
+      expect(item?.getAttribute("data-item-selected")).toBe("true");
+    });
+  });
+
+  it("focuses Go to file on 't', navigates with ArrowDown/ArrowUp/Enter, and dismisses on Escape or outside click", async () => {
+    const { client } = createNestedRepoClient();
+
+    render(
+      <RepoOverviewPage
+        org="stravin-dev"
+        repo="core"
+        initialRef="main"
+        initialMode="blob"
+        initialPath="README.md"
+        client={client}
+      />,
+    );
+
+    await screen.findByLabelText("File viewer for README.md");
+
+    const input = screen.getByRole("combobox", { name: "Go to file" });
+
+    // Pressing 't' focuses Go to file input without opening legacy filter bar
+    fireEvent.keyDown(window, { key: "t" });
+    expect(document.activeElement).toBe(input);
+    expect(
+      screen.queryByRole("searchbox", { name: "Filter files in current directory" }),
+    ).not.toBeInTheDocument();
+
+    // Type prefix and navigate with ArrowDown + Enter
+    fireEvent.change(input, { target: { value: "cmd" } });
+    const dropdown = await screen.findByTestId("go-to-file-dropdown");
+    await waitFor(() => {
+      expect(within(dropdown).getAllByRole("option")).toHaveLength(2);
+    });
+
+    const opts = within(dropdown).getAllByRole("option");
+    expect(opts[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(opts[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.queryByTestId("go-to-file-dropdown")).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("File viewer for cmd/stravin-run/main.go")).toBeInTheDocument();
+    expect(await screen.findByText(/func run/)).toBeInTheDocument();
+
+    // Escape closes dropdown
+    fireEvent.change(input, { target: { value: "read" } });
+    expect(await screen.findByTestId("go-to-file-dropdown")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("go-to-file-dropdown")).not.toBeInTheDocument();
+
+    // Outside click closes dropdown
+    fireEvent.change(input, { target: { value: "icon" } });
+    expect(await screen.findByTestId("go-to-file-dropdown")).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId("go-to-file-dropdown")).not.toBeInTheDocument();
   });
 });

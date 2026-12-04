@@ -92,6 +92,7 @@ export interface FileTreePanelProps {
   client: StravinApiClient;
   variant?: "sidebar" | "drawer";
   width?: number;
+  collapsible?: boolean;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
   onHeightChange?: (height: number) => void;
@@ -187,6 +188,7 @@ export function FileTreePanel({
   client,
   variant = "sidebar",
   width,
+  collapsible = false,
   collapsed: collapsedProp,
   onCollapsedChange,
   onHeightChange,
@@ -194,15 +196,16 @@ export function FileTreePanel({
   controls,
 }: FileTreePanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
-  const collapsed = collapsedProp ?? internalCollapsed;
+  const collapsed = collapsible ? (collapsedProp ?? internalCollapsed) : false;
   const setCollapsed = useCallback(
     (next: boolean) => {
+      if (!collapsible) return;
       if (collapsedProp === undefined) {
         setInternalCollapsed(next);
       }
       onCollapsedChange?.(next);
     },
-    [collapsedProp, onCollapsedChange],
+    [collapsible, collapsedProp, onCollapsedChange],
   );
 
   const [loadingDir, setLoadingDir] = useState<string | null>(null);
@@ -346,6 +349,11 @@ export function FileTreePanel({
       void loadDirectory(dir);
     }
     if (currentPathKind === "file") {
+      for (const selected of model.getSelectedPaths()) {
+        if (selected !== cleanCurrent) {
+          model.getItem(selected)?.deselect();
+        }
+      }
       const fileItem = model.getItem(cleanCurrent);
       if (fileItem && !fileItem.isSelected()) {
         fileItem.select();
@@ -546,15 +554,17 @@ export function FileTreePanel({
           {loadingDir && (
             <span className="font-mono text-[10px] text-text-muted">Loading…</span>
           )}
-          <button
-            type="button"
-            onClick={() => setCollapsed(true)}
-            aria-label="Collapse file tree"
-            title="Hide file tree"
-            className="cursor-pointer rounded px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-          >
-            ◂
-          </button>
+          {collapsible && (
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              aria-label="Collapse file tree"
+              title="Hide file tree"
+              className="cursor-pointer rounded px-1.5 py-0.5 font-mono text-xs text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
+            >
+              ◂
+            </button>
+          )}
         </div>
       </header>
       {controls}
