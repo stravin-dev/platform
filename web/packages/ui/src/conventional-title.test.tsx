@@ -87,7 +87,21 @@ describe("parseConventionalCommitTitle", () => {
     expect(parseConventionalCommitTitle("fix(): empty scope")).toBeNull();
     expect(parseConventionalCommitTitle("fix(   ): whitespace scope")).toBeNull();
     expect(parseConventionalCommitTitle("feat:   ")).toBeNull();
+    expect(parseConventionalCommitTitle("feat: desc\nnext line")).toBeNull();
     expect(parseConventionalCommitTitle("")).toBeNull();
+  });
+
+  it("handles long adversarial whitespace inputs in linear time", () => {
+    const start = performance.now();
+    expect(parseConventionalCommitTitle(`ci: ${"  ".repeat(25_000)}\n`)).toBeNull();
+    expect(parseConventionalCommitTitle(`ci: ${" ".repeat(25_000)}ok`)).toEqual({
+      type: "ci",
+      label: "CI",
+      scope: null,
+      breaking: false,
+      description: "ok",
+    });
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });
 

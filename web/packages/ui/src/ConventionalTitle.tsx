@@ -19,8 +19,23 @@ export interface ParsedConventionalCommitTitle {
   description: string;
 }
 
-const CONVENTIONAL_TITLE_RE =
-  /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\(([^)\r\n]+)\))?(!)?:\s+(.+)$/i;
+const CONVENTIONAL_TYPES = new Set<ConventionalCommitType>([
+  "feat",
+  "fix",
+  "docs",
+  "style",
+  "refactor",
+  "perf",
+  "test",
+  "build",
+  "ci",
+  "chore",
+  "revert",
+]);
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
 
 const TYPE_LABELS: Record<ConventionalCommitType, string> = {
   feat: "Feat",
@@ -62,15 +77,51 @@ const TYPE_PILL_CLASSES: Record<ConventionalCommitType, string> = {
 export function parseConventionalCommitTitle(
   raw: string,
 ): ParsedConventionalCommitTitle | null {
-  const match = CONVENTIONAL_TITLE_RE.exec(raw);
-  if (!match) return null;
+  let idx = 0;
+  while (idx < raw.length && isAsciiLetter(raw.charCodeAt(idx))) {
+    idx += 1;
+  }
+  const rawType = raw.slice(0, idx).toLowerCase();
+  if (!CONVENTIONAL_TYPES.has(rawType as ConventionalCommitType)) {
+    return null;
+  }
+  const type = rawType as ConventionalCommitType;
 
-  const [, rawType, rawScope, rawBreaking, rawDescription] = match;
-  if (!rawType || !rawDescription) return null;
+  let scope: string | null = null;
+  if (raw.charCodeAt(idx) === 40) {
+    const closeParen = raw.indexOf(")", idx + 1);
+    if (closeParen === -1) return null;
+    const rawScope = raw.slice(idx + 1, closeParen);
+    if (!rawScope || rawScope.includes("\r") || rawScope.includes("\n")) {
+      return null;
+    }
+    scope = rawScope.trim();
+    if (!scope) return null;
+    idx = closeParen + 1;
+  }
 
-  const type = rawType.toLowerCase() as ConventionalCommitType;
-  const scope = rawScope !== undefined ? rawScope.trim() : null;
-  if (rawScope !== undefined && !scope) return null;
+  let breaking = false;
+  if (raw.charCodeAt(idx) === 33) {
+    breaking = true;
+    idx += 1;
+  }
+
+  if (raw.charCodeAt(idx) !== 58) return null;
+  idx += 1;
+
+  const wsStart = idx;
+  while (idx < raw.length && /\s/.test(raw[idx]!)) {
+    idx += 1;
+  }
+  if (idx === wsStart || idx >= raw.length) return null;
+
+  const rawDescription = raw.slice(idx);
+  for (let i = 0; i < rawDescription.length; i += 1) {
+    const code = rawDescription.charCodeAt(i);
+    if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) {
+      return null;
+    }
+  }
 
   const description = rawDescription.trim();
   if (!description) return null;
@@ -79,7 +130,7 @@ export function parseConventionalCommitTitle(
     type,
     label: TYPE_LABELS[type],
     scope,
-    breaking: rawBreaking === "!",
+    breaking,
     description,
   };
 }

@@ -45,22 +45,30 @@ export interface RepositoriesListViewProps {
   onTogglePin?: (repo: RepositoryItem, nextPinned: boolean) => void | Promise<void>;
 }
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
 export function resolveRepoOwnerPath(repo: RepositoryItem, fallbackOwner = ""): string {
-  const ownerSlug = (repo.owner_slug || "").trim().replace(/^\/+|\/+$/g, "");
+  const ownerSlug = trimSlashes((repo.owner_slug || "").trim());
   if (ownerSlug) return ownerSlug;
-  const fullName = (repo.full_name || "").trim().replace(/^\/+|\/+$/g, "");
+  const fullName = trimSlashes((repo.full_name || "").trim());
   const lastSlash = fullName.lastIndexOf("/");
   if (lastSlash > 0) {
     return fullName.slice(0, lastSlash);
   }
-  return fallbackOwner.trim().replace(/^\/+|\/+$/g, "");
+  return trimSlashes(fallbackOwner.trim());
 }
 
 export function resolveRepoRelativeSubOrgPath(
   repo: RepositoryItem,
   parentOrgPath?: string,
 ): string {
-  const normalizedParent = (parentOrgPath || "").trim().replace(/^\/+|\/+$/g, "");
+  const normalizedParent = trimSlashes((parentOrgPath || "").trim());
   if (!normalizedParent) return "";
   const ownerPath = resolveRepoOwnerPath(repo);
   if (!ownerPath) return "";

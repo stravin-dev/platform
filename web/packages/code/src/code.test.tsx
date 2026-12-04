@@ -3026,6 +3026,19 @@ describe("fileSymbols helpers (#229)", () => {
       { text: "Tooling (asdf + uv)", level: 3, line: 13 },
       { text: "CLI Structure", level: 2, line: 14 },
     ]);
+
+    const start = performance.now();
+    const adversarial = [
+      `# ${" ".repeat(50_000)}Trimmed ###   `,
+      `## ${"![\\".repeat(20_000)}`,
+      `### ${"![](".repeat(20_000)}`,
+      "## ![logo](https://example.com/a.png) C#",
+    ].join("\n");
+    const headings = extractMarkdownHeadings(adversarial);
+    expect(headings).toHaveLength(4);
+    expect(headings[0]?.text).toBe("Trimmed");
+    expect(headings[3]?.text).toBe("logo C#");
+    expect(performance.now() - start).toBeLessThan(300);
   });
 
   it("extracts code symbols across Python, TypeScript, and Go", () => {

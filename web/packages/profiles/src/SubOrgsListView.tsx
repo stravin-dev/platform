@@ -54,12 +54,18 @@ export function resolveSubOrgDepth(org: OrganizationView, fallbackDepth = 1): nu
   return fallbackDepth;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 export function resolveSubOrgRelativePath(
   org: OrganizationView,
   parentFullPath: string,
 ): string {
   const fullPath = (org.full_path || "").trim();
-  const normalizedParent = parentFullPath.trim().replace(/\/+$/, "");
+  const normalizedParent = trimTrailingSlashes(parentFullPath.trim());
   if (fullPath && normalizedParent) {
     const prefix = `${normalizedParent.toLowerCase()}/`;
     if (fullPath.toLowerCase().startsWith(prefix)) {

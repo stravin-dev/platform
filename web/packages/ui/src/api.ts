@@ -1369,13 +1369,19 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 export class StravinApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private cachedCsrfToken = "";
 
   constructor(options?: { baseUrl?: string; fetchImpl?: typeof fetch }) {
-    this.baseUrl = (options?.baseUrl ?? "").replace(/\/+$/, "");
+    this.baseUrl = trimTrailingSlashes(options?.baseUrl ?? "");
     this.fetchImpl = options?.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 

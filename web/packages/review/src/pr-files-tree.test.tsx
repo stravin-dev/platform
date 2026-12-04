@@ -483,4 +483,14 @@ describe("PRDetailView Files Changed directory tree integration (#349)", () => {
     fireEvent.click(viewedCheckbox);
     expect(within(sidebar).getByTestId("tree-file-viewed-web/src/App.tsx")).toBeInTheDocument();
   });
+
+  it("normalizes long adversarial slash and dash paths in linear time", () => {
+    const start = performance.now();
+    const longSlashes = `${"/".repeat(50_000)}src/file.ts${"/".repeat(50_000)}`;
+    const tree = buildPRFileTree([makeDiffFile(longSlashes)]);
+    expect(tree).toHaveLength(1);
+    expect(diffFileAnchorId(`${"-".repeat(50_000)}a${"-".repeat(50_000)}`)).toBe("diff-file-a");
+    expect(diffFileAnchorId("-".repeat(50_000))).toBe("diff-file-root");
+    expect(performance.now() - start).toBeLessThan(250);
+  });
 });

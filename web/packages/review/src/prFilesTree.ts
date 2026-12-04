@@ -29,7 +29,11 @@ interface MutableDirNode {
 }
 
 function normalizePath(rawPath: string): string {
-  return rawPath.replace(/^\/+|\/+$/g, "");
+  let start = 0;
+  let end = rawPath.length;
+  while (start < end && rawPath.charCodeAt(start) === 47) start += 1;
+  while (end > start && rawPath.charCodeAt(end - 1) === 47) end -= 1;
+  return rawPath.slice(start, end);
 }
 
 function compareNames(left: string, right: string): number {
@@ -203,6 +207,11 @@ export function countTreeFiles(nodes: readonly PRFileTreeNode[]): number {
 }
 
 export function diffFileAnchorId(filePath: string): string {
-  const sanitized = filePath.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  const replaced = filePath.replace(/[^a-zA-Z0-9_-]+/g, "-");
+  let start = 0;
+  let end = replaced.length;
+  while (start < end && replaced.charCodeAt(start) === 45) start += 1;
+  while (end > start && replaced.charCodeAt(end - 1) === 45) end -= 1;
+  const sanitized = replaced.slice(start, end);
   return `diff-file-${sanitized || "root"}`;
 }

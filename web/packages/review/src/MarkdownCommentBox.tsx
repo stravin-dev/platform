@@ -61,9 +61,12 @@ export function MarkdownCommentBox({
     () => ({
       appendText(text: string) {
         setMode("write");
-        setValue((prev) =>
-          prev.trim().length > 0 ? `${prev.replace(/\n+$/, "")}\n\n${text}` : text,
-        );
+        setValue((prev) => {
+          if (prev.trim().length === 0) return text;
+          let end = prev.length;
+          while (end > 0 && prev.charCodeAt(end - 1) === 10) end -= 1;
+          return `${prev.slice(0, end)}\n\n${text}`;
+        });
         const focusEnd = () => {
           const el = textareaRef.current;
           if (!el) return;
