@@ -241,19 +241,17 @@ export function OrgProfilePage({
   const pinnedRepos = useMemo(() => {
     if (!profile) return [];
     const pinIds = profile.pinned_repo_ids ?? [];
-    if (pinIds.length > 0) {
-      const byKey = new Map<string, RepositoryItem>();
-      for (const r of directRepos) {
-        byKey.set(r.id, r);
-        byKey.set(r.full_name, r);
-        byKey.set(r.name, r);
-      }
-      const matched = pinIds
-        .map((id) => byKey.get(id))
-        .filter((r): r is RepositoryItem => Boolean(r));
-      if (matched.length > 0) return matched.slice(0, MAX_PINNED_REPOS);
+    if (pinIds.length === 0) return [];
+    const byKey = new Map<string, RepositoryItem>();
+    for (const r of directRepos) {
+      byKey.set(r.id, r);
+      byKey.set(r.full_name, r);
+      byKey.set(r.name, r);
     }
-    return directRepos.slice(0, MAX_PINNED_REPOS);
+    return pinIds
+      .map((id) => byKey.get(id))
+      .filter((r): r is RepositoryItem => Boolean(r))
+      .slice(0, MAX_PINNED_REPOS);
   }, [directRepos, profile]);
 
   const topLanguages = useMemo(() => aggregateLanguages(repos).slice(0, 5), [repos]);
@@ -675,23 +673,18 @@ export function OrgProfilePage({
             )}
 
             {/* Sub-Organizations (Nested Org Hierarchy — layers 1–3) */}
-            {supportsSubOrgs && renderSubOrgsList(false)}
+            {supportsSubOrgs && childOrgs.length > 0 && renderSubOrgsList(false)}
 
             {/* Pinned Repositories Strip */}
-            <section aria-label="Pinned Repositories" className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-semibold text-text-primary">
-                  Pinned Repositories
-                </h2>
-                <span className="text-xs text-text-muted">{pinnedRepos.length} pinned</span>
-              </div>
+            {pinnedRepos.length > 0 && (
+              <section aria-label="Pinned Repositories" className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-lg font-semibold text-text-primary">
+                    Pinned Repositories
+                  </h2>
+                  <span className="text-xs text-text-muted">{pinnedRepos.length} pinned</span>
+                </div>
 
-              {pinnedRepos.length === 0 ? (
-                <EmptyState
-                  title="No pinned repositories yet"
-                  description="Organization repositories will appear here once created."
-                />
-              ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                   {pinnedRepos.map((repo) => {
                     const lang = primaryLanguageOf(repo);
@@ -744,8 +737,8 @@ export function OrgProfilePage({
                     );
                   })}
                 </div>
-              )}
-            </section>
+              </section>
+            )}
 
             {renderRepoList(false)}
           </div>

@@ -733,11 +733,11 @@ describe("OrgProfilePage", () => {
     const client = new StravinApiClient({ fetchImpl: fetchMock });
     const { rerender } = render(
       <AuthProvider client={client}>
-        <OrgProfilePage org="stravin-dev" client={client} />
+        <OrgProfilePage org="stravin-dev" initialTab="organizations" client={client} />
       </AuthProvider>,
     );
 
-    // Open sub-org creation form
+    // Open sub-org creation form on Organizations tab
     const newSubOrgButtons = await screen.findAllByRole("button", { name: "New sub-organization" });
     fireEvent.click(newSubOrgButtons[0]!);
     const subSlugInput = screen.getByPlaceholderText("payments") as HTMLInputElement;
@@ -1585,7 +1585,7 @@ describe("CreateOrgPage slash blocking", () => {
     expect(screen.getByTestId("repo-row-ws-desc").querySelector("p")).toBeNull();
   });
 
-  it("renders Overview repo-style sub-org list with child-of-child toggle and EmptyState when empty (#325)", async () => {
+  it("renders Overview repo-style sub-org list with child-of-child toggle and hides empty section on Overview (#325, #370)", async () => {
     const directChild: OrganizationView = {
       ...SAMPLE_ORG,
       id: "org-eng",
@@ -1665,15 +1665,24 @@ describe("CreateOrgPage slash blocking", () => {
     expect(within(overviewList).queryByTestId("sub-org-row-payments")).toBeNull();
     unmount();
 
-    // 2. Empty sub-orgs displays clean EmptyState on Overview
+    // 2. Empty sub-orgs hides Sub-organizations section on Overview while keeping Organizations tab intact
     const clientEmpty = makeClient([]);
-    render(
+    const { rerender } = render(
       <AuthProvider client={clientEmpty}>
         <OrgProfilePage org="stravin-dev" client={clientEmpty} />
       </AuthProvider>,
     );
-    const emptyList = await screen.findByTestId("overview-sub-orgs-list");
-    expect(within(emptyList).getByText("No sub-organizations yet")).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Organization repositories" });
+    expect(screen.queryByTestId("overview-sub-orgs-list")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Sub-organizations" })).toBeNull();
+
+    rerender(
+      <AuthProvider client={clientEmpty}>
+        <OrgProfilePage org="stravin-dev" initialTab="organizations" client={clientEmpty} />
+      </AuthProvider>,
+    );
+    const orgsTabList = await screen.findByTestId("sub-orgs-list-card");
+    expect(within(orgsTabList).getByText("No sub-organizations yet")).toBeInTheDocument();
   });
 
   it("renders Organizations tab with sidebar filters, search, child-of-child toggle, and Name / Most recent commits sorting (#325)", async () => {
@@ -1848,11 +1857,23 @@ describe("CreateOrgPage slash blocking", () => {
           ...SAMPLE_ORG,
           depth: 0,
           full_path: "stravin-dev",
-          pinned_repo_ids: [],
+          pinned_repo_ids: ["repo-direct", "repo-payments-ledger"],
         });
       }
       if (url.includes("/api/v1/orgs/stravin-dev/children")) {
-        return jsonResponse({ organizations: [] });
+        return jsonResponse({
+          organizations: [
+            {
+              ...SAMPLE_ORG,
+              id: "org-eng",
+              parent_id: SAMPLE_ORG.id,
+              depth: 1,
+              full_path: "stravin-dev/eng",
+              slug: "eng",
+              display_name: "Engineering",
+            },
+          ],
+        });
       }
       if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
         return jsonResponse({
@@ -2231,7 +2252,19 @@ describe("CreateOrgPage slash blocking", () => {
         return jsonResponse({ invitations: [] });
       }
       if (url.includes("/api/v1/orgs/stravin-dev/children")) {
-        return jsonResponse({ organizations: [] });
+        return jsonResponse({
+          organizations: [
+            {
+              ...SAMPLE_ORG,
+              id: "org-eng",
+              parent_id: SAMPLE_ORG.id,
+              depth: 1,
+              full_path: "stravin-dev/eng",
+              slug: "eng",
+              display_name: "Engineering",
+            },
+          ],
+        });
       }
       return jsonResponse({ error: "not found" }, 404);
     });
@@ -2308,7 +2341,7 @@ describe("CreateOrgPage slash blocking", () => {
         </AuthProvider>,
       );
 
-      await screen.findByRole("region", { name: "Sub-organizations" });
+      await screen.findByRole("region", { name: "Organization repositories" });
       expect(screen.queryByRole("region", { name: "Description" })).toBeNull();
       expect(screen.queryByTestId("org-description-markdown")).toBeNull();
     },
@@ -2336,7 +2369,19 @@ describe("CreateOrgPage slash blocking", () => {
         return jsonResponse({ invitations: [] });
       }
       if (url.includes("/api/v1/orgs/stravin-dev/children")) {
-        return jsonResponse({ organizations: [] });
+        return jsonResponse({
+          organizations: [
+            {
+              ...SAMPLE_ORG,
+              id: "org-eng",
+              parent_id: SAMPLE_ORG.id,
+              depth: 1,
+              full_path: "stravin-dev/eng",
+              slug: "eng",
+              display_name: "Engineering",
+            },
+          ],
+        });
       }
       return jsonResponse({ error: "not found" }, 404);
     });
@@ -2373,5 +2418,128 @@ describe("CreateOrgPage slash blocking", () => {
     for (const heading of headings.slice(1)) {
       expect(heading.className).toBe(firstClassName);
     }
+  });
+
+  it("hides Pinned Repositories and Sub-organizations on Org Overview when empty while keeping Organizations tab intact (#370)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const { rerender } = render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="overview" client={client} />
+      </AuthProvider>,
+    );
+
+    await screen.findByRole("region", { name: "Organization repositories" });
+    expect(screen.queryByRole("region", { name: "Pinned Repositories" })).toBeNull();
+    expect(screen.queryByText("No pinned repositories yet")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Sub-organizations" })).toBeNull();
+    expect(screen.queryByTestId("overview-sub-orgs-list")).toBeNull();
+
+    // Organizations tab remains intact so admins can still create the first sub-organization
+    rerender(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="organizations" client={client} />
+      </AuthProvider>,
+    );
+    const subOrgsSection = await screen.findByRole("region", { name: "Sub-organizations" });
+    expect(within(subOrgsSection).getByText("No sub-organizations yet")).toBeInTheDocument();
+    const newSubOrgButtons = within(subOrgsSection).getAllByRole("button", {
+      name: "New sub-organization",
+    });
+    expect(newSubOrgButtons.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(newSubOrgButtons[0]!);
+    expect(screen.getByPlaceholderText("payments")).toBeInTheDocument();
+  });
+
+  it("renders Pinned Repositories and Sub-organizations on Org Overview when populated and hides Pinned Repositories when last repo is unpinned (#370)", async () => {
+    let currentPinned = ["repo-core"];
+    const childOrg: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org-eng",
+      parent_id: SAMPLE_ORG.id,
+      depth: 1,
+      full_path: "stravin-dev/eng",
+      slug: "eng",
+      display_name: "Engineering",
+      description: "Core engineering org",
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { pinned_repo_ids?: string[] };
+        currentPinned = body.pinned_repo_ids ?? [];
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: currentPinned });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev")) {
+        return jsonResponse({ ...SAMPLE_ORG, pinned_repo_ids: currentPinned });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/members")) {
+        return jsonResponse({ members: SAMPLE_MEMBERS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/teams")) {
+        return jsonResponse({ teams: SAMPLE_TEAMS });
+      }
+      if (url.endsWith("/api/v1/orgs/stravin-dev/invitations")) {
+        return jsonResponse({ invitations: [] });
+      }
+      if (url.includes("/api/v1/orgs/stravin-dev/children")) {
+        return jsonResponse({ organizations: [childOrg] });
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="stravin-dev" initialTab="overview" client={client} />
+      </AuthProvider>,
+    );
+
+    const pinnedSection = await screen.findByRole("region", { name: "Pinned Repositories" });
+    expect(within(pinnedSection).getByText("1 pinned")).toBeInTheDocument();
+    expect(within(pinnedSection).getByRole("link", { name: "core" })).toBeInTheDocument();
+
+    const subOrgsSection = screen.getByRole("region", { name: "Sub-organizations" });
+    expect(within(subOrgsSection).getByTestId("sub-org-row-eng")).toBeInTheDocument();
+
+    // Unpinning the last pinned repository hides the Pinned Repositories section
+    const repoSection = screen.getByRole("region", { name: "Organization repositories" });
+    fireEvent.click(within(repoSection).getByRole("button", { name: "Unpin core" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Pinned Repositories" })).toBeNull();
+    });
   });
 });
