@@ -1967,36 +1967,43 @@ export function RepoOverviewPage({
                 data-testid="file-viewer-main-column"
                 className="flex min-w-0 flex-1 flex-col gap-2"
               >
-                {/* Top row: Path Breadcrumb + Copy button + right-aligned More (•••) menu aligned with Files tree header (#357, #361, #363) */}
-                {pathSegments.length > 0 && (
-                  <div
-                    data-testid="file-viewer-path-bar"
-                    className="flex min-h-8 items-center gap-2"
+                {/* Top row: Path Breadcrumb + Copy button + right-aligned More (•••) menu aligned with Files tree header (#357, #361, #363, #375) */}
+                <div
+                  data-testid="file-viewer-path-bar"
+                  className="flex min-h-8 items-center gap-2"
+                >
+                  <nav
+                    aria-label="Repository path breadcrumb"
+                    className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
                   >
-                    <nav
-                      aria-label="Repository path breadcrumb"
-                      className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 font-display text-sm font-semibold"
+                    <button
+                      type="button"
+                      onClick={() => void openTree("")}
+                      className="cursor-pointer font-semibold text-glacier-mint hover:underline"
                     >
-                      {pathSegments.map((seg, idx) => {
-                        const segPath = pathSegments.slice(0, idx + 1).join("/");
-                        const isLast = idx === pathSegments.length - 1;
-                        return (
-                          <span key={segPath} className="inline-flex items-center gap-1.5">
-                            {idx > 0 && <span className="font-normal text-text-muted">/</span>}
-                            {isLast ? (
-                              <span className="font-semibold text-text-primary">{seg}</span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => void openTree(segPath)}
-                                className="cursor-pointer font-semibold text-link hover:underline"
-                              >
-                                {seg}
-                              </button>
-                            )}
-                          </span>
-                        );
-                      })}
+                      {repo}
+                    </button>
+                    {pathSegments.map((seg, idx) => {
+                      const segPath = pathSegments.slice(0, idx + 1).join("/");
+                      const isLast = idx === pathSegments.length - 1;
+                      return (
+                        <span key={segPath} className="inline-flex items-center gap-1.5">
+                          <span className="font-normal text-text-muted">/</span>
+                          {isLast ? (
+                            <span className="font-semibold text-text-primary">{seg}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void openTree(segPath)}
+                              className="cursor-pointer font-semibold text-link hover:underline"
+                            >
+                              {seg}
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                    {pathSegments.length > 0 && (
                       <button
                         type="button"
                         onClick={() => void handleCopyPath(relativePath)}
@@ -2037,11 +2044,11 @@ export function RepoOverviewPage({
                           </svg>
                         )}
                       </button>
-                    </nav>
+                    )}
+                  </nav>
 
-                    {renderMoreMenu()}
-                  </div>
-                )}
+                  {renderMoreMenu()}
+                </div>
 
                 {/* Middle row: Single-line latest commit bar for the viewed file (#357) */}
                 {mode === "blob" && fileCommitLoading && !fileCommit && (
