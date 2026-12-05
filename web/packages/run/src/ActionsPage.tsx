@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
@@ -12,6 +11,7 @@ import {
   Button,
   CommitShaActions,
   ConventionalTitle,
+  DropdownMenu,
   EmptyState,
   Panel,
   SelectMenu,
@@ -360,7 +360,6 @@ export function ActionsPage({
   const [autoRefresh, setAutoRefresh] = useState(false);
 
   const [openMenuRunId, setOpenMenuRunId] = useState<string | null>(null);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [showDispatch, setShowDispatch] = useState(false);
   const [workflowPath, setWorkflowPath] = useState(".stravin/workflows/ci.cue");
@@ -397,24 +396,6 @@ export function ActionsPage({
     }, 30_000);
     return () => window.clearInterval(id);
   }, [activeRunId, autoRefresh, loadRuns, session.authenticated]);
-
-  useEffect(() => {
-    if (!openMenuRunId) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
-        setOpenMenuRunId(null);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenuRunId(null);
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openMenuRunId]);
 
   const workflowCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -917,51 +898,41 @@ export function ActionsPage({
                       </span>
                     </div>
 
-                    <div
-                      className="relative shrink-0"
-                      ref={isMenuOpen ? menuContainerRef : undefined}
-                    >
-                      <button
-                        type="button"
-                        aria-label={`More actions for run ${run.run_number || run.id}`}
-                        aria-haspopup="menu"
-                        aria-expanded={isMenuOpen}
-                        onClick={() => setOpenMenuRunId(isMenuOpen ? null : run.id)}
-                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-                      >
-                        <MoreIcon />
-                      </button>
-
-                      {isMenuOpen && (
-                        <div
-                          role="menu"
-                          className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border-subtle bg-surface py-1 shadow-lg"
+                    <DropdownMenu
+                      open={isMenuOpen}
+                      onOpenChange={(nextOpen) => setOpenMenuRunId(nextOpen ? run.id : null)}
+                      align="right"
+                      widthClass="w-44"
+                      className="shrink-0"
+                      ariaLabel={`More actions for run ${run.run_number || run.id}`}
+                      trigger={
+                        <button
+                          type="button"
+                          aria-label={`More actions for run ${run.run_number || run.id}`}
+                          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
                         >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenMenuRunId(null);
-                              selectRun(run.id);
-                            }}
-                            className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
-                          >
-                            View run details
-                          </button>
-                          {isActive && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={busy}
-                              onClick={() => void handleCancelRun(run.id)}
-                              className="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-danger-fg hover:bg-surface-elevated disabled:opacity-50"
-                            >
-                              Cancel run
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                          <MoreIcon />
+                        </button>
+                      }
+                      items={[
+                        {
+                          id: "view-details",
+                          label: "View run details",
+                          onSelect: () => selectRun(run.id),
+                        },
+                        ...(isActive
+                          ? [
+                              {
+                                id: "cancel-run",
+                                label: "Cancel run",
+                                danger: true,
+                                disabled: busy,
+                                onSelect: () => void handleCancelRun(run.id),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
                   </li>
                 );
               })}

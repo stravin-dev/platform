@@ -195,6 +195,12 @@ export {
 } from "./AlertBanner";
 
 export {
+  DropdownMenu,
+  type DropdownMenuItem,
+  type DropdownMenuProps,
+} from "./DropdownMenu";
+
+export {
   CommitShaActions,
   type CommitShaActionsProps,
 } from "./CommitShaActions";

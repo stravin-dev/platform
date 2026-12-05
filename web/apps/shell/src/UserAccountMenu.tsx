@@ -1,5 +1,5 @@
-import { useEffect, useRef, type FocusEvent as ReactFocusEvent } from "react";
-import { Avatar, Badge, type SessionUser } from "@stravin/ui";
+import type { ReactNode } from "react";
+import { Avatar, Badge, DropdownMenu, type SessionUser } from "@stravin/ui";
 
 export interface UserAccountMenuProps {
   session: SessionUser;
@@ -12,7 +12,7 @@ export interface UserAccountMenuProps {
 const MENU_ITEM_CLASS =
   "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs text-text-primary transition-colors hover:bg-surface-elevated";
 
-function MenuIcon({ children }: { children: React.ReactNode }) {
+function MenuIcon({ children }: { children: ReactNode }) {
   return (
     <svg
       viewBox="0 0 16 16"
@@ -36,40 +36,6 @@ export function UserAccountMenu({
   onNavigate,
   onSignOut,
 }: UserAccountMenuProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onOpenChange(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onOpenChange]);
-
-  const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
-    if (
-      open &&
-      !event.currentTarget.contains(event.relatedTarget as Node | null)
-    ) {
-      onOpenChange(false);
-    }
-  };
-
   const username = session.username ?? "";
   const profilePath = username ? `/${encodeURIComponent(username)}` : "/";
   const reposPath = username
@@ -85,42 +51,41 @@ export function UserAccountMenu({
   };
 
   return (
-    <div ref={containerRef} className="relative" onBlur={handleBlur}>
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Account menu"
-        onClick={() => onOpenChange(!open)}
-        className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-transparent px-1.5 py-1 transition-colors hover:border-border-subtle hover:bg-surface-elevated"
-      >
-        <Avatar
-          kind="user"
-          src={session.avatar_url}
-          seed={username}
-          name={username || "ST"}
-          size="sm"
-          className="h-7 w-7 border-strata-teal/50"
-        />
-        <span className="hidden font-mono text-xs text-text-primary sm:inline">
-          {username}
-        </span>
-        {session.role && (
-          <span className="hidden sm:inline-flex">
-            <Badge variant="gate">{session.role}</Badge>
-          </span>
-        )}
-        <span aria-hidden="true" className="text-[10px] text-text-muted">
-          ▾
-        </span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
+    <DropdownMenu
+      open={open}
+      onOpenChange={onOpenChange}
+      align="right"
+      widthClass="w-64"
+      panelClassName="p-2"
+      ariaLabel="Account menu"
+      trigger={
+        <button
+          type="button"
           aria-label="Account menu"
-          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface p-2 shadow-2xl"
+          className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-transparent px-1.5 py-1 transition-colors hover:border-border-subtle hover:bg-surface-elevated"
         >
+          <Avatar
+            kind="user"
+            src={session.avatar_url}
+            seed={username}
+            name={username || "ST"}
+            size="sm"
+            className="h-7 w-7 border-strata-teal/50"
+          />
+          <span className="hidden font-mono text-xs text-text-primary sm:inline">
+            {username}
+          </span>
+          {session.role && (
+            <span className="hidden sm:inline-flex">
+              <Badge variant="gate">{session.role}</Badge>
+            </span>
+          )}
+          <span aria-hidden="true" className="text-[10px] text-text-muted">
+            ▾
+          </span>
+        </button>
+      }
+    >
           {/* Header block */}
           <div className="flex items-center gap-2.5 px-2 py-1.5">
             <Avatar
@@ -256,8 +221,6 @@ export function UserAccountMenu({
             </MenuIcon>
             <span>Sign out</span>
           </button>
-        </div>
-      )}
-    </div>
+    </DropdownMenu>
   );
 }
