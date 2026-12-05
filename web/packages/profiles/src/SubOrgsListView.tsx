@@ -5,6 +5,9 @@ import {
   Button,
   EmptyState,
   FilterSidebar,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   useAuth,
@@ -280,6 +283,10 @@ export interface SubOrgListContainerProps {
   parentFullPath: string;
   parentDepth: number;
   header?: ReactNode;
+  headerLeft?: ReactNode;
+  headerRight?: ReactNode;
+  headerTestId?: string;
+  ariaLabel?: string;
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: ReactNode;
@@ -292,6 +299,10 @@ export function SubOrgListContainer({
   parentFullPath,
   parentDepth,
   header,
+  headerLeft,
+  headerRight,
+  headerTestId,
+  ariaLabel = "Sub-organizations list",
   emptyTitle = "No sub-organizations yet",
   emptyDescription = "Create a sub-organization to organize teams and repositories under this organization.",
   emptyAction,
@@ -299,9 +310,12 @@ export function SubOrgListContainer({
   testId = "sub-orgs-list-card",
 }: SubOrgListContainerProps) {
   return (
-    <div
-      data-testid={testId}
-      className="rounded-lg border border-border-subtle bg-surface"
+    <ListCard
+      ariaLabel={ariaLabel}
+      testId={testId}
+      headerTestId={headerTestId}
+      headerLeft={headerLeft}
+      headerRight={headerRight}
     >
       {header}
       {orgs.length === 0 ? (
@@ -325,7 +339,7 @@ export function SubOrgListContainer({
           ))}
         </ul>
       )}
-    </div>
+    </ListCard>
   );
 }
 
@@ -435,83 +449,71 @@ export function SubOrgsListView({
     ? `${filteredOrgs.length} of ${orgs.length} ${orgs.length === 1 ? "organization" : "organizations"}`
     : `${orgs.length} ${orgs.length === 1 ? "organization" : "organizations"}`;
 
-  const listHeader = (
-    <div
-      data-testid="sub-orgs-list-header"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-text-primary">
-          {orgCountLabel}
-        </span>
-        {hasActiveFilters && (
-          <Button size="sm" variant="ghost" onClick={resetFilters}>
-            Clear filters
-          </Button>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
-          <input
-            type="checkbox"
-            checked={showNested}
-            onChange={(e) => handleToggleShowNested(e.target.checked)}
-            className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
-          />
-          <span>Show nested</span>
-        </label>
-        <SelectMenu
-          ariaLabel="Sort organizations"
-          prefix="Sort"
-          menuTitle="Select order"
-          align="right"
-          value={sortOrder}
-          options={SUBORG_SORT_OPTIONS}
-          onChange={setSortOrder}
-        />
-      </div>
-    </div>
-  );
-
   const mainColumn = (
     <div className="min-w-0 space-y-4">
-      <div
-        data-testid="sub-orgs-header-row"
-        className="flex min-h-8 flex-wrap items-center justify-between gap-3"
-      >
-        <h2
-          data-testid="sub-orgs-section-heading"
-          className="font-display text-lg font-semibold text-text-primary"
-        >
-          {showSidebar ? activeFilterDef.heading : sectionLabel}
-        </h2>
-        {canCreateSubOrg && onCreateSubOrg && (
-          <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
-            New sub-organization
-          </Button>
-        )}
-      </div>
+      <SectionHeader
+        testId="sub-orgs-header-row"
+        headingTestId="sub-orgs-section-heading"
+        title={showSidebar ? activeFilterDef.heading : sectionLabel}
+        actions={
+          canCreateSubOrg && onCreateSubOrg ? (
+            <Button size="sm" variant="primary" onClick={onCreateSubOrg}>
+              New sub-organization
+            </Button>
+          ) : undefined
+        }
+      />
 
       {createFormSlot}
 
-      <div data-testid="sub-orgs-toolbar">
-        <input
-          type="search"
-          aria-label="Find an organization"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={searchPlaceholder}
-          className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-        />
-      </div>
+      <SearchFilterBar
+        testId="sub-orgs-toolbar"
+        ariaLabel="Find an organization"
+        value={query}
+        onChange={setQuery}
+        placeholder={searchPlaceholder}
+      />
 
       <SubOrgListContainer
         orgs={filteredOrgs}
         parentFullPath={parentFullPath}
         parentDepth={parentDepth}
         testId={listCardTestId}
-        header={listHeader}
+        headerTestId="sub-orgs-list-header"
+        headerLeft={
+          <>
+            <span className="text-xs font-semibold text-text-primary">
+              {orgCountLabel}
+            </span>
+            {hasActiveFilters && (
+              <Button size="sm" variant="ghost" onClick={resetFilters}>
+                Clear filters
+              </Button>
+            )}
+          </>
+        }
+        headerRight={
+          <>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
+              <input
+                type="checkbox"
+                checked={showNested}
+                onChange={(e) => handleToggleShowNested(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer rounded border-border-subtle accent-strata-teal"
+              />
+              <span>Show nested</span>
+            </label>
+            <SelectMenu
+              ariaLabel="Sort organizations"
+              prefix="Sort"
+              menuTitle="Select order"
+              align="right"
+              value={sortOrder}
+              options={SUBORG_SORT_OPTIONS}
+              onChange={setSortOrder}
+            />
+          </>
+        }
         emptyTitle={hasActiveFilters ? "No matching organizations" : "No sub-organizations yet"}
         emptyDescription={
           hasActiveFilters

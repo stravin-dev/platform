@@ -298,6 +298,15 @@ export {
 } from "./MergeCommitIcon";
 
 export {
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
+  type ListCardProps,
+  type SearchFilterBarProps,
+  type SectionHeaderProps,
+} from "./ListPrimitives";
+
+export {
   ModalDialog,
   type ModalDialogPlacement,
   type ModalDialogProps,

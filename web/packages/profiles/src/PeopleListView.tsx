@@ -6,6 +6,9 @@ import {
   Button,
   EmptyState,
   FilterSidebar,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   useAuth,
@@ -404,43 +407,33 @@ export function PeopleListView({
       <div className="min-w-0 space-y-4">
         {errorMessage && <AlertBanner variant="error">{errorMessage}</AlertBanner>}
 
-        <div
-          data-testid="people-header-row"
-          className="flex min-h-8 flex-wrap items-center justify-between gap-3"
-        >
-          <h2
-            data-testid="people-section-heading"
-            className="font-display text-lg font-semibold text-text-primary"
-          >
-            {activeFilterDef.heading}
-          </h2>
-          {canInvite && onInviteMember && (
-            <Button size="sm" variant="primary" onClick={onInviteMember}>
-              Invite member
-            </Button>
-          )}
-        </div>
+        <SectionHeader
+          testId="people-header-row"
+          headingTestId="people-section-heading"
+          title={activeFilterDef.heading}
+          actions={
+            canInvite && onInviteMember ? (
+              <Button size="sm" variant="primary" onClick={onInviteMember}>
+                Invite member
+              </Button>
+            ) : undefined
+          }
+        />
 
-        <div data-testid="people-toolbar">
-          <input
-            type="search"
-            aria-label="Find a member or invitation"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={searchPlaceholder}
-            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
-        </div>
+        <SearchFilterBar
+          testId="people-toolbar"
+          ariaLabel="Find a member or invitation"
+          value={query}
+          onChange={setQuery}
+          placeholder={searchPlaceholder}
+        />
 
-        <div
-          data-testid="people-list-card"
-          className="rounded-lg border border-border-subtle bg-surface"
-        >
-          <div
-            data-testid="people-list-header"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5"
-          >
-            <div className="flex flex-wrap items-center gap-2">
+        <ListCard
+          ariaLabel="People list"
+          testId="people-list-card"
+          headerTestId="people-list-header"
+          headerLeft={
+            <>
               <span className="text-xs font-semibold text-text-primary">
                 {peopleCountLabel}
               </span>
@@ -449,9 +442,10 @@ export function PeopleListView({
                   Clear filters
                 </Button>
               )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+            </>
+          }
+          headerRight={
+            <>
               <SelectMenu
                 ariaLabel="Filter by role"
                 prefix="Role"
@@ -469,8 +463,9 @@ export function PeopleListView({
                 options={PEOPLE_SORT_OPTIONS}
                 onChange={setSortOrder}
               />
-            </div>
-          </div>
+            </>
+          }
+        >
 
           {filteredEntries.length === 0 ? (
             <div className="p-6">
@@ -676,7 +671,7 @@ export function PeopleListView({
               })}
             </ul>
           )}
-        </div>
+        </ListCard>
       </div>
     </TwoColumnFilterLayout>
   );

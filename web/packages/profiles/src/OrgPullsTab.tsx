@@ -5,6 +5,9 @@ import {
   EmptyState,
   FilterSidebar,
   LabelsFilterMenu,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   collectUniqueLabels,
@@ -491,38 +494,30 @@ export function OrgPullsTab({
     >
 
       <div className="min-w-0 space-y-4">
-        <header
-          data-testid="org-pulls-header-row"
-          className="flex min-h-8 flex-wrap items-center justify-between gap-3"
-        >
-          <h2 className="font-display text-lg font-semibold text-text-primary">
-            {activeViewDef.heading}
-          </h2>
-          {hasActiveFilters && (
-            <Button size="sm" variant="ghost" onClick={resetFilters}>
-              Clear filters
-            </Button>
-          )}
-        </header>
+        <SectionHeader
+          testId="org-pulls-header-row"
+          title={activeViewDef.heading}
+          actions={
+            hasActiveFilters ? (
+              <Button size="sm" variant="ghost" onClick={resetFilters}>
+                Clear filters
+              </Button>
+            ) : undefined
+          }
+        />
 
-        <div>
-          <input
-            type="search"
-            aria-label="Search pull requests"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search pull requests by title, org/repo, #number, author, branch, or description…"
-            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
-        </div>
+        <SearchFilterBar
+          ariaLabel="Search pull requests"
+          value={query}
+          onChange={setQuery}
+          placeholder="Search pull requests by title, org/repo, #number, author, branch, or description…"
+        />
 
         {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
-        <section
-          aria-label="Organization pull requests list"
-          className="rounded-lg border border-border-subtle bg-surface"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+        <ListCard
+          ariaLabel="Organization pull requests list"
+          headerLeft={
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by state">
               {(
                 [
@@ -551,8 +546,9 @@ export function OrgPullsTab({
                 );
               })}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+          }
+          headerRight={
+            <>
               <SelectMenu
                 ariaLabel="Filter by organization"
                 prefix="Org"
@@ -604,8 +600,9 @@ export function OrgPullsTab({
                 options={SORT_OPTIONS}
                 onChange={setSortOrder}
               />
-            </div>
-          </div>
+            </>
+          }
+        >
 
           {loading && pulls.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-text-muted">
@@ -661,7 +658,7 @@ export function OrgPullsTab({
               })}
             </ul>
           )}
-        </section>
+        </ListCard>
       </div>
     </TwoColumnFilterLayout>
   );
