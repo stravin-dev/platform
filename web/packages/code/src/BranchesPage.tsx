@@ -5,6 +5,9 @@ import {
   Button,
   CommitShaActions,
   EmptyState,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   apiClient,
   buildCodePath,
   buildCommitPath,
@@ -118,24 +121,26 @@ export function BranchesPage({
 
   return (
     <div className="w-full space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
-        <div className="flex items-center gap-2.5">
+      <SectionHeader
+        as="h1"
+        title="Branches"
+        bordered
+        leading={
           <Button size="sm" variant="ghost" onClick={() => navigateTo(backToCodeUrl)}>
             ← {org}/{repo}
           </Button>
-          <h1 className="font-display text-lg font-semibold text-text-primary">Branches</h1>
-          <Badge variant="neutral">{branches.length}</Badge>
-        </div>
-
-        <input
-          type="search"
-          aria-label="Filter branches"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter branches…"
-          className="box-border h-8 w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-0 text-xs text-text-primary outline-none focus:border-link"
-        />
-      </div>
+        }
+        badge={<Badge variant="neutral">{branches.length}</Badge>}
+        actions={
+          <SearchFilterBar
+            ariaLabel="Filter branches"
+            value={filter}
+            onChange={setFilter}
+            placeholder="Filter branches…"
+            className="w-full max-w-xs"
+          />
+        }
+      />
 
       {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
@@ -153,10 +158,7 @@ export function BranchesPage({
           }
         />
       ) : (
-        <section
-          aria-label="Repository branches"
-          className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
-        >
+        <ListCard ariaLabel="Repository branches" className="overflow-hidden">
           <ul className="divide-y divide-border-subtle">
             {sortedBranches.map((branch) => {
               const isDefault = Boolean(branch.is_default || branch.short_name === defaultBranch);
@@ -258,7 +260,7 @@ export function BranchesPage({
               );
             })}
           </ul>
-        </section>
+        </ListCard>
       )}
     </div>
   );

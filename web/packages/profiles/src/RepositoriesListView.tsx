@@ -4,6 +4,9 @@ import {
   Button,
   EmptyState,
   FilterSidebar,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   useAuth,
@@ -496,43 +499,33 @@ export function RepositoriesListView({
 
   const mainColumn = (
     <div className="min-w-0 space-y-4">
-      <div
-        data-testid="repos-header-row"
-        className="flex min-h-8 flex-wrap items-center justify-between gap-3"
-      >
-        <h2
-          data-testid="repos-section-heading"
-          className="font-display text-lg font-semibold text-text-primary"
-        >
-          {showSidebar ? activeFilterDef.heading : "All repositories"}
-        </h2>
-        {canCreateRepo && onCreateRepo && (
-          <Button size="sm" variant="primary" onClick={onCreateRepo}>
-            New repository
-          </Button>
-        )}
-      </div>
+      <SectionHeader
+        testId="repos-header-row"
+        headingTestId="repos-section-heading"
+        title={showSidebar ? activeFilterDef.heading : "All repositories"}
+        actions={
+          canCreateRepo && onCreateRepo ? (
+            <Button size="sm" variant="primary" onClick={onCreateRepo}>
+              New repository
+            </Button>
+          ) : undefined
+        }
+      />
 
-      <div data-testid="repos-toolbar">
-        <input
-          type="search"
-          aria-label="Find a repository"
-          value={repoQuery}
-          onChange={(e) => setRepoQuery(e.target.value)}
-          placeholder={searchPlaceholder}
-          className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-        />
-      </div>
+      <SearchFilterBar
+        testId="repos-toolbar"
+        ariaLabel="Find a repository"
+        value={repoQuery}
+        onChange={setRepoQuery}
+        placeholder={searchPlaceholder}
+      />
 
-      <div
-        data-testid="repos-list-card"
-        className="rounded-lg border border-border-subtle bg-surface"
-      >
-        <div
-          data-testid="repos-list-header"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5"
-        >
-          <div className="flex flex-wrap items-center gap-2">
+      <ListCard
+        ariaLabel="Repositories list"
+        testId="repos-list-card"
+        headerTestId="repos-list-header"
+        headerLeft={
+          <>
             <span className="text-xs font-semibold text-text-primary">
               {repoCountLabel}
             </span>
@@ -541,9 +534,10 @@ export function RepositoriesListView({
                 Clear filters
               </Button>
             )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
+          </>
+        }
+        headerRight={
+          <>
             {allowSubOrgReposToggle && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted hover:text-text-primary">
                 <input
@@ -575,8 +569,9 @@ export function RepositoriesListView({
               options={REPO_SORT_OPTIONS}
               onChange={setRepoSort}
             />
-          </div>
-        </div>
+          </>
+        }
+      >
 
         {filteredRepos.length === 0 ? (
           <div className="p-6">
@@ -726,7 +721,7 @@ export function RepositoriesListView({
             })}
           </ul>
         )}
-      </div>
+      </ListCard>
     </div>
   );
 

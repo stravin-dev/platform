@@ -5,7 +5,10 @@ import {
   EmptyState,
   FilterSidebar,
   LabelsFilterMenu,
+  ListCard,
   ModalDialog,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   collectUniqueLabels,
@@ -595,40 +598,34 @@ export function PullsPage({
     >
 
       <div className="min-w-0 space-y-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-lg font-semibold text-text-primary">
-            {activeViewDef.heading}
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            {hasActiveFilters && (
-              <Button size="sm" variant="ghost" onClick={resetFilters}>
-                Clear filters
+        <SectionHeader
+          title={activeViewDef.heading}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {hasActiveFilters && (
+                <Button size="sm" variant="ghost" onClick={resetFilters}>
+                  Clear filters
+                </Button>
+              )}
+              <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+                New pull request
               </Button>
-            )}
-            <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-              New pull request
-            </Button>
-          </div>
-        </header>
+            </div>
+          }
+        />
 
-        <div>
-          <input
-            type="search"
-            aria-label="Search pull requests"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search pull requests by title, #number, author, branch, or description…"
-            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
-        </div>
+        <SearchFilterBar
+          ariaLabel="Search pull requests"
+          value={query}
+          onChange={setQuery}
+          placeholder="Search pull requests by title, #number, author, branch, or description…"
+        />
 
         {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
-        <section
-          aria-label="Pull requests list"
-          className="rounded-lg border border-border-subtle bg-surface"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
+        <ListCard
+          ariaLabel="Pull requests list"
+          headerLeft={
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by state">
               {(
                 [
@@ -657,8 +654,9 @@ export function PullsPage({
                 );
               })}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+          }
+          headerRight={
+            <>
               <SelectMenu
                 ariaLabel="Filter by author"
                 prefix="Author"
@@ -692,8 +690,9 @@ export function PullsPage({
                 options={SORT_OPTIONS}
                 onChange={setSortOrder}
               />
-            </div>
-          </div>
+            </>
+          }
+        >
 
           {loading && prs.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-text-muted">
@@ -736,7 +735,7 @@ export function PullsPage({
               ))}
             </ul>
           )}
-        </section>
+        </ListCard>
       </div>
 
       <ModalDialog

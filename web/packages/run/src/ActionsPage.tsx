@@ -14,7 +14,10 @@ import {
   DropdownMenu,
   EmptyState,
   FilterSidebar,
+  ListCard,
   Panel,
+  SearchFilterBar,
+  SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
   formatDocumentTitle,
@@ -615,29 +618,25 @@ export function ActionsPage({
     >
 
       <div className="min-w-0 space-y-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="min-w-0 font-display text-lg font-semibold text-text-primary">
-            {selectedWorkflow === "ALL" ? "All workflows" : selectedWorkflow}
-          </h2>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => setShowDispatch((prev) => !prev)}
-          >
-            Run workflow
-          </Button>
-        </header>
+        <SectionHeader
+          title={selectedWorkflow === "ALL" ? "All workflows" : selectedWorkflow}
+          actions={
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setShowDispatch((prev) => !prev)}
+            >
+              Run workflow
+            </Button>
+          }
+        />
 
-        <div>
-          <input
-            type="search"
-            aria-label="Search runs"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search runs by commit title, workflow, SHA, branch, or actor…"
-            className="w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link"
-          />
-        </div>
+        <SearchFilterBar
+          ariaLabel="Search runs"
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search runs by commit title, workflow, SHA, branch, or actor…"
+        />
 
         {showDispatch && (
           <Panel
@@ -707,12 +706,10 @@ export function ActionsPage({
 
         {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
-        <section
-          aria-label="Workflow runs"
-          className="rounded-lg border border-border-subtle bg-surface"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-3">
+        <ListCard
+          ariaLabel="Workflow runs"
+          headerLeft={
+            <>
               <span className="text-xs font-semibold text-text-primary">
                 {filteredRuns.length} workflow runs
               </span>
@@ -734,9 +731,10 @@ export function ActionsPage({
                 />
                 Auto-refresh: 30s
               </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+            </>
+          }
+          headerRight={
+            <>
               <SelectMenu
                 ariaLabel="Filter by workflow"
                 prefix="Workflow"
@@ -783,8 +781,9 @@ export function ActionsPage({
                 options={filterOptions.actors}
                 onChange={setActorFilter}
               />
-            </div>
-          </div>
+            </>
+          }
+        >
 
           {loading && runs.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-text-muted">
@@ -918,7 +917,7 @@ export function ActionsPage({
               })}
             </ul>
           )}
-        </section>
+        </ListCard>
       </div>
     </TwoColumnFilterLayout>
   );

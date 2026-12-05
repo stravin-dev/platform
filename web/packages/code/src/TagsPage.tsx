@@ -5,6 +5,9 @@ import {
   Button,
   CommitShaActions,
   EmptyState,
+  ListCard,
+  SearchFilterBar,
+  SectionHeader,
   apiClient,
   buildCodePath,
   buildCommitPath,
@@ -110,24 +113,26 @@ export function TagsPage({
 
   return (
     <div className="w-full space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
-        <div className="flex items-center gap-2.5">
+      <SectionHeader
+        as="h1"
+        title="Tags"
+        bordered
+        leading={
           <Button size="sm" variant="ghost" onClick={() => navigateTo(backToCodeUrl)}>
             ← {org}/{repo}
           </Button>
-          <h1 className="font-display text-lg font-semibold text-text-primary">Tags</h1>
-          <Badge variant="neutral">{tags.length}</Badge>
-        </div>
-
-        <input
-          type="search"
-          aria-label="Filter tags"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter tags…"
-          className="box-border h-8 w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-0 text-xs text-text-primary outline-none focus:border-link"
-        />
-      </div>
+        }
+        badge={<Badge variant="neutral">{tags.length}</Badge>}
+        actions={
+          <SearchFilterBar
+            ariaLabel="Filter tags"
+            value={filter}
+            onChange={setFilter}
+            placeholder="Filter tags…"
+            className="w-full max-w-xs"
+          />
+        }
+      />
 
       {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
@@ -145,10 +150,7 @@ export function TagsPage({
           }
         />
       ) : (
-        <section
-          aria-label="Repository tags"
-          className="overflow-hidden rounded-lg border border-border-subtle bg-surface"
-        >
+        <ListCard ariaLabel="Repository tags" className="overflow-hidden">
           <ul className="divide-y divide-border-subtle">
             {sortedTags.map((tag) => {
               const isConfirming = confirmingTag === tag.short_name;
@@ -231,7 +233,7 @@ export function TagsPage({
               );
             })}
           </ul>
-        </section>
+        </ListCard>
       )}
     </div>
   );
