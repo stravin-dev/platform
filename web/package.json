@@ -4,9 +4,11 @@
   "packageManager": "pnpm@12.14.0",
   "scripts": {
     "dev": "pnpm --filter @stravin/shell dev",
+    "dev:design-system": "pnpm --filter @stravin/design-system dev",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "build": "pnpm --filter @stravin/shell build"
+    "build": "pnpm --filter @stravin/shell build && pnpm --filter @stravin/design-system build",
+    "build:design-system": "pnpm --filter @stravin/design-system build"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^8.0.0",
