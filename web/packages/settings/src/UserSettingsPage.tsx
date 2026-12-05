@@ -14,6 +14,7 @@ import {
   Avatar,
   Badge,
   Button,
+  CopyButton,
   EmptyState,
   Panel,
   ResponsiveDrawer,
@@ -408,7 +409,6 @@ export function UserSettingsPage({
   const [patName, setPatName] = useState("");
   const [patScopes, setPatScopes] = useState<string[]>(["git:read", "review:read"]);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
 
   // Saved replies state
   const repliesStorageKey = `stravin-user-saved-replies:${session.username ?? "anon"}`;
@@ -879,7 +879,6 @@ export function UserSettingsPage({
     setError(null);
     setStatusMsg(null);
     setCreatedSecret(null);
-    setCopiedSecret(false);
     try {
       const res = await client.createPat({
         principal_id: principalId,
@@ -906,12 +905,6 @@ export function UserSettingsPage({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to revoke PAT");
     }
-  };
-
-  const handleCopySecret = async () => {
-    if (!createdSecret || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(createdSecret);
-    setCopiedSecret(true);
   };
 
   const handleAddSavedReply = async (event: FormEvent) => {
@@ -1918,9 +1911,12 @@ export function UserSettingsPage({
                       <code className="flex-1 break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary">
                         {createdSecret}
                       </code>
-                      <Button size="sm" variant="secondary" onClick={handleCopySecret}>
-                        {copiedSecret ? "Copied" : "Copy"}
-                      </Button>
+                      <CopyButton
+                        key={createdSecret}
+                        value={createdSecret}
+                        size="sm"
+                        variant="secondary"
+                      />
                     </div>
                   </div>
                 )}

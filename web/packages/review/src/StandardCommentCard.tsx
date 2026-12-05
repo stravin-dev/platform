@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertBanner, Avatar, MarkdownContent, type InlineComment } from "@stravin/ui";
+import {
+  AlertBanner,
+  Avatar,
+  MarkdownContent,
+  useCopyToClipboard,
+  type InlineComment,
+} from "@stravin/ui";
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
 
 export const COMMENT_HIDE_REASONS = [
@@ -119,6 +125,7 @@ export function StandardCommentCard({
   const [submittingAction, setSubmittingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const { copy: copyToClipboard } = useCopyToClipboard();
 
   const isHidden = Boolean(comment.hidden_reason?.trim());
   const isBusy = disabled || submittingAction;
@@ -223,9 +230,7 @@ export function StandardCommentCard({
   const handleCopy = () => {
     closeMenus();
     const url = `${window.location.origin}${window.location.pathname}#comment-${comment.id}`;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url).catch(() => undefined);
-    }
+    void copyToClipboard(url);
     onCopyLink?.(url);
   };
 
