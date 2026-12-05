@@ -283,6 +283,14 @@ export {
 } from "./MergeCommitIcon";
 
 export {
+  ModalDialog,
+  type ModalDialogPlacement,
+  type ModalDialogProps,
+  type ModalDialogSize,
+  type ModalDialogTitleVariant,
+} from "./ModalDialog";
+
+export {
   NotificationBell,
   type NotificationBellProps,
 } from "./notifications";

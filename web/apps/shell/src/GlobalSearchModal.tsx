@@ -6,7 +6,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { HighlightedSearchInput } from "@stravin/ui";
+import { HighlightedSearchInput, ModalDialog } from "@stravin/ui";
 
 export interface GlobalSearchModalProps {
   open: boolean;
@@ -267,21 +267,14 @@ export function GlobalSearchModal({
   };
 
   return (
-    <div
-      data-testid="global-search-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-canvas/70 px-3 pt-2.5 backdrop-blur-[1px]"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabel="Global search"
+      size="lg"
+      placement="top"
+      className="overflow-hidden"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Global search"
-        className="w-full max-w-3xl overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-2xl"
-      >
         <form onSubmit={handleFormSubmit} className="border-b border-border-subtle p-2.5">
           <div className="flex items-center gap-2 rounded-lg border border-accent-fg/70 bg-canvas px-3 py-1.5 ring-1 ring-accent-fg/40">
             <svg
@@ -345,7 +338,6 @@ export function GlobalSearchModal({
             {qualifierItems.map((item, idx) => renderRow(item, scopeItems.length + idx))}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

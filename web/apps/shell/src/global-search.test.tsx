@@ -103,7 +103,7 @@ describe("Global header search bar, modal overlay, and repo Code Search tab remo
     expect(screen.getByRole("dialog", { name: "Global search" })).toBeInTheDocument();
 
     // Clicking outside backdrop closes the modal
-    fireEvent.mouseDown(screen.getByTestId("global-search-backdrop"));
+    fireEvent.click(screen.getByRole("dialog", { name: "Global search" }));
     expect(screen.queryByRole("dialog", { name: "Global search" })).not.toBeInTheDocument();
   });
 
