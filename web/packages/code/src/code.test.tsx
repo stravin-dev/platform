@@ -4521,7 +4521,11 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     );
 
     await screen.findByLabelText("File viewer for cmd/main.go");
-    const commitBar = await screen.findByTestId("file-latest-commit-bar");
+    const commitBar = await waitFor(() => {
+      const bar = screen.getByTestId("file-latest-commit-bar");
+      expect(bar).not.toHaveAttribute("data-loading", "true");
+      return bar;
+    });
 
     // 1. No separate full-width toolbar above the split view on file view
     expect(screen.queryByTestId("repo-overview-toolbar")).not.toBeInTheDocument();
@@ -5123,9 +5127,12 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     // 1. File is loaded on layer2 with layer2 content and commit bar
     await screen.findByLabelText("File viewer for docs/guide.md");
     await screen.findByText("Guide on layer2");
-    const commitBar = await screen.findByTestId("file-latest-commit-bar");
-    expect(within(commitBar).getByText("update guide on layer2")).toBeInTheDocument();
-    expect(within(commitBar).getByText("aaaaaaa")).toBeInTheDocument();
+    await waitFor(() => {
+      const commitBar = screen.getByTestId("file-latest-commit-bar");
+      expect(commitBar).not.toHaveAttribute("data-loading", "true");
+      expect(within(commitBar).getByText("update guide on layer2")).toBeInTheDocument();
+      expect(within(commitBar).getByText("aaaaaaa")).toBeInTheDocument();
+    });
 
     // Activate Blame mode before switching branches to verify blame reloads for new branch
     fireEvent.click(screen.getByRole("button", { name: "Blame" }));
@@ -5154,8 +5161,9 @@ describe("Repo file viewer top path bar and single-line latest commit bar (#357)
     expect(screen.queryByTestId("file-viewer-empty-state")).not.toBeInTheDocument();
     expect(onNavigate).toHaveBeenCalledWith("/stravin-dev/core/blob/main/docs/guide.md");
 
-    const updatedCommitBar = await screen.findByTestId("file-latest-commit-bar");
     await waitFor(() => {
+      const updatedCommitBar = screen.getByTestId("file-latest-commit-bar");
+      expect(updatedCommitBar).not.toHaveAttribute("data-loading", "true");
       expect(within(updatedCommitBar).getByText("update guide on main")).toBeInTheDocument();
       expect(within(updatedCommitBar).getByText("1111111")).toBeInTheDocument();
     });
