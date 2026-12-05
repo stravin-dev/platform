@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertBanner,
   Button,
   EmptyState,
   LabelsFilterMenu,
+  ModalDialog,
   SelectMenu,
   collectUniqueLabels,
   formatDocumentTitle,
@@ -210,8 +211,6 @@ export function PullsPage({
 
   // New PR dialog state
   const [createOpen, setCreateOpen] = useState(false);
-  const createDialogRef = useRef<HTMLDialogElement>(null);
-  const createTitleId = useId();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [sourceBranch, setSourceBranch] = useState("");
@@ -220,18 +219,6 @@ export function PullsPage({
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchesError, setBranchesError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    const dialog = createDialogRef.current;
-    if (!dialog) return;
-    if (createOpen && !dialog.open) {
-      if (typeof dialog.showModal === "function") dialog.showModal();
-      else dialog.setAttribute("open", "");
-    } else if (!createOpen && dialog.open) {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    }
-  }, [createOpen]);
 
   useEffect(() => {
     if (!createOpen || !session.authenticated) return;
@@ -760,24 +747,25 @@ export function PullsPage({
         </section>
       </div>
 
-      <dialog
-        ref={createDialogRef}
-        aria-labelledby={createTitleId}
+      <ModalDialog
+        open={createOpen}
         onClose={() => setCreateOpen(false)}
-        onClick={(e) => {
-          if (e.target === createDialogRef.current) setCreateOpen(false);
-        }}
-        className="m-auto w-[min(32rem,94vw)] overflow-visible rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
-      >
-        <form onSubmit={handleOpenPr} className="space-y-3 p-6">
-          <div className="flex items-center justify-between">
-            <h1 id={createTitleId} className="font-display text-base font-semibold text-text-primary">
-              Open Pull Request
-            </h1>
-            <Button size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>
-              Close
+        title="Open Pull Request"
+        size="md"
+        className="overflow-visible"
+        bodyClassName="space-y-3 px-5 py-4"
+        onSubmit={handleOpenPr}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCreateOpen(false)}>
+              Cancel
             </Button>
-          </div>
+            <Button type="submit" variant="primary" disabled={!canSubmitPr}>
+              {creating ? "Opening…" : "Create Pull Request"}
+            </Button>
+          </>
+        }
+      >
           <div>
             <label htmlFor="pr-title" className="block text-xs font-medium text-text-muted">
               Title
@@ -847,16 +835,7 @@ export function PullsPage({
               className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={!canSubmitPr}>
-              {creating ? "Opening…" : "Create Pull Request"}
-            </Button>
-          </div>
-        </form>
-      </dialog>
+      </ModalDialog>
     </div>
   );
 }

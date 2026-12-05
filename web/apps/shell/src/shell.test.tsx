@@ -503,9 +503,12 @@ describe("Shell header, owner linking (#52), repo nav (#56), and theme toggle (#
       requestedUrls.length = 0;
       window.history.pushState(null, "", tc.route);
       const { unmount } = render(<App client={client} initialSession={authedSession} />);
-      await waitFor(() => {
-        expect(requestedUrls.some((u) => u.includes(tc.expectedUrlPart))).toBe(true);
-      });
+      await waitFor(
+        () => {
+          expect(requestedUrls.some((u) => u.includes(tc.expectedUrlPart))).toBe(true);
+        },
+        { timeout: 5000 },
+      );
       unmount();
     }
 

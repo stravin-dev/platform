@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertBanner,
   ApiError,
@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  ModalDialog,
   OrgPathLabel,
   apiClient,
   encodePathSegments,
@@ -63,8 +64,6 @@ function EditProfileModal({
   onClose,
   onSave,
 }: EditProfileModalProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
   const [displayName, setDisplayName] = useState(profile.display_name);
   const [bio, setBio] = useState(profile.bio);
   const [company, setCompany] = useState(profile.company);
@@ -79,59 +78,35 @@ function EditProfileModal({
     setWebsiteUrl(profile.website_url);
   }, [profile, open]);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "");
-      }
-    } else if (!open && dialog.open) {
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
-      }
-    }
-  }, [open]);
-
-  if (!open) return null;
-
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
+    <ModalDialog
+      open={open}
       onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
+      title="Edit profile"
+      size="md"
+      closeLabel="Close edit profile"
+      bodyClassName="space-y-3.5 px-5 py-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onSave({
+          display_name: displayName,
+          bio,
+          company,
+          location,
+          website_url: websiteUrl,
+        });
       }}
-      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSave({
-            display_name: displayName,
-            bio,
-            company,
-            location,
-            website_url: websiteUrl,
-          });
-        }}
-        className="flex flex-col"
-      >
-        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-text-primary">
-            Edit profile
-          </h2>
-          <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close edit profile">
-            Close
+      footer={
+        <>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
           </Button>
-        </div>
-
-        <div className="space-y-3.5 px-5 py-4">
+          <Button size="sm" variant="secondary" type="submit" disabled={saving}>
+            {saving ? "Saving…" : "Save profile"}
+          </Button>
+        </>
+      }
+    >
           {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
           <label className="block">
@@ -190,18 +165,7 @@ function EditProfileModal({
               className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-link"
             />
           </label>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-3">
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button size="sm" variant="secondary" type="submit" disabled={saving}>
-            {saving ? "Saving…" : "Save profile"}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+    </ModalDialog>
   );
 }
 

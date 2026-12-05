@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertBanner,
   Badge,
   Button,
   EmptyState,
+  ModalDialog,
   StravinMark,
   apiClient,
   useAuth,
@@ -101,28 +102,6 @@ export function countOrgOwners(members: readonly OrgMemberView[]): number {
   return count;
 }
 
-function useModalDialog(open: boolean) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "");
-      }
-    } else if (!open && dialog.open) {
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
-      }
-    }
-  }, [open]);
-  return dialogRef;
-}
-
 function navigateTo(path: string, onNavigate?: (path: string) => void) {
   if (onNavigate) {
     onNavigate(path);
@@ -151,8 +130,6 @@ export function InviteMemberModal({
   onClose,
   onInvited,
 }: InviteMemberModalProps) {
-  const dialogRef = useModalDialog(open);
-  const titleId = useId();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<OrgRole>("write");
   const [submitting, setSubmitting] = useState(false);
@@ -196,26 +173,25 @@ export function InviteMemberModal({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
+    <ModalDialog
+      open={open}
       onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
-      }}
-      className="m-auto w-[min(30rem,92vw)] rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
-    >
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
-        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-text-primary">
-            Invite member to @{orgSlug}
-          </h2>
-          <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close invite member">
-            Close
+      title={`Invite member to @${orgSlug}`}
+      size="md"
+      closeLabel="Close invite member"
+      bodyClassName="space-y-4 px-5 py-4"
+      onSubmit={(e) => void handleSubmit(e)}
+      footer={
+        <>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
           </Button>
-        </div>
-
-        <div className="space-y-4 px-5 py-4">
+          <Button size="sm" variant="secondary" type="submit" disabled={submitting}>
+            {submitting ? "Sending…" : "Send invitation"}
+          </Button>
+        </>
+      }
+    >
           <AlertBanner variant="info" className="leading-relaxed text-text-primary">
             An invitation email will be sent to the recipient. They will only join{" "}
             <span className="font-mono text-link">@{orgSlug}</span> after accepting the
@@ -250,18 +226,7 @@ export function InviteMemberModal({
               ))}
             </select>
           </label>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-3">
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button size="sm" variant="secondary" type="submit" disabled={submitting}>
-            {submitting ? "Sending…" : "Send invitation"}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+    </ModalDialog>
   );
 }
 
@@ -286,8 +251,6 @@ export function DeleteOrgModal({
   onClose,
   onDeleted,
 }: DeleteOrgModalProps) {
-  const dialogRef = useModalDialog(open);
-  const titleId = useId();
   const [confirmSlug, setConfirmSlug] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -320,26 +283,31 @@ export function DeleteOrgModal({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={titleId}
+    <ModalDialog
+      open={open}
       onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
-      }}
-      className="m-auto w-[min(32rem,92vw)] rounded-xl border border-danger-fg/50 bg-surface p-0 text-text-primary shadow-2xl"
-    >
-      <form onSubmit={(e) => void handleDelete(e)} className="flex flex-col">
-        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
-          <h2 id={titleId} className="font-display text-base font-semibold text-danger-fg">
-            Delete organization @{orgSlug}
-          </h2>
-          <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close delete organization">
-            Close
+      title={`Delete organization @${orgSlug}`}
+      titleVariant="danger"
+      size="md"
+      closeLabel="Close delete organization"
+      bodyClassName="space-y-4 px-5 py-4"
+      onSubmit={(e) => void handleDelete(e)}
+      footer={
+        <>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
           </Button>
-        </div>
-
-        <div className="space-y-4 px-5 py-4">
+          <Button
+            size="sm"
+            variant="danger"
+            type="submit"
+            disabled={!exactMatch || submitting}
+          >
+            {submitting ? "Deleting…" : "Delete organization"}
+          </Button>
+        </>
+      }
+    >
           <AlertBanner variant="error" className="leading-relaxed text-text-primary">
             <p className="font-semibold text-danger-fg">
               Permanent, irreversible deletion
@@ -368,23 +336,7 @@ export function DeleteOrgModal({
               className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-sm text-text-primary outline-none focus:border-danger-fg"
             />
           </label>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-3">
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            type="submit"
-            disabled={!exactMatch || submitting}
-          >
-            {submitting ? "Deleting…" : "Delete organization"}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+    </ModalDialog>
   );
 }
 

@@ -3,7 +3,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useId,
   useRef,
   useState,
   type FormEvent,
@@ -18,6 +17,7 @@ import {
 } from "./api";
 import { AlertBanner } from "./AlertBanner";
 import { Button, StravinMark } from "./components";
+import { ModalDialog } from "./ModalDialog";
 import { isWebAuthnSupported, runPasskeyLogin } from "./webauthn";
 
 export interface OpenAuthModalOptions {
@@ -166,8 +166,6 @@ export function AuthModal({
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const headingId = useId();
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -190,24 +188,6 @@ export function AuthModal({
       active = false;
     };
   }, [client, mode, open]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "");
-      }
-    } else if (!open && dialog.open) {
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
-      }
-    }
-  }, [open]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -258,31 +238,15 @@ export function AuthModal({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby={headingId}
+    <ModalDialog
+      open={open}
       onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) {
-          onClose();
-        }
-      }}
-      className="m-auto w-[min(26rem,92vw)] max-w-md rounded-xl border border-border-subtle bg-surface p-0 text-text-primary shadow-2xl"
+      size="sm"
+      closeLabel="Close sign in dialog"
+      titleIcon={<StravinMark className="h-6 w-6 shrink-0" />}
+      title={mode === "signin" ? "Sign in to Stravin" : "Create Stravin account"}
     >
-      <div className="p-6">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <StravinMark className="h-6 w-6 shrink-0" />
-            <h1 id={headingId} className="font-display text-lg font-semibold text-text-primary">
-              {mode === "signin" ? "Sign in to Stravin" : "Create Stravin account"}
-            </h1>
-          </div>
-          <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close sign in dialog">
-            Close
-          </Button>
-        </div>
-
-        <p className="mt-1.5 text-xs text-text-muted">
+        <p className="text-xs text-text-muted">
           Cookie-terminated BFF session backed by <code className="font-mono text-link">stravin-auth</code>.
         </p>
 
@@ -411,7 +375,6 @@ export function AuthModal({
             ))}
           </div>
         )}
-      </div>
-    </dialog>
+    </ModalDialog>
   );
 }
