@@ -16,6 +16,7 @@ import {
   Button,
   CommitShaActions,
   ConventionalTitle,
+  CopyButton,
   EmptyState,
   MarkdownContent,
   UnderlineTabs,
@@ -32,6 +33,7 @@ import {
   resolveRefAndPath,
   setPersistedRepoRef,
   shortenRefName,
+  useCopyToClipboard,
   useDocumentTitle,
   useOptionalAuth,
   type LanguageBreakdown,
@@ -288,11 +290,6 @@ export function RepoOverviewPage({
     readStoredCodeViewOptions(),
   );
   const [cloneProtocol, setCloneProtocol] = useState<"https" | "ssh">("https");
-  const [copiedClone, setCopiedClone] = useState(false);
-  const [copiedBlob, setCopiedBlob] = useState(false);
-  const blobCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [copiedPath, setCopiedPath] = useState(false);
-  const pathCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [goToFileOpen, setGoToFileOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
@@ -344,23 +341,10 @@ export function RepoOverviewPage({
     return () => {
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
-      if (blobCopyTimerRef.current !== null) {
-        clearTimeout(blobCopyTimerRef.current);
-        blobCopyTimerRef.current = null;
-      }
-      if (pathCopyTimerRef.current !== null) {
-        clearTimeout(pathCopyTimerRef.current);
-        pathCopyTimerRef.current = null;
-      }
     };
   }, []);
 
   useEffect(() => {
-    if (blobCopyTimerRef.current !== null) {
-      clearTimeout(blobCopyTimerRef.current);
-      blobCopyTimerRef.current = null;
-    }
-    setCopiedBlob(false);
     setOutlineSymbolsOpen(false);
     setSelectedSymbol(null);
     setActiveBlobLine(null);
@@ -405,11 +389,6 @@ export function RepoOverviewPage({
   }, [mode, blob, activeFileViewMode, client, org, repo, activeRef, blameReloadToken]);
 
   useEffect(() => {
-    if (pathCopyTimerRef.current !== null) {
-      clearTimeout(pathCopyTimerRef.current);
-      pathCopyTimerRef.current = null;
-    }
-    setCopiedPath(false);
     setMoreMenuOpen(false);
   }, [currentPath, activeRef]);
 
@@ -1187,47 +1166,14 @@ export function RepoOverviewPage({
   const { httpsUrl, sshUrl } = useMemo(() => buildCloneUrls(org, repo), [org, repo]);
   const activeCloneUrl = cloneProtocol === "https" ? httpsUrl : sshUrl;
 
-  const copyText = async (value: string, onCopied: (flag: boolean) => void) => {
-    try {
-      await navigator.clipboard?.writeText(value);
-      onCopied(true);
-      setTimeout(() => onCopied(false), 1800);
-    } catch {
-      onCopied(false);
-    }
-  };
+  const { copy: copyToClipboard } = useCopyToClipboard();
 
-  const handleCopyBlob = async (value: string) => {
-    try {
-      await navigator.clipboard?.writeText(value);
-      setCopiedBlob(true);
-      if (blobCopyTimerRef.current !== null) {
-        clearTimeout(blobCopyTimerRef.current);
-      }
-      blobCopyTimerRef.current = setTimeout(() => {
-        setCopiedBlob(false);
-        blobCopyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopiedBlob(false);
-    }
-  };
-
-  const handleCopyPath = useCallback(async (value: string) => {
-    try {
-      await navigator.clipboard?.writeText(value);
-      setCopiedPath(true);
-      if (pathCopyTimerRef.current !== null) {
-        clearTimeout(pathCopyTimerRef.current);
-      }
-      pathCopyTimerRef.current = setTimeout(() => {
-        setCopiedPath(false);
-        pathCopyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopiedPath(false);
-    }
-  }, []);
+  const handleCopyPath = useCallback(
+    async (value: string) => {
+      await copyToClipboard(value);
+    },
+    [copyToClipboard],
+  );
 
   const currentDisplayRef = shortenRefName(activeRef || overview?.default_branch || "main");
   const currentRelativePath = currentPath ? currentPath.split("/").filter(Boolean).join("/") : "";
@@ -1246,13 +1192,9 @@ export function RepoOverviewPage({
 
   const handleCopyPermalink = useCallback(
     async (targetMode: "tree" | "blob", targetPath: string) => {
-      try {
-        await navigator.clipboard?.writeText(buildPermalink(targetMode, targetPath));
-      } catch {
-        // Ignore clipboard errors in restricted contexts
-      }
+      await copyToClipboard(buildPermalink(targetMode, targetPath));
     },
-    [buildPermalink],
+    [buildPermalink, copyToClipboard],
   );
 
   const handleSearchRepo = useCallback(() => {
@@ -1934,13 +1876,11 @@ export function RepoOverviewPage({
                           value={activeCloneUrl}
                           className="min-w-0 flex-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] text-link outline-none"
                         />
-                        <Button
+                        <CopyButton
+                          value={activeCloneUrl}
                           size="sm"
                           variant="ghost"
-                          onClick={() => void copyText(activeCloneUrl, setCopiedClone)}
-                        >
-                          {copiedClone ? "Copied" : "Copy"}
-                        </Button>
+                        />
                       </div>
                       <p className="mt-2 text-[11px] text-text-muted">
                         {cloneProtocol === "https"
@@ -2063,46 +2003,14 @@ export function RepoOverviewPage({
                       );
                     })}
                     {pathSegments.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyPath(relativePath)}
-                        aria-label={copiedPath ? "Copied path" : "Copy path"}
-                        title={copiedPath ? "Copied" : "Copy path"}
-                        data-copied={copiedPath ? "true" : undefined}
-                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-                      >
-                        {copiedPath ? (
-                          <svg
-                            aria-hidden="true"
-                            viewBox="0 0 16 16"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.75"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="text-strata-teal"
-                          >
-                            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                          </svg>
-                        ) : (
-                          <svg
-                            aria-hidden="true"
-                            viewBox="0 0 16 16"
-                            width="14"
-                            height="14"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-                            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-                          </svg>
-                        )}
-                      </button>
+                      <CopyButton
+                        key={`${activeRef}:${relativePath}`}
+                        value={relativePath}
+                        iconOnly
+                        ariaLabel="Copy path"
+                        copiedAriaLabel="Copied path"
+                        className="h-6 w-6 rounded text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+                      />
                     )}
                   </nav>
 
@@ -2271,46 +2179,13 @@ export function RepoOverviewPage({
                         Raw
                       </a>
                       {canCopyBlob && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyBlob(blob.content ?? "")}
-                          aria-label="Copy raw file contents"
-                          title={copiedBlob ? "Copied" : "Copy raw file contents"}
-                          data-copied={copiedBlob ? "true" : undefined}
-                          className="inline-flex h-full w-8 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-                        >
-                          {copiedBlob ? (
-                            <svg
-                              aria-hidden="true"
-                              viewBox="0 0 16 16"
-                              width="14"
-                              height="14"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.75"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className="text-strata-teal"
-                            >
-                              <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                            </svg>
-                          ) : (
-                            <svg
-                              aria-hidden="true"
-                              viewBox="0 0 16 16"
-                              width="14"
-                              height="14"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-                              <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-                            </svg>
-                          )}
-                        </button>
+                        <CopyButton
+                          key={`${activeRef}:${blob.path}`}
+                          value={blob.content ?? ""}
+                          iconOnly
+                          ariaLabel="Copy raw file contents"
+                          className="h-full w-8 text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+                        />
                       )}
                       <a
                         href={blobRawUrl}

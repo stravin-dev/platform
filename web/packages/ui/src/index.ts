@@ -200,6 +200,14 @@ export {
 } from "./CommitShaActions";
 
 export {
+  CopyButton,
+  DEFAULT_COPY_TIMEOUT_MS,
+  useCopyToClipboard,
+  type CopyButtonProps,
+  type UseCopyToClipboardResult,
+} from "./CopyButton";
+
+export {
   ALLOWED_AVATAR_MIME_TYPES,
   AVATAR_ACCEPT_ATTR,
   Avatar,

@@ -16,6 +16,7 @@ import {
   Button,
   CommitShaActions,
   ConventionalTitle,
+  CopyButton,
   EmptyState,
   MarkdownContent,
   MergeCommitIcon,
@@ -263,33 +264,6 @@ function PullRequestReopenIcon() {
 }
 
 function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(branch);
-      setCopied(true);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
-
   return (
     <span className="inline-flex items-center overflow-hidden rounded-md border border-strata-teal/35 bg-strata-teal/15 font-mono text-xs text-link">
       <a
@@ -298,46 +272,12 @@ function SourceBranchPill({ branch, href }: SourceBranchPillProps) {
       >
         {shortenRefName(branch)}
       </a>
-      <button
-        type="button"
-        onClick={() => void handleCopy()}
-        aria-label="Copy source branch name"
-        title={copied ? "Copied" : "Copy source branch name"}
-        data-copied={copied ? "true" : undefined}
-        className="inline-flex cursor-pointer items-center justify-center border-l border-strata-teal/35 px-1.5 py-0.5 text-link transition-colors hover:bg-strata-teal/25"
-      >
-        {copied ? (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="text-strata-teal"
-          >
-            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-          </svg>
-        ) : (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-          </svg>
-        )}
-      </button>
+      <CopyButton
+        value={branch}
+        iconOnly
+        ariaLabel="Copy source branch name"
+        className="border-l border-strata-teal/35 px-1.5 py-0.5 text-link hover:bg-strata-teal/25"
+      />
     </span>
   );
 }

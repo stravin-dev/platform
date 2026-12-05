@@ -5,6 +5,7 @@ import {
   AvatarUploader,
   Badge,
   Button,
+  CopyButton,
   EmptyState,
   Panel,
   ResponsiveDrawer,
@@ -108,7 +109,6 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
   const [patName, setPatName] = useState("");
   const [patScopes, setPatScopes] = useState<string[]>(["git:read", "review:read"]);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
 
   // Passkey form state
   const [passkeyName, setPasskeyName] = useState("");
@@ -228,7 +228,6 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     setError(null);
     setStatusMsg(null);
     setCreatedSecret(null);
-    setCopiedSecret(false);
     try {
       const res = await client.createPat({
         principal_id: principalId,
@@ -255,12 +254,6 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to revoke PAT");
     }
-  };
-
-  const handleCopySecret = async () => {
-    if (!createdSecret || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(createdSecret);
-    setCopiedSecret(true);
   };
 
   const handleRegisterPasskey = async () => {
@@ -659,9 +652,12 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                       <code className="flex-1 break-all rounded bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary">
                         {createdSecret}
                       </code>
-                      <Button size="sm" variant="secondary" onClick={handleCopySecret}>
-                        {copiedSecret ? "Copied" : "Copy"}
-                      </Button>
+                      <CopyButton
+                        key={createdSecret}
+                        value={createdSecret}
+                        size="sm"
+                        variant="secondary"
+                      />
                     </div>
                   </div>
                 )}

@@ -1,9 +1,5 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-} from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
+import { CopyButton } from "./CopyButton";
 import { buildCodePath, buildCommitPath, splitRepoSlug } from "./refUrl";
 
 export interface CommitShaActionsProps {
@@ -62,17 +58,6 @@ export function CommitShaActions({
   onBrowseClick,
   className,
 }: CommitShaActionsProps) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
   const displaySha = shortOid?.trim() || oid.slice(0, 7);
   const parsedRepo = resolveRepo(repoId, org, repo);
 
@@ -87,22 +72,6 @@ export function CommitShaActions({
     (showBrowse && parsedRepo
       ? buildCodePath(parsedRepo.org, parsedRepo.repo, "tree", oid)
       : undefined);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(oid);
-      setCopied(true);
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   return (
     <div
@@ -147,49 +116,13 @@ export function CommitShaActions({
         </span>
       )}
 
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          void handleCopy();
-        }}
-        aria-label="Copy full commit SHA"
-        title={copied ? "Copied" : "Copy full commit SHA"}
-        data-copied={copied ? "true" : undefined}
-        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-      >
-        {copied ? (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="text-strata-teal"
-          >
-            <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-          </svg>
-        ) : (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
-            <path d="M10.5 5.5V4.25A1.25 1.25 0 0 0 9.25 3h-5A1.25 1.25 0 0 0 3 4.25v5A1.25 1.25 0 0 0 4.25 10.5H5.5" />
-          </svg>
-        )}
-      </button>
+      <CopyButton
+        value={oid}
+        iconOnly
+        ariaLabel="Copy full commit SHA"
+        stopPropagation
+        className="h-7 w-7 text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+      />
 
       {resolvedBrowseHref && (
         <a
