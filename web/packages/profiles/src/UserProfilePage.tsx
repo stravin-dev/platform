@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  AlertBanner,
   ApiError,
   Avatar,
   Badge,
@@ -131,14 +132,7 @@ function EditProfileModal({
         </div>
 
         <div className="space-y-3.5 px-5 py-4">
-          {error && (
-            <div
-              role="alert"
-              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-            >
-              {error}
-            </div>
-          )}
+          {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
           <label className="block">
             <span className="text-xs font-medium text-text-muted">Display name</span>
@@ -401,14 +395,7 @@ export function UserProfilePage({
 
   return (
     <div className="w-full space-y-5">
-      {error && (
-        <div
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {/* 4-tier responsive layout: 280px left rail (>=1440px), 250px (1024-1439px), stacked (<1024px) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[250px_minmax(0,1fr)] 2xl:grid-cols-[280px_minmax(0,1fr)]">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertBanner,
   Badge,
   Button,
   CommitShaActions,
@@ -128,23 +129,9 @@ export function TagsPage({
         />
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
-      {notice && (
-        <div
-          role="status"
-          className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-4 py-2.5 text-xs text-link"
-        >
-          {notice}
-        </div>
-      )}
+      {notice && <AlertBanner variant="success">{notice}</AlertBanner>}
 
       {loading ? (
         <div className="py-10 text-center text-sm text-text-muted">Loading tags…</div>

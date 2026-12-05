@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  AlertBanner,
   ApiError,
   Avatar,
   Badge,
@@ -241,14 +242,7 @@ export function CommitLogPage({
         </form>
       </header>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {commits.length === 0 ? (
         <EmptyState

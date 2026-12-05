@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { AlertBanner } from "./AlertBanner";
 import { Button } from "./components";
 
 export type AvatarKind = "user" | "org";
@@ -271,22 +272,8 @@ export function AvatarUploader({
         </div>
       </div>
 
-      {error && (
-        <p
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-        >
-          {error}
-        </p>
-      )}
-      {status && (
-        <p
-          role="status"
-          className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link"
-        >
-          {status}
-        </p>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
+      {status && <AlertBanner variant="success">{status}</AlertBanner>}
     </div>
   );
 }

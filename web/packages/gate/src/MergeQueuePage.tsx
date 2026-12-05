@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertBanner,
   Badge,
   Button,
   CommitShaActions,
@@ -149,22 +150,12 @@ export function MergeQueuePage({
       </header>
 
       {queue?.paused && queue.pause_reason && (
-        <div
-          role="status"
-          className="rounded-md border border-accent-index/40 bg-accent-index/10 px-3 py-2 text-xs text-accent-index"
-        >
+        <AlertBanner variant="warning">
           Queue paused: {queue.pause_reason}
-        </div>
+        </AlertBanner>
       )}
 
-      {error && (
-        <p
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-        >
-          {error}
-        </p>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {/* Speculative Batch Grouping Cards */}
       <section aria-label="Speculative Batches" className="space-y-3">

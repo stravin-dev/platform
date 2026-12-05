@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  AlertBanner,
   Badge,
   Button,
   EmptyState,
@@ -215,20 +216,13 @@ export function InviteMemberModal({
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <p className="rounded-md border border-strata-teal/35 bg-strata-teal/15 px-3 py-2 text-xs leading-relaxed text-text-primary">
+          <AlertBanner variant="info" className="leading-relaxed text-text-primary">
             An invitation email will be sent to the recipient. They will only join{" "}
             <span className="font-mono text-link">@{orgSlug}</span> after accepting the
             emailed invitation link with a verified matching email address.
-          </p>
+          </AlertBanner>
 
-          {error && (
-            <div
-              role="alert"
-              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-            >
-              {error}
-            </div>
-          )}
+          {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
           <label className="block">
             <span className="text-xs font-medium text-text-muted">Email address</span>
@@ -346,7 +340,7 @@ export function DeleteOrgModal({
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <div className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-3 text-xs leading-relaxed text-text-primary">
+          <AlertBanner variant="error" className="leading-relaxed text-text-primary">
             <p className="font-semibold text-danger-fg">
               Permanent, irreversible deletion
             </p>
@@ -356,16 +350,9 @@ export function DeleteOrgModal({
               Git storage, pull requests, teams, and pending invitations. This action cannot be
               undone.
             </p>
-          </div>
+          </AlertBanner>
 
-          {error && (
-            <div
-              role="alert"
-              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-            >
-              {error}
-            </div>
-          )}
+          {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
           <label className="block">
             <span className="text-xs font-medium text-text-muted">
@@ -616,14 +603,7 @@ export function CreateRepoPage({
         onSubmit={(e) => void handleSubmit(e)}
         className="space-y-5 rounded-xl border border-border-subtle bg-surface p-5"
       >
-        {error && (
-          <div
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
-          >
-            {error}
-          </div>
-        )}
+        {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-end">
           <label className="block">
@@ -878,14 +858,7 @@ export function CreateOrgPage({
         onSubmit={(e) => void handleSubmit(e)}
         className="space-y-4 rounded-xl border border-border-subtle bg-surface p-5"
       >
-        {error && (
-          <div
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
-          >
-            {error}
-          </div>
-        )}
+        {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
         <label className="block">
           <span className="text-xs font-medium text-text-muted">Organization slug</span>
@@ -1097,14 +1070,7 @@ export function AcceptInvitationPage({
           </div>
         ) : (
           <div className="space-y-4">
-            {error && (
-              <div
-                role="alert"
-                className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3.5 py-2.5 text-xs text-danger-fg"
-              >
-                {error}
-              </div>
-            )}
+            {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
             <div className="rounded-lg border border-border-subtle bg-canvas p-4 text-xs text-text-muted">
               Signed in as{" "}

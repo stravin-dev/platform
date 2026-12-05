@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertBanner,
   Badge,
   Button,
   CommitShaActions,
@@ -171,14 +172,7 @@ export function RunDetailView({
         </div>
       </div>
 
-      {error && (
-        <p
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-        >
-          {error}
-        </p>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       <DagCanvas
         jobs={jobs}

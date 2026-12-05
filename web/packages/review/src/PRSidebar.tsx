@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertBanner,
   Avatar,
   Badge,
   type AssignableTeam,
@@ -404,14 +405,7 @@ export function PRSidebar({
 
   return (
     <div ref={containerRef} className="space-y-4 text-xs" data-testid="pr-sidebar">
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {/* Reviewers Card */}
       <section

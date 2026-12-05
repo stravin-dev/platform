@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AlertBanner,
   Badge,
   Button,
   EmptyState,
@@ -829,22 +830,8 @@ export function TeamSettingsPage({
             <p className="mt-1 text-xs text-text-muted">{activeSectionMeta.description}</p>
           </div>
 
-          {error && (
-            <p
-              role="alert"
-              className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-            >
-              {error}
-            </p>
-          )}
-          {statusMsg && (
-            <p
-              role="status"
-              className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link"
-            >
-              {statusMsg}
-            </p>
-          )}
+          {error && <AlertBanner variant="error">{error}</AlertBanner>}
+          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
 
           {/* General */}
           {section === "general" && (

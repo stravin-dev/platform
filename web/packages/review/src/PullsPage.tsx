@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  AlertBanner,
   Button,
   EmptyState,
   LabelsFilterMenu,
@@ -642,14 +643,7 @@ export function PullsPage({
           />
         </div>
 
-        {error && (
-          <p
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-          >
-            {error}
-          </p>
-        )}
+        {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
         <section
           aria-label="Pull requests list"
@@ -839,12 +833,7 @@ export function PullsPage({
                 {branchValidationMessage}
               </p>
             ) : (
-              <p
-                role="alert"
-                className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-              >
-                {branchValidationMessage}
-              </p>
+              <AlertBanner variant="error">{branchValidationMessage}</AlertBanner>
             ))}
           <div>
             <label htmlFor="pr-desc" className="block text-xs font-medium text-text-muted">

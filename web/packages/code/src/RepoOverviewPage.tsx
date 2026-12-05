@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  AlertBanner,
   ApiError,
   Avatar,
   Badge,
@@ -1793,14 +1794,7 @@ export function RepoOverviewPage({
 
   return (
     <div className="w-full space-y-5">
-      {error && (
-        <div
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {/* 4-tier responsive layout: fluid main + right About rail on root overview; full-width in split file view (#229, #231) */}
       <div

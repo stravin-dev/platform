@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  AlertBanner,
   Avatar,
   Badge,
   Button,
@@ -414,14 +415,7 @@ export function PeopleListView({
       </aside>
 
       <div className="min-w-0 space-y-4">
-        {errorMessage && (
-          <div
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-          >
-            {errorMessage}
-          </div>
-        )}
+        {errorMessage && <AlertBanner variant="error">{errorMessage}</AlertBanner>}
 
         <div
           data-testid="people-header-row"
