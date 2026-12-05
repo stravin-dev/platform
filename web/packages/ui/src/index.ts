@@ -201,6 +201,15 @@ export {
 } from "./DropdownMenu";
 
 export {
+  FilterSidebar,
+  TwoColumnFilterLayout,
+  type FilterSidebarGroup,
+  type FilterSidebarItem,
+  type FilterSidebarProps,
+  type TwoColumnFilterLayoutProps,
+} from "./FilterSidebar";
+
+export {
   CommitShaActions,
   type CommitShaActionsProps,
 } from "./CommitShaActions";

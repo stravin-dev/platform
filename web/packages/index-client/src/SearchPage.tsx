@@ -13,8 +13,10 @@ import {
   Button,
   ConventionalTitle,
   EmptyState,
+  FilterSidebar,
   HighlightedSearchInput,
   HighlightedSearchQuery,
+  TwoColumnFilterLayout,
   buildCodePath,
   buildCommitPath,
   encodePathSegments,
@@ -826,42 +828,10 @@ export function SearchPage({
     </div>
   );
 
-  return (
-    <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-      <aside aria-label="Filter by" className="space-y-5">
-        <div className="space-y-1.5">
-          <p className="px-3 text-xs font-semibold text-text-primary">Filter by</p>
-          <nav aria-label="Search categories" className="flex flex-wrap gap-1 lg:flex-col lg:gap-0.5">
-            {CATEGORIES.map((cat) => {
-              const count = response ? (response.counts[cat.countKey] ?? 0) : 0;
-              const isActive = activeCategory === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  aria-current={isActive ? "page" : undefined}
-                  onClick={() => handleSwitchCategory(cat.id)}
-                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-xs font-medium transition-colors lg:w-full ${
-                    isActive
-                      ? "border border-accent-fg/40 bg-accent-fg-subtle text-text-primary"
-                      : "text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <CategoryIcon category={cat.id} />
-                    <span>{cat.label}</span>
-                  </span>
-                  <span className="rounded-full bg-surface-elevated px-1.5 py-0.5 font-mono text-[11px] text-text-muted">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Contextual facet filters */}
-        {response && activeCategory === "code" && (
+  const contextualFacets = (
+    <>
+      {/* Contextual facet filters */}
+      {response && activeCategory === "code" && (
           <div className="space-y-4 border-t border-border-subtle pt-4">
             {codeFacets.langs.length > 0 && (
               <div className="space-y-1">
@@ -1045,7 +1015,31 @@ export function SearchPage({
             )}
           </div>
         )}
-      </aside>
+    </>
+  );
+
+  return (
+    <TwoColumnFilterLayout
+      sidebar={
+        <FilterSidebar
+          ariaLabel="Filter by"
+          activeId={activeCategory}
+          onSelect={(id) => handleSwitchCategory(id as SearchCategory)}
+          groups={[
+            {
+              label: "Filter by",
+              items: CATEGORIES.map((cat) => ({
+                id: cat.id,
+                label: cat.label,
+                icon: <CategoryIcon category={cat.id} />,
+                count: response ? (response.counts[cat.countKey] ?? 0) : 0,
+              })),
+            },
+          ]}
+          footer={contextualFacets}
+        />
+      }
+    >
 
       <section aria-label="Search results" className="min-w-0 space-y-4">
         <form onSubmit={handleSubmit} className="flex flex-wrap gap-2">
@@ -1117,7 +1111,7 @@ export function SearchPage({
           </>
         )}
       </section>
-    </div>
+    </TwoColumnFilterLayout>
   );
 }
 

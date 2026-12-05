@@ -5,7 +5,9 @@ import {
   Badge,
   Button,
   EmptyState,
+  FilterSidebar,
   SelectMenu,
+  TwoColumnFilterLayout,
   useAuth,
   type OrgInvitation,
   type OrgMemberView,
@@ -377,42 +379,27 @@ export function PeopleListView({
     : `${totalCount} ${totalCount === 1 ? "person" : "people"}`;
 
   return (
-    <section
-      aria-label={sectionLabel}
-      className="grid w-full gap-6 lg:grid-cols-[210px_minmax(0,1fr)]"
+    <TwoColumnFilterLayout
+      ariaLabel={sectionLabel}
+      sidebar={
+        <FilterSidebar
+          ariaLabel="People filters"
+          data-testid="people-filter-sidebar"
+          activeId={effectiveSidebarFilter}
+          onSelect={(id) => setSidebarFilter(id as PeopleSidebarFilter)}
+          groups={[
+            {
+              items: visibleSidebarFilters.map((item) => ({
+                id: item.id,
+                label: item.label,
+                icon: <PeopleFilterIcon filter={item.id} />,
+                count: sidebarCounts[item.id],
+              })),
+            },
+          ]}
+        />
+      }
     >
-      <aside
-        aria-label="People filters"
-        data-testid="people-filter-sidebar"
-        className="space-y-2"
-      >
-        <nav className="flex flex-wrap gap-1.5 lg:flex-col lg:gap-0.5">
-          {visibleSidebarFilters.map((item) => {
-            const active = effectiveSidebarFilter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => setSidebarFilter(item.id)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
-                  active
-                    ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                    : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <PeopleFilterIcon filter={item.id} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                <span className="shrink-0 font-mono text-xs text-text-muted">
-                  {sidebarCounts[item.id]}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
 
       <div className="min-w-0 space-y-4">
         {errorMessage && <AlertBanner variant="error">{errorMessage}</AlertBanner>}
@@ -691,6 +678,6 @@ export function PeopleListView({
           )}
         </div>
       </div>
-    </section>
+    </TwoColumnFilterLayout>
   );
 }

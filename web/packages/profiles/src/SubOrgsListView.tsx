@@ -4,7 +4,9 @@ import {
   Badge,
   Button,
   EmptyState,
+  FilterSidebar,
   SelectMenu,
+  TwoColumnFilterLayout,
   useAuth,
   type OrganizationView,
   type SelectMenuOption,
@@ -541,44 +543,28 @@ export function SubOrgsListView({
   }
 
   return (
-    <section
-      aria-label={sectionLabel}
-      className="grid w-full gap-6 lg:grid-cols-[210px_minmax(0,1fr)]"
+    <TwoColumnFilterLayout
+      ariaLabel={sectionLabel}
+      sidebar={
+        <FilterSidebar
+          ariaLabel="Organization filters"
+          data-testid="sub-orgs-filter-sidebar"
+          activeId={sidebarFilter}
+          onSelect={(id) => handleSelectSidebarFilter(id as SubOrgSidebarFilter)}
+          groups={[
+            {
+              items: SIDEBAR_FILTERS.map((item) => ({
+                id: item.id,
+                label: item.label,
+                icon: <SubOrgFilterIcon filter={item.id} />,
+                count: sidebarCounts[item.id],
+              })),
+            },
+          ]}
+        />
+      }
     >
-      <aside
-        aria-label="Organization filters"
-        data-testid="sub-orgs-filter-sidebar"
-        className="space-y-2"
-      >
-        <nav className="flex flex-wrap gap-1.5 lg:flex-col lg:gap-0.5">
-          {SIDEBAR_FILTERS.map((item) => {
-            const active = sidebarFilter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => handleSelectSidebarFilter(item.id)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
-                  active
-                    ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                    : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <SubOrgFilterIcon filter={item.id} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                <span className="shrink-0 font-mono text-xs text-text-muted">
-                  {sidebarCounts[item.id]}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
-
       {mainColumn}
-    </section>
+    </TwoColumnFilterLayout>
   );
 }

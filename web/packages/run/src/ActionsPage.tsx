@@ -13,8 +13,10 @@ import {
   ConventionalTitle,
   DropdownMenu,
   EmptyState,
+  FilterSidebar,
   Panel,
   SelectMenu,
+  TwoColumnFilterLayout,
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
@@ -580,59 +582,37 @@ export function ActionsPage({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-      <aside aria-label="Workflow navigation" className="space-y-4">
-        <div className="space-y-1">
-          <button
-            type="button"
-            aria-current={selectedWorkflow === "ALL" ? "page" : undefined}
-            onClick={() => setSelectedWorkflow("ALL")}
-            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
-              selectedWorkflow === "ALL"
-                ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-            }`}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <ActionsSidebarIcon kind="all" />
-              <span className="truncate">All workflows</span>
-            </span>
-            <span className="shrink-0 font-mono text-xs text-text-muted">{runs.length}</span>
-          </button>
-        </div>
-
-        <div className="space-y-1.5">
-          <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-            Workflows
-          </p>
-          {workflowCounts.length === 0 ? (
-            <p className="px-3 text-xs text-text-muted">No workflows yet</p>
-          ) : (
-            <ul className="space-y-0.5 text-sm">
-              {workflowCounts.map(([name, count]) => (
-                <li key={name}>
-                  <button
-                    type="button"
-                    aria-current={selectedWorkflow === name ? "page" : undefined}
-                    onClick={() => setSelectedWorkflow(name)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left transition-colors ${
-                      selectedWorkflow === name
-                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ActionsSidebarIcon kind="workflow" />
-                      <span className="truncate">{name}</span>
-                    </span>
-                    <span className="shrink-0 font-mono text-xs text-text-muted">{count}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </aside>
+    <TwoColumnFilterLayout
+      sidebar={
+        <FilterSidebar
+          ariaLabel="Workflow navigation"
+          activeId={selectedWorkflow}
+          onSelect={setSelectedWorkflow}
+          groups={[
+            {
+              items: [
+                {
+                  id: "ALL",
+                  label: "All workflows",
+                  icon: <ActionsSidebarIcon kind="all" />,
+                  count: runs.length,
+                },
+              ],
+            },
+            {
+              label: "Workflows",
+              emptyText: "No workflows yet",
+              items: workflowCounts.map(([name, count]) => ({
+                id: name,
+                label: name,
+                icon: <ActionsSidebarIcon kind="workflow" />,
+                count,
+              })),
+            },
+          ]}
+        />
+      }
+    >
 
       <div className="min-w-0 space-y-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
@@ -940,7 +920,7 @@ export function ActionsPage({
           )}
         </section>
       </div>
-    </div>
+    </TwoColumnFilterLayout>
   );
 }
 
