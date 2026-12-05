@@ -3,9 +3,11 @@ import {
   AlertBanner,
   Button,
   EmptyState,
+  FilterSidebar,
   LabelsFilterMenu,
   ModalDialog,
   SelectMenu,
+  TwoColumnFilterLayout,
   collectUniqueLabels,
   formatDocumentTitle,
   matchesAnyLabel,
@@ -572,35 +574,25 @@ export function PullsPage({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
-      <aside aria-label="Pull request views" className="space-y-2">
-        <nav className="flex flex-wrap gap-1.5 lg:flex-col lg:gap-0.5">
-          {SIDEBAR_VIEWS.map((view) => {
-            const active = sidebarView === view.id;
-            return (
-              <button
-                key={view.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => setSidebarView(view.id)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors lg:w-full ${
-                  active
-                    ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                    : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <PullRequestSidebarIcon view={view.id} />
-                  <span className="truncate">{view.label}</span>
-                </span>
-                <span className="shrink-0 font-mono text-xs text-text-muted">
-                  {sidebarCounts[view.id]}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
+    <TwoColumnFilterLayout
+      sidebar={
+        <FilterSidebar
+          ariaLabel="Pull request views"
+          activeId={sidebarView}
+          onSelect={(id) => setSidebarView(id as PullRequestSidebarView)}
+          groups={[
+            {
+              items: SIDEBAR_VIEWS.map((view) => ({
+                id: view.id,
+                label: view.label,
+                icon: <PullRequestSidebarIcon view={view.id} />,
+                count: sidebarCounts[view.id],
+              })),
+            },
+          ]}
+        />
+      }
+    >
 
       <div className="min-w-0 space-y-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
@@ -836,7 +828,7 @@ export function PullsPage({
             />
           </div>
       </ModalDialog>
-    </div>
+    </TwoColumnFilterLayout>
   );
 }
 
