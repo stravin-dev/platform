@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Avatar, MarkdownContent, type InlineComment } from "@stravin/ui";
+import { AlertBanner, Avatar, MarkdownContent, type InlineComment } from "@stravin/ui";
 import { MarkdownCommentBox } from "./MarkdownCommentBox";
 
 export const COMMENT_HIDE_REASONS = [
@@ -442,14 +442,7 @@ export function StandardCommentCard({
         </div>
       )}
 
-      {actionError && (
-        <p
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
-        >
-          {actionError}
-        </p>
-      )}
+      {actionError && <AlertBanner variant="error">{actionError}</AlertBanner>}
 
       {editing ? (
         <MarkdownCommentBox

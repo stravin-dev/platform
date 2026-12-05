@@ -189,6 +189,12 @@ export {
 } from "./repoRefStore";
 
 export {
+  AlertBanner,
+  type AlertBannerProps,
+  type AlertBannerVariant,
+} from "./AlertBanner";
+
+export {
   CommitShaActions,
   type CommitShaActionsProps,
 } from "./CommitShaActions";

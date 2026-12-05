@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertBanner,
   Button,
   CommitShaActions,
   ConventionalTitle,
@@ -450,14 +451,7 @@ export function PRWorkflowChecksPanel({
         </div>
       </div>
 
-      {rerunError && (
-        <p
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-        >
-          {rerunError}
-        </p>
-      )}
+      {rerunError && <AlertBanner variant="error">{rerunError}</AlertBanner>}
 
       {visibleRuns.length === 0 ? (
         <div className="rounded-lg border border-border-subtle bg-surface p-6">

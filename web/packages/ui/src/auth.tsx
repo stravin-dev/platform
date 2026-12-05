@@ -16,6 +16,7 @@ import {
   type SessionUser,
   type StravinApiClient,
 } from "./api";
+import { AlertBanner } from "./AlertBanner";
 import { Button, StravinMark } from "./components";
 import { isWebAuthnSupported, runPasskeyLogin } from "./webauthn";
 
@@ -376,11 +377,7 @@ export function AuthModal({
             />
           </div>
 
-          {error && (
-            <p role="alert" className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg">
-              {error}
-            </p>
-          )}
+          {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
           <Button type="submit" variant="primary" disabled={submitting} className="w-full">
             {submitting

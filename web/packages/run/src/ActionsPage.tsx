@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
+  AlertBanner,
   Button,
   CommitShaActions,
   ConventionalTitle,
@@ -743,14 +744,7 @@ export function ActionsPage({
           </Panel>
         )}
 
-        {error && (
-          <p
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-          >
-            {error}
-          </p>
-        )}
+        {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
         <section
           aria-label="Workflow runs"

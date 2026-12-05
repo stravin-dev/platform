@@ -10,6 +10,7 @@ import {
   type FormEvent,
 } from "react";
 import {
+  AlertBanner,
   Avatar,
   Badge,
   Button,
@@ -1102,14 +1103,7 @@ export function PRDetailView({
                   </button>
                 </div>
               </div>
-              {titleError && (
-                <p
-                  role="alert"
-                  className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
-                >
-                  {titleError}
-                </p>
-              )}
+              {titleError && <AlertBanner variant="error">{titleError}</AlertBanner>}
             </form>
           ) : (
             <h1 className="mt-5 flex flex-wrap items-center gap-2 font-display text-xl font-semibold text-text-primary">
@@ -1205,16 +1199,8 @@ export function PRDetailView({
         onMergeModeChange={setMergeMode}
       />
 
-      {error && (
-        <p role="alert" className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="rounded-md border border-strata-teal/40 bg-strata-teal/15 px-3 py-2 text-xs text-link">
-          {notice}
-        </p>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
+      {notice && <AlertBanner variant="success">{notice}</AlertBanner>}
 
       <div
         role="tablist"
@@ -1328,12 +1314,7 @@ export function PRDetailView({
                         ariaLabel="Pull request description"
                       />
                       {descriptionError && (
-                        <p
-                          role="alert"
-                          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
-                        >
-                          {descriptionError}
-                        </p>
+                        <AlertBanner variant="error">{descriptionError}</AlertBanner>
                       )}
                     </div>
                   ) : pr.description ? (

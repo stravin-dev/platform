@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
+  AlertBanner,
   Button,
   EmptyState,
   LabelsFilterMenu,
@@ -525,14 +526,7 @@ export function OrgPullsTab({
           />
         </div>
 
-        {error && (
-          <p
-            role="alert"
-            className="rounded-md border border-danger-fg/40 bg-danger-subtle px-3 py-2 text-xs text-danger-fg"
-          >
-            {error}
-          </p>
-        )}
+        {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
         <section
           aria-label="Organization pull requests list"

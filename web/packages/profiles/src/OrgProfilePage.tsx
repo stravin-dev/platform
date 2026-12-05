@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertBanner,
   ApiError,
   Avatar,
   AvatarUploader,
@@ -559,14 +560,7 @@ export function OrgProfilePage({
       onSubmit={(e) => void handleCreateSubOrg(e)}
       className="space-y-2.5 rounded-md border border-border-subtle bg-canvas p-3"
     >
-      {subOrgError && (
-        <div
-          role="alert"
-          className="rounded border border-danger-fg/40 bg-danger-subtle px-3 py-1.5 text-xs text-danger-fg"
-        >
-          {subOrgError}
-        </div>
-      )}
+      {subOrgError && <AlertBanner variant="error">{subOrgError}</AlertBanner>}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="block">
           <span className="text-xs font-medium text-text-muted">
@@ -644,14 +638,7 @@ export function OrgProfilePage({
 
   return (
     <div className="w-full space-y-4">
-      {error && (
-        <div
-          role="alert"
-          className="rounded-md border border-danger-fg/40 bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg"
-        >
-          {error}
-        </div>
-      )}
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {effectiveTab === "overview" && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_250px] 2xl:grid-cols-[minmax(0,1fr)_300px]">
