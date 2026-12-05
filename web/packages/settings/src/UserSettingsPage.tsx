@@ -5,11 +5,9 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import {
   AVATAR_ACCEPT_ATTR,
-  AlertBanner,
   ApiError,
   Avatar,
   Badge,
@@ -18,8 +16,8 @@ import {
   DropdownMenu,
   EmptyState,
   Panel,
-  ResponsiveDrawer,
   SelectMenu,
+  SettingsShellLayout,
   encodePathSegments,
   formatDocumentTitle,
   hasCustomAvatarVersion,
@@ -34,6 +32,7 @@ import {
   type PersonalAccessToken,
   type RepositoryItem,
   type SSHPublicKey,
+  type SettingsNavSection,
   type ThemePreference,
   type UserOrgSummary,
   type UserProfileView,
@@ -96,8 +95,6 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
     ],
   },
 ];
-
-const ALL_SECTIONS: SidebarItem[] = SIDEBAR_GROUPS.flatMap((g) => g.items);
 
 const PAT_SCOPES = [
   "git:read",
@@ -318,7 +315,6 @@ export function UserSettingsPage({
   useDocumentTitle(formatDocumentTitle(session.username, "User Settings"));
 
   const [section, setSection] = useState<UserSettingsSection>(initialSection);
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [userProfile, setUserProfile] = useState<UserProfileView | null>(null);
   const [organizations, setOrganizations] = useState<UserOrgSummary[]>([]);
@@ -949,88 +945,32 @@ export function UserSettingsPage({
   const displayName = userProfile?.display_name?.trim() || "";
   const avatarUrl = userProfile?.avatar_url ?? session.avatar_url;
   const isCustomAvatar = hasCustomAvatarVersion(avatarUrl);
-  const activeSectionMeta = ALL_SECTIONS.find((s) => s.id === section) ?? ALL_SECTIONS[0]!;
 
   const selectSection = (next: UserSettingsSection) => {
     setSection(next);
-    setDrawerOpen(false);
     setError(null);
     setStatusMsg(null);
   };
 
-  const renderSidebarNav = (): ReactNode => (
-    <nav aria-label="User settings navigation" className="space-y-1">
-      {SIDEBAR_GROUPS.map((group, groupIndex) => (
-        <div
-          key={group.label ?? `group-${groupIndex}`}
-          className={groupIndex > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
-        >
-          {group.label && (
-            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
-              {group.label}
-            </p>
-          )}
-          <ul className="space-y-0.5">
-            {group.items.map((item) => {
-              const active = section === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => selectSection(item.id)}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
-                      active
-                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                    }`}
-                  >
-                    <span className={active ? "text-text-primary" : "text-text-muted"}>
-                      <SectionIcon id={item.id} />
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
+  const settingsSections: SettingsNavSection[] = SIDEBAR_GROUPS.flatMap((group) =>
+    group.items.map((item) => ({
+      id: item.id,
+      label: item.label,
+      group: group.label,
+      icon: <SectionIcon id={item.id} />,
+    })),
   );
 
   return (
-    <div className="w-full space-y-4">
-      {/* Mobile section picker */}
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeSectionMeta.label} ▾
-        </Button>
-      </div>
-
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="User settings"
-      >
-        {renderSidebarNav()}
-      </ResponsiveDrawer>
-
-      {/* Main 2-column settings layout */}
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <aside className="hidden w-60 shrink-0 lg:block">
-          <div className="sticky top-4">{renderSidebarNav()}</div>
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-6">
-          <div className="border-b border-border-subtle pb-2.5">
-            <h2 className="font-display text-xl font-semibold text-text-primary">
-              {activeSectionMeta.label}
-            </h2>
-          </div>
-
-          {error && <AlertBanner variant="error">{error}</AlertBanner>}
-          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
+    <SettingsShellLayout
+      drawerTitle="User settings"
+      navLabel="User settings navigation"
+      sections={settingsSections}
+      activeSection={section}
+      onSelectSection={(id) => selectSection(id as UserSettingsSection)}
+      error={error}
+      statusMessage={statusMsg}
+    >
 
           {/* Public profile */}
           {section === "public-profile" && (
@@ -2165,9 +2105,7 @@ export function UserSettingsPage({
               </Panel>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </SettingsShellLayout>
   );
 }
 

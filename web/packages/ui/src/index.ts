@@ -313,6 +313,12 @@ export {
 } from "./SelectMenu";
 
 export {
+  SettingsShellLayout,
+  type SettingsNavSection,
+  type SettingsShellLayoutProps,
+} from "./SettingsShellLayout";
+
+export {
   LabelPill,
   LabelsFilterMenu,
   collectUniqueLabels,

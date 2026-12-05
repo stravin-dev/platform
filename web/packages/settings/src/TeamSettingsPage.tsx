@@ -4,16 +4,14 @@ import {
   useMemo,
   useState,
   type FormEvent,
-  type ReactNode,
 } from "react";
 import {
-  AlertBanner,
   Badge,
   Button,
   EmptyState,
   Panel,
-  ResponsiveDrawer,
   SelectMenu,
+  SettingsShellLayout,
   encodePathSegments,
   formatDocumentTitle,
   useAuth,
@@ -23,6 +21,7 @@ import {
   type OrgTeamView,
   type RepositoryItem,
   type SelectMenuOption,
+  type SettingsNavSection,
   type TeamRoleBinding,
 } from "@stravin/ui";
 
@@ -120,8 +119,6 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
     ],
   },
 ];
-
-const ALL_SECTIONS: SidebarItem[] = SIDEBAR_GROUPS.flatMap((g) => g.items);
 
 type TeamVisibility = "visible" | "secret";
 type TeamMemberRole = "member" | "maintainer";
@@ -249,7 +246,6 @@ export function TeamSettingsPage({
   const { session, client, openAuthModal } = useAuth();
   useDocumentTitle(formatDocumentTitle(`${org}/${team}`, "Team Settings"));
   const [section, setSection] = useState<TeamSettingsSection>(initialSection);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -438,7 +434,6 @@ export function TeamSettingsPage({
 
   const selectSection = (next: TeamSettingsSection) => {
     setSection(next);
-    setDrawerOpen(false);
     setError(null);
     setStatusMsg(null);
   };
@@ -715,50 +710,18 @@ export function TeamSettingsPage({
     );
   }
 
-  const activeSectionMeta = ALL_SECTIONS.find((s) => s.id === section) ?? ALL_SECTIONS[0]!;
   const parentCandidates = orgTeams.filter((t) => t.slug !== team);
   const repoBindings = bindings.filter((b) => b.target_type === "repo");
   const orgBindings = bindings.filter((b) => b.target_type === "org");
 
-  const renderSidebarNav = (): ReactNode => (
-    <nav aria-label="Team settings navigation" className="space-y-1">
-      {SIDEBAR_GROUPS.map((group, groupIndex) => (
-        <div
-          key={group.id}
-          className={groupIndex > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
-        >
-          {group.label && (
-            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
-              {group.label}
-            </p>
-          )}
-          <ul className="space-y-0.5">
-            {group.items.map((item) => {
-              const active = section === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => selectSection(item.id)}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
-                      active
-                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                    }`}
-                  >
-                    <span className={active ? "text-text-primary" : "text-text-muted"}>
-                      <SectionIcon id={item.id} />
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
+  const settingsSections: SettingsNavSection[] = SIDEBAR_GROUPS.flatMap((group) =>
+    group.items.map((item) => ({
+      id: item.id,
+      label: item.label,
+      description: item.description,
+      group: group.label,
+      icon: <SectionIcon id={item.id} />,
+    })),
   );
 
   return (
@@ -801,37 +764,15 @@ export function TeamSettingsPage({
         </div>
       </header>
 
-      {/* Mobile section picker */}
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeSectionMeta.label} ▾
-        </Button>
-      </div>
-
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Team settings"
+      <SettingsShellLayout
+        drawerTitle="Team settings"
+        navLabel="Team settings navigation"
+        sections={settingsSections}
+        activeSection={section}
+        onSelectSection={(id) => selectSection(id as TeamSettingsSection)}
+        error={error}
+        statusMessage={statusMsg}
       >
-        {renderSidebarNav()}
-      </ResponsiveDrawer>
-
-      {/* Main 2-column settings layout */}
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <aside className="hidden w-60 shrink-0 lg:block">
-          <div className="sticky top-4">{renderSidebarNav()}</div>
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-6">
-          <div className="border-b border-border-subtle pb-2.5">
-            <h2 className="font-display text-xl font-semibold text-text-primary">
-              {activeSectionMeta.label}
-            </h2>
-            <p className="mt-1 text-xs text-text-muted">{activeSectionMeta.description}</p>
-          </div>
-
-          {error && <AlertBanner variant="error">{error}</AlertBanner>}
-          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
 
           {/* General */}
           {section === "general" && (
@@ -1488,8 +1429,7 @@ export function TeamSettingsPage({
               </div>
             </div>
           )}
-        </div>
-      </div>
+      </SettingsShellLayout>
     </div>
   );
 }

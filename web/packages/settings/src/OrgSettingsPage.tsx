@@ -5,7 +5,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  AlertBanner,
   ApiError,
   Avatar,
   AvatarUploader,
@@ -14,8 +13,8 @@ import {
   EmptyState,
   MarkdownEditor,
   Panel,
-  ResponsiveDrawer,
   SelectMenu,
+  SettingsShellLayout,
   encodePathSegments,
   formatDocumentTitle,
   useAuth,
@@ -25,6 +24,7 @@ import {
   type OrgRole,
   type OrganizationView,
   type SelectMenuOption,
+  type SettingsNavSection,
   type StravinApiClient,
 } from "@stravin/ui";
 import {
@@ -189,7 +189,12 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const ALL_SECTIONS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+const SETTINGS_SECTIONS: SettingsNavSection[] = NAV_GROUPS.flatMap((g) =>
+  g.items.map((item) => ({
+    ...item,
+    group: g.label,
+  })),
+);
 
 const ORG_ROLES: { role: OrgRole; summary: string }[] = [
   { role: "owner", summary: "Full administrative access including billing, security, and org deletion." },
@@ -356,7 +361,6 @@ export function OrgSettingsPage({
   const client = clientProp ?? authClient;
 
   const [section, setSection] = useState<OrgSettingsSection>(initialSection);
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Organization & context data
   const [profile, setProfile] = useState<OrganizationView | null>(null);
@@ -738,87 +742,20 @@ export function OrgSettingsPage({
     );
   }
 
-  const activeSectionMeta =
-    ALL_SECTIONS.find((item) => item.id === section) ?? ALL_SECTIONS[0]!;
-
-  const sidebarNav = (
-    <nav aria-label="Organization settings navigation" className="space-y-1">
-      {NAV_GROUPS.map((group, idx) => (
-        <div
-          key={group.label ?? `group-${idx}`}
-          className={idx > 0 ? "mt-3 border-t border-border-subtle pt-3" : ""}
-        >
-          {group.label && (
-            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
-              {group.label}
-            </p>
-          )}
-          <ul className="space-y-0.5">
-            {group.items.map((item) => {
-              const active = section === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSection(item.id);
-                      setDrawerOpen(false);
-                      setError(null);
-                      setStatusMsg(null);
-                    }}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
-                      active
-                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                    }`}
-                  >
-                    <span className={active ? "text-text-primary" : "text-text-muted"}>
-                      {item.icon}
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
-  );
-
   return (
-    <div className="w-full space-y-4">
-      {/* Mobile section picker */}
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeSectionMeta.label} ▾
-        </Button>
-      </div>
-
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Organization settings"
-      >
-        {sidebarNav}
-      </ResponsiveDrawer>
-
-      {/* Main 2-column layout: w-60 sidebar + full-width left-aligned content */}
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <aside className="hidden w-60 shrink-0 lg:block">
-          <div className="sticky top-4">{sidebarNav}</div>
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-6">
-          <div className="border-b border-border-subtle pb-3">
-            <h2 className="font-display text-xl font-semibold text-text-primary">
-              {activeSectionMeta.label}
-            </h2>
-          </div>
-
-          {error && <AlertBanner variant="error">{error}</AlertBanner>}
-          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
+    <SettingsShellLayout
+      drawerTitle="Organization settings"
+      navLabel="Organization settings navigation"
+      sections={SETTINGS_SECTIONS}
+      activeSection={section}
+      onSelectSection={(id) => {
+        setSection(id as OrgSettingsSection);
+        setError(null);
+        setStatusMsg(null);
+      }}
+      error={error}
+      statusMessage={statusMsg}
+    >
 
           {loading ? (
             <p className="text-sm text-text-muted">Loading organization settings…</p>
@@ -2062,9 +1999,7 @@ export function OrgSettingsPage({
               )}
             </>
           )}
-        </div>
-      </div>
-    </div>
+    </SettingsShellLayout>
   );
 }
 

@@ -7,14 +7,13 @@ import {
   type ReactNode,
 } from "react";
 import {
-  AlertBanner,
   ApiError,
   Badge,
   Button,
   EmptyState,
   Panel,
-  ResponsiveDrawer,
   SelectMenu,
+  SettingsShellLayout,
   encodePathSegments,
   formatDocumentTitle,
   useAuth,
@@ -25,6 +24,7 @@ import {
   type RepoVisibility,
   type RequiredCheck,
   type SelectMenuOption,
+  type SettingsNavSection,
   type StackMergeMode,
   type UpdateRepositoryInput,
 } from "@stravin/ui";
@@ -282,7 +282,12 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+const SETTINGS_SECTIONS: SettingsNavSection[] = NAV_GROUPS.flatMap((g) =>
+  g.items.map((item) => ({
+    ...item,
+    group: g.label,
+  })),
+);
 
 interface RepoFeaturesState {
   issues: boolean;
@@ -438,7 +443,6 @@ export function RepoSettingsPage({
   useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Repository Settings"));
 
   const [section, setSection] = useState<RepoSettingsSection>("general");
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -1289,95 +1293,29 @@ export function RepoSettingsPage({
     );
   }
 
-  const activeNavMeta =
-    ALL_NAV_ITEMS.find((item) => item.id === section) ?? ALL_NAV_ITEMS[0];
-
-  const sidebarNav = (
-    <nav aria-label="Repository settings navigation" className="space-y-1">
-      {NAV_GROUPS.map((group, groupIndex) => (
-        <div
-          key={group.id}
-          className={groupIndex > 0 ? "border-t border-border-subtle pt-3 mt-3" : ""}
-        >
-          {group.label && (
-            <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">
-              {group.label}
-            </p>
-          )}
-          <ul className="space-y-0.5">
-            {group.items.map((item) => {
-              const active = section === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSection(item.id);
-                      setDrawerOpen(false);
-                      setError(null);
-                      setStatusMsg(null);
-                    }}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-sm transition-colors ${
-                      active
-                        ? "border border-accent-fg/40 bg-accent-fg-subtle font-medium text-text-primary"
-                        : "border border-transparent text-text-muted hover:bg-surface-elevated/50 hover:text-text-primary"
-                    }`}
-                  >
-                    <span className={active ? "text-text-primary" : "text-text-muted"}>
-                      {item.icon}
-                    </span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
-  );
-
   const deleteTarget = repoId || savedRepoName;
 
   return (
-    <div className="w-full space-y-4">
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeNavMeta?.label} ▾
-        </Button>
-        {repoId && <Badge variant="neutral">{repoId}</Badge>}
-      </div>
-
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Repository Settings"
-      >
-        {sidebarNav}
-      </ResponsiveDrawer>
-
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <aside className="hidden w-60 shrink-0 lg:block">
-          <div className="sticky top-4">{sidebarNav}</div>
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-6">
-          <header className="border-b border-border-subtle pb-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="font-display text-xl font-semibold text-text-primary">
-                {activeNavMeta?.label}
-              </h1>
-              <div className="flex items-center gap-2">
-                {archived && <Badge variant="warning">Archived</Badge>}
-                <Badge variant="neutral">{savedVisibility}</Badge>
-              </div>
-            </div>
-            <p className="mt-1 text-xs text-text-muted">{activeNavMeta?.description}</p>
-          </header>
-
-          {error && <AlertBanner variant="error">{error}</AlertBanner>}
-          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
+    <SettingsShellLayout
+      drawerTitle="Repository Settings"
+      navLabel="Repository settings navigation"
+      sections={SETTINGS_SECTIONS}
+      activeSection={section}
+      onSelectSection={(id) => {
+        setSection(id as RepoSettingsSection);
+        setError(null);
+        setStatusMsg(null);
+      }}
+      mobileBadge={repoId ? <Badge variant="neutral">{repoId}</Badge> : undefined}
+      headerBadges={
+        <>
+          {archived && <Badge variant="warning">Archived</Badge>}
+          <Badge variant="neutral">{savedVisibility}</Badge>
+        </>
+      }
+      error={error}
+      statusMessage={statusMsg}
+    >
 
           {section === "general" && (
             <div className="space-y-8">
@@ -2696,9 +2634,7 @@ export function RepoSettingsPage({
               )}
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </SettingsShellLayout>
   );
 }
 
