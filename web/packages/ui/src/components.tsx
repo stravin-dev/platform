@@ -18,11 +18,11 @@ export function StravinMark({ className = "h-6 w-6" }: { className?: string }) {
     >
       <path
         d="M 67 6 H 32 L 8 24 V 45 L 40 69 H 60 L 65 65.25 L 24 34.5 L 38 24 H 67 Z"
-        fill="#64C5B9"
+        fill="var(--color-mark-top, #64C5B9)"
       />
       <path
         d="M 40 31 H 60 L 92 55 V 76 L 68 94 H 8 V 76 H 62 L 76 65.5 L 35 34.75 Z"
-        fill="#2A9D8F"
+        fill="var(--color-mark-bottom, #2A9D8F)"
       />
       <rect x="74" y="6" width="18" height="18" fill="#E06D53" />
     </svg>
@@ -44,7 +44,7 @@ const BADGE_CLASSES: Record<BadgeVariant, string> = {
   neutral: "border-border-subtle bg-surface-elevated/70 text-text-muted",
   core: "border-strata-teal/40 bg-strata-teal/15 text-link",
   review: "border-accent-review/40 bg-accent-review/15 text-accent-review",
-  run: "border-accent-fg/40 bg-accent-fg-subtle text-accent-fg",
+  run: "border-accent-run/40 bg-accent-run/15 text-accent-run",
   index: "border-accent-index/40 bg-accent-index/15 text-accent-index",
   gate: "border-accent-gate/40 bg-accent-gate/15 text-accent-gate",
   success: "border-strata-teal/40 bg-strata-teal/15 text-link",

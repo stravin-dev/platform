@@ -98,7 +98,7 @@ describe("Calm teal/blue highlights and distinct danger tokens (#289)", () => {
     expect(dangerBtn).not.toHaveClass("bg-btn-primary-bg", "text-accent-fg");
 
     const runBadge = screen.getByText("Run Badge");
-    expect(runBadge).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle", "text-accent-fg");
+    expect(runBadge).toHaveClass("border-accent-run/40", "bg-accent-run/15", "text-accent-run");
     expect(runBadge).not.toHaveClass("text-danger-fg");
 
     const dangerBadge = screen.getByText("Danger Badge");

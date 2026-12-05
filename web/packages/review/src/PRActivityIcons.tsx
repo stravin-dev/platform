@@ -37,12 +37,12 @@ export function resolveActivityIconKind(item: OverviewActivityItem): PRActivityI
 
 const BADGE_CLASSES: Record<PRActivityIconKind, string> = {
   commit: "text-text-muted",
-  opened: "border border-emerald-500/25 bg-emerald-500/15 text-emerald-500",
-  reopened: "border border-emerald-500/25 bg-emerald-500/15 text-emerald-500",
-  merged: "border border-purple-500/25 bg-purple-500/15 text-purple-500",
-  closed: "border border-rose-500/25 bg-rose-500/15 text-rose-500",
-  "review-approved": "border border-emerald-500/25 bg-emerald-500/15 text-emerald-500",
-  "review-changes-requested": "border border-rose-500/25 bg-rose-500/15 text-rose-500",
+  opened: "border border-status-success/25 bg-status-success/15 text-status-success",
+  reopened: "border border-status-success/25 bg-status-success/15 text-status-success",
+  merged: "border border-status-merged/25 bg-status-merged/15 text-status-merged",
+  closed: "border border-status-danger/25 bg-status-danger/15 text-status-danger",
+  "review-approved": "border border-status-success/25 bg-status-success/15 text-status-success",
+  "review-changes-requested": "border border-status-danger/25 bg-status-danger/15 text-status-danger",
   "review-commented": "border border-border-subtle bg-surface-elevated text-text-muted",
 };
 

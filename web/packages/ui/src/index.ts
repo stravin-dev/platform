@@ -347,6 +347,12 @@ export {
 } from "./MarkdownEditor";
 
 export {
+  UnderlineTabs,
+  type UnderlineTabItem,
+  type UnderlineTabsProps,
+} from "./UnderlineTabs";
+
+export {
   DOCUMENT_TITLE_SEPARATOR,
   DOCUMENT_TITLE_SUFFIX,
   formatDocumentTitle,

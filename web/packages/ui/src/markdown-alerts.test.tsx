@@ -8,11 +8,11 @@ import {
 
 describe("MarkdownContent & GitHub Alert admonitions", () => {
   it.each([
-    ["NOTE", "note", "Note", "border-blue-500", "text-blue-500"],
-    ["TIP", "tip", "Tip", "border-emerald-500", "text-emerald-500"],
-    ["IMPORTANT", "important", "Important", "border-purple-500", "text-purple-500"],
-    ["WARNING", "warning", "Warning", "border-amber-500", "text-amber-500"],
-    ["CAUTION", "caution", "Caution", "border-rose-500", "text-rose-500"],
+    ["NOTE", "note", "Note", "border-status-info", "text-status-info"],
+    ["TIP", "tip", "Tip", "border-status-success", "text-status-success"],
+    ["IMPORTANT", "important", "Important", "border-status-merged", "text-status-merged"],
+    ["WARNING", "warning", "Warning", "border-status-warning", "text-status-warning"],
+    ["CAUTION", "caution", "Caution", "border-status-danger", "text-status-danger"],
   ] as const)(
     "renders > [!%s] as a styled %s alert callout",
     (tag, expectedType, expectedTitle, borderClass, titleClass) => {

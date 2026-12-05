@@ -402,7 +402,7 @@ export function StandardCommentCard({
                       setActionError(null);
                       setConfirmingDelete(true);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-red-400 hover:bg-red-500/10"
+                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs text-status-danger hover:bg-status-danger/10"
                   >
                     <TrashIcon />
                     <span>Delete</span>
@@ -418,7 +418,7 @@ export function StandardCommentCard({
         <div
           role="alertdialog"
           aria-label="Confirm delete comment"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-danger/40 bg-status-danger/10 px-3 py-2 text-xs"
         >
           <span className="text-text-primary">Delete this comment? This cannot be undone.</span>
           <div className="flex items-center gap-2">
@@ -434,7 +434,7 @@ export function StandardCommentCard({
               type="button"
               disabled={isBusy}
               onClick={() => void handleConfirmDelete()}
-              className="cursor-pointer rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="cursor-pointer rounded-md bg-status-danger-emphasis px-2.5 py-1 text-xs font-semibold text-white hover:bg-status-danger disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submittingAction ? "Deleting…" : "Confirm delete"}
             </button>

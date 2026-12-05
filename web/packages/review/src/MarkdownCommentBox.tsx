@@ -177,7 +177,7 @@ export function MarkdownCommentBox({
         <button
           type="submit"
           disabled={!canSubmit || isBusy}
-          className="cursor-pointer rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="cursor-pointer rounded-md bg-status-success-emphasis px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-status-success disabled:cursor-not-allowed disabled:opacity-50"
         >
           {submitting ? pendingLabel : submitLabel}
         </button>

@@ -217,7 +217,7 @@ function highlightCodeLine(line: string, lineKey: string): ReactNode[] {
       );
     } else if (/^\d/.test(token)) {
       out.push(
-        <span key={key} className="text-amber-500">
+        <span key={key} className="text-status-warning">
           {token}
         </span>,
       );
@@ -460,12 +460,12 @@ export function FileBlameViewer({
                     <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border-subtle/70 pt-2 font-mono text-[11px]">
                       <div className="flex items-center gap-1.5">
                         {commit.additions !== undefined && (
-                          <span className="font-semibold text-emerald-500">
+                          <span className="font-semibold text-status-success">
                             +{commit.additions}
                           </span>
                         )}
                         {commit.deletions !== undefined && (
-                          <span className="font-semibold text-rose-500">
+                          <span className="font-semibold text-status-danger">
                             -{commit.deletions}
                           </span>
                         )}

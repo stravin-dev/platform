@@ -203,9 +203,9 @@ function BannerStatusIcon({ kind }: { kind: BannerKind }) {
     return (
       <span
         aria-hidden="true"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500/15"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-success/15"
       >
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-white">
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-status-success-emphasis text-white">
           <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
             <path
               d="M3.5 8.2 6.5 11.2 12.5 4.8"
@@ -224,9 +224,9 @@ function BannerStatusIcon({ kind }: { kind: BannerKind }) {
     return (
       <span
         aria-hidden="true"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500/15"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-warning/15"
       >
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-white">
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-status-warning-emphasis text-white">
           <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
             <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.75" />
             <path
@@ -246,9 +246,9 @@ function BannerStatusIcon({ kind }: { kind: BannerKind }) {
     return (
       <span
         aria-hidden="true"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-500/15"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-danger/15"
       >
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-600 text-white">
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-status-danger-emphasis text-white">
           <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
             <path
               d="M5 5l6 6M11 5l-6 6"
@@ -266,9 +266,9 @@ function BannerStatusIcon({ kind }: { kind: BannerKind }) {
     return (
       <span
         aria-hidden="true"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-purple-500/15"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-merged/15"
       >
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-purple-600 text-white">
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-status-merged-emphasis text-white">
           <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
             <circle cx="5" cy="4.5" r="1.5" stroke="currentColor" strokeWidth="1.6" />
             <circle cx="5" cy="11.5" r="1.5" stroke="currentColor" strokeWidth="1.6" />
@@ -288,9 +288,9 @@ function BannerStatusIcon({ kind }: { kind: BannerKind }) {
   return (
     <span
       aria-hidden="true"
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-500/15"
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-danger/15"
     >
-      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-600/90 text-white">
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-status-danger-emphasis/90 text-white">
         <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5">
           <path
             d="M5 5l6 6M11 5l-6 6"
@@ -370,7 +370,7 @@ function SegmentedProgressBar({
 function CheckRowIcon({ outcome }: { outcome: CheckOutcome }) {
   if (outcome === "passed") {
     return (
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-emerald-500">
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-status-success">
         <path
           d="M3.5 8.5 6.5 11.5 12.5 4.5"
           stroke="currentColor"
@@ -383,7 +383,7 @@ function CheckRowIcon({ outcome }: { outcome: CheckOutcome }) {
   }
   if (outcome === "failed") {
     return (
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-rose-500">
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="h-4 w-4 shrink-0 text-status-danger">
         <path
           d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"
           stroke="currentColor"
@@ -397,7 +397,7 @@ function CheckRowIcon({ outcome }: { outcome: CheckOutcome }) {
     return (
       <span
         aria-hidden="true"
-        className="inline-block h-3 w-3 shrink-0 rounded-full bg-amber-400 ring-2 ring-amber-400/25"
+        className="inline-block h-3 w-3 shrink-0 rounded-full bg-status-warning ring-2 ring-status-warning/25"
       />
     );
   }
@@ -454,9 +454,9 @@ export function PRStatusSummaryCard({
 
   const checksSegments = useMemo<ProgressSegment[]>(
     () => [
-      { id: "passed", count: checkCounts.passed, className: "bg-emerald-500" },
-      { id: "pending", count: checkCounts.pending, className: "bg-amber-400" },
-      { id: "failed", count: checkCounts.failed, className: "bg-rose-500" },
+      { id: "passed", count: checkCounts.passed, className: "bg-status-success" },
+      { id: "pending", count: checkCounts.pending, className: "bg-status-warning" },
+      { id: "failed", count: checkCounts.failed, className: "bg-status-danger" },
       { id: "neutral", count: checkCounts.neutral, className: "bg-text-muted/40" },
     ],
     [checkCounts],
@@ -473,8 +473,8 @@ export function PRStatusSummaryCard({
 
   const commentsSegments = useMemo<ProgressSegment[]>(
     () => [
-      { id: "resolved", count: commentSummary.resolvedCount, className: "bg-emerald-500" },
-      { id: "unresolved", count: commentSummary.unresolvedCount, className: "bg-amber-400" },
+      { id: "resolved", count: commentSummary.resolvedCount, className: "bg-status-success" },
+      { id: "unresolved", count: commentSummary.unresolvedCount, className: "bg-status-warning" },
     ],
     [commentSummary],
   );
@@ -522,7 +522,7 @@ export function PRStatusSummaryCard({
               type="button"
               disabled={merging || pr.needs_rebase}
               onClick={onMerge}
-              className="shrink-0 cursor-pointer rounded-md border border-emerald-400/20 bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="shrink-0 cursor-pointer rounded-md border border-status-success/25 bg-status-success-emphasis px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-status-success disabled:cursor-not-allowed disabled:opacity-50"
             >
               Merge pull request
             </button>
@@ -655,7 +655,7 @@ export function PRStatusSummaryCard({
                       <span
                         aria-hidden="true"
                         className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                          thread.resolved ? "bg-emerald-500" : "bg-amber-400"
+                          thread.resolved ? "bg-status-success" : "bg-status-warning"
                         }`}
                       />
                       <span className="shrink-0 font-mono font-medium text-text-primary">
