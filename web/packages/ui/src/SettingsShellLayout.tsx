@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertBanner } from "./AlertBanner";
-import { Button, ResponsiveDrawer } from "./components";
+import { Button } from "./components";
 
 export interface SettingsNavSection {
   id: string;
@@ -68,6 +68,18 @@ export function SettingsShellLayout({
     setDrawerOpen(false);
   };
 
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
+
   const sidebarNav = (
     <nav aria-label={resolvedNavLabel} className="space-y-1">
       {groups.map((group, groupIndex) => (
@@ -118,39 +130,60 @@ export function SettingsShellLayout({
   );
 
   return (
-    <div className="w-full space-y-4">
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeMeta?.label} ▾
-        </Button>
-        {mobileBadge}
+    <div className="@container relative w-full min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 @4xl:hidden">
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-expanded={drawerOpen}
+          aria-haspopup="dialog"
+          className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-left text-sm font-medium text-text-primary transition-colors hover:bg-surface-elevated"
+        >
+          <span className="truncate">Section: {activeMeta?.label}</span>
+          <span aria-hidden="true" className="shrink-0 text-xs text-text-muted">
+            ▾
+          </span>
+        </button>
+        {mobileBadge && <div className="shrink-0">{mobileBadge}</div>}
       </div>
 
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title={drawerTitle}
-      >
-        {sidebarNav}
-      </ResponsiveDrawer>
+      {drawerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={drawerTitle}
+          className="fixed inset-0 z-50 flex flex-col bg-surface text-text-primary @4xl:hidden"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+            <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(false)}>
+              ← Back
+            </Button>
+            <span className="min-w-0 truncate font-display text-sm font-semibold text-text-primary">
+              {drawerTitle}
+            </span>
+            <span className="w-14 shrink-0" aria-hidden="true" />
+          </div>
+          <div className="flex-1 overflow-y-auto p-4">{sidebarNav}</div>
+        </div>
+      )}
 
-      <div className="grid w-full gap-6 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="hidden lg:block">
+      <div className="grid w-full min-w-0 gap-6 @4xl:grid-cols-[220px_minmax(0,1fr)] @6xl:grid-cols-[240px_minmax(0,1fr)]">
+        <aside className="hidden min-w-0 @4xl:block">
           <div className="sticky top-4">{sidebarNav}</div>
         </aside>
 
         <div className="min-w-0 space-y-6">
           <div className="border-b border-border-subtle pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="font-display text-xl font-semibold text-text-primary">
+              <h1 className="min-w-0 break-words font-display text-xl font-semibold text-text-primary">
                 {activeMeta?.label}
               </h1>
               {headerBadges && (
-                <div className="flex items-center gap-2">{headerBadges}</div>
+                <div className="flex flex-wrap items-center gap-2">{headerBadges}</div>
               )}
             </div>
             {activeMeta?.description && (
-              <p className="mt-1 text-xs text-text-muted">
+              <p className="mt-1 break-words text-xs text-text-muted">
                 {activeMeta.description}
               </p>
             )}

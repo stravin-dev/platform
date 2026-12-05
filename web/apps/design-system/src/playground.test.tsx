@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isValidThemeMessage,
@@ -124,10 +124,40 @@ describe("@stravin/design-system bridge and modes", () => {
 
     const mobileButton = screen.getByRole("button", { name: "Mobile 390px" });
     fireEvent.click(mobileButton);
-    expect(screen.getByTestId("story-viewport-frame")).toHaveAttribute(
-      "data-viewport",
-      "mobile",
-    );
+    const frame = screen.getByTestId("story-viewport-frame");
+    expect(frame).toHaveAttribute("data-viewport", "mobile");
+    expect(frame).toHaveClass("@container", "relative", "overflow-x-hidden");
+  });
+
+  it("opens catalog overlay on mobile/tablet, closes on Back/Escape without switching, and closes on story pick", () => {
+    render(<PlaygroundApp initialSearch="?story=button" />);
+    const root = screen.getByTestId("playground-catalog-root");
+    expect(root).toHaveAttribute("data-story-id", "button");
+
+    const trigger = screen.getByRole("button", { name: /Stories: Button/i });
+    expect(screen.queryByRole("dialog", { name: "Stories" })).not.toBeInTheDocument();
+
+    // Open overlay and close via Back without changing story
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Stories" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Back/i }));
+    expect(screen.queryByRole("dialog", { name: "Stories" })).not.toBeInTheDocument();
+    expect(root).toHaveAttribute("data-story-id", "button");
+
+    // Open overlay and close via Escape without changing story
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Stories" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Stories" })).not.toBeInTheDocument();
+    expect(root).toHaveAttribute("data-story-id", "button");
+
+    // Open overlay and select a story -> switches story AND closes overlay
+    fireEvent.click(trigger);
+    const openDialog = screen.getByRole("dialog", { name: "Stories" });
+    fireEvent.click(within(openDialog).getByRole("button", { name: "TwoColumnFilterLayout & FilterSidebar" }));
+    expect(root).toHaveAttribute("data-story-id", "two-column-filter-layout");
+    expect(screen.queryByRole("dialog", { name: "Stories" })).not.toBeInTheDocument();
   });
 
   it("emits stravin-story:resize messages when embedded inside a parent frame", () => {

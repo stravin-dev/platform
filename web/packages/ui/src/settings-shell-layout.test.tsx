@@ -88,9 +88,9 @@ describe("SettingsShellLayout", () => {
     expect(onSelectSection).toHaveBeenCalledWith("members");
   });
 
-  it("opens and closes the mobile drawer when selecting a section", () => {
+  it("opens overlay from trigger, closes without selecting on Back/Escape, and closes on selection", () => {
     const onSelectSection = vi.fn();
-    const { container } = render(
+    render(
       <SettingsShellLayout
         drawerTitle="Team settings"
         navLabel="Team settings navigation"
@@ -104,19 +104,34 @@ describe("SettingsShellLayout", () => {
     );
 
     expect(screen.getByText("stravin-auth")).toBeInTheDocument();
-    const dialog = container.querySelector("dialog");
+    expect(screen.queryByRole("dialog", { name: "Team settings" })).not.toBeInTheDocument();
+
+    const trigger = screen.getByRole("button", { name: /Section: General/ });
+
+    // Open overlay and close via Back without changing section
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Team settings" });
     expect(dialog).toBeInTheDocument();
-    expect(dialog).toHaveClass("hidden");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Back/i }));
+    expect(screen.queryByRole("dialog", { name: "Team settings" })).not.toBeInTheDocument();
+    expect(onSelectSection).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Section: General/ }));
-    expect(dialog).toHaveClass("flex");
+    // Open overlay and close via Escape without changing section
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Team settings" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Team settings" })).not.toBeInTheDocument();
+    expect(onSelectSection).not.toHaveBeenCalled();
 
-    const drawerNav = within(dialog!).getByRole("navigation", {
+    // Open overlay and select a section -> invokes callback and closes overlay
+    fireEvent.click(trigger);
+    const openDialog = screen.getByRole("dialog", { name: "Team settings" });
+    const drawerNav = within(openDialog).getByRole("navigation", {
       name: "Team settings navigation",
     });
     fireEvent.click(within(drawerNav).getByRole("button", { name: /Webhooks/ }));
     expect(onSelectSection).toHaveBeenCalledWith("webhooks");
-    expect(dialog).toHaveClass("hidden");
+    expect(screen.queryByRole("dialog", { name: "Team settings" })).not.toBeInTheDocument();
   });
 
   it("renders error and statusMessage via AlertBanner", () => {

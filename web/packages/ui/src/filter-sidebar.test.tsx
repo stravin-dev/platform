@@ -77,7 +77,7 @@ describe("FilterSidebar", () => {
 });
 
 describe("TwoColumnFilterLayout", () => {
-  it("renders a div with canonical grid classes when ariaLabel is omitted", () => {
+  it("renders a container-query div and canonical responsive grid when ariaLabel is omitted", () => {
     render(
       <TwoColumnFilterLayout
         data-testid="two-col-div"
@@ -90,7 +90,14 @@ describe("TwoColumnFilterLayout", () => {
 
     const layout = screen.getByTestId("two-col-div");
     expect(layout.tagName).toBe("DIV");
-    expect(layout).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[220px_minmax(0,1fr)]", "mt-2");
+    expect(layout).toHaveClass("@container", "relative", "w-full", "min-w-0", "mt-2");
+    expect(layout.querySelector(".grid")).toHaveClass(
+      "grid",
+      "w-full",
+      "min-w-0",
+      "gap-6",
+      "@4xl:grid-cols-[220px_minmax(0,1fr)]",
+    );
     expect(within(layout).getByRole("complementary", { name: "Filters" })).toBeInTheDocument();
     expect(within(layout).getByText("Main")).toBeInTheDocument();
   });
@@ -107,6 +114,64 @@ describe("TwoColumnFilterLayout", () => {
 
     const region = screen.getByRole("region", { name: "Organization repositories" });
     expect(region.tagName).toBe("SECTION");
-    expect(region).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[220px_minmax(0,1fr)]");
+    expect(region).toHaveClass("@container", "relative", "w-full", "min-w-0");
+    expect(region.querySelector(".grid")).toHaveClass(
+      "grid",
+      "w-full",
+      "min-w-0",
+      "gap-6",
+      "@4xl:grid-cols-[220px_minmax(0,1fr)]",
+    );
+  });
+
+  it("opens overlay from trigger, closes without selecting on Back/Escape, and auto-closes on selection", () => {
+    const onSelect = vi.fn();
+    render(
+      <TwoColumnFilterLayout
+        sidebarTitle="Filters"
+        sidebar={
+          <FilterSidebar
+            ariaLabel="Notification filters"
+            activeId="unread"
+            onSelect={onSelect}
+            groups={[
+              {
+                items: [
+                  { id: "unread", label: "Unread", count: 6 },
+                  { id: "mentions", label: "Mentions", count: 2 },
+                ],
+              },
+            ]}
+          />
+        }
+      >
+        <div>Content</div>
+      </TwoColumnFilterLayout>,
+    );
+
+    const trigger = screen.getByRole("button", { name: /Filters: Unread/i });
+    expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument();
+
+    // Open overlay and close via Back without changing selection
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Filters" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Back/i }));
+    expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Open overlay and close via Escape without changing selection
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Open overlay and select an option -> calls onSelect AND closes overlay
+    fireEvent.click(trigger);
+    const openDialog = screen.getByRole("dialog", { name: "Filters" });
+    fireEvent.click(within(openDialog).getByRole("button", { name: /Mentions\s*2/i }));
+    expect(onSelect).toHaveBeenCalledWith("mentions");
+    expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument();
   });
 });

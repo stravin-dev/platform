@@ -209,7 +209,7 @@ function TypographySpacingStory() {
           <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-text-muted">
             Card Padding & Border Radius
           </h3>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
             {[
               { label: "Controls", token: "rounded-md (6px)", cls: "rounded-md p-3" },
               { label: "Panels / Cards", token: "rounded-lg (8px)", cls: "rounded-lg p-4" },
@@ -218,7 +218,7 @@ function TypographySpacingStory() {
             ].map((item) => (
               <div
                 key={item.label}
-                className={`border border-border-subtle bg-surface text-center ${item.cls} ${
+                className={`flex flex-col items-center justify-center border border-border-subtle bg-surface text-center ${item.cls} ${
                   showGuides ? "ring-1 ring-inset ring-strata-teal/35" : ""
                 }`}
               >
