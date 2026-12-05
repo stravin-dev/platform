@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
-  AlertBanner,
   ApiError,
   AvatarUploader,
   Badge,
@@ -8,8 +7,8 @@ import {
   CopyButton,
   EmptyState,
   Panel,
-  ResponsiveDrawer,
   SelectMenu,
+  SettingsShellLayout,
   isWebAuthnSupported,
   runPasskeyRegistration,
   useAuth,
@@ -19,6 +18,7 @@ import {
   type RequiredCheck,
   type SSHPublicKey,
   type SelectMenuOption,
+  type SettingsNavSection,
   type StackMergeMode,
   type UserProfileView,
 } from "@stravin/ui";
@@ -44,16 +44,16 @@ type SettingsSection =
   | "sso"
   | "security";
 
-const SECTIONS: { id: SettingsSection; label: string; blurb: string }[] = [
-  { id: "profile", label: "Profile & Avatar", blurb: "Custom avatar image & deterministic gradient mesh" },
-  { id: "ssh", label: "SSH Keys", blurb: "Git transport auth & SSH commit signing" },
-  { id: "gpg", label: "GPG Keys", blurb: "OpenPGP public keys for Verified badges" },
-  { id: "pats", label: "Personal Access Tokens", blurb: "Scoped strv_pat_ credentials" },
-  { id: "branches", label: "Branches & Gate", blurb: "Branch protection rules & Merge Queue policy" },
-  { id: "webhooks", label: "Webhooks & DLQ", blurb: "HMAC-SHA256 endpoints & failed delivery replay" },
-  { id: "notifications", label: "Notifications", blurb: "Channels, quiet hours & digest cadence" },
-  { id: "sso", label: "Enterprise SSO & SCIM", blurb: "Google OIDC, Native OIDC, WorkOS & SCIM 2.0" },
-  { id: "security", label: "Auth & Security", blurb: "Passkeys (WebAuthn), Argon2id & sessions" },
+const SECTIONS: SettingsNavSection[] = [
+  { id: "profile", label: "Profile & Avatar", description: "Custom avatar image & deterministic gradient mesh" },
+  { id: "ssh", label: "SSH Keys", description: "Git transport auth & SSH commit signing" },
+  { id: "gpg", label: "GPG Keys", description: "OpenPGP public keys for Verified badges" },
+  { id: "pats", label: "Personal Access Tokens", description: "Scoped strv_pat_ credentials" },
+  { id: "branches", label: "Branches & Gate", description: "Branch protection rules & Merge Queue policy" },
+  { id: "webhooks", label: "Webhooks & DLQ", description: "HMAC-SHA256 endpoints & failed delivery replay" },
+  { id: "notifications", label: "Notifications", description: "Channels, quiet hours & digest cadence" },
+  { id: "sso", label: "Enterprise SSO & SCIM", description: "Google OIDC, Native OIDC, WorkOS & SCIM 2.0" },
+  { id: "security", label: "Auth & Security", description: "Passkeys (WebAuthn), Argon2id & sessions" },
 ];
 
 const PAT_SCOPES = [
@@ -72,7 +72,6 @@ export interface SettingsPageProps {
 export function SettingsPage({ repoId }: SettingsPageProps) {
   const { session, client, refresh, openAuthModal, signOut } = useAuth();
   const [section, setSection] = useState<SettingsSection>("ssh");
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [userProfile, setUserProfile] = useState<UserProfileView | null>(null);
   const [sshKeys, setSshKeys] = useState<SSHPublicKey[]>([]);
@@ -347,77 +346,22 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
     );
   }
 
-  const navItems = (
-    <ul className="space-y-1">
-      {SECTIONS.map((item) => {
-        const active = section === item.id;
-        return (
-          <li key={item.id}>
-            <button
-              type="button"
-              onClick={() => {
-                setSection(item.id);
-                setDrawerOpen(false);
-                setError(null);
-                setStatusMsg(null);
-              }}
-              aria-current={active ? "page" : undefined}
-              className={`w-full cursor-pointer rounded-md border px-3 py-2 text-left transition-colors ${
-                active
-                  ? "border-strata-teal/50 bg-strata-teal/15 text-text-primary"
-                  : "border-transparent text-text-muted hover:bg-surface-elevated/40 hover:text-text-primary"
-              }`}
-            >
-              <div className="text-sm font-medium">{item.label}</div>
-              <div className="text-[11px] opacity-75">{item.blurb}</div>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  const activeSectionMeta = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
-
   return (
-    <div className="w-full space-y-4">
-      <div className="flex items-center justify-between lg:hidden">
-        <Button size="sm" variant="ghost" onClick={() => setDrawerOpen(true)}>
-          Section: {activeSectionMeta?.label} ▾
-        </Button>
-        <Badge variant="core">stravin-auth</Badge>
-      </div>
-
-      <ResponsiveDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Settings"
-      >
-        {navItems}
-      </ResponsiveDrawer>
-
-      <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)] 2xl:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="hidden lg:block" aria-label="Settings navigation">
-          <div className="sticky top-4 rounded-lg border border-border-subtle bg-surface p-3">
-            <p className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-              Account Settings
-            </p>
-            {navItems}
-          </div>
-        </aside>
-
-        <div className="min-w-0 space-y-4">
-          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
-            <div>
-              <h1 className="font-display text-lg font-semibold text-text-primary">
-                {activeSectionMeta?.label}
-              </h1>
-              <p className="text-xs text-text-muted">{activeSectionMeta?.blurb}</p>
-            </div>
-            <Badge variant="core">Standalone Active</Badge>
-          </header>
-          {error && <AlertBanner variant="error">{error}</AlertBanner>}
-          {statusMsg && <AlertBanner variant="success">{statusMsg}</AlertBanner>}
+    <SettingsShellLayout
+      drawerTitle="Settings"
+      navLabel="Settings navigation"
+      sections={SECTIONS}
+      activeSection={section}
+      onSelectSection={(id) => {
+        setSection(id as SettingsSection);
+        setError(null);
+        setStatusMsg(null);
+      }}
+      mobileBadge={<Badge variant="core">stravin-auth</Badge>}
+      headerBadges={<Badge variant="core">Standalone Active</Badge>}
+      error={error}
+      statusMessage={statusMsg}
+    >
 
           {section === "profile" && session.username && (
             <Panel title="Avatar">
@@ -996,9 +940,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
               </Panel>
             </>
           )}
-        </div>
-      </div>
-    </div>
+    </SettingsShellLayout>
   );
 }
 
