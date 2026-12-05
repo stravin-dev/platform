@@ -20,9 +20,24 @@
   /* Multi-Layer Product Accents */
   --color-accent-core: #2A9D8F;
   --color-accent-review: #5B8DEF;
-  --color-accent-run: #38BDF8;
+  --color-accent-run: #E06D53;
   --color-accent-index: #D4A34B;
   --color-accent-gate: #7A8B99;
+
+  /* StravinMark WCAG AA Fills (Dark defaults) */
+  --color-mark-top: #64C5B9;
+  --color-mark-bottom: #2A9D8F;
+
+  /* Semantic Status Tokens (Dark defaults) */
+  --color-status-success: #34D399;
+  --color-status-success-emphasis: #059669;
+  --color-status-warning: #FBBF24;
+  --color-status-warning-emphasis: #D97706;
+  --color-status-danger: #FB7185;
+  --color-status-danger-emphasis: #E11D48;
+  --color-status-info: #60A5FA;
+  --color-status-merged: #A78BFA;
+  --color-status-merged-emphasis: #7C3AED;
 
   /* Semantic Theme Tokens (Dark defaults — aligned to Zensical slate scheme) */
   --color-canvas: #0E1116;
@@ -79,6 +94,17 @@
   --color-heatmap-3: #2A9D8F;
   --color-heatmap-4: #64C5B9;
   --color-heatmap-border: rgba(255, 255, 255, 0.05);
+  --color-mark-top: #64C5B9;
+  --color-mark-bottom: #2A9D8F;
+  --color-status-success: #34D399;
+  --color-status-success-emphasis: #059669;
+  --color-status-warning: #FBBF24;
+  --color-status-warning-emphasis: #D97706;
+  --color-status-danger: #FB7185;
+  --color-status-danger-emphasis: #E11D48;
+  --color-status-info: #60A5FA;
+  --color-status-merged: #A78BFA;
+  --color-status-merged-emphasis: #7C3AED;
 
   /* Conventional Commit Type Pill Tokens (Dark defaults) */
   --cc-fix-bg: rgba(244, 63, 94, 0.16);
@@ -127,10 +153,10 @@
   accent-color: var(--color-abyss-teal);
 
   --color-canvas: #F7F6F2;
-  --color-surface: #FFFFFF;
-  --color-surface-elevated: #EAE7DF;
-  --color-border-subtle: #E5E3DC;
-  --color-text-primary: #161B22;
+  --color-surface: #EAE7DF;
+  --color-surface-elevated: #D5D0C5;
+  --color-border-subtle: #D5D0C5;
+  --color-text-primary: #14181F;
   --color-text-muted: #525C68;
   --color-link: #1C6E66;
   --color-accent-fg: #1C6E66;
@@ -147,6 +173,17 @@
   --color-heatmap-3: #2A9D8F;
   --color-heatmap-4: #1C6E66;
   --color-heatmap-border: rgba(20, 24, 31, 0.08);
+  --color-mark-top: #2A9D8F;
+  --color-mark-bottom: #1C6E66;
+  --color-status-success: #047857;
+  --color-status-success-emphasis: #047857;
+  --color-status-warning: #B45309;
+  --color-status-warning-emphasis: #B45309;
+  --color-status-danger: #BE123C;
+  --color-status-danger-emphasis: #BE123C;
+  --color-status-info: #1D4ED8;
+  --color-status-merged: #6D28D9;
+  --color-status-merged-emphasis: #6D28D9;
 
   /* Conventional Commit Type Pill Tokens (Light mode) */
   --cc-fix-bg: rgba(225, 29, 72, 0.10);
@@ -196,10 +233,10 @@
     accent-color: var(--color-abyss-teal);
 
     --color-canvas: #F7F6F2;
-    --color-surface: #FFFFFF;
-    --color-surface-elevated: #EAE7DF;
-    --color-border-subtle: #E5E3DC;
-    --color-text-primary: #161B22;
+    --color-surface: #EAE7DF;
+    --color-surface-elevated: #D5D0C5;
+    --color-border-subtle: #D5D0C5;
+    --color-text-primary: #14181F;
     --color-text-muted: #525C68;
     --color-link: #1C6E66;
     --color-accent-fg: #1C6E66;
@@ -216,6 +253,17 @@
     --color-heatmap-3: #2A9D8F;
     --color-heatmap-4: #1C6E66;
     --color-heatmap-border: rgba(20, 24, 31, 0.08);
+    --color-mark-top: #2A9D8F;
+    --color-mark-bottom: #1C6E66;
+    --color-status-success: #047857;
+    --color-status-success-emphasis: #047857;
+    --color-status-warning: #B45309;
+    --color-status-warning-emphasis: #B45309;
+    --color-status-danger: #BE123C;
+    --color-status-danger-emphasis: #BE123C;
+    --color-status-info: #1D4ED8;
+    --color-status-merged: #6D28D9;
+    --color-status-merged-emphasis: #6D28D9;
 
     --cc-fix-bg: rgba(225, 29, 72, 0.10);
     --cc-fix-border: rgba(225, 29, 72, 0.35);

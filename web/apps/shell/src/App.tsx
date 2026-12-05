@@ -20,6 +20,7 @@ import {
   StravinMark,
   ThemeProvider,
   ThemeToggle,
+  UnderlineTabs,
   buildCodePath,
   setPersistedRepoRef,
   useAuth,
@@ -1120,86 +1121,63 @@ function ShellLayout() {
 
         {/* Repository tab bar with product-layer 2px underlines */}
         {isRepoSurface && activeOrg && activeRepo && (
-          <nav
-            aria-label="Primary"
-            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
-          >
-            {repoNavTabs.map((item) => {
+          <UnderlineTabs
+            variant="nav"
+            ariaLabel="Primary"
+            activeId={activeRepoTab}
+            asLinks
+            className="border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
+            onSelect={(id) => {
+              const href = getRepoTabHref(id);
+              if (href) navigate(href);
+            }}
+            items={repoNavTabs.flatMap((item) => {
               const href = getRepoTabHref(item.id);
-              if (!href) return null;
-              return (
-                <a
-                  key={item.id}
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href)}
-                  aria-current={activeRepoTab === item.id ? "page" : undefined}
-                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                    activeRepoTab === item.id
-                      ? `${item.activeBorder} text-text-primary`
-                      : "border-transparent text-text-muted hover:text-accent-fg"
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
+              return href
+                ? [{ id: item.id, label: item.label, href, accentClass: item.activeBorder }]
+                : [];
             })}
-          </nav>
+          />
         )}
 
         {/* Organization tab bar matching repository header nav */}
         {isOrgSurface && activeOrg && (
-          <nav
-            aria-label="Primary"
-            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
-          >
-            {orgNavTabs.map((item) => {
+          <UnderlineTabs
+            variant="nav"
+            ariaLabel="Primary"
+            activeId={activeOrgTab}
+            asLinks
+            className="border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
+            onSelect={(id) => {
+              const href = getOrgTabHref(id);
+              if (href) navigate(href);
+            }}
+            items={orgNavTabs.flatMap((item) => {
               const href = getOrgTabHref(item.id);
-              if (!href) return null;
-              return (
-                <a
-                  key={item.id}
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href)}
-                  aria-current={activeOrgTab === item.id ? "page" : undefined}
-                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                    activeOrgTab === item.id
-                      ? `${item.activeBorder} text-text-primary`
-                      : "border-transparent text-text-muted hover:text-accent-fg"
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
+              return href
+                ? [{ id: item.id, label: item.label, href, accentClass: item.activeBorder }]
+                : [];
             })}
-          </nav>
+          />
         )}
 
         {/* User / People tab bar matching repository header nav */}
         {isUserSurface && activeUser && (
-          <nav
-            aria-label="Primary"
-            className="flex w-full items-center gap-1 overflow-x-auto border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
-          >
-            {userNavTabs.map((item) => {
+          <UnderlineTabs
+            variant="nav"
+            ariaLabel="Primary"
+            activeId={activeUserTab}
+            asLinks
+            className="border-t border-border-subtle/60 px-3 md:px-4 lg:px-5 2xl:px-6"
+            onSelect={(id) => {
+              const href = getUserTabHref(id);
+              if (href) navigate(href);
+            }}
+            items={userNavTabs.flatMap((item) => {
               const href = getUserTabHref(item.id);
-              if (!href) return null;
-              return (
-                <a
-                  key={item.id}
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href)}
-                  aria-current={activeUserTab === item.id ? "page" : undefined}
-                  className={`shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                    activeUserTab === item.id
-                      ? "border-strata-teal text-text-primary"
-                      : "border-transparent text-text-muted hover:text-accent-fg"
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
+              return href ? [{ id: item.id, label: item.label, href }] : [];
             })}
-          </nav>
+          />
         )}
       </header>
 

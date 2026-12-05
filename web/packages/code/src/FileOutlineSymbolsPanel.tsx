@@ -31,11 +31,11 @@ export interface FileOutlineSymbolsPanelProps {
 const SYMBOL_KIND_BADGE: Record<CodeSymbolKind, { label: string; className: string }> = {
   function: { label: "fn", className: "text-strata-teal" },
   method: { label: "m", className: "text-strata-teal" },
-  class: { label: "C", className: "text-amber-500" },
-  struct: { label: "S", className: "text-amber-500" },
+  class: { label: "C", className: "text-status-warning" },
+  struct: { label: "S", className: "text-status-warning" },
   interface: { label: "I", className: "text-link" },
   type: { label: "T", className: "text-link" },
-  enum: { label: "E", className: "text-amber-500" },
+  enum: { label: "E", className: "text-status-warning" },
   trait: { label: "Tr", className: "text-link" },
   module: { label: "M", className: "text-text-muted" },
   const: { label: "K", className: "text-text-muted" },
@@ -308,7 +308,7 @@ export function FileOutlineSymbolsPanel({
                           </span>
                           <span className="min-w-0 flex-1 truncate">
                             <span>{snippet.before}</span>
-                            <mark className="rounded-sm bg-amber-500/25 px-0.5 text-inherit">
+                            <mark className="rounded-sm bg-status-warning/25 px-0.5 text-inherit">
                               {snippet.match}
                             </mark>
                             <span>{snippet.after}</span>

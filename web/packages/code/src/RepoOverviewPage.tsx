@@ -18,6 +18,7 @@ import {
   ConventionalTitle,
   EmptyState,
   MarkdownContent,
+  UnderlineTabs,
   VerifiedBadge,
   apiClient,
   buildCodePath,
@@ -1492,30 +1493,17 @@ export function RepoOverviewPage({
             placeholder="Find a branch or tag…"
             className="w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-link"
           />
-          <div className="mt-2 flex border-b border-border-subtle text-xs">
-            <button
-              type="button"
-              onClick={() => setRefTab("branch")}
-              className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
-                refTab === "branch"
-                  ? "border-strata-teal text-text-primary"
-                  : "border-transparent text-text-muted"
-              }`}
-            >
-              Branches ({overview.branch_count})
-            </button>
-            <button
-              type="button"
-              onClick={() => setRefTab("tag")}
-              className={`flex-1 cursor-pointer border-b-2 py-1.5 font-medium ${
-                refTab === "tag"
-                  ? "border-strata-teal text-text-primary"
-                  : "border-transparent text-text-muted"
-              }`}
-            >
-              Tags ({overview.tag_count})
-            </button>
-          </div>
+          <UnderlineTabs
+            ariaLabel="Ref type"
+            activeId={refTab}
+            fullWidth
+            className="mt-2"
+            onSelect={setRefTab}
+            items={[
+              { id: "branch", label: `Branches (${overview.branch_count})` },
+              { id: "tag", label: `Tags (${overview.tag_count})` },
+            ]}
+          />
           <ul className="mt-2 max-h-52 space-y-0.5 overflow-y-auto">
             {filteredRefs.length === 0 ? (
               <li className="px-2 py-2 text-xs text-text-muted">No matching refs.</li>

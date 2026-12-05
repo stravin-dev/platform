@@ -21,6 +21,7 @@ import {
   MergeCommitIcon,
   Panel,
   ResponsiveDrawer,
+  UnderlineTabs,
   VerifiedBadge,
   buildCodePath,
   formatDocumentTitle,
@@ -224,7 +225,7 @@ function PullRequestClosedIcon() {
       aria-hidden="true"
       viewBox="0 0 16 16"
       fill="none"
-      className="h-3.5 w-3.5 shrink-0 text-rose-500"
+      className="h-3.5 w-3.5 shrink-0 text-status-danger"
     >
       <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
       <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
@@ -245,7 +246,7 @@ function PullRequestReopenIcon() {
       aria-hidden="true"
       viewBox="0 0 16 16"
       fill="none"
-      className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+      className="h-3.5 w-3.5 shrink-0 text-status-success"
     >
       <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
       <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" strokeWidth="1.5" />
@@ -1091,7 +1092,7 @@ export function PRDetailView({
                   <button
                     type="submit"
                     disabled={savingTitle || titleDraft.trim().length === 0}
-                    className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-status-success-emphasis px-3 text-xs font-semibold text-white transition-colors hover:bg-status-success disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <span>{savingTitle ? "Saving…" : "Save"}</span>
                     <kbd
@@ -1202,58 +1203,25 @@ export function PRDetailView({
       {error && <AlertBanner variant="error">{error}</AlertBanner>}
       {notice && <AlertBanner variant="success">{notice}</AlertBanner>}
 
-      <div
-        role="tablist"
-        aria-label="Pull request sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-border-subtle text-sm"
-      >
-        {(
+      <UnderlineTabs
+        ariaLabel="Pull request sections"
+        activeId={tab}
+        accentClass="border-accent-review"
+        asLinks={Boolean(buildTabUrl)}
+        onSelect={selectTab}
+        items={(
           [
             ["overview", "Overview"],
             ["commits", `Commits (${commits.length})`],
             ["checks", workflowRuns.length > 0 ? `Checks (${workflowRuns.length})` : "Checks"],
             ["files", `Files Changed (${files.length})`],
           ] as const
-        ).map(([id, label]) => {
-          const tabClass = `shrink-0 cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-            tab === id
-              ? "border-accent-review text-text-primary"
-              : "border-transparent text-text-muted hover:text-text-primary"
-          }`;
-          if (buildTabUrl) {
-            return (
-              <a
-                key={id}
-                role="tab"
-                href={buildTabUrl(id)}
-                aria-selected={tab === id}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                    return;
-                  }
-                  e.preventDefault();
-                  selectTab(id);
-                }}
-                className={tabClass}
-              >
-                {label}
-              </a>
-            );
-          }
-          return (
-            <button
-              key={id}
-              role="tab"
-              type="button"
-              aria-selected={tab === id}
-              onClick={() => selectTab(id)}
-              className={tabClass}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
+        ).map(([id, label]) => ({
+          id,
+          label,
+          href: buildTabUrl?.(id),
+        }))}
+      />
 
       <ResponsiveDrawer
         open={metaDrawerOpen}

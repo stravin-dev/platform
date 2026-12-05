@@ -45,28 +45,28 @@ interface AlertVisualSpec {
 const ALERT_SPECS: Record<MarkdownAlertType, AlertVisualSpec> = {
   note: {
     title: "Note",
-    borderClass: "border-blue-500",
-    titleClass: "text-blue-500",
+    borderClass: "border-status-info",
+    titleClass: "text-status-info",
   },
   tip: {
     title: "Tip",
-    borderClass: "border-emerald-500",
-    titleClass: "text-emerald-500",
+    borderClass: "border-status-success",
+    titleClass: "text-status-success",
   },
   important: {
     title: "Important",
-    borderClass: "border-purple-500",
-    titleClass: "text-purple-500",
+    borderClass: "border-status-merged",
+    titleClass: "text-status-merged",
   },
   warning: {
     title: "Warning",
-    borderClass: "border-amber-500",
-    titleClass: "text-amber-500",
+    borderClass: "border-status-warning",
+    titleClass: "text-status-warning",
   },
   caution: {
     title: "Caution",
-    borderClass: "border-rose-500",
-    titleClass: "text-rose-500",
+    borderClass: "border-status-danger",
+    titleClass: "text-status-danger",
   },
 };
 

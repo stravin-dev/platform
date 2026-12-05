@@ -170,9 +170,9 @@ function renderMarkdownBlocks(markdown: string, keyPrefix: string): ReactNode[] 
           <div
             key={key}
             data-testid="markdown-suggestion-block"
-            className="my-2.5 overflow-hidden rounded-lg border border-emerald-500/35 bg-canvas"
+            className="my-2.5 overflow-hidden rounded-lg border border-status-success/35 bg-canvas"
           >
-            <div className="border-b border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-400">
+            <div className="border-b border-status-success/25 bg-status-success/10 px-3 py-1 text-[11px] font-semibold text-status-success">
               Suggested change
             </div>
             <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-text-primary">

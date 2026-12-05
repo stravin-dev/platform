@@ -35,11 +35,29 @@ describe("Branding assets and modal alignment", () => {
       "utf8",
     );
 
-    expect(tokensCss).toContain("--color-accent-run: #38BDF8;");
+    expect(tokensCss).toContain("--color-accent-run: #E06D53;");
     expect(tokensCss).toContain("--color-accent-fg: #64C5B9;");
     expect(tokensCss).toContain("--color-accent-fg-subtle: rgba(42, 157, 143, 0.18);");
     expect(tokensCss).toContain("--color-accent-fg: #1C6E66;");
     expect(tokensCss).toContain("--color-accent-fg-subtle: rgba(28, 110, 102, 0.12);");
+
+    // Light-mode semantic surface/border/text tokens aligned with BRANDING.md / colors.md (#396)
+    expect(tokensCss).toContain("--color-surface: #EAE7DF;");
+    expect(tokensCss).toContain("--color-border-subtle: #D5D0C5;");
+    expect(tokensCss).toContain("--color-text-primary: #14181F;");
+
+    // StravinMark light/dark WCAG AA fill swap tokens (#396)
+    expect(tokensCss).toContain("--color-mark-top: #64C5B9;");
+    expect(tokensCss).toContain("--color-mark-bottom: #2A9D8F;");
+    expect(tokensCss).toContain("--color-mark-top: #2A9D8F;");
+    expect(tokensCss).toContain("--color-mark-bottom: #1C6E66;");
+
+    // Semantic status tokens (#396)
+    expect(tokensCss).toContain("--color-status-success:");
+    expect(tokensCss).toContain("--color-status-warning:");
+    expect(tokensCss).toContain("--color-status-danger:");
+    expect(tokensCss).toContain("--color-status-info:");
+    expect(tokensCss).toContain("--color-status-merged:");
 
     expect(tokensCss).toContain("--color-danger-fg: #E06D53;");
     expect(tokensCss).toContain("--color-danger-subtle: rgba(224, 109, 83, 0.22);");
@@ -61,9 +79,9 @@ describe("Branding assets and modal alignment", () => {
     const paths = Array.from(container.querySelectorAll("path"));
     expect(paths).toHaveLength(2);
     expect(paths[0]).toHaveAttribute("d", UPPER_BAR_PATH);
-    expect(paths[0]).toHaveAttribute("fill", "#64C5B9");
+    expect(paths[0]).toHaveAttribute("fill", "var(--color-mark-top, #64C5B9)");
     expect(paths[1]).toHaveAttribute("d", LOWER_BAR_PATH);
-    expect(paths[1]).toHaveAttribute("fill", "#2A9D8F");
+    expect(paths[1]).toHaveAttribute("fill", "var(--color-mark-bottom, #2A9D8F)");
     const rect = container.querySelector("rect");
     expect(rect).toHaveAttribute("x", "74");
     expect(rect).toHaveAttribute("y", "6");
