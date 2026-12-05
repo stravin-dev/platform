@@ -15,6 +15,7 @@ import {
   Badge,
   Button,
   CopyButton,
+  DropdownMenu,
   EmptyState,
   Panel,
   ResponsiveDrawer,
@@ -340,7 +341,6 @@ export function UserSettingsPage({
 
   // Avatar edit menu state
   const avatarInputRef = useRef<HTMLInputElement>(null);
-  const avatarMenuRef = useRef<HTMLDivElement>(null);
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
 
@@ -518,25 +518,6 @@ export function UserSettingsPage({
       active = false;
     };
   }, [client, session.authenticated, username]);
-
-  // Close avatar edit menu on outside click / Escape
-  useEffect(() => {
-    if (!avatarMenuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (avatarMenuRef.current && !avatarMenuRef.current.contains(event.target as Node)) {
-        setAvatarMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAvatarMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [avatarMenuOpen]);
 
   // Load section-specific data
   const loadSectionData = useCallback(async () => {
@@ -1067,7 +1048,7 @@ export function UserSettingsPage({
                     alt={`${displayName || username} profile picture`}
                     className="h-20 w-20 text-xl"
                   />
-                  <div ref={avatarMenuRef} className="relative space-y-1.5">
+                  <div className="space-y-1.5">
                     <input
                       ref={avatarInputRef}
                       type="file"
@@ -1077,56 +1058,52 @@ export function UserSettingsPage({
                       onChange={(e) => void handleAvatarFileChange(e)}
                       className="sr-only"
                     />
-                    <button
-                      type="button"
-                      disabled={avatarBusy}
-                      aria-haspopup="menu"
-                      aria-expanded={avatarMenuOpen}
-                      onClick={() => setAvatarMenuOpen((prev) => !prev)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <svg
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                      >
-                        <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2l-7.25 7.25-2.75.75.75-2.75L11.5 2.5Z" strokeLinejoin="round" />
-                      </svg>
-                      <span>{avatarBusy ? "Updating…" : "Edit"}</span>
-                    </button>
+                    <DropdownMenu
+                      open={avatarMenuOpen}
+                      onOpenChange={setAvatarMenuOpen}
+                      align="left"
+                      widthClass="w-44"
+                      ariaLabel="Profile picture options"
+                      trigger={
+                        <button
+                          type="button"
+                          disabled={avatarBusy}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          >
+                            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2l-7.25 7.25-2.75.75.75-2.75L11.5 2.5Z" strokeLinejoin="round" />
+                          </svg>
+                          <span>{avatarBusy ? "Updating…" : "Edit"}</span>
+                        </button>
+                      }
+                      items={[
+                        {
+                          id: "upload-photo",
+                          label: "Upload a photo…",
+                          onSelect: () => avatarInputRef.current?.click(),
+                        },
+                        ...(isCustomAvatar
+                          ? [
+                              {
+                                id: "remove-photo",
+                                label: "Remove photo",
+                                danger: true,
+                                onSelect: () => void handleDeleteAvatar(),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
                     <p className="text-xs text-text-muted">
                       Upload a custom profile picture or revert to your default avatar.
                     </p>
-
-                    {avatarMenuOpen && (
-                      <div
-                        role="menu"
-                        aria-label="Profile picture options"
-                        className="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-lg border border-border-subtle bg-surface py-1 shadow-xl"
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => avatarInputRef.current?.click()}
-                          className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-text-primary hover:bg-surface-elevated"
-                        >
-                          Upload a photo…
-                        </button>
-                        {isCustomAvatar && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void handleDeleteAvatar()}
-                            className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs text-danger-fg hover:bg-surface-elevated"
-                          >
-                            Remove photo
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>

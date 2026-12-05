@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Avatar,
+  DropdownMenu,
   type InlineComment,
   type ReviewItem,
 } from "@stravin/ui";
@@ -394,8 +395,6 @@ export function PRActivityFilters({
   onChange,
 }: PRActivityFiltersProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
   const sortTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const unresolvedCount = useMemo(
@@ -404,35 +403,6 @@ export function PRActivityFilters({
   );
   const authors = useMemo(() => extractActivityCommentAuthors(items), [items]);
   const funnelActive = hasActiveFunnelFilters(filters);
-
-  useEffect(() => {
-    if (!openMenu) return;
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        const trigger =
-          openMenu === "filter" ? filterTriggerRef.current : sortTriggerRef.current;
-        setOpenMenu(null);
-        trigger?.focus();
-      }
-    };
-
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        setOpenMenu(null);
-      }
-    };
-
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("mousedown", onPointerDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("mousedown", onPointerDown);
-    };
-  }, [openMenu]);
 
   const setQuickFilter = (quickFilter: PRActivityQuickFilter) => {
     onChange({ ...filters, quickFilter });
@@ -469,7 +439,6 @@ export function PRActivityFilters({
 
   return (
     <div
-      ref={containerRef}
       data-testid="pr-activity-filters"
       className="flex flex-wrap items-center gap-2"
     >
@@ -524,36 +493,33 @@ export function PRActivityFilters({
 
       <span aria-hidden="true" className="h-4 w-px bg-border-subtle" />
 
-      <div className="relative">
-        <button
-          ref={filterTriggerRef}
-          type="button"
-          aria-label="Filter comments"
-          aria-haspopup="menu"
-          aria-expanded={openMenu === "filter"}
-          onClick={() => setOpenMenu((prev) => (prev === "filter" ? null : "filter"))}
-          className={`relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link ${
-            funnelActive || openMenu === "filter"
-              ? "border-link/60 bg-surface-elevated text-text-primary"
-              : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
-          }`}
-        >
-          <FilterLinesIcon />
-          {funnelActive && (
-            <span
-              data-testid="activity-filter-active-indicator"
-              aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-link ring-2 ring-surface"
-            />
-          )}
-        </button>
-
-        {openMenu === "filter" && (
-          <div
-            role="menu"
+      <DropdownMenu
+        open={openMenu === "filter"}
+        onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? "filter" : null)}
+        align="right"
+        widthClass="w-64"
+        ariaLabel="Filter comments"
+        trigger={
+          <button
+            type="button"
             aria-label="Filter comments"
-            className="absolute right-0 z-30 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-lg"
+            className={`relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link ${
+              funnelActive || openMenu === "filter"
+                ? "border-link/60 bg-surface-elevated text-text-primary"
+                : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+            }`}
           >
+            <FilterLinesIcon />
+            {funnelActive && (
+              <span
+                data-testid="activity-filter-active-indicator"
+                aria-hidden="true"
+                className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-link ring-2 ring-surface"
+              />
+            )}
+          </button>
+        }
+      >
             <button
               type="button"
               role="menuitemcheckbox"
@@ -637,33 +603,29 @@ export function PRActivityFilters({
                 })}
               </div>
             )}
-          </div>
-        )}
-      </div>
+      </DropdownMenu>
 
-      <div className="relative">
-        <button
-          ref={sortTriggerRef}
-          type="button"
-          aria-label="Sort activity"
-          aria-haspopup="menu"
-          aria-expanded={openMenu === "sort"}
-          onClick={() => setOpenMenu((prev) => (prev === "sort" ? null : "sort"))}
-          className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link ${
-            openMenu === "sort"
-              ? "border-link/60 bg-surface-elevated text-text-primary"
-              : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
-          }`}
-        >
-          <SortIcon direction={filters.sortOrder === "oldest" ? "asc" : "desc"} />
-        </button>
-
-        {openMenu === "sort" && (
-          <div
-            role="menu"
+      <DropdownMenu
+        open={openMenu === "sort"}
+        onOpenChange={(nextOpen) => setOpenMenu(nextOpen ? "sort" : null)}
+        align="right"
+        widthClass="w-48"
+        ariaLabel="Sort activity"
+        trigger={
+          <button
+            ref={sortTriggerRef}
+            type="button"
             aria-label="Sort activity"
-            className="absolute right-0 z-30 mt-1.5 w-48 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-lg"
+            className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link ${
+              openMenu === "sort"
+                ? "border-link/60 bg-surface-elevated text-text-primary"
+                : "border-border-subtle bg-surface text-text-muted hover:bg-surface-elevated hover:text-text-primary"
+            }`}
           >
+            <SortIcon direction={filters.sortOrder === "oldest" ? "asc" : "desc"} />
+          </button>
+        }
+      >
             <button
               type="button"
               role="menuitemradio"
@@ -687,9 +649,7 @@ export function PRActivityFilters({
               <SortIcon direction="asc" />
               <span>Oldest first</span>
             </button>
-          </div>
-        )}
-      </div>
+      </DropdownMenu>
     </div>
   );
 }

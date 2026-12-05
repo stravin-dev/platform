@@ -14,6 +14,7 @@ import {
   Avatar,
   Badge,
   Button,
+  DropdownMenu,
   HighlightedSearchQuery,
   NotificationBell,
   ResponsiveDrawer,
@@ -154,7 +155,6 @@ function ShellLayout() {
     authKey: boolean;
     route: ParsedRoute;
   } | null>(null);
-  const createMenuRef = useRef<HTMLDivElement>(null);
 
   const parsed: ParsedRoute = useMemo(() => parseRoute(locationPath), [locationPath]);
 
@@ -547,27 +547,6 @@ function ShellLayout() {
     document.addEventListener("keydown", onGlobalKeyDown);
     return () => document.removeEventListener("keydown", onGlobalKeyDown);
   }, []);
-
-  useEffect(() => {
-    if (!createMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (
-        createMenuRef.current &&
-        !createMenuRef.current.contains(e.target as Node)
-      ) {
-        setCreateMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCreateMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [createMenuOpen]);
 
   const navigate = useCallback((nextPath: string) => {
     setMobileMenuOpen(false);
@@ -1041,56 +1020,49 @@ function ShellLayout() {
               <span className="text-xs text-text-muted">Checking session…</span>
             ) : session.authenticated ? (
               <>
-                <div ref={createMenuRef} className="relative">
-                  <button
-                    type="button"
-                    aria-label="Create new"
-                    aria-haspopup="menu"
-                    aria-expanded={createMenuOpen}
-                    onClick={() => {
+                <DropdownMenu
+                  open={createMenuOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (nextOpen) {
                       setRepoMenuOpen(false);
                       setUserMenuOpen(false);
-                      setCreateMenuOpen((prev) => !prev);
-                    }}
-                    className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-accent-fg/60 hover:bg-surface-elevated"
-                    title="Create new repository or organization"
-                  >
-                    <span aria-hidden="true">+</span>
-                    <span aria-hidden="true" className="text-[10px] text-text-muted">
-                      ▾
-                    </span>
-                  </button>
-                  {createMenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Create new menu"
-                      className="absolute right-0 z-40 mt-1.5 w-48 rounded-lg border border-border-subtle bg-surface py-1 shadow-xl"
+                    }
+                    setCreateMenuOpen(nextOpen);
+                  }}
+                  align="right"
+                  widthClass="w-48"
+                  ariaLabel="Create new menu"
+                  trigger={
+                    <button
+                      type="button"
+                      aria-label="Create new"
+                      className="inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-subtle bg-canvas px-2 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-accent-fg/60 hover:bg-surface-elevated"
+                      title="Create new repository or organization"
                     >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() =>
-                          navigate(
-                            effectiveRoute.kind === "new-repo"
-                              ? "/new"
-                              : `/new?returnTo=${encodeURIComponent(locationPath)}`,
-                          )
-                        }
-                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-elevated"
-                      >
-                        New repository
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => navigate("/orgs/new")}
-                        className="flex w-full cursor-pointer items-center px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-elevated"
-                      >
-                        New organization
-                      </button>
-                    </div>
-                  )}
-                </div>
+                      <span aria-hidden="true">+</span>
+                      <span aria-hidden="true" className="text-[10px] text-text-muted">
+                        ▾
+                      </span>
+                    </button>
+                  }
+                  items={[
+                    {
+                      id: "new-repo",
+                      label: "New repository",
+                      onSelect: () =>
+                        navigate(
+                          effectiveRoute.kind === "new-repo"
+                            ? "/new"
+                            : `/new?returnTo=${encodeURIComponent(locationPath)}`,
+                        ),
+                    },
+                    {
+                      id: "new-org",
+                      label: "New organization",
+                      onSelect: () => navigate("/orgs/new"),
+                    },
+                  ]}
+                />
                 <NotificationBell />
                 <UserAccountMenu
                   session={session}

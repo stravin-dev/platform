@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   AlertBanner,
   Avatar,
+  DropdownMenu,
   MarkdownContent,
   useCopyToClipboard,
   type InlineComment,
@@ -124,36 +125,10 @@ export function StandardCommentCard({
   const [revealHidden, setRevealHidden] = useState(false);
   const [submittingAction, setSubmittingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const { copy: copyToClipboard } = useCopyToClipboard();
 
   const isHidden = Boolean(comment.hidden_reason?.trim());
   const isBusy = disabled || submittingAction;
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        menuContainerRef.current &&
-        !menuContainerRef.current.contains(event.target as Node)
-      ) {
-        setMenuOpen(false);
-        setHideSubmenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMenuOpen(false);
-        setHideSubmenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [menuOpen]);
 
   const closeMenus = () => {
     setMenuOpen(false);
@@ -266,7 +241,7 @@ export function StandardCommentCard({
           )}
         </div>
 
-        <div ref={menuContainerRef} className="relative flex items-center gap-1">
+        <div className="flex items-center gap-1">
           {canMutate && !editing && (
             <button
               type="button"
@@ -280,30 +255,28 @@ export function StandardCommentCard({
             </button>
           )}
 
-          <button
-            type="button"
-            aria-label="Comment options"
-            title="Comment options"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={isBusy}
-            onClick={() => {
-              setMenuOpen((prev) => {
-                if (prev) setHideSubmenuOpen(false);
-                return !prev;
-              });
+          <DropdownMenu
+            open={menuOpen}
+            onOpenChange={(nextOpen) => {
+              setMenuOpen(nextOpen);
+              if (!nextOpen) setHideSubmenuOpen(false);
             }}
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            align="right"
+            widthClass="w-48"
+            panelClassName="py-1"
+            ariaLabel="Comment actions"
+            trigger={
+              <button
+                type="button"
+                aria-label="Comment options"
+                title="Comment options"
+                disabled={isBusy}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <MoreDotsIcon />
+              </button>
+            }
           >
-            <MoreDotsIcon />
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              aria-label="Comment actions"
-              className="absolute right-0 top-8 z-30 w-48 rounded-lg border border-border-subtle bg-surface py-1 shadow-lg"
-            >
               <button
                 type="button"
                 role="menuitem"
@@ -414,8 +387,7 @@ export function StandardCommentCard({
                   </button>
                 </>
               )}
-            </div>
-          )}
+          </DropdownMenu>
         </div>
       </div>
 

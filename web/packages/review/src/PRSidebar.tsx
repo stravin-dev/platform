@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertBanner,
   Avatar,
   Badge,
+  DropdownMenu,
   type AssignableTeam,
   type AssignableUser,
   type PRAssignee,
@@ -127,8 +128,6 @@ export function PRSidebar({
   const [assigneeQuery, setAssigneeQuery] = useState("");
   const [labelQuery, setLabelQuery] = useState("");
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
   const reviewers = useMemo(() => pr.reviewers ?? [], [pr.reviewers]);
   const assignees = useMemo(() => pr.assignees ?? [], [pr.assignees]);
   const labels = useMemo(() => pr.labels ?? [], [pr.labels]);
@@ -165,26 +164,6 @@ export function PRSidebar({
       active = false;
     };
   }, [client, repoId]);
-
-  useEffect(() => {
-    if (!openPopover) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpenPopover(null);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpenPopover(null);
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openPopover]);
 
   const currentUserAssignable = useMemo(() => {
     const uid = session.user_id?.trim();
@@ -398,13 +377,18 @@ export function PRSidebar({
     );
   }, [allLabels, labels, labelQuery]);
 
-  const togglePopover = (kind: PopoverKind) => {
+  const handlePopoverOpenChange = (kind: Exclude<PopoverKind, null>, nextOpen: boolean) => {
     setError(null);
-    setOpenPopover((prev) => (prev === kind ? null : kind));
+    if (nextOpen) {
+      if (kind === "reviewers") setReviewerQuery("");
+      if (kind === "assignees") setAssigneeQuery("");
+      if (kind === "labels") setLabelQuery("");
+    }
+    setOpenPopover(nextOpen ? kind : null);
   };
 
   return (
-    <div ref={containerRef} className="space-y-4 text-xs" data-testid="pr-sidebar">
+    <div className="space-y-4 text-xs" data-testid="pr-sidebar">
       {error && <AlertBanner variant="error">{error}</AlertBanner>}
 
       {/* Reviewers Card */}
@@ -414,76 +398,25 @@ export function PRSidebar({
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-text-primary">Reviewers</h3>
-          <button
-            type="button"
-            aria-label="Configure reviewers"
-            aria-expanded={openPopover === "reviewers"}
-            disabled={isMerged}
-            onClick={() => {
-              setReviewerQuery("");
-              togglePopover("reviewers");
-            }}
-            className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <GearIcon />
-          </button>
-        </div>
-
-        {reviewers.length === 0 ? (
-          <p className="text-text-muted">No reviewers</p>
-        ) : (
-          <ul className="space-y-2">
-            {reviewers.map((rev) => {
-              const submitted =
-                rev.kind === "user"
-                  ? latestReviewByUser.get(rev.id) ??
-                    latestReviewByUser.get(rev.slug.toLowerCase())
-                  : undefined;
-              return (
-                <li
-                  key={`${rev.kind}:${rev.id || rev.slug}`}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {rev.kind === "team" ? (
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-elevated">
-                        <TeamIcon />
-                      </span>
-                    ) : (
-                      <Avatar
-                        kind="user"
-                        src={rev.avatar_url || userAvatarUrl(rev.slug)}
-                        name={rev.display_name || rev.slug}
-                        size="xs"
-                      />
-                    )}
-                    <span className="truncate font-medium text-text-primary">{rev.slug}</span>
-                  </span>
-                  {submitted && (
-                    <Badge
-                      variant={
-                        submitted.decision === "APPROVED"
-                          ? "success"
-                          : submitted.decision === "CHANGES_REQUESTED"
-                            ? "danger"
-                            : "neutral"
-                      }
-                    >
-                      {submitted.decision}
-                    </Badge>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {openPopover === "reviewers" && (
-          <div
+          <DropdownMenu
+            open={openPopover === "reviewers"}
+            onOpenChange={(nextOpen) => handlePopoverOpenChange("reviewers", nextOpen)}
             role="dialog"
-            aria-label="Request reviewers"
-            data-testid="reviewers-popover"
-            className="absolute right-0 top-11 z-30 w-72 overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-lg"
+            align="right"
+            widthClass="w-72"
+            panelClassName="overflow-hidden"
+            ariaLabel="Request reviewers"
+            panelTestId="reviewers-popover"
+            trigger={
+              <button
+                type="button"
+                aria-label="Configure reviewers"
+                disabled={isMerged}
+                className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <GearIcon />
+              </button>
+            }
           >
             <div className="border-b border-border-subtle px-3 py-2">
               <p className="text-xs font-semibold text-text-primary">Request reviewers</p>
@@ -580,7 +513,56 @@ export function PRSidebar({
                 </>
               )}
             </div>
-          </div>
+          </DropdownMenu>
+        </div>
+
+        {reviewers.length === 0 ? (
+          <p className="text-text-muted">No reviewers</p>
+        ) : (
+          <ul className="space-y-2">
+            {reviewers.map((rev) => {
+              const submitted =
+                rev.kind === "user"
+                  ? latestReviewByUser.get(rev.id) ??
+                    latestReviewByUser.get(rev.slug.toLowerCase())
+                  : undefined;
+              return (
+                <li
+                  key={`${rev.kind}:${rev.id || rev.slug}`}
+                  className="flex items-center justify-between gap-2"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {rev.kind === "team" ? (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-elevated">
+                        <TeamIcon />
+                      </span>
+                    ) : (
+                      <Avatar
+                        kind="user"
+                        src={rev.avatar_url || userAvatarUrl(rev.slug)}
+                        name={rev.display_name || rev.slug}
+                        size="xs"
+                      />
+                    )}
+                    <span className="truncate font-medium text-text-primary">{rev.slug}</span>
+                  </span>
+                  {submitted && (
+                    <Badge
+                      variant={
+                        submitted.decision === "APPROVED"
+                          ? "success"
+                          : submitted.decision === "CHANGES_REQUESTED"
+                            ? "danger"
+                            : "neutral"
+                      }
+                    >
+                      {submitted.decision}
+                    </Badge>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </section>
 
@@ -591,61 +573,25 @@ export function PRSidebar({
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-text-primary">Assignees</h3>
-          <button
-            type="button"
-            aria-label="Configure assignees"
-            aria-expanded={openPopover === "assignees"}
-            disabled={isMerged}
-            onClick={() => {
-              setAssigneeQuery("");
-              togglePopover("assignees");
-            }}
-            className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <GearIcon />
-          </button>
-        </div>
-
-        {assignees.length === 0 ? (
-          <p className="text-text-muted">
-            {currentUserAssignable && !isMerged ? (
-              <>
-                No one—
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleAssignYourself}
-                  className="underline decoration-border-subtle underline-offset-2 transition hover:text-text-primary disabled:opacity-50"
-                >
-                  assign yourself
-                </button>
-              </>
-            ) : (
-              "No one"
-            )}
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {assignees.map((asg) => (
-              <li key={asg.id || asg.username} className="flex items-center gap-1.5">
-                <Avatar
-                  kind="user"
-                  src={asg.avatar_url || userAvatarUrl(asg.username)}
-                  name={asg.display_name || asg.username}
-                  size="xs"
-                />
-                <span className="truncate font-medium text-text-primary">{asg.username}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {openPopover === "assignees" && (
-          <div
+          <DropdownMenu
+            open={openPopover === "assignees"}
+            onOpenChange={(nextOpen) => handlePopoverOpenChange("assignees", nextOpen)}
             role="dialog"
-            aria-label="Assign up to 10 people to this pull request"
-            data-testid="assignees-popover"
-            className="absolute right-0 top-11 z-30 w-72 overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-lg"
+            align="right"
+            widthClass="w-72"
+            panelClassName="overflow-hidden"
+            ariaLabel="Assign up to 10 people to this pull request"
+            panelTestId="assignees-popover"
+            trigger={
+              <button
+                type="button"
+                aria-label="Configure assignees"
+                disabled={isMerged}
+                className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <GearIcon />
+              </button>
+            }
           >
             <div className="border-b border-border-subtle px-3 py-2">
               <p className="text-xs font-semibold text-text-primary">
@@ -710,7 +656,41 @@ export function PRSidebar({
                 })
               )}
             </div>
-          </div>
+          </DropdownMenu>
+        </div>
+
+        {assignees.length === 0 ? (
+          <p className="text-text-muted">
+            {currentUserAssignable && !isMerged ? (
+              <>
+                No one—
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleAssignYourself}
+                  className="underline decoration-border-subtle underline-offset-2 transition hover:text-text-primary disabled:opacity-50"
+                >
+                  assign yourself
+                </button>
+              </>
+            ) : (
+              "No one"
+            )}
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {assignees.map((asg) => (
+              <li key={asg.id || asg.username} className="flex items-center gap-1.5">
+                <Avatar
+                  kind="user"
+                  src={asg.avatar_url || userAvatarUrl(asg.username)}
+                  name={asg.display_name || asg.username}
+                  size="xs"
+                />
+                <span className="truncate font-medium text-text-primary">{asg.username}</span>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 
@@ -721,48 +701,25 @@ export function PRSidebar({
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-text-primary">Labels</h3>
-          <button
-            type="button"
-            aria-label="Configure labels"
-            aria-expanded={openPopover === "labels"}
-            disabled={isMerged}
-            onClick={() => {
-              setLabelQuery("");
-              togglePopover("labels");
-            }}
-            className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <GearIcon />
-          </button>
-        </div>
-
-        {labels.length === 0 ? (
-          <p className="text-text-muted">None yet</p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {labels.map((lbl) => (
-              <span
-                key={lbl.name}
-                style={labelPillStyle(lbl.color)}
-                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-text-primary"
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: isHexColor(lbl.color) ? lbl.color : "#6e7681" }}
-                />
-                {lbl.name}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {openPopover === "labels" && (
-          <div
+          <DropdownMenu
+            open={openPopover === "labels"}
+            onOpenChange={(nextOpen) => handlePopoverOpenChange("labels", nextOpen)}
             role="dialog"
-            aria-label="Apply labels to this pull request"
-            data-testid="labels-popover"
-            className="absolute right-0 top-11 z-30 w-72 overflow-hidden rounded-lg border border-border-subtle bg-surface shadow-lg"
+            align="right"
+            widthClass="w-72"
+            panelClassName="overflow-hidden"
+            ariaLabel="Apply labels to this pull request"
+            panelTestId="labels-popover"
+            trigger={
+              <button
+                type="button"
+                aria-label="Configure labels"
+                disabled={isMerged}
+                className="rounded p-1 text-text-muted transition hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <GearIcon />
+              </button>
+            }
           >
             <div className="border-b border-border-subtle px-3 py-2">
               <p className="text-xs font-semibold text-text-primary">
@@ -881,6 +838,27 @@ export function PRSidebar({
                 </>
               )}
             </div>
+          </DropdownMenu>
+        </div>
+
+        {labels.length === 0 ? (
+          <p className="text-text-muted">None yet</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {labels.map((lbl) => (
+              <span
+                key={lbl.name}
+                style={labelPillStyle(lbl.color)}
+                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-text-primary"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: isHexColor(lbl.color) ? lbl.color : "#6e7681" }}
+                />
+                {lbl.name}
+              </span>
+            ))}
           </div>
         )}
       </section>

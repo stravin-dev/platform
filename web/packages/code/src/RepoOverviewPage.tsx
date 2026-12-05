@@ -17,6 +17,7 @@ import {
   CommitShaActions,
   ConventionalTitle,
   CopyButton,
+  DropdownMenu,
   EmptyState,
   MarkdownContent,
   UnderlineTabs,
@@ -294,9 +295,6 @@ export function RepoOverviewPage({
   const [fileFilter, setFileFilter] = useState("");
   const fileFilterInputRef = useRef<HTMLInputElement>(null);
   const goToFileInputRef = useRef<HTMLInputElement>(null);
-  const refMenuContainerRef = useRef<HTMLDivElement>(null);
-  const cloneMenuContainerRef = useRef<HTMLDivElement>(null);
-  const moreMenuContainerRef = useRef<HTMLDivElement>(null);
   const jumpLineInputRef = useRef<HTMLInputElement>(null);
   const loadedRefsRef = useRef<{ key: string; refs: RefEntry[] }>({ key: "", refs: [] });
   const resolvedTheme = useResolvedTheme();
@@ -473,54 +471,6 @@ export function RepoOverviewPage({
     },
     [sidebarWidth],
   );
-
-  // Dismiss branch/tag, Clone, and More popovers on outside click, focus-out, or Escape (#58, #239)
-  useEffect(() => {
-    if (!refMenuOpen && !cloneMenuOpen && !moreMenuOpen) return;
-
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (refMenuOpen && refMenuContainerRef.current && !refMenuContainerRef.current.contains(target)) {
-        setRefMenuOpen(false);
-      }
-      if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
-        setCloneMenuOpen(false);
-      }
-      if (moreMenuOpen && moreMenuContainerRef.current && !moreMenuContainerRef.current.contains(target)) {
-        setMoreMenuOpen(false);
-      }
-    };
-
-    const onFocusIn = (e: FocusEvent) => {
-      const target = e.target as Node | null;
-      if (refMenuOpen && refMenuContainerRef.current && !refMenuContainerRef.current.contains(target)) {
-        setRefMenuOpen(false);
-      }
-      if (cloneMenuOpen && cloneMenuContainerRef.current && !cloneMenuContainerRef.current.contains(target)) {
-        setCloneMenuOpen(false);
-      }
-      if (moreMenuOpen && moreMenuContainerRef.current && !moreMenuContainerRef.current.contains(target)) {
-        setMoreMenuOpen(false);
-      }
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setRefMenuOpen(false);
-        setCloneMenuOpen(false);
-        setMoreMenuOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("focusin", onFocusIn);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("focusin", onFocusIn);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [refMenuOpen, cloneMenuOpen, moreMenuOpen]);
 
   // Dismiss Jump to line modal on Escape and focus input when opened
   useEffect(() => {
@@ -980,11 +930,12 @@ export function RepoOverviewPage({
     }
   };
 
-  const handleOpenRefMenu = async () => {
-    const nextOpen = !refMenuOpen;
+  const handleRefMenuOpenChange = async (nextOpen: boolean) => {
     setRefMenuOpen(nextOpen);
-    setCloneMenuOpen(false);
-    setMoreMenuOpen(false);
+    if (nextOpen) {
+      setCloneMenuOpen(false);
+      setMoreMenuOpen(false);
+    }
     if (nextOpen && refs.length === 0) {
       try {
         const listed = await client.listRepoRefs(org, repo);
@@ -1388,45 +1339,36 @@ export function RepoOverviewPage({
   );
 
   const renderRefSwitcher = (fullWidth: boolean) => (
-    <div
-      ref={refMenuContainerRef}
-      onBlur={(e) => {
-        const next = e.relatedTarget as Node | null;
-        if (next && !refMenuContainerRef.current?.contains(next)) {
-          setRefMenuOpen(false);
-        }
-      }}
-      className={fullWidth ? "relative min-w-0 flex-1" : "relative"}
-    >
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={refMenuOpen}
-        aria-label={`Switch branch or tag, current ref ${displayRef}`}
-        onClick={() => void handleOpenRefMenu()}
-        className={
-          fullWidth
-            ? "box-border flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-2.5 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
-            : "box-border inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-3 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
-        }
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span aria-hidden="true" className="shrink-0 text-link">
-            ⎇
-          </span>
-          <span className="truncate">{displayRef}</span>
-        </span>
-        <span aria-hidden="true" className="shrink-0 text-[10px] text-text-muted">
-          ▾
-        </span>
-      </button>
-
-      {refMenuOpen && (
-        <div
-          role="menu"
-          aria-label="Branches and tags"
-          className="absolute left-0 top-full z-20 mt-1.5 w-72 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xl"
+    <DropdownMenu
+      open={refMenuOpen}
+      onOpenChange={(nextOpen) => void handleRefMenuOpenChange(nextOpen)}
+      align="left"
+      widthClass="w-72"
+      className={fullWidth ? "min-w-0 flex-1" : ""}
+      panelClassName="p-3"
+      ariaLabel="Branches and tags"
+      trigger={
+        <button
+          type="button"
+          aria-label={`Switch branch or tag, current ref ${displayRef}`}
+          className={
+            fullWidth
+              ? "box-border flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-2.5 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
+              : "box-border inline-flex h-8 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border border-strata-teal/70 bg-surface px-3 py-0 font-mono text-xs font-medium text-text-primary transition-colors hover:border-link"
+          }
         >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true" className="shrink-0 text-link">
+              ⎇
+            </span>
+            <span className="truncate">{displayRef}</span>
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-[10px] text-text-muted">
+            ▾
+          </span>
+        </button>
+      }
+    >
           <input
             type="search"
             aria-label="Filter branches or tags"
@@ -1467,46 +1409,34 @@ export function RepoOverviewPage({
               ))
             )}
           </ul>
-        </div>
-      )}
-    </div>
+    </DropdownMenu>
   );
 
   const renderMoreMenu = () => (
-    <div
-      ref={moreMenuContainerRef}
-      onBlur={(e) => {
-        const next = e.relatedTarget as Node | null;
-        if (next && !moreMenuContainerRef.current?.contains(next)) {
-          setMoreMenuOpen(false);
-        }
+    <DropdownMenu
+      open={moreMenuOpen}
+      onOpenChange={(nextOpen) => {
+        setMoreMenuOpen(nextOpen);
+        if (nextOpen) setRefMenuOpen(false);
       }}
-      className="relative ml-auto shrink-0"
-    >
-      <button
-        type="button"
-        aria-label="More options"
-        aria-haspopup="menu"
-        aria-expanded={moreMenuOpen}
-        onClick={() => {
-          setMoreMenuOpen((prev) => !prev);
-          setRefMenuOpen(false);
-        }}
-        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
-      >
-        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
-          <circle cx="3.5" cy="8" r="1.25" />
-          <circle cx="8" cy="8" r="1.25" />
-          <circle cx="12.5" cy="8" r="1.25" />
-        </svg>
-      </button>
-
-      {moreMenuOpen && (
-        <div
-          role="menu"
-          aria-label={mode === "blob" ? "File options" : "Directory options"}
-          className="absolute right-0 top-full z-20 mt-1.5 w-64 rounded-lg border border-border-subtle bg-surface py-1.5 shadow-2xl"
+      align="right"
+      widthClass="w-64"
+      className="ml-auto shrink-0"
+      ariaLabel={mode === "blob" ? "File options" : "Directory options"}
+      trigger={
+        <button
+          type="button"
+          aria-label="More options"
+          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-border-subtle bg-surface text-text-muted transition-colors hover:bg-surface-elevated hover:text-text-primary"
         >
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
+            <circle cx="3.5" cy="8" r="1.25" />
+            <circle cx="8" cy="8" r="1.25" />
+            <circle cx="12.5" cy="8" r="1.25" />
+          </svg>
+        </button>
+      }
+    >
           {mode === "blob" && blob ? (
             <>
               <div className="px-3 py-1 text-[11px] font-semibold text-text-muted">
@@ -1676,9 +1606,7 @@ export function RepoOverviewPage({
               </button>
             </>
           )}
-        </div>
-      )}
-    </div>
+    </DropdownMenu>
   );
 
   const fileTreeSidebarControls = (
@@ -1806,38 +1734,26 @@ export function RepoOverviewPage({
                 </Button>
 
                 {/* Strata Teal Clone Popover (root repository overview only) */}
-                <div
-                  ref={cloneMenuContainerRef}
-                  onBlur={(e) => {
-                    const next = e.relatedTarget as Node | null;
-                    if (next && !cloneMenuContainerRef.current?.contains(next)) {
-                      setCloneMenuOpen(false);
-                    }
+                <DropdownMenu
+                  open={cloneMenuOpen}
+                  onOpenChange={(nextOpen) => {
+                    setCloneMenuOpen(nextOpen);
+                    if (nextOpen) setRefMenuOpen(false);
                   }}
-                  className="relative"
+                  role="dialog"
+                  align="right"
+                  widthClass="w-80"
+                  panelClassName="p-3.5"
+                  ariaLabel="Clone repository"
+                  trigger={
+                    <Button size="sm" variant="secondary">
+                      <span>&lt;/&gt; Clone</span>
+                      <span aria-hidden="true" className="text-[10px]">
+                        ▾
+                      </span>
+                    </Button>
+                  }
                 >
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    aria-haspopup="dialog"
-                    aria-expanded={cloneMenuOpen}
-                    onClick={() => {
-                      setCloneMenuOpen((prev) => !prev);
-                      setRefMenuOpen(false);
-                    }}
-                  >
-                    <span>&lt;/&gt; Clone</span>
-                    <span aria-hidden="true" className="text-[10px]">
-                      ▾
-                    </span>
-                  </Button>
-
-                  {cloneMenuOpen && (
-                    <div
-                      role="dialog"
-                      aria-label="Clone repository"
-                      className="absolute right-0 top-full z-20 mt-1.5 w-80 rounded-lg border border-border-subtle bg-surface p-3.5 shadow-2xl"
-                    >
                       <div className="mb-2 flex items-center justify-between">
                         <span className="font-display text-xs font-semibold text-text-primary">
                           Clone repository
@@ -1887,9 +1803,7 @@ export function RepoOverviewPage({
                           ? "Clone over stravin-edge smart HTTP v2 using a PAT or passkey session."
                           : "Clone using an SSH key registered in stravin-auth Settings."}
                       </p>
-                    </div>
-                  )}
-                </div>
+                </DropdownMenu>
               </div>
             </div>
           )}

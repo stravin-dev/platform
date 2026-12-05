@@ -3,10 +3,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import type { RepositoryItem, RepoVisibility } from "@stravin/ui";
+import { DropdownMenu, type RepositoryItem, type RepoVisibility } from "@stravin/ui";
 import { encodePathSegments } from "./router";
 
 export interface RepoSwitcherEntry {
@@ -96,7 +95,6 @@ export function RepoSwitcherMenu({
   onOpenChange,
   onNavigate,
 }: RepoSwitcherMenuProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -126,44 +124,12 @@ export function RepoSwitcherMenu({
   }, [open, activeRepo]);
 
   useEffect(() => {
-    if (!open) return;
-
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onOpenChange(false);
-      }
-    };
-
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onOpenChange]);
-
-  useEffect(() => {
     if (query.trim().length > 0) {
       setHighlightedIndex(0);
     } else if (filteredEntries.length > 0 && highlightedIndex >= filteredEntries.length) {
       setHighlightedIndex(0);
     }
   }, [query, filteredEntries.length, highlightedIndex]);
-
-  const handleBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
-    const nextTarget = event.relatedTarget as Node | null;
-    if (open && nextTarget && !event.currentTarget.contains(nextTarget)) {
-      onOpenChange(false);
-    }
-  };
 
   const selectRepo = (repoName: string) => {
     onOpenChange(false);
@@ -197,32 +163,28 @@ export function RepoSwitcherMenu({
   };
 
   return (
-    <div
-      ref={containerRef}
-      className="relative hidden sm:block"
-      onBlur={handleBlur}
-    >
-      <button
-        type="button"
-        aria-label="Switch repository"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated"
-      >
-        <span className="max-w-44 truncate">{activeRepo}</span>
-        <span aria-hidden="true" className="text-[10px] text-text-muted">
-          ▾
-        </span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
+    <DropdownMenu
+      open={open}
+      onOpenChange={onOpenChange}
+      align="left"
+      widthClass="w-72"
+      className="hidden sm:block"
+      panelClassName="p-3"
+      ariaLabel="Switch repository"
+      onPanelKeyDown={handleMenuKeyDown}
+      trigger={
+        <button
+          type="button"
           aria-label="Switch repository"
-          onKeyDown={handleMenuKeyDown}
-          className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xl"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-text-primary transition-colors hover:border-link/60 hover:bg-surface-elevated"
         >
+          <span className="max-w-44 truncate">{activeRepo}</span>
+          <span aria-hidden="true" className="text-[10px] text-text-muted">
+            ▾
+          </span>
+        </button>
+      }
+    >
           <div className="mb-2 text-xs font-semibold text-text-primary">
             Switch repository
           </div>
@@ -303,8 +265,6 @@ export function RepoSwitcherMenu({
               })}
             </div>
           )}
-        </div>
-      )}
-    </div>
+    </DropdownMenu>
   );
 }
