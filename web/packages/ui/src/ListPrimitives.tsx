@@ -53,7 +53,7 @@ export function SectionHeader({
     <div
       data-testid={testId}
       className={[
-        "flex min-h-8 flex-wrap items-center justify-between gap-3",
+        "flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-3 break-words",
         bordered ? "border-b border-border-subtle pb-3" : "",
         className,
       ]
@@ -61,7 +61,7 @@ export function SectionHeader({
         .join(" ")}
     >
       {leading != null || badge != null ? (
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           {leading}
           {heading}
           {badge}
@@ -108,7 +108,7 @@ export function SearchFilterBar({
       placeholder={placeholder}
       className={[
         "box-border h-8 rounded-md border border-border-subtle bg-canvas px-3 py-0 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link",
-        rightSlot != null ? "min-w-0 flex-1" : "w-full",
+        rightSlot != null ? "min-w-[12rem] max-w-full flex-1" : "w-full min-w-0",
         inputClassName,
       ]
         .filter(Boolean)
@@ -121,8 +121,8 @@ export function SearchFilterBar({
       data-testid={testId}
       className={
         rightSlot != null
-          ? ["flex flex-wrap items-center gap-2", className].filter(Boolean).join(" ")
-          : className
+          ? ["flex min-w-0 flex-wrap items-center gap-2", className].filter(Boolean).join(" ")
+          : ["min-w-0", className].filter(Boolean).join(" ")
       }
     >
       {input}
@@ -165,7 +165,7 @@ export function ListCard({
       aria-label={ariaLabel}
       data-testid={testId}
       className={[
-        "rounded-lg border border-border-subtle bg-surface",
+        "min-w-0 rounded-lg border border-border-subtle bg-surface",
         className,
       ]
         .filter(Boolean)
@@ -175,17 +175,17 @@ export function ListCard({
         <div
           data-testid={headerTestId}
           className={[
-            "flex min-h-8 flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5",
+            "flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border-subtle bg-surface-elevated/40 px-4 py-2.5",
             headerClassName,
           ]
             .filter(Boolean)
             .join(" ")}
         >
           {headerLeft != null && (
-            <div className="flex flex-wrap items-center gap-2">{headerLeft}</div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">{headerLeft}</div>
           )}
           {headerRight != null && (
-            <div className="flex flex-wrap items-center gap-2">{headerRight}</div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">{headerRight}</div>
           )}
         </div>
       )}

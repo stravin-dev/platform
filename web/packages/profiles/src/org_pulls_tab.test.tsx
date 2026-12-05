@@ -229,7 +229,14 @@ describe("Organization Pull Requests tab (#223)", () => {
     const pullsHeaderRow = screen.getByTestId("org-pulls-header-row");
     const pullsMainColumn = pullsHeaderRow.parentElement;
 
-    expect(pullsLayout).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[220px_minmax(0,1fr)]");
+    expect(pullsLayout).toHaveClass("@container", "relative", "w-full", "min-w-0");
+    expect(pullsLayout.querySelector(".grid")).toHaveClass(
+      "grid",
+      "w-full",
+      "min-w-0",
+      "gap-6",
+      "@4xl:grid-cols-[220px_minmax(0,1fr)]",
+    );
     expect(pullsMainColumn).toHaveClass("min-w-0", "space-y-4");
     expect(pullsHeaderRow).toHaveClass(
       "flex",

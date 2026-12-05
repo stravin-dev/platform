@@ -1026,7 +1026,14 @@ describe("CreateOrgPage slash blocking", () => {
 
     const repoSection = await screen.findByRole("region", { name: "Organization repositories" });
     expect(repoSection.querySelectorAll("select")).toHaveLength(0);
-    expect(repoSection).toHaveClass("grid", "w-full", "gap-6", "lg:grid-cols-[220px_minmax(0,1fr)]");
+    expect(repoSection).toHaveClass("@container", "relative", "w-full", "min-w-0");
+    expect(repoSection.querySelector(".grid")).toHaveClass(
+      "grid",
+      "w-full",
+      "min-w-0",
+      "gap-6",
+      "@4xl:grid-cols-[220px_minmax(0,1fr)]",
+    );
 
     // All 9 left-column sidebar filters render in exact order with counts and PR-page styling
     const sidebar = within(repoSection).getByTestId("repos-filter-sidebar");

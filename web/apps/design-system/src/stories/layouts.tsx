@@ -114,7 +114,7 @@ function TwoColumnFilterLayoutStory() {
               {current.items.map((item) => (
                 <li
                   key={item}
-                  className="rounded-md border border-border-subtle bg-canvas px-3 py-2"
+                  className="break-words rounded-md border border-border-subtle bg-canvas px-3 py-2"
                 >
                   {item}
                 </li>
@@ -179,7 +179,7 @@ function SettingsShellLayoutStory() {
         >
           <Panel
             title={`Active section: ${activeSection}`}
-            description="Resize viewport below lg (1024px) to test the ResponsiveDrawer mobile switcher."
+            description="Switch to Mobile (390px) or Tablet (768px) to test the collapsible section overlay."
             actions={
               <Button
                 size="sm"
@@ -209,7 +209,7 @@ export const LAYOUT_STORIES: readonly StoryDefinition[] = [
     id: "two-column-filter-layout",
     title: "TwoColumnFilterLayout & FilterSidebar",
     category: "Layouts",
-    description: "220px filter rail paired with fluid main content pane; collapses to wrapping pills on mobile.",
+    description: "220px filter rail paired with fluid main content pane; collapses to a full overlay below 896px.",
     supportsViewport: true,
     render: TwoColumnFilterLayoutStory,
   },
@@ -217,7 +217,7 @@ export const LAYOUT_STORIES: readonly StoryDefinition[] = [
     id: "settings-shell-layout",
     title: "SettingsShellLayout",
     category: "Layouts",
-    description: "Grouped sidebar navigation, mobile drawer switcher, header badges, and alert banners.",
+    description: "Grouped sidebar navigation, collapsible section overlay below 896px, header badges, and alert banners.",
     supportsViewport: true,
     render: SettingsShellLayoutStory,
   },

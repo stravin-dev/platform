@@ -174,16 +174,16 @@ function ListPrimitivesStory() {
                   key={repo.id}
                   className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-display text-sm font-semibold text-link">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words font-display text-sm font-semibold text-link">
                         {repo.name}
                       </span>
                       <Badge variant={repo.product}>{repo.product}</Badge>
                     </div>
-                    <p className="mt-0.5 text-xs text-text-muted">{repo.description}</p>
+                    <p className="mt-0.5 break-words text-xs text-text-muted">{repo.description}</p>
                   </div>
-                  <span className="font-mono text-xs text-text-muted">★ {repo.stars}</span>
+                  <span className="shrink-0 font-mono text-xs text-text-muted">★ {repo.stars}</span>
                 </li>
               ))}
             </ul>
@@ -240,8 +240,8 @@ function PanelEmptyStateStory() {
               }
             />
           ) : (
-            <div className="flex items-center justify-between rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs">
-              <span className="font-mono text-text-primary">ping · 200 OK · 42ms</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-canvas px-3 py-2 text-xs">
+              <span className="min-w-0 break-words font-mono text-text-primary">ping · 200 OK · 42ms</span>
               <Badge variant="success">Delivered</Badge>
             </div>
           )}

@@ -208,24 +208,24 @@ export function Panel({
 }: PanelProps) {
   return (
     <section
-      className={`rounded-lg border border-border-subtle bg-surface ${className}`}
+      className={`min-w-0 rounded-lg border border-border-subtle bg-surface ${className}`}
     >
       {(title || actions) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
-          <div>
+          <div className="min-w-0 flex-1">
             {title && (
-              <h2 className="font-display text-sm font-semibold text-text-primary">
+              <h2 className="break-words font-display text-sm font-semibold text-text-primary">
                 {title}
               </h2>
             )}
             {description && (
-              <p className="mt-0.5 text-xs text-text-muted">{description}</p>
+              <p className="mt-0.5 break-words text-xs text-text-muted">{description}</p>
             )}
           </div>
-          {actions && <div className="flex items-center gap-2">{actions}</div>}
+          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
         </div>
       )}
-      <div className="p-4">{children}</div>
+      <div className="min-w-0 p-4">{children}</div>
     </section>
   );
 }

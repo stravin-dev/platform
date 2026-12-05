@@ -50,10 +50,10 @@ export function UnderlineTabs<T extends string = string>({
 }: UnderlineTabsProps<T>) {
   const isNav = variant === "nav";
   const containerClass = isNav
-    ? `flex w-full items-center gap-1 overflow-x-auto ${className}`.trim()
+    ? `flex w-full max-w-full min-w-0 items-center gap-1 overflow-x-auto ${className}`.trim()
     : fullWidth
-      ? `flex border-b border-border-subtle text-xs ${className}`.trim()
-      : `flex items-center gap-1 overflow-x-auto border-b border-border-subtle text-sm ${className}`.trim();
+      ? `flex max-w-full min-w-0 border-b border-border-subtle text-xs ${className}`.trim()
+      : `flex max-w-full min-w-0 items-center gap-1 overflow-x-auto border-b border-border-subtle text-sm ${className}`.trim();
 
   const renderTab = (item: UnderlineTabItem<T>) => {
     const isActive = item.id === activeId;

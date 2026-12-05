@@ -9,7 +9,7 @@ export function PreviewStage({
 }) {
   return (
     <div
-      className={`rounded-lg border border-border-subtle bg-canvas p-5 ${className}`.trim()}
+      className={`@container relative min-w-0 overflow-x-hidden rounded-lg border border-border-subtle bg-canvas p-3 @md:p-5 ${className}`.trim()}
     >
       {children}
     </div>
@@ -27,7 +27,7 @@ export function ControlBar({
     <div
       role="region"
       aria-label={label}
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border-subtle bg-surface px-3.5 py-2.5 text-xs"
+      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs"
     >
       {children}
     </div>
@@ -46,13 +46,13 @@ export function ControlSelect<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <label className="inline-flex items-center gap-1.5 text-text-muted">
-      <span className="font-medium">{label}</span>
+    <label className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-text-muted">
+      <span className="shrink-0 font-medium">{label}</span>
       <select
         aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value as T)}
-        className="h-7 rounded-md border border-border-subtle bg-canvas px-2 text-xs text-text-primary outline-none focus:border-link"
+        className="h-7 min-w-0 max-w-full rounded-md border border-border-subtle bg-canvas px-2 text-xs text-text-primary outline-none focus:border-link"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -100,15 +100,15 @@ export function ControlText({
   widthClass?: string;
 }) {
   return (
-    <label className="inline-flex items-center gap-1.5 text-text-muted">
-      <span className="font-medium">{label}</span>
+    <label className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-text-muted">
+      <span className="shrink-0 font-medium">{label}</span>
       <input
         type="text"
         aria-label={label}
         value={value}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className={`h-7 ${widthClass} rounded-md border border-border-subtle bg-canvas px-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link`}
+        className={`h-7 min-w-0 max-w-full ${widthClass} rounded-md border border-border-subtle bg-canvas px-2 text-xs text-text-primary placeholder:text-text-muted outline-none focus:border-link`}
       />
     </label>
   );
