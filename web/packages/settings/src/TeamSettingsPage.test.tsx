@@ -533,4 +533,16 @@ describe("TeamSettingsPage", () => {
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
   });
+
+  it("constrains single-column team settings forms to max-w-xl (#409)", async () => {
+    const { client } = makeTeamSettingsClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <TeamSettingsPage org="acme" team="core-eng" />
+      </AuthProvider>,
+    );
+
+    const teamNameInput = await screen.findByLabelText("Team name");
+    expect(teamNameInput.closest("form")).toHaveClass("max-w-xl");
+  });
 });

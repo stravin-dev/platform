@@ -390,7 +390,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 title="Add SSH Public Key"
                 description="Paste an OpenSSH public key (Ed25519, ECDSA, or RSA) for Git transport and commit signing."
               >
-                <form onSubmit={handleAddSshKey} className="space-y-3">
+                <form onSubmit={handleAddSshKey} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="ssh-title" className="block text-xs font-medium text-text-muted">
                       Key title
@@ -472,7 +472,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 title="Add GPG Public Key"
                 description="Paste an ASCII-armored OpenPGP public key block to verify signed commits."
               >
-                <form onSubmit={handleAddGpgKey} className="space-y-3">
+                <form onSubmit={handleAddGpgKey} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="gpg-armored" className="block text-xs font-medium text-text-muted">
                       Armored OpenPGP public key
@@ -538,7 +538,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 title="Create Personal Access Token"
                 description="Tokens are prefixed with strv_pat_ and displayed once upon creation."
               >
-                <form onSubmit={handleCreatePat} className="space-y-3">
+                <form onSubmit={handleCreatePat} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="pat-name" className="block text-xs font-medium text-text-muted">
                       Token name
@@ -658,7 +658,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 description="Protected refs are enforced synchronously at Stravin Core via Tier 1 wazero pre-receive hooks."
                 actions={<Badge variant="success">Active · Tier 1 Wasm Hook</Badge>}
               >
-                <div className="space-y-4 text-xs">
+                <div className="max-w-xl space-y-4 text-xs">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label htmlFor="branch-pattern" className="block font-medium text-text-muted">
@@ -783,7 +783,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 description="Serialize merges with speculative batch validation and tree_oid verdict reuse."
                 actions={<Badge variant="gate">Temporal Serialized Queue</Badge>}
               >
-                <div className="space-y-3 text-xs">
+                <div className="max-w-xl space-y-3 text-xs">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div>
                       <span className="font-medium text-text-primary">Enable Merge Queue</span>
@@ -890,7 +890,7 @@ export function SettingsPage({ repoId }: SettingsPageProps) {
                 title="Passkeys (WebAuthn)"
                 description="Register hardware security keys or platform authenticators (Touch ID, YubiKey) for passwordless login."
               >
-                <div className="flex flex-wrap items-end gap-3">
+                <div className="flex max-w-xl flex-wrap items-end gap-3">
                   <div className="min-w-[14rem] flex-1">
                     <label htmlFor="passkey-name" className="block text-xs font-medium text-text-muted">
                       Passkey label

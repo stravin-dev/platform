@@ -1048,7 +1048,7 @@ export function UserSettingsPage({
                 </div>
               </div>
 
-              <form onSubmit={handleSaveProfile} className="space-y-4">
+              <form onSubmit={handleSaveProfile} className="max-w-xl space-y-4">
                 <div>
                   <label htmlFor="profile-name" className="block text-xs font-semibold text-text-primary">
                     Name
@@ -1246,7 +1246,7 @@ export function UserSettingsPage({
                 title="Repository defaults"
                 description="Default settings applied when creating new personal repositories."
               >
-                <form onSubmit={handleSaveAccountPrefs} className="space-y-3">
+                <form onSubmit={handleSaveAccountPrefs} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="default-branch-name" className="block text-xs font-medium text-text-muted">
                       Default branch name
@@ -1325,7 +1325,7 @@ export function UserSettingsPage({
               title="Accessibility preferences"
               description="Customize motion, keyboard navigation, and focus contrast for your personal workspace."
             >
-              <form onSubmit={handleSaveA11y} className="space-y-4 text-xs">
+              <form onSubmit={handleSaveA11y} className="max-w-xl space-y-4 text-xs">
                 <label className="flex cursor-pointer items-center justify-between gap-3">
                   <div>
                     <span className="font-medium text-text-primary">Reduce motion</span>
@@ -1435,7 +1435,7 @@ export function UserSettingsPage({
                 title="Email privacy"
                 description="Control how your email address is exposed in web and Git operations."
               >
-                <form onSubmit={handleSaveEmails} className="space-y-3 text-xs">
+                <form onSubmit={handleSaveEmails} className="max-w-xl space-y-3 text-xs">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div>
                       <span className="font-medium text-text-primary">
@@ -1499,7 +1499,7 @@ export function UserSettingsPage({
                 title="Passkeys (WebAuthn)"
                 description="Register hardware security keys or platform authenticators (Touch ID, YubiKey) for passwordless login."
               >
-                <div className="flex flex-wrap items-end gap-3">
+                <div className="flex max-w-xl flex-wrap items-end gap-3">
                   <div className="min-w-[14rem] flex-1">
                     <label htmlFor="user-passkey-name" className="block text-xs font-medium text-text-muted">
                       Passkey label
@@ -1526,7 +1526,7 @@ export function UserSettingsPage({
                 title="Authentication preferences"
                 description="Configure elevated-action prompts and sign-in notifications."
               >
-                <form onSubmit={handleSaveSecurityPrefs} className="space-y-3 text-xs">
+                <form onSubmit={handleSaveSecurityPrefs} className="max-w-xl space-y-3 text-xs">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div>
                       <span className="font-medium text-text-primary">
@@ -1619,7 +1619,7 @@ export function UserSettingsPage({
                 title="Add SSH Public Key"
                 description="Paste an OpenSSH public key (Ed25519, ECDSA, or RSA) for Git transport and commit signing."
               >
-                <form onSubmit={handleAddSshKey} className="space-y-3">
+                <form onSubmit={handleAddSshKey} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="user-ssh-title" className="block text-xs font-medium text-text-muted">
                       Key title
@@ -1701,7 +1701,7 @@ export function UserSettingsPage({
                 title="Add GPG Public Key"
                 description="Paste an ASCII-armored OpenPGP public key block to verify signed commits."
               >
-                <form onSubmit={handleAddGpgKey} className="space-y-3">
+                <form onSubmit={handleAddGpgKey} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="user-gpg-armored" className="block text-xs font-medium text-text-muted">
                       Armored OpenPGP public key
@@ -1766,7 +1766,7 @@ export function UserSettingsPage({
                 title="Create Personal Access Token"
                 description="Tokens are prefixed with strv_pat_ and displayed once upon creation."
               >
-                <form onSubmit={handleCreatePat} className="space-y-3">
+                <form onSubmit={handleCreatePat} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="user-pat-name" className="block text-xs font-medium text-text-muted">
                       Token name
@@ -2049,7 +2049,7 @@ export function UserSettingsPage({
                 title="Add a saved reply"
                 description="Reusable Markdown snippets for pull request reviews and issue comments."
               >
-                <form onSubmit={handleAddSavedReply} className="space-y-3">
+                <form onSubmit={handleAddSavedReply} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="saved-reply-title" className="block text-xs font-medium text-text-muted">
                       Saved reply title

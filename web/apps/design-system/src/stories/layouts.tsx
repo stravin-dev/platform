@@ -4,6 +4,7 @@ import {
   Button,
   FilterSidebar,
   Panel,
+  SelectMenu,
   SettingsShellLayout,
   TwoColumnFilterLayout,
   type FilterSidebarGroup,
@@ -158,6 +159,8 @@ function SettingsShellLayoutStory() {
   const [activeSection, setActiveSection] = useState("general");
   const [showStatus, setShowStatus] = useState(false);
   const [showError, setShowError] = useState(false);
+  const [repoName, setRepoName] = useState("platform");
+  const [visibility, setVisibility] = useState("public");
 
   return (
     <div className="space-y-4">
@@ -179,24 +182,55 @@ function SettingsShellLayoutStory() {
         >
           <Panel
             title={`Active section: ${activeSection}`}
-            description="Switch to Mobile (390px) or Tablet (768px) to test the collapsible section overlay."
-            actions={
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  setShowError(false);
-                  setShowStatus(true);
-                }}
-              >
+            description="Single-column settings forms cap at max-w-xl (576px) inside the fluid pane; wide tables and lists stay fluid. Switch to Mobile (390px) or Tablet (768px) to test the collapsible section overlay."
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setShowError(false);
+                setShowStatus(true);
+              }}
+              className="max-w-xl space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="story-settings-repo-name"
+                  className="block text-xs font-semibold text-text-primary"
+                >
+                  Repository name
+                </label>
+                <input
+                  id="story-settings-repo-name"
+                  type="text"
+                  value={repoName}
+                  onChange={(e) => setRepoName(e.target.value)}
+                  className="mt-1.5 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 text-sm text-text-primary outline-none focus:border-glacier-mint"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="story-settings-visibility"
+                  className="block text-xs font-semibold text-text-primary"
+                >
+                  Visibility
+                </label>
+                <SelectMenu
+                  id="story-settings-visibility"
+                  value={visibility}
+                  options={[
+                    { value: "public", label: "Public — visible to everyone" },
+                    { value: "private", label: "Private — authorized members only" },
+                  ]}
+                  onChange={setVisibility}
+                  ariaLabel="Visibility"
+                  fullWidth
+                  className="mt-1.5"
+                />
+              </div>
+              <Button type="submit" size="sm" variant="primary">
                 Save changes
               </Button>
-            }
-          >
-            <p className="text-xs text-text-muted">
-              Unified settings shell shared across User, Organization, Team, and Repository settings
-              pages.
-            </p>
+            </form>
           </Panel>
         </SettingsShellLayout>
       </PreviewStage>
@@ -217,7 +251,7 @@ export const LAYOUT_STORIES: readonly StoryDefinition[] = [
     id: "settings-shell-layout",
     title: "SettingsShellLayout",
     category: "Layouts",
-    description: "Grouped sidebar navigation, collapsible section overlay below 896px, header badges, and alert banners.",
+    description: "Grouped sidebar navigation, collapsible section overlay below 896px, header badges, alert banners, and max-w-xl single-column settings forms.",
     supportsViewport: true,
     render: SettingsShellLayoutStory,
   },

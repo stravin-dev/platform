@@ -366,4 +366,20 @@ describe("UserSettingsPage", () => {
 
     expect(await screen.findByDisplayValue("trunk")).toBeInTheDocument();
   });
+
+  it("constrains single-column settings forms to max-w-xl while keeping lists fluid (#409)", async () => {
+    renderUserSettings();
+
+    const nameInput = await screen.findByLabelText("Name");
+    expect(nameInput.closest("form")).toHaveClass("max-w-xl");
+
+    const nav = screen.getAllByRole("navigation", { name: "User settings navigation" })[0]!;
+    fireEvent.click(within(nav).getByRole("button", { name: "SSH and GPG keys" }));
+
+    const sshTitleInput = await screen.findByLabelText("Key title");
+    expect(sshTitleInput.closest("form")).toHaveClass("max-w-xl");
+
+    const registeredKeyItem = await screen.findByText("MacBook Pro");
+    expect(registeredKeyItem.closest(".max-w-xl")).toBeNull();
+  });
 });

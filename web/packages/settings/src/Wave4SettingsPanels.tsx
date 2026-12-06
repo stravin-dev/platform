@@ -174,7 +174,7 @@ export function WebhooksSettingsPanel({
         title="Add Outbound Webhook"
         description="Signed with KMS-encrypted HMAC-SHA256 secrets and protected by SSRF-safe egress dialing."
       >
-        <form onSubmit={handleCreate} className="space-y-3">
+        <form onSubmit={handleCreate} className="max-w-xl space-y-3">
           <div>
             <label htmlFor="webhook-url" className="block text-xs font-medium text-text-muted">
               Payload HTTPS URL
@@ -506,7 +506,7 @@ export function NotificationsSettingsPanel({
         title="Notification Channels"
         description="All human-facing notifications are RBAC-checked via stravin-auth before delivery."
       >
-        <div className="space-y-3 text-xs">
+        <div className="max-w-xl space-y-3 text-xs">
           {NOTIFY_CHANNELS.map((ch) => (
             <label
               key={ch.id}
@@ -534,7 +534,7 @@ export function NotificationsSettingsPanel({
         title="Delivery Cadence & Quiet Hours"
         description="Choose instant push or batched digests and configure local quiet-hours suppression."
       >
-        <div className="space-y-4 text-xs">
+        <div className="max-w-xl space-y-4 text-xs">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="notify-cadence" className="block font-medium text-text-muted">
@@ -796,7 +796,7 @@ export function EnterpriseSSOSettingsPanel({
           ))}
         </div>
 
-        <form onSubmit={handleSaveProvider} className="space-y-3 text-xs">
+        <form onSubmit={handleSaveProvider} className="max-w-xl space-y-3 text-xs">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="sso-display-name" className="block font-medium text-text-muted">
@@ -970,7 +970,7 @@ export function EnterpriseSSOSettingsPanel({
         description="Generate bearer tokens for Okta, Entra ID, or Google Workspace SCIM 2.0 user/group provisioning and instant Valkey jti revocation."
         actions={<Badge variant="core">/v1/auth/scim/v2</Badge>}
       >
-        <form onSubmit={handleCreateSCIMToken} className="flex flex-wrap items-end gap-3 text-xs">
+        <form onSubmit={handleCreateSCIMToken} className="flex max-w-xl flex-wrap items-end gap-3 text-xs">
           <div className="min-w-[14rem] flex-1">
             <label htmlFor="scim-token-name" className="block font-medium text-text-muted">
               SCIM token label

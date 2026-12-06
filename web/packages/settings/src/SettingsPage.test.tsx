@@ -395,4 +395,22 @@ describe("SettingsPage", () => {
       expect(screen.getByRole("button", { name: "Upload avatar" })).toBeInTheDocument();
     });
   });
+
+  it("constrains single-column settings forms to max-w-xl (#409)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ keys: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <SettingsPage />
+      </AuthProvider>,
+    );
+
+    const sshTitleInput = await screen.findByLabelText("Key title");
+    expect(sshTitleInput.closest("form")).toHaveClass("max-w-xl");
+  });
 });

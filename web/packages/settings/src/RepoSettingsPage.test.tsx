@@ -520,4 +520,17 @@ describe("RepoSettingsPage", () => {
       );
     });
   });
+
+  it("constrains single-column repo settings forms to max-w-xl (#409)", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const repoNameInput = await screen.findByLabelText("Repository name");
+    expect(repoNameInput.closest("form")).toHaveClass("max-w-xl");
+    expect(screen.getByLabelText("Description").closest("form")).toHaveClass("max-w-xl");
+  });
 });

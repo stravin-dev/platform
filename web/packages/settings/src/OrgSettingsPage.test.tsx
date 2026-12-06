@@ -353,4 +353,23 @@ describe("OrgSettingsPage", () => {
     fireEvent.click(previewTab);
     expect(within(screen.getByTestId("org-description-preview")).getByText("Nothing to preview")).toBeInTheDocument();
   });
+
+  it("constrains single-column org settings forms to max-w-xl while keeping member lists fluid (#409)", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" />
+      </AuthProvider>,
+    );
+
+    const displayNameInput = await screen.findByLabelText("Organization display name");
+    expect(displayNameInput.closest("form")).toHaveClass("max-w-xl");
+
+    const nav = screen.getAllByRole("navigation", { name: "Organization settings navigation" })[0]!;
+    fireEvent.click(within(nav).getByRole("button", { name: "Members & invitations" }));
+
+    const inviteInput = await screen.findByLabelText("Email address");
+    expect(inviteInput.closest("form")).toHaveClass("max-w-xl");
+    expect(screen.getByText("@alice").closest(".max-w-xl")).toBeNull();
+  });
 });
