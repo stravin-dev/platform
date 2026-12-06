@@ -37,6 +37,8 @@ const (
 type OrgAccessInfo struct {
 	OrgID             string
 	OrgSlug           string
+	FullPath          string
+	AncestorIDs       []string
 	IsPersonal        bool
 	CallerRole        string // "owner", "admin", "maintainer", "write", "read", or ""
 	CallerUsername    string
@@ -112,11 +114,21 @@ func (a *InMemoryOrgAuthorizer) ResolveOrgAccess(_ context.Context, tenantID, or
 	if !ok {
 		return OrgAccessInfo{}, ErrNotFound
 	}
+	var ancestorIDs []string
+	if paths := orgAncestryPaths(slug); len(paths) > 1 {
+		for _, parentPath := range paths[:len(paths)-1] {
+			if parentOrg, ok := a.orgs[tenantID+":"+parentPath]; ok {
+				ancestorIDs = append(ancestorIDs, parentOrg.id)
+			}
+		}
+	}
 	return OrgAccessInfo{
-		OrgID:      o.id,
-		OrgSlug:    o.slug,
-		IsPersonal: o.isPersonal,
-		CallerRole: o.roles[callerPrincipalID],
+		OrgID:       o.id,
+		OrgSlug:     o.slug,
+		FullPath:    o.slug,
+		AncestorIDs: ancestorIDs,
+		IsPersonal:  o.isPersonal,
+		CallerRole:  o.roles[callerPrincipalID],
 	}, nil
 }
 
@@ -162,9 +174,11 @@ func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgS
 	}
 
 	var orgView struct {
-		ID         string `json:"id"`
-		Slug       string `json:"slug"`
-		IsPersonal bool   `json:"is_personal"`
+		ID          string   `json:"id"`
+		Slug        string   `json:"slug"`
+		FullPath    string   `json:"full_path"`
+		AncestorIDs []string `json:"ancestor_ids"`
+		IsPersonal  bool     `json:"is_personal"`
 	}
 	if err := json.Unmarshal(orgBody, &orgView); err != nil {
 		return OrgAccessInfo{}, fmt.Errorf("decode org view: %w", err)
@@ -206,9 +220,15 @@ func (a *HTTPOrgAuthorizer) ResolveOrgAccess(ctx context.Context, tenantID, orgS
 			break
 		}
 	}
+	fullPath := strings.TrimSpace(orgView.FullPath)
+	if fullPath == "" {
+		fullPath = orgSlug
+	}
 	return OrgAccessInfo{
 		OrgID:             orgView.ID,
 		OrgSlug:           orgView.Slug,
+		FullPath:          fullPath,
+		AncestorIDs:       orgView.AncestorIDs,
 		IsPersonal:        orgView.IsPersonal,
 		CallerRole:        callerRole,
 		CallerUsername:    callerUsername,
@@ -413,6 +433,7 @@ func (s *Service) UpdateRepository(
 	}
 	updated := cloneRepository(existing)
 	renamed := false
+	defaultBranchChanged := false
 
 	if in.Name != nil {
 		nextName, nameErr := ValidateRepoName(*in.Name)
@@ -457,6 +478,9 @@ func (s *Service) UpdateRepository(
 		if _, refErr := ValidateRefName(branch); refErr != nil {
 			return nil, refErr
 		}
+		if branch != existing.DefaultBranch {
+			defaultBranchChanged = true
+		}
 		updated.DefaultBranch = branch
 	}
 	if in.HomepageURL != nil {
@@ -481,6 +505,40 @@ func (s *Service) UpdateRepository(
 		}
 		updated.Settings = cloneSettingsMap(merged)
 	}
+	var renameImpact, defaultBranchImpact *RulesetImpactResponse
+	if renamed {
+		var impErr error
+		renameImpact, impErr = s.checkRulesetImpact(ctx, RulesetImpactRequest{
+			TenantID:     tenantID,
+			RepoID:       existing.ID,
+			OrgPath:      cleanOrg,
+			MutationKind: PolicyMutationRepoRename,
+			ActorID:      callerPrincipalID,
+			OldFullName:  existing.FullName,
+			NewFullName:  updated.FullName,
+		})
+		if impErr != nil {
+			return nil, impErr
+		}
+	}
+	if defaultBranchChanged {
+		var impErr error
+		defaultBranchImpact, impErr = s.checkRulesetImpact(ctx, RulesetImpactRequest{
+			TenantID:         tenantID,
+			RepoID:           existing.ID,
+			OrgPath:          cleanOrg,
+			MutationKind:     PolicyMutationDefaultBranchChange,
+			ActorID:          callerPrincipalID,
+			OldFullName:      existing.FullName,
+			NewFullName:      updated.FullName,
+			OldDefaultBranch: existing.DefaultBranch,
+			NewDefaultBranch: updated.DefaultBranch,
+		})
+		if impErr != nil {
+			return nil, impErr
+		}
+	}
+
 	updated.UpdatedAt = s.now().UTC()
 
 	if err := s.store.UpdateRepository(ctx, tenantID, cleanOrg, cleanName, updated); err != nil {
@@ -493,7 +551,165 @@ func (s *Service) UpdateRepository(
 		}
 		_ = s.routeMap.DeleteRepoRoute(ctx, cleanOrg+"/"+cleanName)
 	}
+	if renamed {
+		s.recordPolicyMutationAudit(ctx, PolicyMutationAuditEvent{
+			EventID:          fmt.Sprintf("review:%s:%s:%s:%d", PolicyMutationRepoRename, tenantID, existing.ID, updated.UpdatedAt.UnixNano()),
+			TenantID:         tenantID,
+			RepoID:           existing.ID,
+			OrgPath:          cleanOrg,
+			MutationKind:     PolicyMutationRepoRename,
+			ActorID:          callerPrincipalID,
+			BeforeRulesetIDs: renameImpact.BeforeRulesetIDs,
+			AfterRulesetIDs:  renameImpact.AfterRulesetIDs,
+			Metadata: map[string]any{
+				"old_full_name": existing.FullName,
+				"new_full_name": updated.FullName,
+			},
+			OccurredAt: updated.UpdatedAt,
+		})
+	}
+	if defaultBranchChanged {
+		s.recordPolicyMutationAudit(ctx, PolicyMutationAuditEvent{
+			EventID:          fmt.Sprintf("review:%s:%s:%s:%d", PolicyMutationDefaultBranchChange, tenantID, existing.ID, updated.UpdatedAt.UnixNano()),
+			TenantID:         tenantID,
+			RepoID:           existing.ID,
+			OrgPath:          cleanOrg,
+			MutationKind:     PolicyMutationDefaultBranchChange,
+			ActorID:          callerPrincipalID,
+			BeforeRulesetIDs: defaultBranchImpact.BeforeRulesetIDs,
+			AfterRulesetIDs:  defaultBranchImpact.AfterRulesetIDs,
+			Metadata: map[string]any{
+				"old_default_branch": existing.DefaultBranch,
+				"new_default_branch": updated.DefaultBranch,
+			},
+			OccurredAt: updated.UpdatedAt,
+		})
+	}
 	return s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanOrg, updated.Name)
+}
+
+// MoveRepositoryInput carries fields for POST /v1/orgs/{org}/repos/{repo}/move.
+type MoveRepositoryInput struct {
+	DestinationOrg string `json:"destination_org"`
+}
+
+// MoveRepository transfers a repository to another organization after verifying caller admin/owner
+// authority on both source and destination orgs and checking Gate ruleset impact (ADR-0007 §1.3).
+func (s *Service) MoveRepository(
+	ctx context.Context,
+	orgSlug, repoName, callerPrincipalID, bearerToken string,
+	in MoveRepositoryInput,
+) (*Repository, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(callerPrincipalID) == "" {
+		return nil, ErrUnauthorized
+	}
+	cleanSrcOrg, err := ValidateOrgPath(orgSlug)
+	if err != nil {
+		return nil, err
+	}
+	cleanName, err := ValidateRepoName(repoName)
+	if err != nil {
+		return nil, err
+	}
+	cleanDstOrg, err := ValidateOrgPath(in.DestinationOrg)
+	if err != nil {
+		return nil, err
+	}
+	if s.orgAuthorizer == nil {
+		return nil, ErrForbidden
+	}
+
+	srcAccess, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanSrcOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if !canUpdateRepoInOrg(srcAccess) {
+		return nil, ErrForbidden
+	}
+	dstAccess, err := s.orgAuthorizer.ResolveOrgAccess(ctx, tenantID, cleanDstOrg, callerPrincipalID, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if !canUpdateRepoInOrg(dstAccess) {
+		return nil, ErrForbidden
+	}
+
+	existing, err := s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanSrcOrg, cleanName)
+	if err != nil {
+		return nil, err
+	}
+	if cleanSrcOrg == cleanDstOrg {
+		return cloneRepository(existing), nil
+	}
+
+	targetFullPath := cleanDstOrg + "/" + cleanName
+	if checker, ok := s.orgAuthorizer.(OrgPathChecker); ok {
+		exists, checkErr := checker.OrgPathExists(ctx, tenantID, targetFullPath, bearerToken)
+		if checkErr != nil {
+			return nil, fmt.Errorf("check sub-organization collision for %q: %w", targetFullPath, checkErr)
+		}
+		if exists {
+			return nil, fmt.Errorf("%w: destination path collides with existing sub-organization", ErrConflict)
+		}
+	}
+
+	moveImpact, err := s.checkRulesetImpact(ctx, RulesetImpactRequest{
+		TenantID:     tenantID,
+		RepoID:       existing.ID,
+		OrgPath:      cleanSrcOrg,
+		MutationKind: PolicyMutationRepoMove,
+		ActorID:      callerPrincipalID,
+		OldFullName:  existing.FullName,
+		NewFullName:  targetFullPath,
+		OldOrgPath:   cleanSrcOrg,
+		NewOrgPath:   cleanDstOrg,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	updated := cloneRepository(existing)
+	updated.OwnerSlug = cleanDstOrg
+	updated.FullName = targetFullPath
+	if dstAccess.IsPersonal {
+		updated.OwnerType = RepoOwnerTypeUser
+	} else {
+		updated.OwnerType = RepoOwnerTypeOrg
+	}
+	updated.UpdatedAt = s.now().UTC()
+
+	if err := s.store.UpdateRepository(ctx, tenantID, cleanSrcOrg, cleanName, updated); err != nil {
+		return nil, err
+	}
+	if s.routeMap != nil {
+		coreTenant, coreRepo := updated.CoreKeys()
+		if routeErr := s.routeMap.PublishRepoRoute(ctx, updated.FullName, coreTenant, coreRepo); routeErr != nil {
+			return nil, fmt.Errorf("publish moved repository route map: %w", routeErr)
+		}
+		_ = s.routeMap.DeleteRepoRoute(ctx, existing.FullName)
+	}
+	s.recordPolicyMutationAudit(ctx, PolicyMutationAuditEvent{
+		EventID:          fmt.Sprintf("review:%s:%s:%s:%d", PolicyMutationRepoMove, tenantID, existing.ID, updated.UpdatedAt.UnixNano()),
+		TenantID:         tenantID,
+		RepoID:           existing.ID,
+		OrgPath:          cleanDstOrg,
+		MutationKind:     PolicyMutationRepoMove,
+		ActorID:          callerPrincipalID,
+		BeforeRulesetIDs: moveImpact.BeforeRulesetIDs,
+		AfterRulesetIDs:  moveImpact.AfterRulesetIDs,
+		Metadata: map[string]any{
+			"old_org_path":  cleanSrcOrg,
+			"new_org_path":  cleanDstOrg,
+			"old_full_name": existing.FullName,
+			"new_full_name": updated.FullName,
+		},
+		OccurredAt: updated.UpdatedAt,
+	})
+	return s.store.GetRepositoryByOwnerName(ctx, tenantID, cleanDstOrg, cleanName)
 }
 
 // CreateRepository creates a new repository under a personal or multi-member organization
@@ -792,6 +1008,12 @@ func (s *Service) CascadeDeleteOrgRepos(ctx context.Context, tenantID, orgSlug s
 // MoveOrgRepos updates repository owner_slug/full_name prefixes after an org move/rename
 // and republishes Valkey route:repo:{full_path} entries pointing to the same immutable Core keys.
 func (s *Service) MoveOrgRepos(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) (int, error) {
+	return s.MoveOrgReposWithActor(ctx, tenantID, oldOrgPath, newOrgPath, "")
+}
+
+// MoveOrgReposWithActor checks Gate ruleset impact (ADR-0007 §1.3), updates repository owner_slug/full_name
+// prefixes after an org move, republishes route map entries, and records a Phase 3 audit hook event.
+func (s *Service) MoveOrgReposWithActor(ctx context.Context, tenantID, oldOrgPath, newOrgPath, actorID string) (int, error) {
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
 		var err error
@@ -808,6 +1030,17 @@ func (s *Service) MoveOrgRepos(ctx context.Context, tenantID, oldOrgPath, newOrg
 	if err != nil {
 		return 0, err
 	}
+	impactResp, err := s.checkRulesetImpact(ctx, RulesetImpactRequest{
+		TenantID:     tid,
+		OrgPath:      cleanOld,
+		MutationKind: PolicyMutationOrgMove,
+		ActorID:      strings.TrimSpace(actorID),
+		OldOrgPath:   cleanOld,
+		NewOrgPath:   cleanNew,
+	})
+	if err != nil {
+		return 0, err
+	}
 	moved, err := s.store.MoveRepositoriesByOrg(ctx, tid, cleanOld, cleanNew)
 	if err != nil {
 		return 0, err
@@ -820,5 +1053,21 @@ func (s *Service) MoveOrgRepos(ctx context.Context, tenantID, oldOrgPath, newOrg
 			}
 		}
 	}
+	now := s.now().UTC()
+	s.recordPolicyMutationAudit(ctx, PolicyMutationAuditEvent{
+		EventID:          fmt.Sprintf("review:%s:%s:%s:%d", PolicyMutationOrgMove, tid, cleanOld, now.UnixNano()),
+		TenantID:         tid,
+		OrgPath:          cleanNew,
+		MutationKind:     PolicyMutationOrgMove,
+		ActorID:          strings.TrimSpace(actorID),
+		BeforeRulesetIDs: impactResp.BeforeRulesetIDs,
+		AfterRulesetIDs:  impactResp.AfterRulesetIDs,
+		Metadata: map[string]any{
+			"old_org_path": cleanOld,
+			"new_org_path": cleanNew,
+			"moved_count":  len(moved),
+		},
+		OccurredAt: now,
+	})
 	return len(moved), nil
 }

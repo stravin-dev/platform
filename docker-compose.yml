@@ -35,6 +35,7 @@ services:
       - ./migrations/auth/0007_settings_json.sql:/docker-entrypoint-initdb.d/37_auth_settings_json.sql:ro
       - ./migrations/review/0009_repo_settings.sql:/docker-entrypoint-initdb.d/38_review_repo_settings.sql:ro
       - ./migrations/review/0010_review_rulesets_eligibility.sql:/docker-entrypoint-initdb.d/39_review_rulesets_eligibility.sql:ro
+      - ./migrations/review/0011_org_custom_properties.sql:/docker-entrypoint-initdb.d/40_review_org_custom_properties.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s

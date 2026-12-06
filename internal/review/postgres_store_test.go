@@ -119,6 +119,8 @@ func copyScanValues(dest []any, src []any) error {
 			}
 		case *[]byte:
 			*d = src[i].([]byte)
+		case *[]string:
+			*d = src[i].([]string)
 		case **time.Time:
 			if src[i] == nil {
 				*d = nil
@@ -371,4 +373,125 @@ func TestPostgresStore_BatchQueries_0010(t *testing.T) {
 	if !strings.Contains(fp.queries[3].sql, "unnest($2::text[], $3::text[])") || !strings.Contains(fp.queries[3].sql, "tenant_id = $1") {
 		t.Fatalf("signature batch query missing unnest/tenant_id: %s", fp.queries[3].sql)
 	}
+}
+
+func TestPostgresStoreEnsureSchemaIncludesOrgCustomProperties(t *testing.T) {
+	t.Parallel()
+
+	fp := &fakePgxPool{}
+	store := &PostgresStore{pool: fp}
+	if err := store.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if len(fp.queries) != 1 {
+		t.Fatalf("expected 1 DDL exec, got %d", len(fp.queries))
+	}
+	ddl := fp.queries[0].sql
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS review.org_property_definitions",
+		"PRIMARY KEY (tenant_id, id)",
+		"idx_org_property_definitions_tenant_org_name",
+		"ADD COLUMN IF NOT EXISTS custom_properties_json JSONB NOT NULL DEFAULT '{}'::jsonb",
+	} {
+		if !strings.Contains(ddl, want) {
+			t.Fatalf("EnsureSchema DDL missing %q:\n%s", want, ddl)
+		}
+	}
+}
+
+func TestPostgresStoreOrgPropertyDefinitionsAndRepoCustomProperties(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("create_and_conflict", func(t *testing.T) {
+		t.Parallel()
+		fp := &fakePgxPool{execTag: pgconn.NewCommandTag("INSERT 0 1")}
+		store := &PostgresStore{pool: fp}
+		def := &OrgPropertyDefinition{
+			ID:            "prop_1",
+			TenantID:      "acme",
+			OrgID:         "org_corp",
+			OrgPath:       "corp",
+			Name:          "compliance_tier",
+			AllowedValues: []string{"tier-1", "tier-2"},
+			Required:      true,
+			EditorMinRole: "admin",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := store.CreateOrgPropertyDefinition(context.Background(), def); err != nil {
+			t.Fatalf("CreateOrgPropertyDefinition: %v", err)
+		}
+		if !strings.Contains(fp.queries[0].sql, "INSERT INTO review.org_property_definitions") {
+			t.Fatalf("unexpected SQL: %s", fp.queries[0].sql)
+		}
+
+		fp.execTag = pgconn.NewCommandTag("INSERT 0 0")
+		if err := store.CreateOrgPropertyDefinition(context.Background(), def); !errors.Is(err, ErrConflict) {
+			t.Fatalf("expected ErrConflict on 0 rows affected, got %v", err)
+		}
+	})
+
+	t.Run("get_list_update_delete_and_repo_props", func(t *testing.T) {
+		t.Parallel()
+		fp := &fakePgxPool{
+			execTag: pgconn.NewCommandTag("UPDATE 1"),
+			row: &fakeRow{
+				values: []any{
+					"acme", "prop_1", "org_corp", "corp", "compliance_tier",
+					[]string{"tier-1", "tier-2"}, true, "admin", now, now,
+				},
+			},
+			rowsQueue: []pgx.Rows{
+				&fakeRows{data: [][]any{
+					{
+						"acme", "prop_1", "org_corp", "corp", "compliance_tier",
+						[]string{"tier-1", "tier-2"}, true, "admin", now, now,
+					},
+				}},
+			},
+		}
+		store := &PostgresStore{pool: fp}
+
+		got, err := store.GetOrgPropertyDefinition(context.Background(), "acme", "org_corp", "compliance_tier")
+		if err != nil || got.Name != "compliance_tier" || !got.Required || len(got.AllowedValues) != 2 {
+			t.Fatalf("GetOrgPropertyDefinition = (%+v, %v)", got, err)
+		}
+		list, err := store.ListOrgPropertyDefinitions(context.Background(), "acme", []string{"org_corp"})
+		if err != nil || len(list) != 1 || list[0].OrgID != "org_corp" {
+			t.Fatalf("ListOrgPropertyDefinitions = (%+v, %v)", list, err)
+		}
+		if err := store.UpdateOrgPropertyDefinition(context.Background(), got); err != nil {
+			t.Fatalf("UpdateOrgPropertyDefinition: %v", err)
+		}
+		if err := store.DeleteOrgPropertyDefinition(context.Background(), "acme", "org_corp", "compliance_tier"); err != nil {
+			t.Fatalf("DeleteOrgPropertyDefinition: %v", err)
+		}
+		if err := store.UpdateRepositoryCustomProperties(context.Background(), "acme", "corp/eng", "api", map[string]string{"compliance_tier": "tier-1"}, now); err != nil {
+			t.Fatalf("UpdateRepositoryCustomProperties: %v", err)
+		}
+
+		for i, q := range fp.queries {
+			if !strings.Contains(q.sql, "tenant_id = $1") {
+				t.Fatalf("query[%d] must lead with tenant_id = $1: %s", i, q.sql)
+			}
+		}
+		if !strings.Contains(fp.queries[4].sql, "custom_properties_json = $4::jsonb") {
+			t.Fatalf("expected custom_properties_json update SQL, got %s", fp.queries[4].sql)
+		}
+
+		// Verify scanRepository decodes custom_properties_json.
+		fp.row = &fakeRow{
+			values: []any{
+				"acme", "repo_1", "org", "corp/eng", "api", "acme", "repo_1", "desc", []string{"go"},
+				"MIT", "", "private", "main", []byte(`{"Go":100}`), []byte(`{}`), []byte(`{"compliance_tier":"tier-1"}`),
+				"", nil, 0, 0, 0, 0, "none", now, now,
+			},
+		}
+		repo, err := store.GetRepositoryByOwnerName(context.Background(), "acme", "corp/eng", "api")
+		if err != nil || repo.CustomProperties["compliance_tier"] != "tier-1" {
+			t.Fatalf("GetRepositoryByOwnerName custom properties = (%+v, %v)", repo, err)
+		}
+	})
 }

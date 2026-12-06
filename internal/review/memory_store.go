@@ -31,26 +31,34 @@ type repoOwnerNameKey struct {
 	name      string
 }
 
+type orgPropKey struct {
+	tenantID string
+	orgID    string
+	name     string
+}
+
 // MemoryStore is a thread-safe in-memory Store implementation for unit tests and local runs.
 type MemoryStore struct {
-	mu         sync.RWMutex
-	prs        map[tenantKey]*PullRequest
-	prNumbers  map[repoKey]int64
-	reviews    map[tenantKey][]*Review
-	comments   map[tenantKey][]*InlineComment
-	signatures map[sigKey]*CommitSignature
-	repos      map[repoOwnerNameKey]*Repository
+	mu          sync.RWMutex
+	prs         map[tenantKey]*PullRequest
+	prNumbers   map[repoKey]int64
+	reviews     map[tenantKey][]*Review
+	comments    map[tenantKey][]*InlineComment
+	signatures  map[sigKey]*CommitSignature
+	repos       map[repoOwnerNameKey]*Repository
+	orgPropDefs map[orgPropKey]*OrgPropertyDefinition
 }
 
 // NewMemoryStore creates an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		prs:        make(map[tenantKey]*PullRequest),
-		prNumbers:  make(map[repoKey]int64),
-		reviews:    make(map[tenantKey][]*Review),
-		comments:   make(map[tenantKey][]*InlineComment),
-		signatures: make(map[sigKey]*CommitSignature),
-		repos:      make(map[repoOwnerNameKey]*Repository),
+		prs:         make(map[tenantKey]*PullRequest),
+		prNumbers:   make(map[repoKey]int64),
+		reviews:     make(map[tenantKey][]*Review),
+		comments:    make(map[tenantKey][]*InlineComment),
+		signatures:  make(map[sigKey]*CommitSignature),
+		repos:       make(map[repoOwnerNameKey]*Repository),
+		orgPropDefs: make(map[orgPropKey]*OrgPropertyDefinition),
 	}
 }
 
@@ -902,6 +910,118 @@ func (m *MemoryStore) UpdateRepositoryLanguages(_ context.Context, tenantID, rep
 		}
 	}
 	return ErrNotFound
+}
+
+func (m *MemoryStore) CreateOrgPropertyDefinition(_ context.Context, def *OrgPropertyDefinition) error {
+	if def == nil || def.TenantID == "" || def.ID == "" || def.OrgID == "" || def.Name == "" {
+		return fmt.Errorf("%w: tenant_id, id, org_id, and name are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := orgPropKey{
+		tenantID: def.TenantID,
+		orgID:    def.OrgID,
+		name:     strings.ToLower(def.Name),
+	}
+	if _, exists := m.orgPropDefs[k]; exists {
+		return fmt.Errorf("%w: property %q already exists on org %q", ErrConflict, k.name, k.orgID)
+	}
+	m.orgPropDefs[k] = cloneOrgPropertyDefinition(def)
+	return nil
+}
+
+func (m *MemoryStore) GetOrgPropertyDefinition(_ context.Context, tenantID, orgID, name string) (*OrgPropertyDefinition, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := orgPropKey{
+		tenantID: tenantID,
+		orgID:    orgID,
+		name:     strings.ToLower(strings.TrimSpace(name)),
+	}
+	def, ok := m.orgPropDefs[k]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneOrgPropertyDefinition(def), nil
+}
+
+func (m *MemoryStore) ListOrgPropertyDefinitions(_ context.Context, tenantID string, orgIDs []string) ([]*OrgPropertyDefinition, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(orgIDs) == 0 {
+		return []*OrgPropertyDefinition{}, nil
+	}
+	want := make(map[string]struct{}, len(orgIDs))
+	for _, oid := range orgIDs {
+		want[oid] = struct{}{}
+	}
+	out := make([]*OrgPropertyDefinition, 0)
+	for k, def := range m.orgPropDefs {
+		if k.tenantID != tenantID {
+			continue
+		}
+		if _, ok := want[k.orgID]; !ok {
+			continue
+		}
+		out = append(out, cloneOrgPropertyDefinition(def))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].OrgID != out[j].OrgID {
+			return out[i].OrgID < out[j].OrgID
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) UpdateOrgPropertyDefinition(_ context.Context, def *OrgPropertyDefinition) error {
+	if def == nil || def.TenantID == "" || def.OrgID == "" || def.Name == "" {
+		return fmt.Errorf("%w: tenant_id, org_id, and name are required", ErrInvalidArgument)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := orgPropKey{
+		tenantID: def.TenantID,
+		orgID:    def.OrgID,
+		name:     strings.ToLower(def.Name),
+	}
+	if _, ok := m.orgPropDefs[k]; !ok {
+		return ErrNotFound
+	}
+	m.orgPropDefs[k] = cloneOrgPropertyDefinition(def)
+	return nil
+}
+
+func (m *MemoryStore) DeleteOrgPropertyDefinition(_ context.Context, tenantID, orgID, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := orgPropKey{
+		tenantID: tenantID,
+		orgID:    orgID,
+		name:     strings.ToLower(strings.TrimSpace(name)),
+	}
+	if _, ok := m.orgPropDefs[k]; !ok {
+		return ErrNotFound
+	}
+	delete(m.orgPropDefs, k)
+	return nil
+}
+
+func (m *MemoryStore) UpdateRepositoryCustomProperties(_ context.Context, tenantID, ownerSlug, name string, props map[string]string, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := repoOwnerNameKey{
+		tenantID:  tenantID,
+		ownerSlug: strings.ToLower(ownerSlug),
+		name:      strings.ToLower(name),
+	}
+	r, ok := m.repos[k]
+	if !ok {
+		return ErrNotFound
+	}
+	r.CustomProperties = cloneStringMap(props)
+	r.UpdatedAt = updatedAt
+	return nil
 }
 
 func repoMatchesQuery(r *Repository, q string) bool {
