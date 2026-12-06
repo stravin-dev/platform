@@ -72,4 +72,11 @@ type Store interface {
 	DeleteRepository(ctx context.Context, tenantID, ownerSlug, name string) error
 	DeleteRepositoriesByOrg(ctx context.Context, tenantID, orgSlug string) (int, error)
 	MoveRepositoriesByOrg(ctx context.Context, tenantID, oldOrgPath, newOrgPath string) ([]*Repository, error)
+
+	CreateOrgPropertyDefinition(ctx context.Context, def *OrgPropertyDefinition) error
+	GetOrgPropertyDefinition(ctx context.Context, tenantID, orgID, name string) (*OrgPropertyDefinition, error)
+	ListOrgPropertyDefinitions(ctx context.Context, tenantID string, orgIDs []string) ([]*OrgPropertyDefinition, error)
+	UpdateOrgPropertyDefinition(ctx context.Context, def *OrgPropertyDefinition) error
+	DeleteOrgPropertyDefinition(ctx context.Context, tenantID, orgID, name string) error
+	UpdateRepositoryCustomProperties(ctx context.Context, tenantID, ownerSlug, name string, props map[string]string, updatedAt time.Time) error
 }

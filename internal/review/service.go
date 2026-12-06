@@ -33,6 +33,8 @@ type Service struct {
 	assignableResolver AssignableResolver
 	usernameCache      *usernameCache
 	gatePolicy         GatePolicyClient
+	impactChecker      RulesetImpactChecker
+	auditRecorder      PolicyAuditRecorder
 	rbac               rbac.Checker
 	teamResolver       ActorTeamResolver
 	routeMap           RouteMapPublisher
@@ -74,6 +76,16 @@ func WithGatePolicyClient(c GatePolicyClient) ServiceOption {
 	return func(s *Service) { s.gatePolicy = c }
 }
 
+// WithRulesetImpactChecker attaches a Gate RulesetImpactChecker guarding policy-relevant mutations (ADR-0007 §1.3).
+func WithRulesetImpactChecker(c RulesetImpactChecker) ServiceOption {
+	return func(s *Service) { s.impactChecker = c }
+}
+
+// WithPolicyAuditRecorder attaches a Phase 3 audit hook recorder for policy-relevant configuration mutations.
+func WithPolicyAuditRecorder(r PolicyAuditRecorder) ServiceOption {
+	return func(s *Service) { s.auditRecorder = r }
+}
+
 // WithServiceRBACChecker attaches an RBAC checker used by service-layer guards such as restrict_review_dismissals.
 func WithServiceRBACChecker(c rbac.Checker) ServiceOption {
 	return func(s *Service) { s.rbac = c }
@@ -106,6 +118,8 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
 		store:          store,
 		usernameCache:  newUsernameCache(),
+		impactChecker:  AllowAllRulesetImpactChecker{},
+		auditRecorder:  NoopPolicyAuditRecorder{},
 		httpsCloneBase: defaultHTTPSCloneBase,
 		sshCloneBase:   defaultSSHCloneBase,
 		now:            func() time.Time { return time.Now().UTC() },

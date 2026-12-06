@@ -73,31 +73,32 @@ var reRepoSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
 
 // Repository stores catalog metadata for a repository in review.repositories.
 type Repository struct {
-	ID                       string           `json:"id"`
-	TenantID                 string           `json:"tenant_id"`
-	OwnerType                RepoOwnerType    `json:"owner_type"`
-	OwnerSlug                string           `json:"owner_slug"`
-	Name                     string           `json:"name"`
-	FullName                 string           `json:"full_name"`
-	CoreTenantID             string           `json:"core_tenant_id,omitempty"`
-	CoreRepoID               string           `json:"core_repo_id,omitempty"`
-	Description              string           `json:"description"`
-	Topics                   []string         `json:"topics"`
-	LicenseSPDX              string           `json:"license_spdx"`
-	HomepageURL              string           `json:"homepage_url"`
-	Visibility               RepoVisibility   `json:"visibility"`
-	DefaultBranch            string           `json:"default_branch"`
-	Languages                map[string]int64 `json:"languages"`
-	Settings                 map[string]any   `json:"settings,omitempty"`
-	LatestReleaseTag         string           `json:"latest_release_tag,omitempty"`
-	LatestReleasePublishedAt *time.Time       `json:"latest_release_published_at,omitempty"`
-	ReleaseCount             int              `json:"release_count"`
-	StarCount                int              `json:"star_count"`
-	WatchCount               int              `json:"watch_count"`
-	OpenPRCount              int              `json:"open_pr_count"`
-	CIStatus                 RepoCIStatus     `json:"ci_status"`
-	UpdatedAt                time.Time        `json:"updated_at"`
-	CreatedAt                time.Time        `json:"created_at"`
+	ID                       string            `json:"id"`
+	TenantID                 string            `json:"tenant_id"`
+	OwnerType                RepoOwnerType     `json:"owner_type"`
+	OwnerSlug                string            `json:"owner_slug"`
+	Name                     string            `json:"name"`
+	FullName                 string            `json:"full_name"`
+	CoreTenantID             string            `json:"core_tenant_id,omitempty"`
+	CoreRepoID               string            `json:"core_repo_id,omitempty"`
+	Description              string            `json:"description"`
+	Topics                   []string          `json:"topics"`
+	LicenseSPDX              string            `json:"license_spdx"`
+	HomepageURL              string            `json:"homepage_url"`
+	Visibility               RepoVisibility    `json:"visibility"`
+	DefaultBranch            string            `json:"default_branch"`
+	Languages                map[string]int64  `json:"languages"`
+	Settings                 map[string]any    `json:"settings,omitempty"`
+	CustomProperties         map[string]string `json:"custom_properties,omitempty"`
+	LatestReleaseTag         string            `json:"latest_release_tag,omitempty"`
+	LatestReleasePublishedAt *time.Time        `json:"latest_release_published_at,omitempty"`
+	ReleaseCount             int               `json:"release_count"`
+	StarCount                int               `json:"star_count"`
+	WatchCount               int               `json:"watch_count"`
+	OpenPRCount              int               `json:"open_pr_count"`
+	CIStatus                 RepoCIStatus      `json:"ci_status"`
+	UpdatedAt                time.Time         `json:"updated_at"`
+	CreatedAt                time.Time         `json:"created_at"`
 }
 
 // CoreKeys returns the immutable (root_tenant_id, repo_id) storage keys for stravin-core
@@ -421,6 +422,7 @@ func cloneRepository(r *Repository) *Repository {
 		cp.Languages = map[string]int64{}
 	}
 	cp.Settings = cloneSettingsMap(r.Settings)
+	cp.CustomProperties = cloneStringMap(r.CustomProperties)
 	if r.LatestReleasePublishedAt != nil {
 		t := *r.LatestReleasePublishedAt
 		cp.LatestReleasePublishedAt = &t

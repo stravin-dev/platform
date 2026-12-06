@@ -69,8 +69,11 @@ func run() error {
 		)
 	}
 	if gateURL := strings.TrimSpace(os.Getenv("STRAVIN_GATE_URL")); gateURL != "" {
-		opts = append(opts, review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateURL, nil)))
-		tp.Logger.Info("configured Stravin Gate policy client", "url", gateURL)
+		opts = append(opts,
+			review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateURL, nil)),
+			review.WithRulesetImpactChecker(review.NewHTTPRulesetImpactClient(gateURL, nil)),
+		)
+		tp.Logger.Info("configured Stravin Gate policy & ruleset impact clients", "url", gateURL)
 	}
 	opts = append(opts, review.WithSignatureVerifier(review.NewSignatureVerifier(keyProvider)))
 

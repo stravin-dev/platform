@@ -112,8 +112,19 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/orgs/{org}/repos", h.handleListOwnerRepos(RepoOwnerTypeOrg, "org"))
 	api.HandleFunc("POST /v1/orgs/{org}/repos", h.handleCreateOrgRepo)
 	api.HandleFunc("PATCH /v1/orgs/{org}/repos/{repo}", h.handleUpdateOrgRepo)
+	api.HandleFunc("POST /v1/orgs/{org}/repos/{repo}/move", h.handleMoveOrgRepo)
 	api.HandleFunc("DELETE /v1/orgs/{org}/repos", h.withOrgAdminRBAC(h.handleCascadeDeleteOrgRepos))
 	api.HandleFunc("DELETE /v1/orgs/{org}/repos/{repo}", h.handleDeleteOrgRepo)
+
+	// Governed org custom-property schemas & repository property values (ADR-0007 §1.3)
+	api.HandleFunc("POST /v1/orgs/{org}/properties", h.handleCreateOrgPropertyDefinition)
+	api.HandleFunc("GET /v1/orgs/{org}/properties", h.handleListOrgPropertyDefinitions)
+	api.HandleFunc("GET /v1/orgs/{org}/properties/{name}", h.handleGetOrgPropertyDefinition)
+	api.HandleFunc("PATCH /v1/orgs/{org}/properties/{name}", h.handleUpdateOrgPropertyDefinition)
+	api.HandleFunc("DELETE /v1/orgs/{org}/properties/{name}", h.handleDeleteOrgPropertyDefinition)
+	api.HandleFunc("GET /v1/orgs/{org}/repos/{repo}/properties", h.withCatalogRepoRBAC(rbac.RoleRead, h.handleGetRepoCustomProperties))
+	api.HandleFunc("PATCH /v1/orgs/{org}/repos/{repo}/properties", h.handleUpdateRepoCustomProperties(false))
+	api.HandleFunc("PUT /v1/orgs/{org}/repos/{repo}/properties", h.handleUpdateRepoCustomProperties(true))
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -1226,6 +1237,112 @@ func (h *Handler) handleUpdateOrgRepo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repo)
 }
 
+func (h *Handler) handleMoveOrgRepo(w http.ResponseWriter, r *http.Request) {
+	var in MoveRepositoryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	callerID, bearer := extractCallerIdentity(r)
+	repo, err := h.svc.MoveRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"), callerID, bearer, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, repo)
+}
+
+func (h *Handler) handleCreateOrgPropertyDefinition(w http.ResponseWriter, r *http.Request) {
+	var in CreateOrgPropertyDefinitionInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	callerID, bearer := extractCallerIdentity(r)
+	def, err := h.svc.CreateOrgPropertyDefinition(r.Context(), r.PathValue("org"), callerID, bearer, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, def)
+}
+
+func (h *Handler) handleListOrgPropertyDefinitions(w http.ResponseWriter, r *http.Request) {
+	callerID, bearer := extractCallerIdentity(r)
+	includeAncestors := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_ancestors")), "true")
+	defs, err := h.svc.ListOrgPropertyDefinitions(r.Context(), r.PathValue("org"), callerID, bearer, includeAncestors)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"properties": defs})
+}
+
+func (h *Handler) handleGetOrgPropertyDefinition(w http.ResponseWriter, r *http.Request) {
+	callerID, bearer := extractCallerIdentity(r)
+	def, err := h.svc.GetOrgPropertyDefinition(r.Context(), r.PathValue("org"), r.PathValue("name"), callerID, bearer)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+func (h *Handler) handleUpdateOrgPropertyDefinition(w http.ResponseWriter, r *http.Request) {
+	var in UpdateOrgPropertyDefinitionInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	callerID, bearer := extractCallerIdentity(r)
+	def, err := h.svc.UpdateOrgPropertyDefinition(r.Context(), r.PathValue("org"), r.PathValue("name"), callerID, bearer, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+func (h *Handler) handleDeleteOrgPropertyDefinition(w http.ResponseWriter, r *http.Request) {
+	callerID, bearer := extractCallerIdentity(r)
+	if err := h.svc.DeleteOrgPropertyDefinition(r.Context(), r.PathValue("org"), r.PathValue("name"), callerID, bearer); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleGetRepoCustomProperties(w http.ResponseWriter, r *http.Request) {
+	props, err := h.svc.GetRepoCustomProperties(r.Context(), r.PathValue("org"), r.PathValue("repo"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"properties": props})
+}
+
+func (h *Handler) handleUpdateRepoCustomProperties(replace bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in UpdateRepoCustomPropertiesInput
+		if err := decodeJSON(r, &in); err != nil {
+			writeError(w, err)
+			return
+		}
+		in.Replace = replace
+		callerID, bearer := extractCallerIdentity(r)
+		repo, err := h.svc.UpdateRepoCustomProperties(r.Context(), r.PathValue("org"), r.PathValue("repo"), callerID, bearer, in)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"repo_id":    repo.ID,
+			"full_name":  repo.FullName,
+			"properties": repo.CustomProperties,
+		})
+	}
+}
+
 func (h *Handler) handleDeleteOrgRepo(w http.ResponseWriter, r *http.Request) {
 	callerID, bearer := extractCallerIdentity(r)
 	if err := h.svc.DeleteRepository(r.Context(), r.PathValue("org"), r.PathValue("repo"), callerID, bearer); err != nil {
@@ -1288,6 +1405,25 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	var scopeErr *PolicyScopeRequiredError
+	if errors.As(err, &scopeErr) {
+		body := map[string]any{
+			"code":  scopeErr.Code,
+			"error": scopeErr.Error(),
+		}
+		if len(scopeErr.DroppedRulesets) > 0 {
+			body["dropped_rulesets"] = scopeErr.DroppedRulesets
+		}
+		writeJSON(w, http.StatusForbidden, body)
+		return
+	}
+	if errors.Is(err, ErrPolicyScopeRequired) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"code":  codePolicyScopeRequire,
+			"error": err.Error(),
+		})
+		return
+	}
 	code := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, ErrNotFound):
