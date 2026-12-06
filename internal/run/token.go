@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"stravin.dev/platform/internal/auth"
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/tenant"
 )
@@ -22,7 +23,17 @@ const (
 	AudienceRunRuntime = "stravin-run-runtime"
 	AudienceRunCache   = "stravin-run-cache"
 	AudienceCoreEdge   = "stravin-core-edge"
+
+	defaultMaxRetainedHMACKeys = 3
 )
+
+// EdgeTokenSigner mints and verifies asymmetric JWKS-backed JWTs for AudienceCoreEdge (git:read).
+// *auth.JWKSManager implements this interface directly; production deployments may also supply
+// an STS exchange adapter backed by stravin-auth.
+type EdgeTokenSigner interface {
+	MintToken(req auth.MintTokenRequest) (auth.MintedToken, error)
+	VerifyToken(token, expectedAudience string) (auth.JWTClaims, error)
+}
 
 // RuntimeTokenClaims matches the STRAVIN_RUNTIME_TOKEN JWT payload in run-artifacts-cache.md Section 4.1.
 type RuntimeTokenClaims struct {
@@ -51,50 +62,188 @@ func (c RuntimeTokenClaims) HasScope(scope string) bool {
 	return slices.Contains(c.Scopes, scope)
 }
 
-// TokenManager mints, verifies, and revokes short-lived STRAVIN_RUNTIME_TOKEN and commit-pinned git:read tokens.
+type hmacKey struct {
+	kid    string
+	secret []byte
+}
+
+// TokenManagerOption customizes a TokenManager instance.
+type TokenManagerOption func(*TokenManager)
+
+// WithMaxRetainedKeys configures how many HS256 runtime signing keys (active + previous)
+// are retained for zero-downtime verification during rotation (minimum 2, default 3).
+func WithMaxRetainedKeys(n int) TokenManagerOption {
+	return func(m *TokenManager) {
+		if n >= 2 {
+			m.maxRetained = n
+		}
+	}
+}
+
+// WithEdgeTokenSigner injects an asymmetric JWKS/STS signer for AudienceCoreEdge (git:read) tokens.
+func WithEdgeTokenSigner(signer EdgeTokenSigner) TokenManagerOption {
+	return func(m *TokenManager) {
+		if signer != nil {
+			m.edgeSigner = signer
+		}
+	}
+}
+
+// TokenManager mints, verifies, and revokes short-lived STRAVIN_RUNTIME_TOKEN (HS256 with kid key-ring)
+// and commit-pinned git:read tokens (asymmetric JWKS via EdgeTokenSigner).
 type TokenManager struct {
-	mu        sync.RWMutex
-	secret    []byte
-	issuer    string
-	revoked   map[string]time.Time
-	nowSource func() time.Time
+	mu            sync.RWMutex
+	maxRetained   int
+	active        hmacKey
+	retainedOrder []hmacKey
+	byKID         map[string]hmacKey
+	edgeSigner    EdgeTokenSigner
+	issuer        string
+	revoked       map[string]time.Time
+	nowSource     func() time.Time
 }
 
 // NewTokenManager constructs a TokenManager with secret (generating a random 32-byte key if empty).
-func NewTokenManager(secret []byte) *TokenManager {
-	if len(secret) == 0 {
-		secret = make([]byte, 32)
-		_, _ = rand.Read(secret)
+func NewTokenManager(secret []byte, opts ...TokenManagerOption) *TokenManager {
+	m := &TokenManager{
+		maxRetained: defaultMaxRetainedHMACKeys,
+		byKID:       make(map[string]hmacKey),
+		issuer:      auth.DefaultIssuer,
+		revoked:     make(map[string]time.Time),
+		nowSource:   func() time.Time { return time.Now().UTC() },
 	}
-	return &TokenManager{
-		secret:    append([]byte(nil), secret...),
-		issuer:    "https://auth.stravin.internal",
-		revoked:   make(map[string]time.Time),
-		nowSource: func() time.Time { return time.Now().UTC() },
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
 	}
+	if m.maxRetained < 2 {
+		m.maxRetained = defaultMaxRetainedHMACKeys
+	}
+	if _, err := m.RotateSecret(secret); err != nil {
+		// Fallback only if CSPRNG ID generation fails; ensures a valid active key.
+		fallbackSecret := cloneOrRandomSecret(secret)
+		k := hmacKey{kid: "rtk_default", secret: fallbackSecret}
+		m.active = k
+		m.retainedOrder = []hmacKey{k}
+		m.byKID[k.kid] = k
+	}
+	if m.edgeSigner == nil {
+		if jwksMgr, err := auth.NewJWKSManager(m.issuer, m.maxRetained, func() time.Time { return m.nowSource() }); err == nil {
+			m.edgeSigner = jwksMgr
+		}
+	}
+	return m
 }
 
-// MintRuntimeToken issues a signed JWT bounded to TTL <= 300s.
+// ActiveKeyID returns the kid of the currently active HS256 runtime signing key.
+func (m *TokenManager) ActiveKeyID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.active.kid
+}
+
+// EdgeSigner returns the configured asymmetric EdgeTokenSigner for AudienceCoreEdge tokens.
+func (m *TokenManager) EdgeSigner() EdgeTokenSigner {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.edgeSigner
+}
+
+// Rotate generates a fresh random 32-byte HS256 runtime secret and promotes it to active,
+// retaining prior secrets up to maxRetained for zero-downtime verification of in-flight jobs.
+func (m *TokenManager) Rotate() (string, error) {
+	return m.RotateSecret(nil)
+}
+
+// RotateSecret promotes secret (or a fresh random 32-byte key if empty) to active with a new kid,
+// retaining prior keys up to maxRetained for overlap verification.
+func (m *TokenManager) RotateSecret(secret []byte) (string, error) {
+	rawID, err := id.NewID()
+	if err != nil {
+		return "", fmt.Errorf("generate runtime key id: %w", err)
+	}
+	kid := "rtk_" + rawID
+	key := hmacKey{
+		kid:    kid,
+		secret: cloneOrRandomSecret(secret),
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.active = key
+	m.retainedOrder = append([]hmacKey{key}, m.retainedOrder...)
+	if len(m.retainedOrder) > m.maxRetained {
+		m.retainedOrder = m.retainedOrder[:m.maxRetained]
+	}
+	m.byKID = make(map[string]hmacKey, len(m.retainedOrder))
+	for _, k := range m.retainedOrder {
+		m.byKID[k.kid] = k
+	}
+	return kid, nil
+}
+
+// MintRuntimeToken issues a signed HS256 JWT with kid header bounded to TTL <= 300s.
 func (m *TokenManager) MintRuntimeToken(claims RuntimeTokenClaims, ttl time.Duration) (string, string, error) {
 	if ttl <= 0 || ttl > MaxRuntimeTokenTTL {
 		ttl = MaxRuntimeTokenTTL
 	}
-	return m.mint(claims, []string{AudienceRunRuntime, AudienceRunCache}, ttl)
+	return m.mintRuntime(claims, []string{AudienceRunRuntime, AudienceRunCache}, ttl)
 }
 
-// MintGitReadToken issues a commit_oid-pinned git:read JWT bounded to TTL <= 120s (ADR-0002).
+// MintGitReadToken issues a commit_oid-pinned git:read JWT bounded to TTL <= 120s (ADR-0002),
+// signed via the configured asymmetric EdgeTokenSigner so stravin-edge verifies it natively via JWKS.
 func (m *TokenManager) MintGitReadToken(claims RuntimeTokenClaims, ttl time.Duration) (string, string, error) {
-	if strings.TrimSpace(claims.CommitOID) == "" {
+	tenantID := strings.TrimSpace(claims.TenantID)
+	repoID := strings.TrimSpace(claims.RepoID)
+	commitOID := strings.TrimSpace(claims.CommitOID)
+	if tenantID == "" || repoID == "" {
+		return "", "", fmt.Errorf("%w: tenant_id and repo_id are required", ErrInvalidArgument)
+	}
+	if commitOID == "" {
 		return "", "", fmt.Errorf("%w: commit_oid is required for git:read token", ErrInvalidArgument)
 	}
 	if ttl <= 0 || ttl > MaxGitTokenTTL {
 		ttl = MaxGitTokenTTL
 	}
-	claims.Scopes = []string{"git:read"}
-	return m.mint(claims, []string{AudienceCoreEdge}, ttl)
+
+	m.mu.RLock()
+	signer := m.edgeSigner
+	m.mu.RUnlock()
+	if signer == nil {
+		return "", "", fmt.Errorf("edge token signer is not configured")
+	}
+
+	subject := strings.TrimSpace(claims.Subject)
+	if subject == "" {
+		subject = strings.TrimSpace(claims.JobID)
+	}
+	if subject == "" {
+		subject = "stravin-run:" + repoID
+	}
+	var refGlobs []string
+	if ref := strings.TrimSpace(claims.RefScope); ref != "" {
+		refGlobs = []string{ref}
+	}
+
+	minted, err := signer.MintToken(auth.MintTokenRequest{
+		TenantID:  tenantID,
+		Subject:   subject,
+		Audience:  AudienceCoreEdge,
+		RepoID:    repoID,
+		CommitOID: commitOID,
+		RefGlobs:  refGlobs,
+		Scopes:    []string{"git:read"},
+		TTL:       ttl,
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("mint git:read token: %w", err)
+	}
+	return minted.AccessToken, minted.JTI, nil
 }
 
-func (m *TokenManager) mint(claims RuntimeTokenClaims, aud []string, ttl time.Duration) (string, string, error) {
+func (m *TokenManager) mintRuntime(claims RuntimeTokenClaims, aud []string, ttl time.Duration) (string, string, error) {
 	if strings.TrimSpace(claims.TenantID) == "" || strings.TrimSpace(claims.RepoID) == "" {
 		return "", "", fmt.Errorf("%w: tenant_id and repo_id are required", ErrInvalidArgument)
 	}
@@ -111,7 +260,16 @@ func (m *TokenManager) mint(claims RuntimeTokenClaims, aud []string, ttl time.Du
 	claims.IssuedAt = now.Unix()
 	claims.ExpiresAt = now.Add(ttl).Unix()
 
-	headerJSON, err := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
+	active := m.activeKey()
+	headerJSON, err := json.Marshal(struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+		Kid string `json:"kid"`
+	}{
+		Alg: "HS256",
+		Typ: "JWT",
+		Kid: active.kid,
+	})
 	if err != nil {
 		return "", "", err
 	}
@@ -121,15 +279,57 @@ func (m *TokenManager) mint(claims RuntimeTokenClaims, aud []string, ttl time.Du
 	}
 
 	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." + base64.RawURLEncoding.EncodeToString(payloadJSON)
-	sig := m.sign(signingInput)
+	sig := signHMAC(active.secret, signingInput)
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), claims.JTI, nil
 }
 
-// Verify parses and validates JWT header (alg/typ), signature, issuer, expectedAudience, expiration, and jti revocation denylist.
+// Verify parses and validates JWT header (alg/typ/kid), signature, issuer, expectedAudience,
+// expiration, and jti revocation denylist. AudienceCoreEdge tokens are verified asymmetrically
+// via EdgeTokenSigner; internal runtime/cache tokens are verified via the HS256 key ring.
 func (m *TokenManager) Verify(rawToken, expectedAudience string) (RuntimeTokenClaims, error) {
 	if strings.TrimSpace(expectedAudience) == "" {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: expected audience is required", ErrUnauthenticated)
 	}
+	if expectedAudience == AudienceCoreEdge {
+		return m.verifyEdgeToken(rawToken, expectedAudience)
+	}
+	return m.verifyRuntimeToken(rawToken, expectedAudience)
+}
+
+func (m *TokenManager) verifyEdgeToken(rawToken, expectedAudience string) (RuntimeTokenClaims, error) {
+	m.mu.RLock()
+	signer := m.edgeSigner
+	m.mu.RUnlock()
+	if signer == nil {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: edge token signer is not configured", ErrUnauthenticated)
+	}
+	edgeClaims, err := signer.VerifyToken(strings.TrimSpace(rawToken), expectedAudience)
+	if err != nil {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+	}
+	if m.IsRevoked(edgeClaims.JTI) {
+		return RuntimeTokenClaims{}, fmt.Errorf("%w: token jti revoked", ErrUnauthenticated)
+	}
+	var refScope string
+	if len(edgeClaims.RefGlobs) > 0 {
+		refScope = edgeClaims.RefGlobs[0]
+	}
+	return RuntimeTokenClaims{
+		Issuer:    edgeClaims.Iss,
+		Audience:  []string{edgeClaims.Aud},
+		Subject:   edgeClaims.Sub,
+		JTI:       edgeClaims.JTI,
+		TenantID:  edgeClaims.TenantID,
+		RepoID:    edgeClaims.RepoID,
+		RefScope:  refScope,
+		CommitOID: edgeClaims.CommitOID,
+		Scopes:    append([]string(nil), edgeClaims.Scopes...),
+		IssuedAt:  edgeClaims.Iat,
+		ExpiresAt: edgeClaims.Exp,
+	}, nil
+}
+
+func (m *TokenManager) verifyRuntimeToken(rawToken, expectedAudience string) (RuntimeTokenClaims, error) {
 	parts := strings.Split(strings.TrimSpace(rawToken), ".")
 	if len(parts) != 3 {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: malformed token", ErrUnauthenticated)
@@ -142,6 +342,7 @@ func (m *TokenManager) Verify(rawToken, expectedAudience string) (RuntimeTokenCl
 	var header struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
+		Kid string `json:"kid"`
 	}
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid header", ErrUnauthenticated)
@@ -155,9 +356,8 @@ func (m *TokenManager) Verify(rawToken, expectedAudience string) (RuntimeTokenCl
 	if err != nil {
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid signature encoding", ErrUnauthenticated)
 	}
-	expectedSig := m.sign(signingInput)
-	if !hmac.Equal(sig, expectedSig) {
-		return RuntimeTokenClaims{}, fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
+	if err := m.verifyHMACSignature(signingInput, sig, header.Kid); err != nil {
+		return RuntimeTokenClaims{}, err
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -182,6 +382,30 @@ func (m *TokenManager) Verify(rawToken, expectedAudience string) (RuntimeTokenCl
 		return RuntimeTokenClaims{}, fmt.Errorf("%w: token jti revoked", ErrUnauthenticated)
 	}
 	return claims, nil
+}
+
+func (m *TokenManager) verifyHMACSignature(signingInput string, sig []byte, kid string) error {
+	m.mu.RLock()
+	if kid != "" {
+		key, ok := m.byKID[kid]
+		m.mu.RUnlock()
+		if !ok {
+			return fmt.Errorf("%w: unknown kid %q", ErrUnauthenticated, kid)
+		}
+		if !hmac.Equal(sig, signHMAC(key.secret, signingInput)) {
+			return fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
+		}
+		return nil
+	}
+	// Backwards compatibility for legacy HS256 tokens minted without a kid header.
+	retained := append([]hmacKey(nil), m.retainedOrder...)
+	m.mu.RUnlock()
+	for _, key := range retained {
+		if hmac.Equal(sig, signHMAC(key.secret, signingInput)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
 }
 
 // RevokeJTI immediately adds jti to the revocation denylist (enforcing <200ms cancel revocation).
@@ -220,8 +444,27 @@ func VerifyLeaseTuple(expected, actual LeaseTuple) error {
 	return nil
 }
 
+func (m *TokenManager) activeKey() hmacKey {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.active
+}
+
 func (m *TokenManager) sign(input string) []byte {
-	mac := hmac.New(sha256.New, m.secret)
+	return signHMAC(m.activeKey().secret, input)
+}
+
+func signHMAC(secret []byte, input string) []byte {
+	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(input))
 	return mac.Sum(nil)
+}
+
+func cloneOrRandomSecret(secret []byte) []byte {
+	if len(secret) == 0 {
+		buf := make([]byte, 32)
+		_, _ = rand.Read(buf)
+		return buf
+	}
+	return append([]byte(nil), secret...)
 }
