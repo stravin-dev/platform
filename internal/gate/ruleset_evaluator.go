@@ -356,7 +356,7 @@ func EvaluateRulesets(req RulesetEvalRequest) *RulesetEvaluationOutcome {
 			case RuleMergeQueue:
 				rr = evaluateMergeQueueRule(rule, req.IsQueueLand)
 			case RuleRequiredLinearHistory:
-				rr = evaluateLinearHistoryRule(rule, req.PR)
+				rr = evaluateLinearHistoryRule(rule, req.PR, req.MergeMethod)
 			case RuleRequiredSignatures:
 				rr = evaluateSignaturesRule(rule, req.PR)
 			default:
@@ -997,17 +997,21 @@ func evaluateMergeQueueRule(rule RulesetRule, isQueueLand bool) EvaluatedRuleRes
 	return out
 }
 
-func evaluateLinearHistoryRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+func evaluateLinearHistoryRule(rule RulesetRule, pr PREvaluationFacts, mergeMethod string) EvaluatedRuleResult {
 	out := EvaluatedRuleResult{
 		RuleID:   rule.ID,
 		RuleType: rule.RuleType,
 		Result:   RuleResultPass,
 	}
+	switch strings.ToLower(strings.TrimSpace(mergeMethod)) {
+	case "squash", "rebase", "fast_forward":
+		return out
+	}
 	if !pr.IsLinearHistory {
 		out.Result = RuleResultFail
 		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
 			Code:   "LINEAR_HISTORY_REQUIRED",
-			Detail: "branch requires linear commit history",
+			Detail: "branch requires linear commit history (use squash, rebase, or fast_forward)",
 		})
 	}
 	return out

@@ -26,6 +26,8 @@ const (
 	defaultEvalValkeyOpTimeout   = 100 * time.Millisecond
 	defaultEvalValkeyPoolSize    = 16
 	defaultRevPointerTTLSeconds  = 86400
+	maxRESPBulkLen               = 4 << 20
+	maxRESPArrayLen              = 64
 )
 
 // EvalCacheKey returns the canonical viewer-independent Valkey key (ADR-0007 §4.7):
@@ -386,6 +388,9 @@ func readRESPValue(r *bufio.Reader) (string, error) {
 		if n < 0 {
 			return "", nil
 		}
+		if n > maxRESPBulkLen {
+			return "", fmt.Errorf("RESP bulk string length %d exceeds max %d", n, maxRESPBulkLen)
+		}
 		buf := make([]byte, n+2)
 		if err := readFullBuf(r, buf); err != nil {
 			return "", err
@@ -453,7 +458,7 @@ func (v *ValkeyEvalCache) execArray(ctx context.Context, args ...string) ([]stri
 		return nil, fmt.Errorf("expected RESP array, got %q", line)
 	}
 	count, err := strconv.Atoi(line[1:])
-	if err != nil || count < 0 {
+	if err != nil || count < 0 || count > maxRESPArrayLen {
 		v.releaseConn(conn, true)
 		return nil, fmt.Errorf("invalid RESP array length %q", line)
 	}

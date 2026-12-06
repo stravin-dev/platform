@@ -743,6 +743,15 @@ func TestSecurity141_BFFGateBranchPoliciesAndPRMergeEndToEnd(t *testing.T) {
 	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc, review.WithRBACChecker(checker)))
 	t.Cleanup(reviewSrv.Close)
 
+	reviewClient := gate.NewHTTPReviewClient(reviewSrv.URL)
+	gateSvc = gate.NewService(
+		gate.NewMemoryStore(),
+		gate.WithReviewClient(reviewClient),
+		gate.WithEligibilityProvider(reviewClient),
+		gate.WithLiveEligibilityProvider(reviewClient),
+	)
+	gateSrv.Config.Handler = gate.NewHandler(gateSvc, gate.WithRBACChecker(checker))
+
 	bff, err := web.NewHandler(web.Config{
 		AuthUpstreamURL:   authSrv.URL,
 		ReviewUpstreamURL: reviewSrv.URL,
@@ -834,7 +843,7 @@ func TestSecurity141_BFFGateBranchPoliciesAndPRMergeEndToEnd(t *testing.T) {
 			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/reviews", approveBody); rec.Code != http.StatusCreated {
 				t.Fatalf("approve PR #2: got %d (%s), want 201", rec.Code, rec.Body.String())
 			}
-			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/merge", `{}`); rec.Code != http.StatusOK {
+			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls/2/merge", `{"method":"squash"}`); rec.Code != http.StatusOK {
 				t.Fatalf("merge PR #2 after approval: got %d (%s), want 200", rec.Code, rec.Body.String())
 			}
 

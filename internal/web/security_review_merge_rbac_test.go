@@ -38,6 +38,15 @@ func TestSecurity_PRMergeRequiresMaintainerAndBranchPolicy(t *testing.T) {
 	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc, review.WithRBACChecker(checker)))
 	t.Cleanup(reviewSrv.Close)
 
+	reviewClient := gate.NewHTTPReviewClient(reviewSrv.URL)
+	gateSvc = gate.NewService(
+		gate.NewMemoryStore(),
+		gate.WithReviewClient(reviewClient),
+		gate.WithEligibilityProvider(reviewClient),
+		gate.WithLiveEligibilityProvider(reviewClient),
+	)
+	gateSrv.Config.Handler = gate.NewHandler(gateSvc, gate.WithRBACChecker(checker))
+
 	bff, err := web.NewHandler(web.Config{
 		AuthUpstreamURL:   authSrv.URL,
 		ReviewUpstreamURL: reviewSrv.URL,
