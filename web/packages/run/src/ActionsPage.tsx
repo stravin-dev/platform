@@ -20,7 +20,9 @@ import {
   SectionHeader,
   SelectMenu,
   TwoColumnFilterLayout,
+  buildCodePath,
   formatDocumentTitle,
+  splitRepoSlug,
   useAuth,
   useDocumentTitle,
   type SelectMenuOption,
@@ -33,9 +35,21 @@ export interface ActionsPageProps {
   selectedRunId?: string | null;
   onSelectRun?: (runId: string | null) => void;
   buildRunUrl?: (runId: string) => string;
+  onNavigate?: (path: string) => void;
   backLabel?: string;
   emptyBackLabel?: string;
   onBackFromRun?: () => void;
+}
+
+interface ConfiguredWorkflow {
+  name: string;
+  path: string;
+}
+
+const WORKFLOW_FILE_RE = /\.(ya?ml|cue)$/i;
+
+function workflowNameFromFile(name: string): string {
+  return name.replace(WORKFLOW_FILE_RE, "") || name;
 }
 
 type NormalizedStatus = "success" | "failure" | "in_progress" | "queued" | "cancelled";
@@ -318,12 +332,19 @@ export function ActionsPage({
   selectedRunId: controlledRunId,
   onSelectRun,
   buildRunUrl,
+  onNavigate,
   backLabel,
   emptyBackLabel,
   onBackFromRun,
 }: ActionsPageProps) {
   const { session, client, openAuthModal } = useAuth();
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [configuredWorkflows, setConfiguredWorkflows] = useState<ConfiguredWorkflow[]>([]);
+  const repoSlug = useMemo(() => splitRepoSlug(repoId), [repoId]);
+  const repoCodeUrl = useMemo(
+    () => (repoSlug ? buildCodePath(repoSlug.org, repoSlug.repo, "tree") : null),
+    [repoSlug],
+  );
   const [internalSelectedRunId, setInternalSelectedRunId] = useState<string | null>(
     () => controlledRunId ?? null,
   );
@@ -356,6 +377,17 @@ export function ActionsPage({
     [selectRun],
   );
 
+  const handleRepoCodeLinkClick = useCallback(
+    (e: ReactMouseEvent<HTMLAnchorElement>, href: string) => {
+      if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+        return;
+      }
+      e.preventDefault();
+      onNavigate(href);
+    },
+    [onNavigate],
+  );
+
   const [selectedWorkflow, setSelectedWorkflow] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [eventFilter, setEventFilter] = useState<string>("ALL");
@@ -381,14 +413,35 @@ export function ActionsPage({
     setLoading(true);
     setError(null);
     try {
-      const list = await client.listWorkflowRuns(repoId);
-      setRuns(list);
+      const [runsResult, treeResult] = await Promise.allSettled([
+        client.listWorkflowRuns(repoId),
+        repoSlug
+          ? client.getRepoTree(repoSlug.org, repoSlug.repo, undefined, ".stravin/workflows")
+          : Promise.resolve(null),
+      ]);
+      if (runsResult.status === "rejected") {
+        throw runsResult.reason;
+      }
+      setRuns(runsResult.value);
+
+      if (treeResult.status === "fulfilled" && treeResult.value?.entries) {
+        const discovered = treeResult.value.entries
+          .filter((entry) => entry.type === "blob" && WORKFLOW_FILE_RE.test(entry.name))
+          .map((entry) => ({
+            name: workflowNameFromFile(entry.name),
+            path: entry.path || `.stravin/workflows/${entry.name}`,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setConfiguredWorkflows(discovered);
+      } else {
+        setConfiguredWorkflows([]);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load workflow runs");
     } finally {
       setLoading(false);
     }
-  }, [client, repoId, session.authenticated]);
+  }, [client, repoId, repoSlug, session.authenticated]);
 
   useEffect(() => {
     void loadRuns();
@@ -404,12 +457,20 @@ export function ActionsPage({
 
   const workflowCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    const seenPaths = new Set<string>();
     for (const r of runs) {
       const name = runWorkflowLabel(r);
       counts.set(name, (counts.get(name) ?? 0) + 1);
+      if (r.workflow_path) seenPaths.add(r.workflow_path);
+    }
+    for (const wf of configuredWorkflows) {
+      if (seenPaths.has(wf.path) || counts.has(wf.name)) continue;
+      counts.set(wf.name, 0);
     }
     return Array.from(counts.entries());
-  }, [runs]);
+  }, [configuredWorkflows, runs]);
+
+  const hasWorkflows = workflowCounts.length > 0;
 
   const distinctOptions = useMemo(() => {
     const workflows = new Set<string>();
@@ -792,18 +853,42 @@ export function ActionsPage({
           ) : filteredRuns.length === 0 ? (
             <div className="p-6">
               <EmptyState
-                title={hasActiveFilters ? "No matching workflow runs" : "No workflow runs yet"}
+                title={
+                  hasActiveFilters
+                    ? "No matching workflow runs"
+                    : hasWorkflows
+                      ? "No workflow runs yet"
+                      : "No workflows configured"
+                }
                 description={
                   hasActiveFilters
                     ? "Try adjusting or clearing your search and filter selections."
-                    : "Push commits or trigger a manual workflow_dispatch run to inspect Temporal DAG jobs and live logs."
+                    : hasWorkflows
+                      ? "Push commits or trigger a manual workflow_dispatch run to inspect Temporal DAG jobs and live logs."
+                      : "Add a workflow file under .stravin/workflows/*.yml to automate builds, tests, and checks on push, pull requests, or manual dispatch."
                 }
                 action={
                   hasActiveFilters ? (
                     <Button size="sm" variant="ghost" onClick={resetFilters}>
                       Clear filters
                     </Button>
-                  ) : undefined
+                  ) : hasWorkflows ? (
+                    <Button size="sm" variant="primary" onClick={() => setShowDispatch(true)}>
+                      Run workflow
+                    </Button>
+                  ) : repoCodeUrl ? (
+                    <a
+                      href={repoCodeUrl}
+                      onClick={(e) => handleRepoCodeLinkClick(e, repoCodeUrl)}
+                      className="box-border inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent bg-btn-primary-bg px-2.5 py-0 text-xs font-semibold text-btn-primary-fg transition-colors hover:bg-btn-primary-hover-bg hover:text-btn-primary-hover-fg focus-visible:ring-2 focus-visible:ring-link"
+                    >
+                      Set up a workflow
+                    </a>
+                  ) : (
+                    <Button size="sm" variant="primary" onClick={() => setShowDispatch(true)}>
+                      Set up a workflow
+                    </Button>
+                  )
                 }
               />
             </div>

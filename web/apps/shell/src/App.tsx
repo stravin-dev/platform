@@ -1506,6 +1506,7 @@ function ShellLayout() {
               buildRunUrl={(runId) =>
                 buildActionsPath(effectiveRoute.org, effectiveRoute.repo, runId)
               }
+              onNavigate={navigate}
               backLabel={
                 effectiveRoute.returnPrNumber
                   ? `← Pull Request #${effectiveRoute.returnPrNumber}`
