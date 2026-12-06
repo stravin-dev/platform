@@ -4,32 +4,47 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 
 	"stravin.dev/platform/pkg/tenant"
 )
 
 // MemoryStore is a thread-safe, tenant-isolated in-memory Store for unit tests and local dev.
 type MemoryStore struct {
-	mu              sync.RWMutex
-	policies        map[string]*BranchPolicy        // key: tenant|repo|pattern
-	entries         map[string]*MergeQueueEntry     // key: tenant|entryID
-	batches         map[string]*SpeculativeBatch    // key: tenant|batchID
-	verdicts        map[string]*GateVerdict         // key: tenant|repo|entry|commit|tree|policy|app|check
-	rulesets        map[string]*Ruleset             // key: tenant|rulesetID
-	matchedRulesets map[string][]RepoMatchedRuleset // key: tenant|repoID
-	mergeDecisions  map[string]*MergeDecision       // key: tenant|decisionID
+	mu                        sync.RWMutex
+	policies                  map[string]*BranchPolicy            // key: tenant|repo|pattern
+	entries                   map[string]*MergeQueueEntry         // key: tenant|entryID
+	batches                   map[string]*SpeculativeBatch        // key: tenant|batchID
+	verdicts                  map[string]*GateVerdict             // key: tenant|repo|entry|commit|tree|policy|app|check
+	rulesets                  map[string]*Ruleset                 // key: tenant|rulesetID
+	matchedRulesets           map[string][]RepoMatchedRuleset     // key: tenant|repoID
+	mergeDecisions            map[string]*MergeDecision           // key: tenant|decisionID
+	mergeDecisionAuditChained map[string]time.Time                // key: tenant|decisionID
+	auditChainHeads           map[string]*AuditChainHead          // key: tenant|chainID
+	ruleEvaluations           map[string][]*RuleEvaluationRecord  // key: tenant|chainID
+	evalDecisionIDs           map[string]struct{}                 // key: tenant|decisionID
+	rulesetAuditLogs          map[string][]*RulesetAuditLogRecord // key: tenant|chainID
+	configDedupIDs            map[string]struct{}                 // key: tenant|dedupID
+	auditRetention            map[string]*AuditRetentionPolicy    // key: tenant|scopeType|scopeID
 }
 
 // NewMemoryStore initializes an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		policies:        make(map[string]*BranchPolicy),
-		entries:         make(map[string]*MergeQueueEntry),
-		batches:         make(map[string]*SpeculativeBatch),
-		verdicts:        make(map[string]*GateVerdict),
-		rulesets:        make(map[string]*Ruleset),
-		matchedRulesets: make(map[string][]RepoMatchedRuleset),
-		mergeDecisions:  make(map[string]*MergeDecision),
+		policies:                  make(map[string]*BranchPolicy),
+		entries:                   make(map[string]*MergeQueueEntry),
+		batches:                   make(map[string]*SpeculativeBatch),
+		verdicts:                  make(map[string]*GateVerdict),
+		rulesets:                  make(map[string]*Ruleset),
+		matchedRulesets:           make(map[string][]RepoMatchedRuleset),
+		mergeDecisions:            make(map[string]*MergeDecision),
+		mergeDecisionAuditChained: make(map[string]time.Time),
+		auditChainHeads:           make(map[string]*AuditChainHead),
+		ruleEvaluations:           make(map[string][]*RuleEvaluationRecord),
+		evalDecisionIDs:           make(map[string]struct{}),
+		rulesetAuditLogs:          make(map[string][]*RulesetAuditLogRecord),
+		configDedupIDs:            make(map[string]struct{}),
+		auditRetention:            make(map[string]*AuditRetentionPolicy),
 	}
 }
 

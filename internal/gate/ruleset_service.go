@@ -121,6 +121,7 @@ func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*Ru
 	if err := s.recomputeMatchesForRuleset(ctx, tenantID, rs, nil); err != nil {
 		return nil, err
 	}
+	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionCreate, rs.CreatedBy, rs.ScopeType, rs.ScopeID, rs.ID, nil, rs, rs.PolicyVersion)
 	return &RulesetMutationResult{Ruleset: rs, Warnings: warnings}, nil
 }
 
@@ -223,6 +224,11 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 	if err := s.recomputeMatchesForRuleset(ctx, tenantID, updated, prevMatchedRepos); err != nil {
 		return nil, err
 	}
+	action := AuditActionUpdate
+	if existing.Enforcement != updated.Enforcement {
+		action = AuditActionEnforcementChange
+	}
+	s.emitRulesetConfigAudit(ctx, tenantID, action, updated.UpdatedBy, updated.ScopeType, updated.ScopeID, updated.ID, existing, updated, updated.PolicyVersion)
 	return &RulesetMutationResult{Ruleset: updated, Warnings: warnings}, nil
 }
 
@@ -235,6 +241,7 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 	if expectedVersion < 1 {
 		return fmt.Errorf("%w: If-Match policy_version header is required", ErrPreconditionFailed)
 	}
+	existing, _ := s.GetRuleset(ctx, scopeType, scopeID, rulesetID)
 	prevMatchedRepos, _ := s.store.ListReposMatchedByRuleset(ctx, tenantID, strings.TrimSpace(rulesetID))
 	if err := s.store.DeleteRuleset(ctx, tenantID, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), expectedVersion); err != nil {
 		return err
@@ -246,7 +253,113 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 		}
 	}
 	_ = s.recomputeReposMatchesBatch(ctx, tenantID, repos)
+	var beforeSnap any
+	if existing != nil {
+		beforeSnap = existing
+	}
+	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionDelete, actorIDFromContext(ctx), scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), beforeSnap, nil, expectedVersion)
 	return nil
+}
+
+// RecordPolicyConfigMutation records a policy-relevant non-CRUD mutation (PROPERTY_CHANGE,
+// REPO_RENAMED, REPO_MOVED, ORG_MOVED, DEFAULT_BRANCH_CHANGED, AUDIT_POLICY_CHANGE) into the
+// scope's asynchronous config audit chain (ADR-0007 §4.2).
+func (s *Service) RecordPolicyConfigMutation(
+	ctx context.Context,
+	action AuditConfigAction,
+	actorID string,
+	actorKind AuditActorKind,
+	scopeType RulesetScopeType,
+	scopeID string,
+	before, after any,
+	dedupID string,
+) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if s.configAuditSink == nil {
+		return nil
+	}
+	beforeRaw, err := marshalAuditSnapshot(before)
+	if err != nil {
+		return err
+	}
+	afterRaw, err := marshalAuditSnapshot(after)
+	if err != nil {
+		return err
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return err
+	}
+	if actorKind == "" {
+		actorKind = AuditActorHuman
+	}
+	s.configAuditSink.RecordConfigMutation(ctx, &RulesetAuditLogRecord{
+		TenantID:   tenantID,
+		ID:         "ral_" + rawID,
+		Action:     action,
+		ActorID:    strings.TrimSpace(actorID),
+		ActorKind:  actorKind,
+		ScopeType:  scopeType,
+		ScopeID:    strings.TrimSpace(scopeID),
+		BeforeJSON: beforeRaw,
+		AfterJSON:  afterRaw,
+		DedupID:    strings.TrimSpace(dedupID),
+		OccurredAt: s.now().UTC().Truncate(time.Microsecond),
+	})
+	return nil
+}
+
+func (s *Service) emitRulesetConfigAudit(
+	ctx context.Context,
+	tenantID string,
+	action AuditConfigAction,
+	actorID string,
+	scopeType RulesetScopeType,
+	scopeID string,
+	rulesetID string,
+	before, after any,
+	policyVersion int64,
+) {
+	if s.configAuditSink == nil {
+		return
+	}
+	beforeRaw, err := marshalAuditSnapshot(before)
+	if err != nil {
+		return
+	}
+	afterRaw, err := marshalAuditSnapshot(after)
+	if err != nil {
+		return
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return
+	}
+	s.configAuditSink.RecordConfigMutation(ctx, &RulesetAuditLogRecord{
+		TenantID:      tenantID,
+		ID:            "ral_" + rawID,
+		Action:        action,
+		ActorID:       strings.TrimSpace(actorID),
+		ActorKind:     AuditActorHuman,
+		ScopeType:     scopeType,
+		ScopeID:       strings.TrimSpace(scopeID),
+		RulesetID:     strings.TrimSpace(rulesetID),
+		BeforeJSON:    beforeRaw,
+		AfterJSON:     afterRaw,
+		PolicyVersion: policyVersion,
+		DedupID:       fmt.Sprintf("%s:%s:v%d:%s", action, rulesetID, policyVersion, rawID),
+		OccurredAt:    s.now().UTC().Truncate(time.Microsecond),
+	})
+}
+
+func marshalAuditSnapshot(v any) ([]byte, error) {
+	if v == nil {
+		return []byte("{}"), nil
+	}
+	return CanonicalizeValue(v)
 }
 
 // GetEffectiveRules resolves all matching layered rulesets for (repoID, targetRef) and composes them per ADR-0007 §1.5.

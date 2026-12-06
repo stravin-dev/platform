@@ -132,6 +132,19 @@ func run() error {
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}
 
+	var auditAppender *gate.AuditAppender
+	if auditStore, ok := store.(gate.AuditStore); ok {
+		auditAppender = gate.NewAuditAppender(auditStore, gate.AuditAppenderConfig{
+			ColdSink: gate.NewMemoryColdAuditSink(),
+			Logger:   tp.Logger,
+		})
+		defer auditAppender.Close()
+		opts = append(opts,
+			gate.WithTerminalAuditSink(auditAppender),
+			gate.WithConfigAuditSink(auditAppender),
+		)
+	}
+
 	svc := gate.NewService(store, opts...)
 
 	if temporalClient != nil {
@@ -151,6 +164,14 @@ func run() error {
 				tp.Logger.Error("STRAVIN_RUN verdict consumer stopped", "err", cErr)
 			}
 		}()
+		if auditAppender != nil {
+			coreVerdictConsumer := gate.NewCoreVerdictConsumer(auditAppender, nil, tp.Logger)
+			go func() {
+				if cErr := coreVerdictConsumer.StartJetStream(ctx, js); cErr != nil && !errors.Is(cErr, context.Canceled) {
+					tp.Logger.Error("STRAVIN_CORE hook.verdict consumer stopped", "err", cErr)
+				}
+			}()
+		}
 	}
 
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")

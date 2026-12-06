@@ -23,6 +23,7 @@ var (
 	reLineComment   = regexp.MustCompile(`--[^\n]*`)
 	reBlockComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	reCreateTable   = regexp.MustCompile(`(?is)^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_."]+)\s*\((.*)\)\s*$`)
+	rePartitionBy   = regexp.MustCompile(`(?is)\s+PARTITION\s+BY\s+(?:RANGE|LIST|HASH)\s*\(([^)]+)\)\s*$`)
 	rePrimaryKey    = regexp.MustCompile(`(?is)\bPRIMARY\s+KEY\s*\(([^)]+)\)`)
 	reSerial        = regexp.MustCompile(`(?i)\b(?:SMALL|BIG)?SERIAL\b|\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b`)
 	reCreateIndex   = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[a-zA-Z0-9_."]+\s+ON\s+[a-zA-Z0-9_."]+\s*(?:USING\s+[a-zA-Z0-9_]+\s*)?\(([^)]+)\)`)
@@ -85,9 +86,14 @@ func ValidateMigrationSQL(file, sqlText string) []Violation {
 			})
 		}
 
-		if m := reCreateTable.FindStringSubmatch(stmt); m != nil {
+		tableStmt, partColsRaw := stmt, ""
+		if pm := rePartitionBy.FindStringSubmatchIndex(stmt); pm != nil {
+			partColsRaw = stmt[pm[2]:pm[3]]
+			tableStmt = strings.TrimSpace(stmt[:pm[0]])
+		}
+		if m := reCreateTable.FindStringSubmatch(tableStmt); m != nil {
 			tableName, body := m[1], m[2]
-			violations = append(violations, validateCreateTable(file, tableName, body)...)
+			violations = append(violations, validateCreateTable(file, tableName, body, partColsRaw)...)
 		}
 
 		if m := reCreateIndex.FindStringSubmatch(stmt); m != nil {
@@ -104,7 +110,7 @@ func ValidateMigrationSQL(file, sqlText string) []Violation {
 	return violations
 }
 
-func validateCreateTable(file, tableName, body string) []Violation {
+func validateCreateTable(file, tableName, body, partColsRaw string) []Violation {
 	var violations []Violation
 	if reSerial.MatchString(body) {
 		violations = append(violations, Violation{
@@ -125,12 +131,37 @@ func validateCreateTable(file, tableName, body string) []Violation {
 	}
 
 	pkCols := parseColumnList(pkMatch[1])
-	if len(pkCols) != 2 || pkCols[0] != "tenant_id" || pkCols[1] != "id" {
+	partCols := parseColumnList(partColsRaw)
+	if len(partCols) == 0 {
+		if len(pkCols) != 2 || pkCols[0] != "tenant_id" || pkCols[1] != "id" {
+			violations = append(violations, Violation{
+				File:    file,
+				Rule:    "composite-primary-key",
+				Message: fmt.Sprintf("table %s PRIMARY KEY must be (tenant_id, id), got (%s)", tableName, strings.Join(pkCols, ", ")),
+			})
+		}
+		return violations
+	}
+
+	// Range/list/hash partitioned tables must still lead with (tenant_id, id) and include the partition key(s).
+	wantCols := append([]string{"tenant_id", "id"}, partCols...)
+	if len(pkCols) != len(wantCols) {
 		violations = append(violations, Violation{
 			File:    file,
 			Rule:    "composite-primary-key",
-			Message: fmt.Sprintf("table %s PRIMARY KEY must be (tenant_id, id), got (%s)", tableName, strings.Join(pkCols, ", ")),
+			Message: fmt.Sprintf("partitioned table %s PRIMARY KEY must be (%s), got (%s)", tableName, strings.Join(wantCols, ", "), strings.Join(pkCols, ", ")),
 		})
+		return violations
+	}
+	for i := range wantCols {
+		if pkCols[i] != wantCols[i] {
+			violations = append(violations, Violation{
+				File:    file,
+				Rule:    "composite-primary-key",
+				Message: fmt.Sprintf("partitioned table %s PRIMARY KEY must be (%s), got (%s)", tableName, strings.Join(wantCols, ", "), strings.Join(pkCols, ", ")),
+			})
+			break
+		}
 	}
 	return violations
 }

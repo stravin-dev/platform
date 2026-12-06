@@ -139,6 +139,11 @@ func WithTerminalAuditSink(sink TerminalAuditSink) ServiceOption {
 	return func(s *Service) { s.auditSink = sink }
 }
 
+// WithConfigAuditSink injects an asynchronous config audit sink for policy-relevant mutations.
+func WithConfigAuditSink(sink ConfigAuditSink) ServiceOption {
+	return func(s *Service) { s.configAuditSink = sink }
+}
+
 // WithPreLandHeadCheck injects an optional pre-land head_oid re-check hook (used for deterministic concurrency testing).
 func WithPreLandHeadCheck(fn func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)) ServiceOption {
 	return func(s *Service) { s.preLandHeadCheck = fn }
@@ -189,6 +194,7 @@ type Service struct {
 	evalCoalescer    *EvalCoalescer
 	jwks             *JWKSManager
 	auditSink        TerminalAuditSink
+	configAuditSink  ConfigAuditSink
 	preLandHeadCheck func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)
 	orch             QueueOrchestrator
 	events           *GateEventPublisher
