@@ -211,22 +211,31 @@ func sortRulesetsDeterministic(list []*Ruleset) {
 	})
 }
 
-func (s *MemoryStore) ReplaceRepoMatchedRulesets(_ context.Context, tenantID, repoID string, matches []RepoMatchedRuleset) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := entityKey(tenantID, repoID)
-	if len(matches) == 0 {
-		delete(s.matchedRulesets, key)
+func (s *MemoryStore) ReplaceRepoMatchedRulesets(ctx context.Context, tenantID, repoID string, matches []RepoMatchedRuleset) error {
+	return s.ReplaceReposMatchedRulesets(ctx, tenantID, map[string][]RepoMatchedRuleset{repoID: matches})
+}
+
+func (s *MemoryStore) ReplaceReposMatchedRulesets(_ context.Context, tenantID string, matchesByRepo map[string][]RepoMatchedRuleset) error {
+	if len(matchesByRepo) == 0 {
 		return nil
 	}
-	cp := append([]RepoMatchedRuleset(nil), matches...)
-	sort.Slice(cp, func(i, j int) bool {
-		if cp[i].ScopeDepth != cp[j].ScopeDepth {
-			return cp[i].ScopeDepth < cp[j].ScopeDepth
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for repoID, matches := range matchesByRepo {
+		key := entityKey(tenantID, repoID)
+		if len(matches) == 0 {
+			delete(s.matchedRulesets, key)
+			continue
 		}
-		return cp[i].RulesetID < cp[j].RulesetID
-	})
-	s.matchedRulesets[key] = cp
+		cp := append([]RepoMatchedRuleset(nil), matches...)
+		sort.Slice(cp, func(i, j int) bool {
+			if cp[i].ScopeDepth != cp[j].ScopeDepth {
+				return cp[i].ScopeDepth < cp[j].ScopeDepth
+			}
+			return cp[i].RulesetID < cp[j].RulesetID
+		})
+		s.matchedRulesets[key] = cp
+	}
 	return nil
 }
 

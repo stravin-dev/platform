@@ -62,7 +62,7 @@ func (a *RBACScopeAuthorizer) CheckOrgRole(ctx context.Context, tenantID, princi
 	if a == nil || a.checker == nil {
 		return false, nil
 	}
-	return a.checker.CheckPermission(ctx, tenantID, principalID, "org:"+strings.TrimSpace(orgID), minRole)
+	return a.checker.CheckPermission(ctx, tenantID, principalID, strings.TrimSpace(orgID), minRole)
 }
 
 func (a *RBACScopeAuthorizer) CheckRepoRole(ctx context.Context, tenantID, principalID, repoID, minRole string) (bool, error) {

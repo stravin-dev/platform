@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"stravin.dev/platform/pkg/id"
 	"stravin.dev/platform/pkg/rbac"
@@ -238,11 +239,13 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 	if err := s.store.DeleteRuleset(ctx, tenantID, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), expectedVersion); err != nil {
 		return err
 	}
+	repos := make([]RepoMetadata, 0, len(prevMatchedRepos))
 	for _, repoID := range prevMatchedRepos {
 		if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
-			_, _ = s.RecomputeRepoMatches(ctx, tenantID, meta)
+			repos = append(repos, meta)
 		}
 	}
+	_ = s.recomputeReposMatchesBatch(ctx, tenantID, repos)
 	return nil
 }
 
@@ -287,48 +290,33 @@ func (s *Service) GetEffectiveRules(ctx context.Context, repoID, targetRef strin
 
 // RecomputeRepoMatches recomputes and persists gate.repo_matched_rulesets for repo and returns the new ruleset_set_version.
 func (s *Service) RecomputeRepoMatches(ctx context.Context, tenantID string, repo RepoMetadata) (string, error) {
-	scopes, depthByScope, pathByOrg := buildRepoScopes(repo)
-	rulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, scopes)
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes([]RepoMetadata{repo}))
 	if err != nil {
 		return "", err
 	}
-	now := s.now()
-	matches := make([]RepoMatchedRuleset, 0, len(rulesets))
-	for _, rs := range rulesets {
-		if rs.Enforcement == EnforcementDisabled {
-			continue
-		}
-		if rs.ScopeType == RulesetScopeOrg {
-			orgPath := rs.ScopePath
-			if orgPath == "" {
-				orgPath = pathByOrg[rs.ScopeID]
-			}
-			if !MatchesRepoSelector(rs.RepoSelector, repo, rs.ScopeID, orgPath) {
-				continue
-			}
-		}
-		matches = append(matches, RepoMatchedRuleset{
-			ID:             "rmr_" + repo.RepoID + "_" + rs.ID,
-			TenantID:       tenantID,
-			RepoID:         repo.RepoID,
-			RulesetID:      rs.ID,
-			ScopeType:      rs.ScopeType,
-			ScopeID:        rs.ScopeID,
-			ScopeDepth:     depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}],
-			TargetCategory: rs.TargetCategory,
-			Enforcement:    rs.Enforcement,
-			PolicyVersion:  rs.PolicyVersion,
-			UpdatedAt:      now,
-		})
-	}
-	setVersion := ComputeRulesetSetVersion(matches)
-	for i := range matches {
-		matches[i].RulesetSetVersion = setVersion
-	}
+	_, matches, setVersion := resolveLayeredFromScopeMap(tenantID, repo, byScope, s.now())
 	if err := s.store.ReplaceRepoMatchedRulesets(ctx, tenantID, repo.RepoID, matches); err != nil {
 		return "", err
 	}
 	return setVersion, nil
+}
+
+// recomputeReposMatchesBatch recomputes and persists gate.repo_matched_rulesets for all repos in O(1) store calls.
+func (s *Service) recomputeReposMatchesBatch(ctx context.Context, tenantID string, repos []RepoMetadata) error {
+	if len(repos) == 0 {
+		return nil
+	}
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes(repos))
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	matchesByRepo := make(map[string][]RepoMatchedRuleset, len(repos))
+	for _, repo := range repos {
+		_, matches, _ := resolveLayeredFromScopeMap(tenantID, repo, byScope, now)
+		matchesByRepo[repo.RepoID] = matches
+	}
+	return s.store.ReplaceReposMatchedRulesets(ctx, tenantID, matchesByRepo)
 }
 
 // RecomputeOnPolicyMutation refreshes gate.repo_matched_rulesets after a property, rename, move, org-move, or default-branch change.
@@ -344,11 +332,7 @@ func (s *Service) RecomputeOnPolicyMutation(ctx context.Context, req RulesetImpa
 			if listErr != nil {
 				return listErr
 			}
-			for _, repo := range repos {
-				if _, err := s.RecomputeRepoMatches(ctx, tenantID, repo); err != nil {
-					return err
-				}
-			}
+			return s.recomputeReposMatchesBatch(ctx, tenantID, repos)
 		}
 		return nil
 	}
@@ -467,13 +451,23 @@ func (s *Service) CheckRulesetImpact(ctx context.Context, req RulesetImpactReque
 		if listErr != nil {
 			return nil, listErr
 		}
-		for _, repo := range repos {
-			afterRepo := cloneRepoMetadata(repo)
-			afterRepo.FullPath = replacePathPrefix(repo.FullPath, oldPath, newPath)
-			afterRepo.OrgPath = replacePathPrefix(repo.OrgPath, oldPath, newPath)
-			afterRepo.OrgAncestors = rebuildSubtreeAncestors(repo.OrgAncestors, movedOrg.OrgID, newAncs, oldPath, newPath)
-			if err := s.collectRepoImpactSets(ctx, tenantID, PolicyMutationOrgMove, repo, afterRepo, beforeSet, afterSet); err != nil {
-				return nil, err
+		if len(repos) > 0 {
+			afterRepos := make([]RepoMetadata, len(repos))
+			allRepos := make([]RepoMetadata, 0, len(repos)*2)
+			for i, repo := range repos {
+				afterRepo := cloneRepoMetadata(repo)
+				afterRepo.FullPath = replacePathPrefix(repo.FullPath, oldPath, newPath)
+				afterRepo.OrgPath = replacePathPrefix(repo.OrgPath, oldPath, newPath)
+				afterRepo.OrgAncestors = rebuildSubtreeAncestors(repo.OrgAncestors, movedOrg.OrgID, newAncs, oldPath, newPath)
+				afterRepos[i] = afterRepo
+				allRepos = append(allRepos, repo, afterRepo)
+			}
+			byScope, fetchErr := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes(allRepos))
+			if fetchErr != nil {
+				return nil, fetchErr
+			}
+			for i, repo := range repos {
+				collectRepoImpactSetsFromScopeMap(tenantID, PolicyMutationOrgMove, repo, afterRepos[i], byScope, beforeSet, afterSet)
 			}
 		}
 
@@ -591,14 +585,23 @@ func (s *Service) collectRepoImpactSets(
 	beforeMeta, afterMeta RepoMetadata,
 	beforeSet, afterSet map[string]*Ruleset,
 ) error {
-	beforeLayered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, beforeMeta)
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes([]RepoMetadata{beforeMeta, afterMeta}))
 	if err != nil {
 		return err
 	}
-	afterLayered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, afterMeta)
-	if err != nil {
-		return err
-	}
+	collectRepoImpactSetsFromScopeMap(tenantID, kind, beforeMeta, afterMeta, byScope, beforeSet, afterSet)
+	return nil
+}
+
+func collectRepoImpactSetsFromScopeMap(
+	tenantID string,
+	kind PolicyMutationKind,
+	beforeMeta, afterMeta RepoMetadata,
+	byScope map[RulesetScopeRef][]*Ruleset,
+	beforeSet, afterSet map[string]*Ruleset,
+) {
+	beforeLayered, _, _ := resolveLayeredFromScopeMap(tenantID, beforeMeta, byScope, time.Time{})
+	afterLayered, _, _ := resolveLayeredFromScopeMap(tenantID, afterMeta, byScope, time.Time{})
 	if kind == PolicyMutationDefaultBranchChange {
 		oldRef := NormalizeTargetRef(RulesetCategoryBranch, beforeMeta.DefaultBranch)
 		newRef := NormalizeTargetRef(RulesetCategoryBranch, afterMeta.DefaultBranch)
@@ -625,7 +628,7 @@ func (s *Service) collectRepoImpactSets(
 				}
 			}
 		}
-		return nil
+		return
 	}
 	for _, item := range beforeLayered {
 		if item.Ruleset.Enforcement != EnforcementDisabled {
@@ -637,7 +640,6 @@ func (s *Service) collectRepoImpactSets(
 			afterSet[item.Ruleset.ID] = item.Ruleset
 		}
 	}
-	return nil
 }
 
 func (s *Service) validateRulesetSaveComposition(ctx context.Context, tenantID string, cand *Ruleset) ([]RulesetWarning, error) {
@@ -680,17 +682,34 @@ func (s *Service) validateRulesetSaveComposition(ctx context.Context, tenantID s
 		depthByScope[ref] = 0
 	}
 
-	// Validate against ancestor + same-scope rulesets even when no repos are registered yet.
-	scopeRulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, ancestorScopes)
+	// Collect matched repos in the org subtree up front so we fetch all required scopes in one batched query.
+	var matchedRepos []RepoMetadata
+	if s.repoDir != nil {
+		repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, cand.ScopeID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, repo := range repos {
+			if MatchesRepoSelector(cand.RepoSelector, repo, cand.ScopeID, cand.ScopePath) {
+				matchedRepos = append(matchedRepos, repo)
+			}
+		}
+	}
+
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes(matchedRepos, ancestorScopes...))
 	if err != nil {
 		return nil, err
 	}
-	layeredScope := make([]ScopedRuleset, 0, len(scopeRulesets))
-	for _, rs := range scopeRulesets {
-		layeredScope = append(layeredScope, ScopedRuleset{
-			Ruleset:    rs,
-			ScopeDepth: depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}],
-		})
+
+	// Validate against ancestor + same-scope rulesets even when no repos are registered yet.
+	var layeredScope []ScopedRuleset
+	for _, sc := range ancestorScopes {
+		for _, rs := range byScope[sc] {
+			layeredScope = append(layeredScope, ScopedRuleset{
+				Ruleset:    rs,
+				ScopeDepth: depthByScope[sc],
+			})
+		}
 	}
 	var allWarnings []RulesetWarning
 	w, err := ValidateSaveTimeComposition(ScopedRuleset{Ruleset: cand, ScopeDepth: candDepth}, layeredScope, "", "main")
@@ -700,30 +719,18 @@ func (s *Service) validateRulesetSaveComposition(ctx context.Context, tenantID s
 	allWarnings = append(allWarnings, w...)
 
 	// Validate against every repo in the org subtree that matches cand's RepoSelector (catches descendant conflicts).
-	if s.repoDir != nil {
-		repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, cand.ScopeID)
-		if listErr != nil {
-			return nil, listErr
+	for _, repo := range matchedRepos {
+		layered, _, _ := resolveLayeredFromScopeMap(tenantID, repo, byScope, time.Time{})
+		rw, rErr := ValidateSaveTimeComposition(
+			ScopedRuleset{Ruleset: cand, ScopeDepth: candDepth},
+			layered,
+			repo.RepoID,
+			repo.DefaultBranch,
+		)
+		if rErr != nil {
+			return nil, rErr
 		}
-		for _, repo := range repos {
-			if !MatchesRepoSelector(cand.RepoSelector, repo, cand.ScopeID, cand.ScopePath) {
-				continue
-			}
-			layered, _, lErr := s.resolveLayeredRulesetsForRepo(ctx, tenantID, repo)
-			if lErr != nil {
-				return nil, lErr
-			}
-			rw, rErr := ValidateSaveTimeComposition(
-				ScopedRuleset{Ruleset: cand, ScopeDepth: candDepth},
-				layered,
-				repo.RepoID,
-				repo.DefaultBranch,
-			)
-			if rErr != nil {
-				return nil, rErr
-			}
-			allWarnings = append(allWarnings, rw...)
-		}
+		allWarnings = append(allWarnings, rw...)
 	}
 	return dedupeWarnings(allWarnings), nil
 }
@@ -746,12 +753,11 @@ func (s *Service) recomputeMatchesForRuleset(ctx context.Context, tenantID strin
 			repoSet[repo.RepoID] = repo
 		}
 	}
+	repos := make([]RepoMetadata, 0, len(repoSet))
 	for _, meta := range repoSet {
-		if _, err := s.RecomputeRepoMatches(ctx, tenantID, meta); err != nil {
-			return err
-		}
+		repos = append(repos, meta)
 	}
-	return nil
+	return s.recomputeReposMatchesBatch(ctx, tenantID, repos)
 }
 
 func (s *Service) resolveRepoMetadata(ctx context.Context, tenantID, repoID string) (RepoMetadata, bool) {
@@ -768,35 +774,97 @@ func (s *Service) resolveRepoMetadata(ctx context.Context, tenantID, repoID stri
 }
 
 func (s *Service) resolveLayeredRulesetsForRepo(ctx context.Context, tenantID string, repo RepoMetadata) ([]ScopedRuleset, string, error) {
-	scopes, depthByScope, pathByOrg := buildRepoScopes(repo)
-	rulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, scopes)
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, collectUniqueRepoScopes([]RepoMetadata{repo}))
 	if err != nil {
 		return nil, "", err
 	}
-	layered := make([]ScopedRuleset, 0, len(rulesets))
-	matches := make([]RepoMatchedRuleset, 0, len(rulesets))
+	layered, _, setVersion := resolveLayeredFromScopeMap(tenantID, repo, byScope, time.Time{})
+	return layered, setVersion, nil
+}
+
+func (s *Service) fetchRulesetsByScope(ctx context.Context, tenantID string, scopes []RulesetScopeRef) (map[RulesetScopeRef][]*Ruleset, error) {
+	byScope := make(map[RulesetScopeRef][]*Ruleset, len(scopes))
+	if len(scopes) == 0 {
+		return byScope, nil
+	}
+	rulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, scopes)
+	if err != nil {
+		return nil, err
+	}
 	for _, rs := range rulesets {
-		if rs.Enforcement == EnforcementDisabled {
-			continue
+		ref := RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}
+		byScope[ref] = append(byScope[ref], rs)
+	}
+	return byScope, nil
+}
+
+func collectUniqueRepoScopes(repos []RepoMetadata, extra ...RulesetScopeRef) []RulesetScopeRef {
+	seen := make(map[RulesetScopeRef]struct{}, len(repos)+len(extra))
+	out := make([]RulesetScopeRef, 0, len(repos)+len(extra))
+	add := func(ref RulesetScopeRef) {
+		if _, ok := seen[ref]; ok {
+			return
 		}
-		if rs.ScopeType == RulesetScopeOrg {
-			orgPath := rs.ScopePath
-			if orgPath == "" {
-				orgPath = pathByOrg[rs.ScopeID]
-			}
-			if !MatchesRepoSelector(rs.RepoSelector, repo, rs.ScopeID, orgPath) {
+		seen[ref] = struct{}{}
+		out = append(out, ref)
+	}
+	for _, ref := range extra {
+		add(ref)
+	}
+	for _, repo := range repos {
+		for _, anc := range repo.OrgAncestors {
+			add(RulesetScopeRef{ScopeType: RulesetScopeOrg, ScopeID: anc.OrgID})
+		}
+		add(RulesetScopeRef{ScopeType: RulesetScopeRepo, ScopeID: repo.RepoID})
+	}
+	return out
+}
+
+func resolveLayeredFromScopeMap(
+	tenantID string,
+	repo RepoMetadata,
+	byScope map[RulesetScopeRef][]*Ruleset,
+	now time.Time,
+) ([]ScopedRuleset, []RepoMatchedRuleset, string) {
+	scopes, depthByScope, pathByOrg := buildRepoScopes(repo)
+	var layered []ScopedRuleset
+	var matches []RepoMatchedRuleset
+	for _, sc := range scopes {
+		for _, rs := range byScope[sc] {
+			if rs.Enforcement == EnforcementDisabled {
 				continue
 			}
+			if rs.ScopeType == RulesetScopeOrg {
+				orgPath := rs.ScopePath
+				if orgPath == "" {
+					orgPath = pathByOrg[rs.ScopeID]
+				}
+				if !MatchesRepoSelector(rs.RepoSelector, repo, rs.ScopeID, orgPath) {
+					continue
+				}
+			}
+			depth := depthByScope[sc]
+			layered = append(layered, ScopedRuleset{Ruleset: rs, ScopeDepth: depth})
+			matches = append(matches, RepoMatchedRuleset{
+				ID:             "rmr_" + repo.RepoID + "_" + rs.ID,
+				TenantID:       tenantID,
+				RepoID:         repo.RepoID,
+				RulesetID:      rs.ID,
+				ScopeType:      rs.ScopeType,
+				ScopeID:        rs.ScopeID,
+				ScopeDepth:     depth,
+				TargetCategory: rs.TargetCategory,
+				Enforcement:    rs.Enforcement,
+				PolicyVersion:  rs.PolicyVersion,
+				UpdatedAt:      now,
+			})
 		}
-		depth := depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}]
-		layered = append(layered, ScopedRuleset{Ruleset: rs, ScopeDepth: depth})
-		matches = append(matches, RepoMatchedRuleset{
-			RulesetID:     rs.ID,
-			Enforcement:   rs.Enforcement,
-			PolicyVersion: rs.PolicyVersion,
-		})
 	}
-	return layered, ComputeRulesetSetVersion(matches), nil
+	setVersion := ComputeRulesetSetVersion(matches)
+	for i := range matches {
+		matches[i].RulesetSetVersion = setVersion
+	}
+	return layered, matches, setVersion
 }
 
 func buildRepoScopes(repo RepoMetadata) ([]RulesetScopeRef, map[RulesetScopeRef]int, map[string]string) {

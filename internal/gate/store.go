@@ -39,6 +39,7 @@ type Store interface {
 
 	// Materialized repo <-> ruleset matching (gate.repo_matched_rulesets)
 	ReplaceRepoMatchedRulesets(ctx context.Context, tenantID, repoID string, matches []RepoMatchedRuleset) error
+	ReplaceReposMatchedRulesets(ctx context.Context, tenantID string, matchesByRepo map[string][]RepoMatchedRuleset) error
 	ListRepoMatchedRulesets(ctx context.Context, tenantID, repoID string) ([]RepoMatchedRuleset, error)
 	ListReposMatchedByRuleset(ctx context.Context, tenantID, rulesetID string) ([]string, error)
 
