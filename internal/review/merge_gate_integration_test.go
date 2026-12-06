@@ -44,6 +44,8 @@ func TestReviewToGate_MergePullRequestPolicyEnforcement(t *testing.T) {
 		},
 	}
 
+	var reviewSrv *httptest.Server
+	var reviewClient *gate.HTTPReviewClient
 	gateSvc := gate.NewService(gate.NewMemoryStore())
 	gateSrv := httptest.NewServer(gate.NewHandler(gateSvc, gate.WithRBACChecker(checker)))
 	t.Cleanup(gateSrv.Close)
@@ -53,6 +55,18 @@ func TestReviewToGate_MergePullRequestPolicyEnforcement(t *testing.T) {
 		review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateSrv.URL, gateSrv.Client())),
 	)
 	reviewHandler := review.NewHandler(reviewSvc, review.WithRBACChecker(checker))
+	reviewSrv = httptest.NewServer(reviewHandler)
+	t.Cleanup(reviewSrv.Close)
+
+	// Wire Gate -> Review live eligibility callback just like cmd/stravin-gate/main.go does in production.
+	reviewClient = gate.NewHTTPReviewClient(reviewSrv.URL)
+	gateSvc = gate.NewService(
+		gate.NewMemoryStore(),
+		gate.WithReviewClient(reviewClient),
+		gate.WithEligibilityProvider(reviewClient),
+		gate.WithLiveEligibilityProvider(reviewClient),
+	)
+	gateSrv.Config.Handler = gate.NewHandler(gateSvc, gate.WithRBACChecker(checker))
 
 	doReview := func(method, rawURL, actor string, body any) *httptest.ResponseRecorder {
 		var buf bytes.Buffer

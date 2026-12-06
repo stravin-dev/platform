@@ -33,6 +33,7 @@ type Store interface {
 	UpdateRuleset(ctx context.Context, rs *Ruleset, expectedVersion int64) error
 	DeleteRuleset(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID, rulesetID string, expectedVersion int64) error
 	GetRuleset(ctx context.Context, tenantID, rulesetID string) (*Ruleset, error)
+	GetRulesetsByIDs(ctx context.Context, tenantID string, rulesetIDs []string) ([]*Ruleset, error)
 	GetRulesetBySourceBranchPolicy(ctx context.Context, tenantID, branchPolicyID string) (*Ruleset, error)
 	ListRulesetsByScope(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string) ([]*Ruleset, error)
 	ListRulesetsByScopes(ctx context.Context, tenantID string, scopes []RulesetScopeRef) ([]*Ruleset, error)

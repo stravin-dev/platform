@@ -81,19 +81,67 @@ func WithRunClient(c RunClient) ServiceOption {
 }
 
 // WithReviewClient injects a ReviewClient seam for BOTTOM_UP_CASCADE retargeting.
-// If c also implements EligibilityProvider and no EligibilityProvider has been set, it is wired as one.
+// If c also implements EligibilityProvider or LiveEligibilityProvider, those are wired too.
 func WithReviewClient(c ReviewClient) ServiceOption {
 	return func(s *Service) {
 		s.review = c
 		if ep, ok := c.(EligibilityProvider); ok && s.eligibility == nil {
 			s.eligibility = ep
 		}
+		if lp, ok := c.(LiveEligibilityProvider); ok && s.liveEligibility == nil {
+			s.liveEligibility = lp
+		}
 	}
 }
 
 // WithEligibilityProvider injects an authoritative server-side EligibilityProvider (e.g. HTTPReviewClient).
 func WithEligibilityProvider(p EligibilityProvider) ServiceOption {
-	return func(s *Service) { s.eligibility = p }
+	return func(s *Service) {
+		s.eligibility = p
+		if lp, ok := p.(LiveEligibilityProvider); ok && s.liveEligibility == nil {
+			s.liveEligibility = lp
+		}
+	}
+}
+
+// WithLiveEligibilityProvider injects an authoritative ADR-0007 single+batch PR eligibility provider.
+func WithLiveEligibilityProvider(p LiveEligibilityProvider) ServiceOption {
+	return func(s *Service) { s.liveEligibility = p }
+}
+
+// WithCommitChecksProvider injects a Run check provenance provider (GET /v1/repos/{repo}/commits/{oid}/checks).
+func WithCommitChecksProvider(p CommitChecksProvider) ServiceOption {
+	return func(s *Service) { s.commitChecks = p }
+}
+
+// WithPrincipalFactProvider injects a server-side principal role/team/kind resolver from stravin-auth.
+func WithPrincipalFactProvider(p PrincipalFactProvider) ServiceOption {
+	return func(s *Service) { s.principalFacts = p }
+}
+
+// WithEvalCache injects a viewer-independent evaluation cache (Valkey or in-memory).
+func WithEvalCache(c EvalCacheStore) ServiceOption {
+	return func(s *Service) { s.evalCache = c }
+}
+
+// WithEvalCoalesceWindow overrides the 250-500ms trailing-edge invalidation coalescing window.
+func WithEvalCoalesceWindow(d time.Duration) ServiceOption {
+	return func(s *Service) { s.evalCoalescer = NewEvalCoalescer(d) }
+}
+
+// WithJWKSManager injects a Gate JWKSManager for minting short-lived Gate Merge Tokens.
+func WithJWKSManager(m *JWKSManager) ServiceOption {
+	return func(s *Service) { s.jwks = m }
+}
+
+// WithTerminalAuditSink injects an asynchronous terminal audit sink invoked only on LANDED merges.
+func WithTerminalAuditSink(sink TerminalAuditSink) ServiceOption {
+	return func(s *Service) { s.auditSink = sink }
+}
+
+// WithPreLandHeadCheck injects an optional pre-land head_oid re-check hook (used for deterministic concurrency testing).
+func WithPreLandHeadCheck(fn func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)) ServiceOption {
+	return func(s *Service) { s.preLandHeadCheck = fn }
 }
 
 // WithOrchestrator injects a custom QueueOrchestrator.
@@ -129,25 +177,41 @@ type queuePauseState struct {
 // Service implements stravin-gate's branch protection policy engine, Temporal speculative merge queue,
 // stacked PR merge execution, and ADR-0002 security invariants.
 type Service struct {
-	store       Store
-	core        CoreClient
-	run         RunClient
-	review      ReviewClient
-	eligibility EligibilityProvider
-	orch        QueueOrchestrator
-	events      *GateEventPublisher
-	evaluator   PolicyEvaluator
-	repoDir     RepoDirectory
-	scopeAuth   ScopeAuthorizer
-	now         func() time.Time
+	store            Store
+	core             CoreClient
+	run              RunClient
+	review           ReviewClient
+	eligibility      EligibilityProvider
+	liveEligibility  LiveEligibilityProvider
+	commitChecks     CommitChecksProvider
+	principalFacts   PrincipalFactProvider
+	evalCache        EvalCacheStore
+	evalCoalescer    *EvalCoalescer
+	jwks             *JWKSManager
+	auditSink        TerminalAuditSink
+	preLandHeadCheck func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)
+	orch             QueueOrchestrator
+	events           *GateEventPublisher
+	evaluator        PolicyEvaluator
+	repoDir          RepoDirectory
+	scopeAuth        ScopeAuthorizer
+	now              func() time.Time
 
 	mu     sync.Mutex
 	paused map[string]queuePauseState // key: tenant|repo|branch
 }
 
+// JWKS returns the service's Gate Merge Token JWKSManager.
+func (s *Service) JWKS() *JWKSManager {
+	if s == nil {
+		return nil
+	}
+	return s.jwks
+}
+
 // HasEligibilityProvider reports whether an authoritative server-side eligibility provider is configured.
 func (s *Service) HasEligibilityProvider() bool {
-	return s != nil && s.eligibility != nil
+	return s != nil && (s.eligibility != nil || s.liveEligibility != nil)
 }
 
 // NewService constructs a Gate Service with clean dependency defaults.
@@ -161,6 +225,16 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.evalCache == nil {
+		s.evalCache = NewMemoryEvalCache(s.now)
+	}
+	if s.evalCoalescer == nil {
+		s.evalCoalescer = NewEvalCoalescer(DefaultCoalesceWindow)
+	}
+	if s.jwks == nil {
+		mgr, _ := NewJWKSManager(MergeTokenIssuer, 3, s.now)
+		s.jwks = mgr
 	}
 	if s.orch == nil {
 		s.orch = NewTemporalQueueOrchestrator(s.core, s.run)
@@ -1204,18 +1278,55 @@ func (s *Service) tryAdvanceReadyHeadLocked(
 		}
 
 		fastForward := head.StackMergeMode == StackMergeModeBottomUpCascade
-		mergeOut, mErr := s.orch.ExecuteAtomicMerge(ctx, MergeExecutionInput{
-			TenantID:       tenantID,
-			RepoID:         repoID,
-			TargetBranch:   targetBranch,
-			BaseCommitOID:  batch.BaseCommitOID,
-			TargetOID:      batch.SpeculativeCommitOID,
-			ExpectedEpoch:  epoch,
-			IdempotencyKey: fmt.Sprintf("%s:%s:%s:merge", tenantID, repoID, head.ID),
-			FastForward:    fastForward,
-		})
+		var mergeOut *AtomicRefCASResponse
+		var mErr error
+		if s.liveEligibility != nil {
+			var stackItems []BatchEligibilityRequestItem
+			if head.StackMergeMode == StackMergeModeFullStackAtomic && len(head.StackItems) > 0 {
+				stackItems = make([]BatchEligibilityRequestItem, 0, len(head.StackItems))
+				for _, si := range head.StackItems {
+					stackItems = append(stackItems, BatchEligibilityRequestItem{
+						PullRequestID: si.PullRequestID,
+						HeadOID:       si.HeadCommitOID,
+					})
+				}
+			}
+			landRes, landErr := s.DecideAndLand(ctx, DecideAndLandInput{
+				TenantID:             tenantID,
+				RepoID:               repoID,
+				PullRequestID:        head.PullRequestID,
+				StackItems:           stackItems,
+				QueueEntryID:         head.ID,
+				TargetRef:            normalizeFullBranchRef(targetBranch),
+				HeadOID:              head.HeadCommitOID,
+				ActorID:              head.EnqueuedBy,
+				IdempotencyKey:       fmt.Sprintf("%s:%s:%s:merge", tenantID, repoID, head.ID),
+				IsQueueLand:          true,
+				SpeculativeBaseOID:   batch.BaseCommitOID,
+				SpeculativeCommitOID: batch.SpeculativeCommitOID,
+			})
+			if landErr != nil {
+				mErr = landErr
+			} else {
+				mergeOut = &AtomicRefCASResponse{
+					CommittedOID: landRes.MergedCommitOID,
+					FastForward:  fastForward,
+				}
+			}
+		} else {
+			mergeOut, mErr = s.orch.ExecuteAtomicMerge(ctx, MergeExecutionInput{
+				TenantID:       tenantID,
+				RepoID:         repoID,
+				TargetBranch:   targetBranch,
+				BaseCommitOID:  batch.BaseCommitOID,
+				TargetOID:      batch.SpeculativeCommitOID,
+				ExpectedEpoch:  epoch,
+				IdempotencyKey: fmt.Sprintf("%s:%s:%s:merge", tenantID, repoID, head.ID),
+				FastForward:    fastForward,
+			})
+		}
 		if mErr != nil {
-			if errors.Is(mErr, ErrRefConflict) {
+			if errors.Is(mErr, ErrRefConflict) || errors.Is(mErr, ErrMergeAbortedConcurrent) {
 				_ = s.reconcileSpeculativeBatchesLocked(ctx, tenantID, repoID, targetBranch, policy, "REF_CONFLICT")
 				break
 			}

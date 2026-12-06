@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -58,18 +59,36 @@ func run() error {
 	var coreClient gate.CoreClient = gate.NewLocalCoreClient()
 	var runClient gate.RunClient = gate.NewLocalRunClient()
 	if runURL := os.Getenv("STRAVIN_RUN_URL"); runURL != "" {
-		runClient = gate.NewHTTPRunClient(runURL)
-		opts = append(opts, gate.WithRunClient(runClient))
+		httpRunClient := gate.NewHTTPRunClient(runURL)
+		httpRunClient.InternalToken = strings.TrimSpace(os.Getenv("STRAVIN_INTERNAL_GRPC_TOKEN"))
+		runClient = httpRunClient
+		opts = append(opts, gate.WithRunClient(runClient), gate.WithCommitChecksProvider(httpRunClient))
 		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
 	}
 	if reviewURL := os.Getenv("STRAVIN_REVIEW_URL"); reviewURL != "" {
 		reviewClient := gate.NewHTTPReviewClient(reviewURL)
-		opts = append(opts, gate.WithReviewClient(reviewClient), gate.WithEligibilityProvider(reviewClient))
+		opts = append(opts,
+			gate.WithReviewClient(reviewClient),
+			gate.WithEligibilityProvider(reviewClient),
+			gate.WithLiveEligibilityProvider(reviewClient),
+		)
 		tp.Logger.Info("configured Stravin Review HTTP client", "url", reviewURL)
 	}
+	if valkeyAddr := os.Getenv("VALKEY_ADDR"); valkeyAddr != "" {
+		evalCache, cacheErr := gate.NewValkeyEvalCache(gate.ValkeyEvalCacheConfig{Addr: valkeyAddr})
+		if cacheErr != nil {
+			return cacheErr
+		}
+		defer func() { _ = evalCache.Close() }()
+		opts = append(opts, gate.WithEvalCache(evalCache))
+		tp.Logger.Info("configured Valkey evaluation cache", "addr", valkeyAddr)
+	}
 
-	var temporalWorker worker.Worker
-	if temporalAddr := resolveTemporalAddr(os.Getenv); temporalAddr != "" {
+	var (
+		temporalClient client.Client
+		temporalAddr   string
+	)
+	if temporalAddr = resolveTemporalAddr(os.Getenv); temporalAddr != "" {
 		dialOpts, optErr := newTemporalClientOptions(temporalAddr, envOr("TEMPORAL_NAMESPACE", "default"))
 		if optErr != nil {
 			return optErr
@@ -79,19 +98,11 @@ func run() error {
 			return tErr
 		}
 		defer tc.Close()
+		temporalClient = tc
 
 		opts = append(opts, gate.WithOrchestrator(
 			gate.NewTemporalSDKOrchestrator(tc, gate.TaskQueueGate, coreClient, runClient),
 		))
-
-		w := worker.New(tc, gate.TaskQueueGate, worker.Options{})
-		gate.RegisterTemporalWorker(w, coreClient, runClient)
-		if startErr := w.Start(); startErr != nil {
-			return startErr
-		}
-		temporalWorker = w
-		defer temporalWorker.Stop()
-		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
 	}
 
 	var js jetstream.JetStream
@@ -114,11 +125,24 @@ func run() error {
 	var handlerOpts []gate.HandlerOption
 	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
 		rbacChecker := rbac.NewHTTPChecker(authURL, nil)
-		opts = append(opts, gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)))
+		opts = append(opts,
+			gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)),
+			gate.WithPrincipalFactProvider(gate.NewHTTPPrincipalFactProvider(authURL, nil)),
+		)
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}
 
 	svc := gate.NewService(store, opts...)
+
+	if temporalClient != nil {
+		w := worker.New(temporalClient, gate.TaskQueueGate, worker.Options{})
+		gate.RegisterTemporalWorker(w, coreClient, runClient, svc)
+		if startErr := w.Start(); startErr != nil {
+			return startErr
+		}
+		defer w.Stop()
+		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
+	}
 
 	if js != nil {
 		consumer := gate.NewRunVerdictConsumer(svc, tp.Logger)

@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
@@ -98,6 +100,7 @@ type AtomicRefCASRequest struct {
 	ExpectedEpoch  uint64          `json:"expected_epoch"`
 	IdempotencyKey string          `json:"idempotency_key"`
 	Updates        []RefTransition `json:"updates"`
+	MergeToken     string          `json:"merge_token,omitempty"`
 }
 
 // AtomicRefCASResponse reports the committed OID after an atomic branch advance.
@@ -197,6 +200,7 @@ type MergeExecutionInput struct {
 	ExpectedEpoch  uint64
 	IdempotencyKey string
 	FastForward    bool
+	MergeToken     string
 }
 
 // QueueOrchestrator abstracts Temporal merge-queue workflow and activity orchestration
@@ -456,10 +460,18 @@ func (c *LocalRunClient) GetGateBuild(_ context.Context, _, batchRunID string) (
 	return &GateBuildStatus{BatchRunID: batchRunID}, nil
 }
 
+// GetCommitChecks implements CommitChecksProvider for local in-memory tests.
+func (c *LocalRunClient) GetCommitChecks(_ context.Context, _, _, _ string) ([]CommitCheckFact, int64, error) {
+	return nil, 0, nil
+}
+
+const internalTokenHeaderName = "X-Stravin-Internal-Token" //nolint:gosec // G101: HTTP header name, not a credential
+
 // HTTPRunClient calls stravin-run over HTTP with mandatory X-Stravin-Tenant-ID propagation.
 type HTTPRunClient struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL       string
+	Client        *http.Client
+	InternalToken string
 }
 
 // NewHTTPRunClient creates an HTTP adapter for stravin-run.
@@ -531,6 +543,12 @@ func (c *HTTPRunClient) GetGateBuild(ctx context.Context, tenantID, batchRunID s
 		return nil, err
 	}
 	httpReq.Header.Set(tenant.HeaderName, tenantID)
+	if actorID := actorIDFromContext(ctx); actorID != "" {
+		httpReq.Header.Set(rbac.ActorHeaderName, actorID)
+	}
+	if tok := strings.TrimSpace(c.InternalToken); tok != "" {
+		httpReq.Header.Set(internalTokenHeaderName, tok)
+	}
 	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq)
@@ -549,4 +567,45 @@ func (c *HTTPRunClient) GetGateBuild(ctx context.Context, tenantID, batchRunID s
 		return nil, err
 	}
 	return &out, nil
+}
+
+// GetCommitChecks queries stravin-run GET /v1/repos/{repo_id}/commits/{commit_oid}/checks (ADR-0007 / P2.2).
+func (c *HTTPRunClient) GetCommitChecks(ctx context.Context, tenantID, repoID, commitOID string) ([]CommitCheckFact, int64, error) {
+	endpoint := fmt.Sprintf("%s/v1/repos/%s/commits/%s/checks",
+		c.BaseURL,
+		url.PathEscape(strings.TrimSpace(repoID)),
+		url.PathEscape(strings.TrimSpace(commitOID)),
+	)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil) //nolint:gosec // operator-configured stravin-run URL
+	if err != nil {
+		return nil, 0, err
+	}
+	httpReq.Header.Set(tenant.HeaderName, tenantID)
+	if actorID := actorIDFromContext(ctx); actorID != "" {
+		httpReq.Header.Set(rbac.ActorHeaderName, actorID)
+	}
+	if tok := strings.TrimSpace(c.InternalToken); tok != "" {
+		httpReq.Header.Set(internalTokenHeaderName, tok)
+	}
+	telemetry.InjectHTTP(ctx, httpReq)
+
+	resp, err := c.Client.Do(httpReq) //nolint:gosec // operator-configured stravin-run endpoint
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, 0, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, 0, fmt.Errorf("stravin-run get commit checks returned status %d", resp.StatusCode)
+	}
+	var body struct {
+		ChecksStateRev int64             `json:"checks_state_rev"`
+		Checks         []CommitCheckFact `json:"checks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, 0, err
+	}
+	return body.Checks, body.ChecksStateRev, nil
 }

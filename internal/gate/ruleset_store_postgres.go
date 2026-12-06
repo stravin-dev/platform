@@ -329,6 +329,40 @@ func (s *PostgresStore) GetRuleset(ctx context.Context, tenantID, rulesetID stri
 	return rs, nil
 }
 
+func (s *PostgresStore) GetRulesetsByIDs(ctx context.Context, tenantID string, rulesetIDs []string) ([]*Ruleset, error) {
+	ids := dedupeTrimStrings(rulesetIDs)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+rulesetSelectCols+`
+		FROM gate.rulesets
+		WHERE tenant_id = $1 AND id = ANY($2)
+		ORDER BY scope_type ASC, scope_id ASC, name ASC, id ASC`,
+		tenantID, ids,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("batch get rulesets by ids: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*Ruleset
+	for rows.Next() {
+		rs, scanErr := scanRuleset(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateRulesBatch(ctx, tenantID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *PostgresStore) GetRulesetBySourceBranchPolicy(ctx context.Context, tenantID, branchPolicyID string) (*Ruleset, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+rulesetSelectCols+`
