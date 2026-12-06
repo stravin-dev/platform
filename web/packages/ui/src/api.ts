@@ -182,6 +182,7 @@ export interface PullRequest {
   description: string;
   author_id: string;
   author_username?: string;
+  review_state_rev?: number;
   source_branch: string;
   target_branch: string;
   head_commit_oid: string;
@@ -421,6 +422,7 @@ export type RunConclusion =
   | "CANCELLED"
   | "TIMED_OUT"
   | "SKIPPED"
+  | "NEUTRAL"
   | "INFRA_ERROR"
   | "EXTERNAL_INFRA_ERROR";
 
@@ -592,6 +594,131 @@ export interface PolicyEvaluationResult {
   eligible: boolean;
   policy_version: string;
   unmet_requirements?: UnmetRequirement[];
+}
+
+export type RulesetScopeType = "org" | "repo";
+export type RulesetCategory = "branch" | "tag" | "push";
+export type RulesetEnforcement = "active" | "evaluate" | "disabled";
+export type RuleResult = "PASS" | "FAIL";
+export type EnforcedResult = "PASSED" | "FAILED";
+export type ShadowResult = "NONE" | "EVALUATE_PASSED" | "EVALUATE_FAILED";
+
+export type GateRuleType =
+  | "pull_request_approvals"
+  | "code_owners_review"
+  | "required_status_checks"
+  | "require_conversation_resolution"
+  | "allowed_merge_methods"
+  | "merge_queue"
+  | "deletion"
+  | "non_fast_forward"
+  | "required_linear_history"
+  | "required_signatures"
+  | "required_signoff"
+  | "required_deployments"
+  | "code_scanning"
+  | (string & {});
+
+export interface RuleUnmetRequirement {
+  code: string;
+  needed?: number;
+  detail: string;
+}
+
+export interface IgnoredApproval {
+  actor_id: string;
+  reason: string;
+}
+
+export interface QualifyingApprover {
+  actor_id: string;
+  actor_kind: string;
+  role_at_evaluation: string;
+}
+
+export interface ViewerBypassAuthority {
+  actor_type: string;
+  actor_ref: string;
+  bypass_mode: string;
+}
+
+export interface EvaluatedRuleResult {
+  rule_id: string;
+  rule_type: GateRuleType;
+  result: RuleResult;
+  approvers?: QualifyingApprover[];
+  unmet_requirements?: RuleUnmetRequirement[];
+  ignored_approvals?: IgnoredApproval[];
+  viewer_can_bypass: boolean;
+  viewer_bypass_authority?: ViewerBypassAuthority;
+  not_bypassable_reason?: string | null;
+}
+
+export interface EvaluatedRulesetResult {
+  ruleset_id: string;
+  name: string;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  scope_path?: string;
+  category: RulesetCategory;
+  enforcement: RulesetEnforcement;
+  policy_version: number;
+  rules: EvaluatedRuleResult[];
+}
+
+export interface CollapsedRequirement {
+  requirement: string;
+  result: RuleResult;
+  sources: string[];
+}
+
+export interface RulesetEvaluationOutcome {
+  evaluated_policy_digest: string;
+  base_oid: string;
+  head_oid: string;
+  mergeable: boolean;
+  eligible: boolean;
+  enforced_result: EnforcedResult;
+  shadow_result: ShadowResult;
+  failing_rule_ids?: string[];
+  rulesets: EvaluatedRulesetResult[];
+  requirements: CollapsedRequirement[];
+  unmet_requirements?: UnmetRequirement[];
+}
+
+export interface EvaluatePRPoliciesInput {
+  repo_id: string;
+  pr_id: string;
+  target_ref: string;
+  base_oid: string;
+  head_oid: string;
+  review_state_rev: number;
+  merge_method?: string;
+  is_queue_land?: boolean;
+}
+
+export interface ExecuteGateMergeInput {
+  repo_id: string;
+  pr_id: string;
+  target_ref: string;
+  head_oid: string;
+  merge_method?: string;
+  commit_message?: string;
+  idempotency_key?: string;
+  evaluated_policy_digest?: string;
+}
+
+export interface GateMergeResult {
+  decision_id: string;
+  merged_commit_oid: string;
+  result_oid: string;
+  expected_base_oid: string;
+  evaluated_head_oid: string;
+  evaluated_policy_digest: string;
+  enforced_result: EnforcedResult;
+  shadow_result: ShadowResult;
+  bypassed_rule_ids: string[];
+  reused_speculative?: boolean;
 }
 
 // --- Webhooks & DLQ Types ---
@@ -2005,6 +2132,71 @@ export class StravinApiClient {
       `/api/v1/gate/repos/${encodeURIComponent(repoId)}/policies`,
       { method: "PUT", body: policy },
     );
+  }
+
+  async evaluatePRPolicies(
+    input: EvaluatePRPoliciesInput,
+    signal?: AbortSignal,
+  ): Promise<RulesetEvaluationOutcome> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    const csrf = readCsrfCookie() || this.cachedCsrfToken;
+    if (csrf) {
+      headers[CSRF_HEADER_NAME] = csrf;
+    }
+    const res = await this.fetchImpl(`${this.baseUrl}/api/v1/gate/policies/evaluate`, {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: JSON.stringify(input),
+      signal,
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    const isJson = contentType.includes("application/json");
+    const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
+
+    // Gate returns 422 with a full RulesetEvaluationOutcome when active rules fail.
+    if (
+      (res.ok || res.status === 422) &&
+      payload &&
+      typeof payload === "object" &&
+      ("rulesets" in payload || "evaluated_policy_digest" in payload)
+    ) {
+      const outcome = payload as RulesetEvaluationOutcome;
+      return {
+        ...outcome,
+        rulesets: outcome.rulesets ?? [],
+        requirements: outcome.requirements ?? [],
+        failing_rule_ids: outcome.failing_rule_ids ?? [],
+        unmet_requirements: outcome.unmet_requirements ?? [],
+      };
+    }
+
+    const errMsg =
+      payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+        ? payload.error
+        : typeof payload === "string" && payload.trim()
+          ? payload.trim()
+          : `Request failed with status ${res.status}`;
+    throw new ApiError(res.status, errMsg);
+  }
+
+  executeGateMerge(
+    input: ExecuteGateMergeInput,
+    options?: { idempotencyKey?: string; signal?: AbortSignal },
+  ): Promise<GateMergeResult> {
+    const headers: Record<string, string> = {};
+    if (options?.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    return this.request<GateMergeResult>("/api/v1/gate/merges", {
+      method: "POST",
+      body: input,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      signal: options?.signal,
+    });
   }
 
   // --- Webhooks & DLQ ---

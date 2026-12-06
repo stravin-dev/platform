@@ -1180,6 +1180,17 @@ describe("PRDetailView Overview & Commits tabs (#131)", () => {
     vi.spyOn(client, "listReviews").mockResolvedValue([]);
     vi.spyOn(client, "listComments").mockResolvedValue([]);
     vi.spyOn(client, "getCommitSignature").mockRejectedValue(new Error("none"));
+    vi.spyOn(client, "evaluatePRPolicies").mockResolvedValue({
+      evaluated_policy_digest: "epd_000000000000",
+      base_oid: openPr.base_commit_oid,
+      head_oid: openPr.head_commit_oid,
+      mergeable: true,
+      eligible: true,
+      enforced_result: "PASSED",
+      shadow_result: "NONE",
+      rulesets: [],
+      requirements: [],
+    });
     const mergeSpy = vi.spyOn(client, "mergePullRequest").mockResolvedValue({
       merged_prs: [{ ...openPr, state: "MERGED" }],
       merge_mode: "FULL_STACK_ATOMIC",

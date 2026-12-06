@@ -50,6 +50,17 @@ export {
   PRStatusSummaryCard,
   type PRStatusSummaryCardProps,
 } from "./PRStatusSummaryCard";
+export {
+  PRMergeRequirementsChecklist,
+  classifyRuleCategory,
+  formatRuleTypeLabel,
+  formatScopeProvenance,
+  isPushTimeRule,
+  type ChecklistViewMode,
+  type PRMergeRequirementsChecklistProps,
+  type RequirementCategoryKey,
+  type ScopeProvenanceDisplay,
+} from "./PRMergeRequirementsChecklist";
 export { StackStrip, type StackStripProps } from "./StackStrip";
 export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
 export {
