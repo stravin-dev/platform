@@ -444,10 +444,13 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 
 	// Bypass & Enqueue (ADR-0007 §3.5): validate scoped per-rule bypass against live facts & digest
 	// while keeping speculative CI running on the merge queue's gate pool.
-	var enqueueBypass *BypassEvalOutcome
+	var (
+		enqueueBypass          *BypassEvalOutcome
+		enqueueRulesetVersions []RulesetVersionSnapshot
+	)
 	if len(in.BypassRuleIDs) > 0 || in.BypassAllFailing {
 		var bErr error
-		enqueueBypass, bErr = s.validateBypassAndEnqueue(ctx, tenantID, repoID, targetBranch, in)
+		enqueueBypass, enqueueRulesetVersions, bErr = s.validateBypassAndEnqueue(ctx, tenantID, repoID, targetBranch, in)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -530,6 +533,7 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 		entry.AcknowledgedRuleIDs = append([]string(nil), in.AcknowledgedRuleIDs...)
 		entry.BypassReason = strings.TrimSpace(in.BypassReason)
 		entry.BypassEvaluatedPolicyDigest = strings.TrimSpace(in.EvaluatedPolicyDigest)
+		entry.BypassRulesetVersions = append([]RulesetVersionSnapshot(nil), enqueueRulesetVersions...)
 	}
 
 	// Insert into priority/FIFO order and renumber positions.
@@ -631,9 +635,9 @@ func (s *Service) validateBypassAndEnqueue(
 	ctx context.Context,
 	tenantID, repoID, targetBranch string,
 	in EnqueuePRInput,
-) (*BypassEvalOutcome, error) {
+) (*BypassEvalOutcome, []RulesetVersionSnapshot, error) {
 	if !s.bypassEnabled {
-		return nil, &MergeAPIError{
+		return nil, nil, &MergeAPIError{
 			HTTPStatus: 422,
 			Code:       "BYPASS_NOT_AUTHORIZED",
 			ErrorMsg:   "rule bypass is not enabled (rulesets.bypass_enabled is false)",
@@ -657,14 +661,14 @@ func (s *Service) validateBypassAndEnqueue(
 		}}
 	}
 	if len(items) == 0 || items[0].PullRequestID == "" {
-		return nil, fmt.Errorf("%w: pull_request_id is required", ErrInvalidArgument)
+		return nil, nil, fmt.Errorf("%w: pull_request_id is required", ErrInvalidArgument)
 	}
 
 	var prFacts []*PREvaluationFacts
 	if s.liveEligibility != nil || s.eligibility != nil {
 		fetched, err := s.fetchLiveEligibilityItems(ctx, tenantID, repoID, items, in.EnqueuedBy)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		prFacts = fetched
 	} else {
@@ -673,11 +677,11 @@ func (s *Service) validateBypassAndEnqueue(
 
 	expectedBase, _, err := s.core.GetBranchHead(ctx, tenantID, repoID, targetBranch)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	matchedRules, _, err := s.loadMatchedBranchRulesets(ctx, tenantID, repoID, targetRef)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	actorID := strings.TrimSpace(in.EnqueuedBy)
@@ -687,16 +691,26 @@ func (s *Service) validateBypassAndEnqueue(
 	}
 	principals, err := s.resolvePrincipals(ctx, tenantID, repoID, principalIDs)
 	if err != nil {
-		return nil, fmt.Errorf("%w: resolve live principal facts: %w", ErrGateUnavailable, err)
+		return nil, nil, fmt.Errorf("%w: resolve live principal facts: %w", ErrGateUnavailable, err)
+	}
+
+	headOID := strings.TrimSpace(in.HeadCommitOID)
+	if headOID == "" && len(prFacts) > 0 {
+		headOID = strings.TrimSpace(prFacts[len(prFacts)-1].HeadCommitOID)
+	}
+	checks, _, err := s.fetchCommitChecks(ctx, tenantID, repoID, headOID)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var allFailing []string
+	var mergeBoxFailing []string
+	var queueEvalFailing []string
 	var allUnmet []UnmetRequirement
 	failingByPR := make(map[string][]*PREvaluationFacts)
-	headOID := strings.TrimSpace(in.HeadCommitOID)
 	for _, pf := range prFacts {
 		if pf.IsDraft {
-			return nil, &MergeAPIError{
+			return nil, nil, &MergeAPIError{
 				HTTPStatus: 422,
 				Code:       "RULES_NOT_MET",
 				ErrorMsg:   "draft pull request cannot be enqueued",
@@ -725,9 +739,52 @@ func (s *Service) validateBypassAndEnqueue(
 			}
 			allUnmet = append(allUnmet, evalOut.UnmetRequirements...)
 		}
+		// Also compute merge-box (IsQueueLand=false) and queue-evaluate (IsQueueLand=true, checks evaluated)
+		// failing sets so a fresh digest from POST /v1/policies/evaluate is accepted without weakening tamper checks.
+		mbOut := EvaluateRulesets(RulesetEvalRequest{
+			TenantID:        tenantID,
+			RepoID:          repoID,
+			TargetRef:       targetRef,
+			ExpectedBaseOID: expectedBase,
+			HeadOID:         pf.HeadCommitOID,
+			IsQueueLand:     false,
+			Rulesets:        matchedRules,
+			PR:              *pf,
+			Checks:          checks,
+			Principals:      principals,
+		})
+		if !mbOut.Mergeable {
+			mergeBoxFailing = append(mergeBoxFailing, mbOut.FailingRuleIDs...)
+		}
+		qeOut := EvaluateRulesets(RulesetEvalRequest{
+			TenantID:        tenantID,
+			RepoID:          repoID,
+			TargetRef:       targetRef,
+			ExpectedBaseOID: expectedBase,
+			HeadOID:         pf.HeadCommitOID,
+			IsQueueLand:     true,
+			Rulesets:        matchedRules,
+			PR:              *pf,
+			Checks:          checks,
+			Principals:      principals,
+		})
+		if !qeOut.Mergeable {
+			queueEvalFailing = append(queueEvalFailing, qeOut.FailingRuleIDs...)
+		}
 	}
 	allFailing = dedupeTrimStrings(allFailing)
-	digest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, allFailing)
+	mergeBoxFailing = dedupeTrimStrings(mergeBoxFailing)
+	queueEvalFailing = dedupeTrimStrings(queueEvalFailing)
+
+	enqueueDigest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, allFailing)
+	mergeBoxDigest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, mergeBoxFailing)
+	queueEvalDigest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, queueEvalFailing)
+
+	submittedDigest := strings.TrimSpace(in.EvaluatedPolicyDigest)
+	expectedDigest := enqueueDigest
+	if submittedDigest != "" && (submittedDigest == enqueueDigest || submittedDigest == mergeBoxDigest || submittedDigest == queueEvalDigest) {
+		expectedDigest = submittedDigest
+	}
 
 	var actorFact *PrincipalFact
 	if actorID != "" {
@@ -742,7 +799,7 @@ func (s *Service) validateBypassAndEnqueue(
 		repoMeta = &meta
 	}
 
-	return EvaluateBypassRequest(ctx, BypassEvalRequest{
+	outcome, bErr := EvaluateBypassRequest(ctx, BypassEvalRequest{
 		TenantID:              tenantID,
 		BypassEnabled:         s.bypassEnabled,
 		Rulesets:              matchedRules,
@@ -750,7 +807,7 @@ func (s *Service) validateBypassAndEnqueue(
 		FailingRulesByPR:      failingByPR,
 		FailingRuleIDs:        allFailing,
 		UnmetRequirements:     allUnmet,
-		EvaluatedPolicyDigest: digest,
+		EvaluatedPolicyDigest: expectedDigest,
 		Actor:                 actorFact,
 		RepoMeta:              repoMeta,
 		TeamDir:               s.teamDir,
@@ -758,8 +815,12 @@ func (s *Service) validateBypassAndEnqueue(
 		BypassAllFailing:      in.BypassAllFailing,
 		AcknowledgedRuleIDs:   in.AcknowledgedRuleIDs,
 		BypassReason:          in.BypassReason,
-		SubmittedDigest:       in.EvaluatedPolicyDigest,
+		SubmittedDigest:       submittedDigest,
 	})
+	if bErr != nil {
+		return nil, nil, bErr
+	}
+	return outcome, snapshotRulesetVersions(matchedRules), nil
 }
 
 func (s *Service) validateEnqueueItems(
@@ -1532,6 +1593,7 @@ func (s *Service) tryAdvanceReadyHeadLocked(
 				BypassReason:          head.BypassReason,
 				EvaluatedPolicyDigest: head.BypassEvaluatedPolicyDigest,
 				BypassValidatedAtEnq:  len(head.BypassRuleIDs) > 0 || head.BypassAllFailing,
+				BypassRulesetVersions: head.BypassRulesetVersions,
 			})
 			if landErr != nil {
 				mErr = landErr

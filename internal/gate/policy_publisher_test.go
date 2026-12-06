@@ -223,8 +223,12 @@ func TestPolicyPublisherBuildsSymbolicAllBranchA1AndShadowRules(t *testing.T) {
 	coreAdmin := NewMemoryCoreAdminClient(jwks)
 	publisher := NewPolicyPublisher(store, repoDir, jwks, coreAdmin)
 
+	teamDir := NewMemoryTeamDirectory()
+	teamDir.SetTeamOwner("tenant_a", "team_release", "org_acme")
+
 	svc := NewService(store,
 		WithRepoDirectory(repoDir),
+		WithTeamDirectory(teamDir),
 		WithJWKSManager(jwks),
 		WithPolicyPublisher(publisher),
 	)

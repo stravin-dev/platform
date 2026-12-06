@@ -239,6 +239,7 @@ type DecideAndLandInput struct {
 	BypassReason          string                        `json:"bypass_reason,omitempty"`
 	EvaluatedPolicyDigest string                        `json:"evaluated_policy_digest,omitempty"`
 	BypassValidatedAtEnq  bool                          `json:"-"`
+	BypassRulesetVersions []RulesetVersionSnapshot      `json:"-"`
 }
 
 // DecideAndLandResult is returned by POST /v1/merges and shared queue lands (review-gate.md §4.2).
@@ -619,7 +620,22 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		submittedDigest := in.EvaluatedPolicyDigest
 		if in.IsQueueLand && in.BypassValidatedAtEnq && strings.TrimSpace(submittedDigest) != "" {
 			// For Bypass & Enqueue entries whose digest was already validated at enqueue time,
-			// allow base_oid advancement during queue wait while still requiring exact rule coverage.
+			// allow base_oid advancement during queue wait ONLY when the matched rulesets'
+			// (ruleset_id, policy_version) set and pinned head_oid still match the enqueue snapshot.
+			currentVersions := snapshotRulesetVersions(matchedRules)
+			if len(in.BypassRulesetVersions) == 0 ||
+				!rulesetVersionSnapshotsEqual(in.BypassRulesetVersions, currentVersions) ||
+				strings.TrimSpace(in.HeadOID) == "" ||
+				strings.TrimSpace(in.HeadOID) != strings.TrimSpace(headOID) {
+				return nil, &MergeAPIError{
+					HTTPStatus:            http.StatusConflict,
+					Code:                  "POLICY_DIGEST_STALE",
+					ErrorMsg:              "ruleset policy_version or head_oid changed while waiting in merge queue; re-evaluate and re-enqueue",
+					EvaluatedPolicyDigest: digest,
+					BlockingRuleIDs:       allFailing,
+					Err:                   ErrPolicyDigestStale,
+				}
+			}
 			submittedDigest = digest
 		}
 		var bErr error

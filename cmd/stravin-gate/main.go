@@ -132,6 +132,7 @@ func run() error {
 		opts = append(opts,
 			gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)),
 			gate.WithPrincipalFactProvider(gate.NewHTTPPrincipalFactProvider(authURL, nil)),
+			gate.WithTeamDirectory(gate.NewHTTPTeamDirectory(authURL, nil)),
 		)
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}

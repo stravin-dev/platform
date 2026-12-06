@@ -231,6 +231,40 @@ type RulesetEvaluationOutcome struct {
 	LastPusherID          string                   `json:"last_pusher_id,omitempty"`
 }
 
+// snapshotRulesetVersions returns the canonical sorted (ruleset_id, policy_version) slice for all
+// non-disabled rulesets, matching the rulesets array hashed by ComputeEvaluatedPolicyDigest.
+func snapshotRulesetVersions(rulesets []*Ruleset) []RulesetVersionSnapshot {
+	out := make([]RulesetVersionSnapshot, 0, len(rulesets))
+	for _, rs := range rulesets {
+		if rs == nil || rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		out = append(out, RulesetVersionSnapshot{
+			RulesetID:     rs.ID,
+			PolicyVersion: rs.PolicyVersion,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RulesetID != out[j].RulesetID {
+			return out[i].RulesetID < out[j].RulesetID
+		}
+		return out[i].PolicyVersion < out[j].PolicyVersion
+	})
+	return out
+}
+
+func rulesetVersionSnapshotsEqual(a, b []RulesetVersionSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].RulesetID != b[i].RulesetID || a[i].PolicyVersion != b[i].PolicyVersion {
+			return false
+		}
+	}
+	return true
+}
+
 // ComputeEvaluatedPolicyDigest computes ADR-0007 §7.3:
 // SHA-256(JCS({"base_oid", "failing_rule_ids", "head_oid", "rulesets": sorted [(ruleset_id, policy_version)]}))
 // formatted as "epd_<hex>".

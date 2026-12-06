@@ -371,7 +371,7 @@ func (s *Service) RecordPolicyConfigMutation(
 }
 
 func (s *Service) validateRulesetBypassScope(ctx context.Context, tenantID string, rs *Ruleset) error {
-	if rs == nil || s.teamDir == nil {
+	if rs == nil {
 		return nil
 	}
 	var allActors []BypassActor
@@ -387,6 +387,13 @@ func (s *Service) validateRulesetBypassScope(ctx context.Context, tenantID strin
 	}
 	if len(teamRefs) == 0 {
 		return nil
+	}
+	if s.teamDir == nil {
+		return &RulesetConflictError{
+			Code:    "INVALID_ACTOR_SCOPE",
+			Message: "team bypass actors cannot be validated because team directory is not configured",
+			Err:     ErrInvalidActorScope,
+		}
 	}
 
 	allowedOrgs := make(map[string]struct{})
@@ -412,7 +419,8 @@ func (s *Service) validateRulesetBypassScope(ctx context.Context, tenantID strin
 
 	for _, teamID := range dedupeTrimStrings(teamRefs) {
 		ownerOrg, err := s.teamDir.GetTeamOwnerOrgID(ctx, tenantID, teamID)
-		if err != nil {
+		ownerOrg = strings.TrimSpace(ownerOrg)
+		if err != nil || ownerOrg == "" {
 			return &RulesetConflictError{
 				Code:    "INVALID_ACTOR_SCOPE",
 				Message: fmt.Sprintf("team %q cannot be resolved or is not owned at or above ruleset scope", teamID),
@@ -420,7 +428,7 @@ func (s *Service) validateRulesetBypassScope(ctx context.Context, tenantID strin
 			}
 		}
 		if len(allowedOrgs) > 0 {
-			if _, ok := allowedOrgs[strings.TrimSpace(ownerOrg)]; !ok {
+			if _, ok := allowedOrgs[ownerOrg]; !ok {
 				return &RulesetConflictError{
 					Code:    "INVALID_ACTOR_SCOPE",
 					Message: fmt.Sprintf("team %q (owned by org %q) is not owned at or above ruleset scope %s:%s", teamID, ownerOrg, rs.ScopeType, rs.ScopeID),

@@ -1,15 +1,21 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/tenant"
 )
 
 const (
@@ -97,6 +103,77 @@ func (d *MemoryTeamDirectory) GetTeamOwnerOrgID(_ context.Context, tenantID, tea
 		return "", ErrNotFound
 	}
 	return orgID, nil
+}
+
+// HTTPTeamDirectory resolves team owning organizations from stravin-auth POST /v1/auth/teams/expand-members.
+type HTTPTeamDirectory struct {
+	BaseURL string
+	Client  *http.Client
+}
+
+// NewHTTPTeamDirectory constructs an HTTPTeamDirectory targeting stravin-auth.
+func NewHTTPTeamDirectory(baseURL string, client *http.Client) *HTTPTeamDirectory {
+	if client == nil {
+		client = telemetry.NewHTTPClient(3 * time.Second)
+	}
+	return &HTTPTeamDirectory{
+		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		Client:  client,
+	}
+}
+
+// GetTeamOwnerOrgID queries stravin-auth for teamID's owning org ID within tenantID, failing closed on any error.
+func (d *HTTPTeamDirectory) GetTeamOwnerOrgID(ctx context.Context, tenantID, teamID string) (string, error) {
+	trimmed := strings.TrimSpace(teamID)
+	if d == nil || d.BaseURL == "" || trimmed == "" {
+		return "", ErrNotFound
+	}
+	payload, err := json.Marshal(map[string]any{
+		"team_ids": []string{trimmed},
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.BaseURL+"/v1/auth/teams/expand-members", bytes.NewReader(payload)) //nolint:gosec // operator-configured stravin-auth URL
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(tenant.HeaderName, tenantID)
+	telemetry.InjectHTTP(ctx, req)
+
+	resp, err := d.Client.Do(req) //nolint:gosec // operator-configured stravin-auth endpoint
+	if err != nil {
+		return "", fmt.Errorf("resolve team owner org from stravin-auth: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("stravin-auth /v1/auth/teams/expand-members returned HTTP %d", resp.StatusCode)
+	}
+	var decoded struct {
+		Teams []struct {
+			TeamID string `json:"team_id"`
+			OrgID  string `json:"org_id"`
+		} `json:"teams"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&decoded); err != nil {
+		return "", fmt.Errorf("decode stravin-auth team response: %w", err)
+	}
+	for _, tm := range decoded.Teams {
+		if strings.TrimSpace(tm.TeamID) == trimmed {
+			if orgID := strings.TrimSpace(tm.OrgID); orgID != "" {
+				return orgID, nil
+			}
+			return "", ErrNotFound
+		}
+	}
+	if len(decoded.Teams) == 1 {
+		if orgID := strings.TrimSpace(decoded.Teams[0].OrgID); orgID != "" {
+			return orgID, nil
+		}
+	}
+	return "", ErrNotFound
 }
 
 // NormalizeBypassPolicy canonicalizes a per-rule bypass_policy, defaulting empty to "inherit".
@@ -544,15 +621,17 @@ func actorMatchesBypassEntry(
 		if teamID == "" || !hasAnyTeam(actor.TeamIDs, []string{teamID}) {
 			return false
 		}
-		// Verify team is owned at or above the ruleset's owning org when TeamDirectory is configured.
-		if teamDir != nil && owningOrgID != "" {
-			ownerOrg, err := teamDir.GetTeamOwnerOrgID(ctx, tenantID, teamID)
-			if err != nil {
-				return false
-			}
-			if _, ok := allowedOrgIDs[strings.TrimSpace(ownerOrg)]; !ok {
-				return false
-			}
+		// Fail closed: team ownership must be verified at or above the ruleset's owning org.
+		if teamDir == nil || owningOrgID == "" || len(allowedOrgIDs) == 0 {
+			return false
+		}
+		ownerOrg, err := teamDir.GetTeamOwnerOrgID(ctx, tenantID, teamID)
+		ownerOrg = strings.TrimSpace(ownerOrg)
+		if err != nil || ownerOrg == "" {
+			return false
+		}
+		if _, ok := allowedOrgIDs[ownerOrg]; !ok {
+			return false
 		}
 		return true
 

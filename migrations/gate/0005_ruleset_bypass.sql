@@ -1,6 +1,7 @@
 -- Geo-Ready PostgreSQL schema extension for scoped per-rule bypasses (ADR-0007 §3 / platform#441):
 -- Adds ruleset-level default_bypass_actors_json and require_bypass_reason to gate.rulesets,
--- and per-rule bypass_policy, bypass_actors_json, and bypass_disallowed_for_author to gate.ruleset_rules.
+-- per-rule bypass_policy, bypass_actors_json, and bypass_disallowed_for_author to gate.ruleset_rules,
+-- and Bypass & Enqueue persistence columns to gate.merge_queue_entries.
 -- Idempotent (ADD COLUMN IF NOT EXISTS) and Geo-Ready compatible.
 
 ALTER TABLE gate.rulesets
@@ -11,6 +12,14 @@ ALTER TABLE gate.ruleset_rules
     ADD COLUMN IF NOT EXISTS bypass_policy TEXT NOT NULL DEFAULT 'inherit',
     ADD COLUMN IF NOT EXISTS bypass_actors_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN IF NOT EXISTS bypass_disallowed_for_author BOOLEAN;
+
+ALTER TABLE gate.merge_queue_entries
+    ADD COLUMN IF NOT EXISTS bypass_rule_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS bypass_all_failing BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS acknowledged_rule_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS bypass_reason TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS bypass_evaluated_policy_digest TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS bypass_ruleset_versions_json JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 DO $$
 BEGIN
