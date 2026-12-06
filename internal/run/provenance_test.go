@@ -873,6 +873,30 @@ func TestSecurity_HTTPCheckVerdictRejectsProvenanceSpoofing(t *testing.T) {
 			},
 		},
 		{
+			name:    "spoof_unknown_workflow_source_custom",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:      "unit-tests",
+				AppID:          "app_external_ci",
+				RunnerPool:     run.PoolDefault,
+				WorkflowSource: run.WorkflowSourceKind("custom"),
+				TriggerEvent:   "",
+				Conclusion:     run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_unknown_workflow_source_evil",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:      "unit-tests",
+				AppID:          "app_external_ci",
+				RunnerPool:     run.PoolDefault,
+				WorkflowSource: run.WorkflowSourceKind("evil"),
+				TriggerEvent:   "",
+				Conclusion:     run.ConclusionSuccess,
+			},
+		},
+		{
 			name:        "wrong_internal_token_cannot_spoof",
 			actorID:     "usr_writer",
 			internalHdr: "wrong-secret",
@@ -913,12 +937,15 @@ func TestSecurity_HTTPCheckVerdictRejectsProvenanceSpoofing(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: spoofed checks persisted despite 403: %+v", checks.Checks)
 	}
 
-	// Legitimate external app caller bound to its own app_id succeeds with untrusted/default provenance.
+	// Legitimate external app caller omitting workflow_source with empty trigger_event
+	// must be stored as pr_head (never coerced to target_branch).
 	extBody, _ := json.Marshal(run.RecordCheckVerdictInput{
-		CheckName:  "security-scan",
-		AppID:      "app_external_ci",
-		RunnerPool: run.PoolDefault,
-		Conclusion: run.ConclusionInfraError, // must be downgraded to EXTERNAL_INFRA_ERROR
+		CheckName:      "security-scan",
+		AppID:          "app_external_ci",
+		RunnerPool:     run.PoolDefault,
+		WorkflowSource: "",
+		TriggerEvent:   "",
+		Conclusion:     run.ConclusionInfraError, // must be downgraded to EXTERNAL_INFRA_ERROR
 	})
 	extReq := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(extBody))
 	extReq.Header.Set(tenant.HeaderName, tenantID)
@@ -939,6 +966,13 @@ func TestSecurity_HTTPCheckVerdictRejectsProvenanceSpoofing(t *testing.T) {
 		extResp.Verdict.RunnerPoolClass != run.RunnerPoolClassDefault ||
 		extResp.Verdict.Conclusion != run.ConclusionExternalInfraError {
 		t.Fatalf("unexpected external verdict provenance: %+v", extResp.Verdict)
+	}
+	storedChecks, err := svc.GetCommitChecks(ctx, repoID, commitOID)
+	if err != nil {
+		t.Fatalf("GetCommitChecks after external verdict: %v", err)
+	}
+	if len(storedChecks.Checks) != 1 || storedChecks.Checks[0].WorkflowSource != run.WorkflowSourcePRHead {
+		t.Fatalf("SECURITY FAILURE: external verdict without workflow_source must persist as pr_head, got %+v", storedChecks.Checks)
 	}
 
 	// Authenticated internal service caller CAN record trusted stravin-run / protected / target_branch verdict.

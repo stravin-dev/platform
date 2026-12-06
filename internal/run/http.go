@@ -303,7 +303,7 @@ func (h *Handler) isInternalServiceRequest(r *http.Request) bool {
 }
 
 // enforceExternalCheckProvenance prevents external/human callers from forging reserved internal
-// provenance (app_id=stravin-run, protected/gate pools, or target_branch/pinned_sha workflow_source)
+// provenance (app_id=stravin-run, protected/gate pools, or non-pr_head workflow_source)
 // and binds app_id to the authenticated caller identity.
 func enforceExternalCheckProvenance(in *RecordCheckVerdictInput, actorID string) error {
 	appID := strings.TrimSpace(in.AppID)
@@ -317,12 +317,10 @@ func enforceExternalCheckProvenance(in *RecordCheckVerdictInput, actorID string)
 		return fmt.Errorf("%w: external callers cannot assert protected or gate runner pools", ErrPermissionDenied)
 	}
 	wfSource := WorkflowSourceKind(strings.ToLower(strings.TrimSpace(string(in.WorkflowSource))))
-	if IsTrustedWorkflowSource(wfSource) {
-		return fmt.Errorf("%w: external callers cannot assert trusted workflow_source %q", ErrPermissionDenied, wfSource)
+	if wfSource != "" && wfSource != WorkflowSourcePRHead {
+		return fmt.Errorf("%w: external callers may only assert workflow_source %q, got %q", ErrPermissionDenied, WorkflowSourcePRHead, wfSource)
 	}
-	if wfSource == "" {
-		in.WorkflowSource = WorkflowSourcePRHead
-	}
+	in.WorkflowSource = WorkflowSourcePRHead
 	if actorID != "" {
 		in.AppID = actorID
 	}
