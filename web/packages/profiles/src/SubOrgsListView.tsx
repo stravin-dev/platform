@@ -266,7 +266,7 @@ export function SubOrgListRow({
             ) : org.updated_at ? (
               <span>Updated {formatRelativeTime(org.updated_at)}</span>
             ) : null}
-            <span>{isNested ? `Nested · Depth ${depth}` : `Depth ${depth}`}</span>
+            {isNested && <span>Nested</span>}
           </div>
         </div>
       </div>
