@@ -15,6 +15,7 @@ import {
   ContributionHeatmap,
   CreateOrgPage,
   OrgProfilePage,
+  SubOrgListRow,
   UserProfilePage,
   intensityLevel,
 } from "./index";
@@ -2548,5 +2549,60 @@ describe("CreateOrgPage slash blocking", () => {
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "Pinned Repositories" })).toBeNull();
     });
+  });
+
+  it("renders Depth N once per sub-org row in the badge and keeps Nested for nested rows (#411)", () => {
+    const directChild: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org-eng",
+      parent_id: SAMPLE_ORG.id,
+      depth: 1,
+      full_path: "stravin-dev/eng",
+      slug: "eng",
+      display_name: "Engineering",
+      description: "Core engineering org",
+      repo_count: 2,
+      last_commit_at: "2026-12-01T10:00:00Z",
+    };
+    const nestedChild: OrganizationView = {
+      ...SAMPLE_ORG,
+      id: "org-payments",
+      parent_id: "org-eng",
+      depth: 2,
+      full_path: "stravin-dev/eng/payments",
+      slug: "payments",
+      display_name: "Payments",
+      description: "Billing and ledger",
+      repo_count: 1,
+      last_commit_at: "2026-12-02T10:00:00Z",
+    };
+
+    render(
+      <ul>
+        <SubOrgListRow
+          org={directChild}
+          parentFullPath="stravin-dev"
+          parentDepth={0}
+          onSelectOrg={vi.fn()}
+        />
+        <SubOrgListRow
+          org={nestedChild}
+          parentFullPath="stravin-dev"
+          parentDepth={0}
+          onSelectOrg={vi.fn()}
+        />
+      </ul>,
+    );
+
+    const directRow = screen.getByTestId("sub-org-row-eng");
+    expect(within(directRow).getAllByText(/Depth 1/)).toHaveLength(1);
+    expect(within(directRow).getByText("Depth 1")).toBeInTheDocument();
+    expect(within(directRow).queryByText(/Nested/)).toBeNull();
+
+    const nestedRow = screen.getByTestId("sub-org-row-payments");
+    expect(within(nestedRow).getAllByText(/Depth 2/)).toHaveLength(1);
+    expect(within(nestedRow).getByText("Depth 2")).toBeInTheDocument();
+    expect(within(nestedRow).getByText("Nested")).toBeInTheDocument();
+    expect(within(nestedRow).queryByText(/Nested · Depth/)).toBeNull();
   });
 });
