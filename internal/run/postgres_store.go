@@ -6,23 +6,35 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"stravin.dev/platform/pkg/workflow"
 )
 
+type pgxQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // PostgresStore implements Store against Geo-Ready PostgreSQL (migrations/run/0001_init.sql).
 // Every query leads with tenant_id and avoids Postgres-only extensions or advisory locks.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool pgxQuerier
 }
 
 // NewPostgresStore creates a Geo-Ready PostgresStore backed by pool.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
+}
+
+func newPostgresStoreWithQuerier(q pgxQuerier) *PostgresStore {
+	return &PostgresStore{pool: q}
 }
 
 // EnsureSchema applies idempotent additive column upgrades for existing local Postgres volumes.
@@ -34,7 +46,35 @@ ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_tenant_id TEXT NOT N
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS core_repo_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS run_number INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS commit_title TEXT NOT NULL DEFAULT '';
-ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS actor_name TEXT NOT NULL DEFAULT '';`
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS actor_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS workflow_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS workflow_source_oid TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS app_id TEXT NOT NULL DEFAULT 'stravin-run';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS policy_version TEXT NOT NULL DEFAULT 'v1';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS is_fork_pr BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS approved_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS workflow_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS workflow_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS workflow_source_oid TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS runner_pool_class TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS check_binding_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE run.verdicts ADD COLUMN IF NOT EXISTS trigger_event TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_verdicts_tenant_tree_binding_reuse
+    ON run.verdicts (tenant_id, repo_id, tree_oid, check_name, app_id, runner_pool, check_binding_digest, workflow_source_oid, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_verdicts_tenant_repo_commit_check_created
+    ON run.verdicts (tenant_id, repo_id, commit_oid, check_name, check_binding_digest, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS run.commit_check_revisions (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    commit_oid TEXT NOT NULL,
+    checks_state_rev BIGINT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_commit_check_revisions_tenant_repo_commit
+    ON run.commit_check_revisions (tenant_id, repo_id, commit_oid);`
 	_, err := s.pool.Exec(ctx, ddl)
 	if err != nil {
 		return fmt.Errorf("ensure run schema: %w", err)
@@ -45,19 +85,21 @@ ALTER TABLE run.workflow_runs ADD COLUMN IF NOT EXISTS actor_name TEXT NOT NULL 
 func (s *PostgresStore) CreateRun(ctx context.Context, r WorkflowRun) (WorkflowRun, error) {
 	const q = `
 INSERT INTO run.workflow_runs (
-	tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
-	ref_name, commit_oid, tree_oid, status, conclusion,
+	tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name,
+	workflow_source, workflow_source_oid, app_id, policy_version, is_fork_pr, approved_by, approved_at,
+	trigger_event, ref_name, commit_oid, tree_oid, status, conclusion,
 	temporal_workflow_id, temporal_run_id, actor_id,
 	run_number, commit_title, actor_name,
 	created_at, started_at, completed_at, updated_at
 ) VALUES (
-	$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-	CASE WHEN $17 > 0 THEN $17 ELSE (SELECT COALESCE(MAX(run_number), 0) + 1 FROM run.workflow_runs WHERE tenant_id = $1 AND repo_id = $3) END,
-	$18,$19,$20,$21,$22,$23
+	$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,
+	CASE WHEN $24 > 0 THEN $24 ELSE (SELECT COALESCE(MAX(run_number), 0) + 1 FROM run.workflow_runs WHERE tenant_id = $1 AND repo_id = $3) END,
+	$25,$26,$27,$28,$29,$30
 ) RETURNING run_number`
 	err := s.pool.QueryRow(ctx, q,
-		r.TenantID, r.ID, r.RepoID, r.CoreTenantID, r.CoreRepoID, r.WorkflowPath, r.WorkflowName, r.TriggerEvent,
-		r.RefName, r.CommitOID, r.TreeOID, string(r.Status), string(r.Conclusion),
+		r.TenantID, r.ID, r.RepoID, r.CoreTenantID, r.CoreRepoID, r.WorkflowPath, r.WorkflowName,
+		string(r.WorkflowSource), r.WorkflowSourceOID, r.AppID, r.PolicyVersion, r.IsForkPR, r.ApprovedBy, r.ApprovedAt,
+		r.TriggerEvent, r.RefName, r.CommitOID, r.TreeOID, string(r.Status), string(r.Conclusion),
 		r.TemporalWorkflowID, r.TemporalRunID, r.ActorID,
 		r.RunNumber, r.CommitTitle, r.ActorName,
 		r.CreatedAt, r.StartedAt, r.CompletedAt, r.UpdatedAt,
@@ -70,18 +112,20 @@ INSERT INTO run.workflow_runs (
 
 func (s *PostgresStore) GetRun(ctx context.Context, tenantID, runID string) (WorkflowRun, error) {
 	const q = `
-SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
-       ref_name, commit_oid, tree_oid, status, conclusion,
+SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name,
+       workflow_source, workflow_source_oid, app_id, policy_version, is_fork_pr, approved_by, approved_at,
+       trigger_event, ref_name, commit_oid, tree_oid, status, conclusion,
        temporal_workflow_id, temporal_run_id, actor_id,
        run_number, commit_title, actor_name,
        created_at, started_at, completed_at, updated_at
 FROM run.workflow_runs
 WHERE tenant_id = $1 AND id = $2`
 	var r WorkflowRun
-	var status, conclusion string
+	var status, conclusion, wfSource string
 	err := s.pool.QueryRow(ctx, q, tenantID, runID).Scan(
-		&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName, &r.TriggerEvent,
-		&r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
+		&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName,
+		&wfSource, &r.WorkflowSourceOID, &r.AppID, &r.PolicyVersion, &r.IsForkPR, &r.ApprovedBy, &r.ApprovedAt,
+		&r.TriggerEvent, &r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
 		&r.TemporalWorkflowID, &r.TemporalRunID, &r.ActorID,
 		&r.RunNumber, &r.CommitTitle, &r.ActorName,
 		&r.CreatedAt, &r.StartedAt, &r.CompletedAt, &r.UpdatedAt,
@@ -92,6 +136,7 @@ WHERE tenant_id = $1 AND id = $2`
 	if err != nil {
 		return WorkflowRun{}, fmt.Errorf("select workflow_run: %w", err)
 	}
+	r.WorkflowSource = WorkflowSourceKind(wfSource)
 	r.Status = RunStatus(status)
 	r.Conclusion = Conclusion(conclusion)
 	return r, nil
@@ -103,8 +148,9 @@ func (s *PostgresStore) ListRuns(ctx context.Context, tenantID string, filter Li
 		limit = 50
 	}
 	const q = `
-SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name, trigger_event,
-       ref_name, commit_oid, tree_oid, status, conclusion,
+SELECT tenant_id, id, repo_id, core_tenant_id, core_repo_id, workflow_path, workflow_name,
+       workflow_source, workflow_source_oid, app_id, policy_version, is_fork_pr, approved_by, approved_at,
+       trigger_event, ref_name, commit_oid, tree_oid, status, conclusion,
        temporal_workflow_id, temporal_run_id, actor_id,
        run_number, commit_title, actor_name,
        created_at, started_at, completed_at, updated_at
@@ -123,16 +169,18 @@ LIMIT $4 OFFSET $5`
 	var out []WorkflowRun
 	for rows.Next() {
 		var r WorkflowRun
-		var status, conclusion string
+		var status, conclusion, wfSource string
 		if err := rows.Scan(
-			&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName, &r.TriggerEvent,
-			&r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
+			&r.TenantID, &r.ID, &r.RepoID, &r.CoreTenantID, &r.CoreRepoID, &r.WorkflowPath, &r.WorkflowName,
+			&wfSource, &r.WorkflowSourceOID, &r.AppID, &r.PolicyVersion, &r.IsForkPR, &r.ApprovedBy, &r.ApprovedAt,
+			&r.TriggerEvent, &r.RefName, &r.CommitOID, &r.TreeOID, &status, &conclusion,
 			&r.TemporalWorkflowID, &r.TemporalRunID, &r.ActorID,
 			&r.RunNumber, &r.CommitTitle, &r.ActorName,
 			&r.CreatedAt, &r.StartedAt, &r.CompletedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan workflow_run: %w", err)
 		}
+		r.WorkflowSource = WorkflowSourceKind(wfSource)
 		r.Status = RunStatus(status)
 		r.Conclusion = Conclusion(conclusion)
 		out = append(out, r)
@@ -382,16 +430,19 @@ WHERE l.tenant_id = $1 AND j.run_id = $2 AND l.state = 'ACTIVE'`
 }
 
 func (s *PostgresStore) RecordVerdict(ctx context.Context, v CheckVerdict) error {
+	v = normalizeVerdictProvenance(v)
 	const q = `
 INSERT INTO run.verdicts (
 	tenant_id, id, repo_id, run_id, batch_run_id, queue_entry_id,
-	commit_oid, tree_oid, check_name, app_id, runner_pool, policy_version,
-	conclusion, reused_from_tree_oid, created_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`
+	commit_oid, tree_oid, check_name, app_id, runner_pool, runner_pool_class,
+	workflow_path, workflow_source, workflow_source_oid, trigger_event, check_binding_digest,
+	policy_version, conclusion, reused_from_tree_oid, created_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`
 	_, err := s.pool.Exec(ctx, q,
 		v.TenantID, v.ID, v.RepoID, v.RunID, v.BatchRunID, v.QueueEntryID,
-		v.CommitOID, v.TreeOID, v.CheckName, v.AppID, v.RunnerPool, v.PolicyVersion,
-		string(v.Conclusion), v.ReusedFromTreeOID, v.CreatedAt,
+		v.CommitOID, v.TreeOID, v.CheckName, v.AppID, v.RunnerPool, string(v.RunnerPoolClass),
+		v.WorkflowPath, string(v.WorkflowSource), v.WorkflowSourceOID, v.TriggerEvent, v.CheckBindingDigest,
+		v.PolicyVersion, string(v.Conclusion), v.ReusedFromTreeOID, v.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert verdict: %w", err)
@@ -400,40 +451,56 @@ INSERT INTO run.verdicts (
 }
 
 func (s *PostgresStore) FindReusableVerdict(ctx context.Context, key TreeOIDReuseKey) (CheckVerdict, bool, error) {
-	const q = `
+	var row pgx.Row
+	if key.CheckBindingDigest != "" {
+		const q = `
 SELECT tenant_id, id, repo_id, run_id, batch_run_id, queue_entry_id,
-       commit_oid, tree_oid, check_name, app_id, runner_pool, policy_version,
-       conclusion, reused_from_tree_oid, created_at
+       commit_oid, tree_oid, check_name, app_id, runner_pool, runner_pool_class,
+       workflow_path, workflow_source, workflow_source_oid, trigger_event, check_binding_digest,
+       policy_version, conclusion, reused_from_tree_oid, created_at
+FROM run.verdicts
+WHERE tenant_id = $1 AND repo_id = $2 AND tree_oid = $3
+  AND check_name = $4 AND app_id = $5 AND runner_pool = $6
+  AND check_binding_digest = $7 AND workflow_source_oid = $8
+  AND conclusion = 'SUCCESS'
+ORDER BY created_at DESC
+LIMIT 1`
+		row = s.pool.QueryRow(ctx, q,
+			key.TenantID, key.RepoID, key.TreeOID, key.CheckName, key.AppID, key.RunnerPool,
+			key.CheckBindingDigest, key.WorkflowSourceOID,
+		)
+	} else {
+		const q = `
+SELECT tenant_id, id, repo_id, run_id, batch_run_id, queue_entry_id,
+       commit_oid, tree_oid, check_name, app_id, runner_pool, runner_pool_class,
+       workflow_path, workflow_source, workflow_source_oid, trigger_event, check_binding_digest,
+       policy_version, conclusion, reused_from_tree_oid, created_at
 FROM run.verdicts
 WHERE tenant_id = $1 AND repo_id = $2 AND tree_oid = $3
   AND check_name = $4 AND app_id = $5 AND runner_pool = $6 AND policy_version = $7
   AND conclusion = 'SUCCESS'
 ORDER BY created_at DESC
 LIMIT 1`
-	var v CheckVerdict
-	var conc string
-	err := s.pool.QueryRow(ctx, q,
-		key.TenantID, key.RepoID, key.TreeOID, key.CheckName, key.AppID, key.RunnerPool, key.PolicyVersion,
-	).Scan(
-		&v.TenantID, &v.ID, &v.RepoID, &v.RunID, &v.BatchRunID, &v.QueueEntryID,
-		&v.CommitOID, &v.TreeOID, &v.CheckName, &v.AppID, &v.RunnerPool, &v.PolicyVersion,
-		&conc, &v.ReusedFromTreeOID, &v.CreatedAt,
-	)
+		row = s.pool.QueryRow(ctx, q,
+			key.TenantID, key.RepoID, key.TreeOID, key.CheckName, key.AppID, key.RunnerPool, key.PolicyVersion,
+		)
+	}
+	v, err := scanVerdict(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CheckVerdict{}, false, nil
 	}
 	if err != nil {
 		return CheckVerdict{}, false, fmt.Errorf("find reusable verdict: %w", err)
 	}
-	v.Conclusion = Conclusion(conc)
 	return v, true, nil
 }
 
 func (s *PostgresStore) ListVerdictsByRun(ctx context.Context, tenantID, runID string) ([]CheckVerdict, error) {
 	const q = `
 SELECT tenant_id, id, repo_id, run_id, batch_run_id, queue_entry_id,
-       commit_oid, tree_oid, check_name, app_id, runner_pool, policy_version,
-       conclusion, reused_from_tree_oid, created_at
+       commit_oid, tree_oid, check_name, app_id, runner_pool, runner_pool_class,
+       workflow_path, workflow_source, workflow_source_oid, trigger_event, check_binding_digest,
+       policy_version, conclusion, reused_from_tree_oid, created_at
 FROM run.verdicts
 WHERE tenant_id = $1 AND run_id = $2
 ORDER BY created_at ASC`
@@ -445,19 +512,201 @@ ORDER BY created_at ASC`
 
 	var out []CheckVerdict
 	for rows.Next() {
-		var v CheckVerdict
-		var conc string
-		if err := rows.Scan(
-			&v.TenantID, &v.ID, &v.RepoID, &v.RunID, &v.BatchRunID, &v.QueueEntryID,
-			&v.CommitOID, &v.TreeOID, &v.CheckName, &v.AppID, &v.RunnerPool, &v.PolicyVersion,
-			&conc, &v.ReusedFromTreeOID, &v.CreatedAt,
-		); err != nil {
+		v, err := scanVerdict(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan verdict: %w", err)
 		}
-		v.Conclusion = Conclusion(conc)
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) BumpCommitChecksStateRev(ctx context.Context, tenantID, repoID, commitOID string) (int64, error) {
+	const q = `
+INSERT INTO run.commit_check_revisions (tenant_id, id, repo_id, commit_oid, checks_state_rev, updated_at)
+VALUES ($1, $2, $3, $4, 1, $5)
+ON CONFLICT (tenant_id, id)
+DO UPDATE SET checks_state_rev = run.commit_check_revisions.checks_state_rev + 1, updated_at = EXCLUDED.updated_at
+RETURNING checks_state_rev`
+	var rev int64
+	if err := s.pool.QueryRow(ctx, q, tenantID, repoID+":"+commitOID, repoID, commitOID, time.Now().UTC()).Scan(&rev); err != nil {
+		return 0, fmt.Errorf("bump commit checks_state_rev: %w", err)
+	}
+	return rev, nil
+}
+
+func (s *PostgresStore) ListCommitChecks(ctx context.Context, tenantID, repoID, commitOID string) (CommitChecksResult, error) {
+	var rev int64
+	const revQ = `
+SELECT checks_state_rev
+FROM run.commit_check_revisions
+WHERE tenant_id = $1 AND repo_id = $2 AND commit_oid = $3`
+	if err := s.pool.QueryRow(ctx, revQ, tenantID, repoID, commitOID).Scan(&rev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return CommitChecksResult{}, fmt.Errorf("select commit checks_state_rev: %w", err)
+	}
+
+	const verdictsQ = `
+SELECT DISTINCT ON (check_name, check_binding_digest)
+       tenant_id, id, repo_id, run_id, batch_run_id, queue_entry_id,
+       commit_oid, tree_oid, check_name, app_id, runner_pool, runner_pool_class,
+       workflow_path, workflow_source, workflow_source_oid, trigger_event, check_binding_digest,
+       policy_version, conclusion, reused_from_tree_oid, created_at
+FROM run.verdicts
+WHERE tenant_id = $1 AND repo_id = $2 AND commit_oid = $3
+ORDER BY check_name ASC, check_binding_digest ASC, created_at DESC, id DESC`
+	vRows, err := s.pool.Query(ctx, verdictsQ, tenantID, repoID, commitOID)
+	if err != nil {
+		return CommitChecksResult{}, fmt.Errorf("list commit verdicts: %w", err)
+	}
+	defer vRows.Close()
+
+	latest := make(map[string]CommitCheckStatus)
+	for vRows.Next() {
+		v, sErr := scanVerdict(vRows)
+		if sErr != nil {
+			return CommitChecksResult{}, fmt.Errorf("scan commit verdict: %w", sErr)
+		}
+		poolClass := v.RunnerPoolClass
+		if poolClass == "" {
+			poolClass = ClassifyRunnerPool(v.RunnerPool)
+		}
+		digest := v.CheckBindingDigest
+		if digest == "" {
+			digest = ComputeCheckBindingDigest(CheckBinding{
+				AppID:           v.AppID,
+				CheckName:       v.CheckName,
+				RunnerPoolClass: poolClass,
+				WorkflowPath:    v.WorkflowPath,
+				WorkflowSource:  v.WorkflowSource,
+			})
+		}
+		status := verdictStatus(v.Conclusion)
+		k := v.CheckName + "\x00" + digest
+		latest[k] = CommitCheckStatus{
+			CheckName:          v.CheckName,
+			Status:             status,
+			Conclusion:         v.Conclusion,
+			RunID:              v.RunID,
+			VerdictID:          v.ID,
+			AppID:              v.AppID,
+			WorkflowPath:       v.WorkflowPath,
+			WorkflowSource:     v.WorkflowSource,
+			WorkflowSourceOID:  v.WorkflowSourceOID,
+			RunnerPool:         v.RunnerPool,
+			RunnerPoolClass:    poolClass,
+			TriggerEvent:       v.TriggerEvent,
+			CheckBindingDigest: digest,
+			ReusedFromTreeOID:  v.ReusedFromTreeOID,
+			UpdatedAt:          v.CreatedAt,
+		}
+	}
+	if err := vRows.Err(); err != nil {
+		return CommitChecksResult{}, fmt.Errorf("iterate commit verdicts: %w", err)
+	}
+
+	// Single batched query for active (QUEUED / LEASED / IN_PROGRESS) jobs on this commit.
+	const activeJobsQ = `
+SELECT j.id, j.run_id, j.job_key, j.runner_pool, j.status, j.updated_at,
+       r.app_id, r.workflow_path, r.workflow_source, r.workflow_source_oid, r.trigger_event
+FROM run.workflow_jobs j
+JOIN run.workflow_runs r ON r.tenant_id = j.tenant_id AND r.id = j.run_id
+WHERE r.tenant_id = $1 AND r.repo_id = $2 AND r.commit_oid = $3
+  AND j.status IN ('QUEUED', 'LEASED', 'IN_PROGRESS')
+ORDER BY j.updated_at DESC, j.id DESC`
+	jRows, err := s.pool.Query(ctx, activeJobsQ, tenantID, repoID, commitOID)
+	if err != nil {
+		return CommitChecksResult{}, fmt.Errorf("list active commit jobs: %w", err)
+	}
+	defer jRows.Close()
+
+	for jRows.Next() {
+		var jobID, runID, jobKey, runnerPool, statusStr, appID, wfPath, wfSourceStr, wfSourceOID, triggerEvent string
+		var updatedAt time.Time
+		if err := jRows.Scan(
+			&jobID, &runID, &jobKey, &runnerPool, &statusStr, &updatedAt,
+			&appID, &wfPath, &wfSourceStr, &wfSourceOID, &triggerEvent,
+		); err != nil {
+			return CommitChecksResult{}, fmt.Errorf("scan active commit job: %w", err)
+		}
+		if appID == "" {
+			appID = DefaultAppID
+		}
+		wfSource := NormalizeWorkflowSource(WorkflowSourceKind(wfSourceStr), triggerEvent)
+		poolClass := ClassifyRunnerPool(runnerPool)
+		digest := ComputeCheckBindingDigest(CheckBinding{
+			AppID:           appID,
+			CheckName:       jobKey,
+			RunnerPoolClass: poolClass,
+			WorkflowPath:    wfPath,
+			WorkflowSource:  wfSource,
+		})
+		conc := ConclusionQueued
+		status := string(JobStatusQueued)
+		if JobStatus(statusStr) == JobStatusLeased || JobStatus(statusStr) == JobStatusInProgress {
+			conc = ConclusionInProgress
+			status = string(JobStatusInProgress)
+		}
+		k := jobKey + "\x00" + digest
+		prev, exists := latest[k]
+		if !exists || updatedAt.After(prev.UpdatedAt) {
+			latest[k] = CommitCheckStatus{
+				CheckName:          jobKey,
+				Status:             status,
+				Conclusion:         conc,
+				RunID:              runID,
+				JobID:              jobID,
+				AppID:              appID,
+				WorkflowPath:       wfPath,
+				WorkflowSource:     wfSource,
+				WorkflowSourceOID:  wfSourceOID,
+				RunnerPool:         runnerPool,
+				RunnerPoolClass:    poolClass,
+				TriggerEvent:       triggerEvent,
+				CheckBindingDigest: digest,
+				UpdatedAt:          updatedAt,
+			}
+		}
+	}
+	if err := jRows.Err(); err != nil {
+		return CommitChecksResult{}, fmt.Errorf("iterate active commit jobs: %w", err)
+	}
+
+	checks := make([]CommitCheckStatus, 0, len(latest))
+	for _, c := range latest {
+		checks = append(checks, c)
+	}
+	sort.Slice(checks, func(i, j int) bool {
+		if checks[i].CheckName != checks[j].CheckName {
+			return checks[i].CheckName < checks[j].CheckName
+		}
+		return checks[i].CheckBindingDigest < checks[j].CheckBindingDigest
+	})
+
+	return CommitChecksResult{
+		TenantID:       tenantID,
+		RepoID:         repoID,
+		CommitOID:      commitOID,
+		ChecksStateRev: rev,
+		Checks:         checks,
+	}, nil
+}
+
+func scanVerdict(row rowScanner) (CheckVerdict, error) {
+	var v CheckVerdict
+	var poolClass, wfSource, conc string
+	err := row.Scan(
+		&v.TenantID, &v.ID, &v.RepoID, &v.RunID, &v.BatchRunID, &v.QueueEntryID,
+		&v.CommitOID, &v.TreeOID, &v.CheckName, &v.AppID, &v.RunnerPool, &poolClass,
+		&v.WorkflowPath, &wfSource, &v.WorkflowSourceOID, &v.TriggerEvent, &v.CheckBindingDigest,
+		&v.PolicyVersion, &conc, &v.ReusedFromTreeOID, &v.CreatedAt,
+	)
+	if err != nil {
+		return CheckVerdict{}, err
+	}
+	v.RunnerPoolClass = RunnerPoolClass(poolClass)
+	v.WorkflowSource = WorkflowSourceKind(wfSource)
+	v.Conclusion = Conclusion(conc)
+	return v, nil
 }
 
 func (s *PostgresStore) CreateArtifact(ctx context.Context, art Artifact, overwrite bool) error {

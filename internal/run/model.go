@@ -38,12 +38,18 @@ type Conclusion string
 const (
 	ConclusionNone               Conclusion = ""
 	ConclusionSuccess            Conclusion = "SUCCESS"
+	ConclusionNeutral            Conclusion = "NEUTRAL"
 	ConclusionFailure            Conclusion = "FAILURE"
 	ConclusionCancelled          Conclusion = "CANCELLED"
 	ConclusionTimedOut           Conclusion = "TIMED_OUT"
 	ConclusionSkipped            Conclusion = "SKIPPED"
+	ConclusionActionRequired     Conclusion = "ACTION_REQUIRED"
+	ConclusionStale              Conclusion = "STALE"
 	ConclusionInfraError         Conclusion = "INFRA_ERROR"
 	ConclusionExternalInfraError Conclusion = "EXTERNAL_INFRA_ERROR"
+	ConclusionQueued             Conclusion = "QUEUED"
+	ConclusionInProgress         Conclusion = "IN_PROGRESS"
+	ConclusionPending            Conclusion = "PENDING"
 )
 
 // LeaseState tracks the lifecycle of a 6-tuple runner lease.
@@ -149,6 +155,8 @@ type WorkflowRun struct {
 	CoreRepoID         string               `json:"core_repo_id,omitempty"`
 	WorkflowPath       string               `json:"workflow_path"`
 	WorkflowName       string               `json:"workflow_name"`
+	WorkflowSource     WorkflowSourceKind   `json:"workflow_source,omitempty"`
+	WorkflowSourceOID  string               `json:"workflow_source_oid,omitempty"`
 	TriggerEvent       string               `json:"trigger_event"`
 	RefName            string               `json:"ref_name"`
 	BaseRefName        string               `json:"base_ref_name,omitempty"`
@@ -157,6 +165,9 @@ type WorkflowRun struct {
 	TreeOID            string               `json:"tree_oid"`
 	AppID              string               `json:"app_id,omitempty"`
 	PolicyVersion      string               `json:"policy_version,omitempty"`
+	IsForkPR           bool                 `json:"is_fork_pr,omitempty"`
+	ApprovedBy         string               `json:"approved_by,omitempty"`
+	ApprovedAt         *time.Time           `json:"approved_at,omitempty"`
 	Status             RunStatus            `json:"status"`
 	Conclusion         Conclusion           `json:"conclusion"`
 	TemporalWorkflowID string               `json:"temporal_workflow_id"`
@@ -312,34 +323,45 @@ type CacheEntry struct {
 	CreatedAt      time.Time   `json:"created_at"`
 }
 
-// CheckVerdict records a partitioned check conclusion used for tree_oid reuse and Gate.
+// CheckVerdict records a partitioned check conclusion with trusted workflow provenance
+// used for check_binding_digest tree_oid reuse and Gate evaluation (ADR-0002 / ADR-0007).
 type CheckVerdict struct {
-	ID                string     `json:"id"`
-	TenantID          string     `json:"tenant_id"`
-	RepoID            string     `json:"repo_id"`
-	RunID             string     `json:"run_id"`
-	BatchRunID        string     `json:"batch_run_id,omitempty"`
-	QueueEntryID      string     `json:"queue_entry_id,omitempty"`
-	CommitOID         string     `json:"commit_oid"`
-	TreeOID           string     `json:"tree_oid"`
-	CheckName         string     `json:"check_name"`
-	AppID             string     `json:"app_id"`
-	RunnerPool        string     `json:"runner_pool"`
-	PolicyVersion     string     `json:"policy_version"`
-	Conclusion        Conclusion `json:"conclusion"`
-	ReusedFromTreeOID bool       `json:"reused_from_tree_oid"`
-	CreatedAt         time.Time  `json:"created_at"`
+	ID                 string             `json:"id"`
+	TenantID           string             `json:"tenant_id"`
+	RepoID             string             `json:"repo_id"`
+	RunID              string             `json:"run_id"`
+	BatchRunID         string             `json:"batch_run_id,omitempty"`
+	QueueEntryID       string             `json:"queue_entry_id,omitempty"`
+	CommitOID          string             `json:"commit_oid"`
+	TreeOID            string             `json:"tree_oid"`
+	CheckName          string             `json:"check_name"`
+	AppID              string             `json:"app_id"`
+	RunnerPool         string             `json:"runner_pool"`
+	RunnerPoolClass    RunnerPoolClass    `json:"runner_pool_class"`
+	WorkflowPath       string             `json:"workflow_path"`
+	WorkflowSource     WorkflowSourceKind `json:"workflow_source"`
+	WorkflowSourceOID  string             `json:"workflow_source_oid"`
+	TriggerEvent       string             `json:"trigger_event,omitempty"`
+	CheckBindingDigest string             `json:"check_binding_digest"`
+	PolicyVersion      string             `json:"policy_version"`
+	Conclusion         Conclusion         `json:"conclusion"`
+	ReusedFromTreeOID  bool               `json:"reused_from_tree_oid"`
+	CreatedAt          time.Time          `json:"created_at"`
 }
 
-// TreeOIDReuseKey partitions tree_oid verdict reuse (ADR-0002 invariant 3).
+// TreeOIDReuseKey partitions tree_oid verdict reuse (ADR-0002 invariant 3 / ADR-0007 §7.3).
+// When CheckBindingDigest is populated, matching binds on (check_binding_digest, workflow_source_oid)
+// rather than global policy_version so unrelated ruleset edits do not invalidate reusable verdicts.
 type TreeOIDReuseKey struct {
-	TenantID      string `json:"tenant_id"`
-	RepoID        string `json:"repo_id"`
-	TreeOID       string `json:"tree_oid"`
-	CheckName     string `json:"check_name"`
-	AppID         string `json:"app_id"`
-	RunnerPool    string `json:"runner_pool"`
-	PolicyVersion string `json:"policy_version"`
+	TenantID           string `json:"tenant_id"`
+	RepoID             string `json:"repo_id"`
+	TreeOID            string `json:"tree_oid"`
+	CheckName          string `json:"check_name"`
+	AppID              string `json:"app_id"`
+	RunnerPool         string `json:"runner_pool"`
+	CheckBindingDigest string `json:"check_binding_digest,omitempty"`
+	WorkflowSourceOID  string `json:"workflow_source_oid,omitempty"`
+	PolicyVersion      string `json:"policy_version,omitempty"`
 }
 
 // TenantPlacementPolicy governs regional runner placement and endpoint override rules (ADR-0005).
