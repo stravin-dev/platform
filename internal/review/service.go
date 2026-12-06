@@ -33,6 +33,7 @@ type Service struct {
 	assignableResolver     AssignableResolver
 	usernameCache          *usernameCache
 	gatePolicy             GatePolicyClient
+	gateMerge              GateMergeExecutor
 	impactChecker          RulesetImpactChecker
 	auditRecorder          PolicyAuditRecorder
 	rbac                   rbac.Checker
@@ -77,8 +78,19 @@ func WithOrgAuthorizer(a OrgAuthorizer) ServiceOption {
 }
 
 // WithGatePolicyClient attaches a GatePolicyClient backed by stravin-gate for branch protection checks on merge.
+// If c also implements GateMergeExecutor, protected merges are routed through Gate POST /v1/merges.
 func WithGatePolicyClient(c GatePolicyClient) ServiceOption {
-	return func(s *Service) { s.gatePolicy = c }
+	return func(s *Service) {
+		s.gatePolicy = c
+		if exec, ok := c.(GateMergeExecutor); ok && s.gateMerge == nil {
+			s.gateMerge = exec
+		}
+	}
+}
+
+// WithGateMergeExecutor attaches a GateMergeExecutor for routing protected-ref merges to Gate POST /v1/merges.
+func WithGateMergeExecutor(exec GateMergeExecutor) ServiceOption {
+	return func(s *Service) { s.gateMerge = exec }
 }
 
 // WithRulesetImpactChecker attaches a Gate RulesetImpactChecker guarding policy-relevant mutations (ADR-0007 §1.3).
@@ -207,14 +219,19 @@ type UpdatePRInput struct {
 
 // MergePRInput controls how a PR (or its stack) is merged.
 type MergePRInput struct {
-	MergeMode          StackMergeMode `json:"merge_mode,omitempty"`
-	Method             string         `json:"method,omitempty"`
-	Strategy           string         `json:"strategy,omitempty"`
-	CommitMessage      string         `json:"commit_message,omitempty"`
-	ExpectedBaseOID    string         `json:"expected_base_oid,omitempty"`
-	ExpectedHeadOID    string         `json:"expected_head_oid,omitempty"`
-	DeleteSourceBranch bool           `json:"delete_source_branch,omitempty"`
-	ActorID            string         `json:"actor_id,omitempty"`
+	MergeMode             StackMergeMode `json:"merge_mode,omitempty"`
+	Method                string         `json:"method,omitempty"`
+	Strategy              string         `json:"strategy,omitempty"`
+	CommitMessage         string         `json:"commit_message,omitempty"`
+	ExpectedBaseOID       string         `json:"expected_base_oid,omitempty"`
+	ExpectedHeadOID       string         `json:"expected_head_oid,omitempty"`
+	DeleteSourceBranch    bool           `json:"delete_source_branch,omitempty"`
+	ActorID               string         `json:"actor_id,omitempty"`
+	BypassRuleIDs         []string       `json:"bypass_rule_ids,omitempty"`
+	BypassAllFailing      bool           `json:"bypass_all_failing,omitempty"`
+	AcknowledgedRuleIDs   []string       `json:"acknowledged_rule_ids,omitempty"`
+	BypassReason          string         `json:"bypass_reason,omitempty"`
+	EvaluatedPolicyDigest string         `json:"evaluated_policy_digest,omitempty"`
 
 	// Trusted caller identity populated from verified internal headers (never JSON body).
 	CallerUsername string `json:"-"`
@@ -706,12 +723,9 @@ func (s *Service) MergePR(ctx context.Context, prID string, in MergePRInput) (*M
 		return nil, err
 	}
 
-	// Standalone PR: merge directly after verifying branch protection policy.
+	// Standalone PR: route protected refs through Gate POST /v1/merges; unprotected refs keep Core MergeRefs.
 	if pr.StackID == "" {
-		if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, pr.TargetBranch, in.ActorID, []*PullRequest{pr}); err != nil {
-			return nil, err
-		}
-		mergeOID, err := s.executeCoreMerge(ctx, tenantID, pr, pr.TargetBranch, pr.SourceBranch, strategy, in)
+		mergeOID, err := s.executeMergeViaGateOrCore(ctx, tenantID, pr, pr.TargetBranch, pr.SourceBranch, strategy, in, []*PullRequest{pr})
 		if err != nil {
 			return nil, err
 		}
@@ -976,11 +990,8 @@ func (s *Service) mergeFullStackAtomic(ctx context.Context, tenantID string, pr 
 	if len(unmerged) == 0 {
 		return nil, fmt.Errorf("%w: no open pull requests in stack", ErrInvalidState)
 	}
-	if err := s.enforceMergePolicy(ctx, tenantID, pr.RepoID, unmerged[0].TargetBranch, actorID, unmerged); err != nil {
-		return nil, err
-	}
 	tip := unmerged[len(unmerged)-1]
-	mergeOID, err := s.executeCoreMerge(ctx, tenantID, tip, unmerged[0].TargetBranch, tip.SourceBranch, strategy, in)
+	mergeOID, err := s.executeMergeViaGateOrCore(ctx, tenantID, tip, unmerged[0].TargetBranch, tip.SourceBranch, strategy, in, unmerged)
 	if err != nil {
 		return nil, err
 	}
@@ -1030,10 +1041,7 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 	if bottom.NeedsRebase {
 		return nil, fmt.Errorf("%w: bottom stack PR #%d needs rebase", ErrStackNeedsRebase, bottom.Number)
 	}
-	if err := s.enforceMergePolicy(ctx, tenantID, bottom.RepoID, bottom.TargetBranch, actorID, []*PullRequest{bottom}); err != nil {
-		return nil, err
-	}
-	mergeOID, err := s.executeCoreMerge(ctx, tenantID, bottom, bottom.TargetBranch, bottom.SourceBranch, strategy, in)
+	mergeOID, err := s.executeMergeViaGateOrCore(ctx, tenantID, bottom, bottom.TargetBranch, bottom.SourceBranch, strategy, in, []*PullRequest{bottom})
 	if err != nil {
 		return nil, err
 	}

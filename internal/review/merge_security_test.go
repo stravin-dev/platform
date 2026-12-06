@@ -50,6 +50,39 @@ func (s *stubGatePolicyClient) GetBranchPolicy(_ context.Context, _, _, _, _ str
 	return s.policy, nil
 }
 
+type stubGateMergeExecutor struct {
+	protected bool
+	err       error
+	onMerge   func(req GateMergeRequest) (*GateMergeResponse, error)
+}
+
+func (s *stubGateMergeExecutor) HasActiveProtectedRules(_ context.Context, _, _, _, _ string) (bool, error) {
+	if s.err != nil {
+		return false, s.err
+	}
+	return s.protected, nil
+}
+
+func (s *stubGateMergeExecutor) ExecuteGateMerge(_ context.Context, _ string, req GateMergeRequest) (*GateMergeResponse, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.onMerge != nil {
+		return s.onMerge(req)
+	}
+	return &GateMergeResponse{DecisionID: "dec_stub", MergedCommitOID: req.HeadOID, EnforcedResult: "PASSED"}, nil
+}
+
+type spyMergeRefsGitData struct {
+	InMemoryGitDataClient
+	mergeRefsCalls int
+}
+
+func (g *spyMergeRefsGitData) MergeRefs(_ context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error) {
+	g.mergeRefsCalls++
+	return &MergeRefsResponse{MergeCommitOID: "cccc3333dddd4444eeee5555ffff666677778888"}, nil
+}
+
 func TestMergePR_HTTP_RequiresRoleMaintainer(t *testing.T) {
 	store := NewMemoryStore()
 	svc := NewService(store)
@@ -209,8 +242,22 @@ func TestMergePR_EnforcesBranchProtectionFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("fails closed when required status checks are configured", func(t *testing.T) {
+	t.Run("routes protected direct merge with required checks to Gate POST /v1/merges instead of hard-blocking or calling MergeRefs", func(t *testing.T) {
 		store := NewMemoryStore()
+		var gateMergeCalls int
+		var lastReq GateMergeRequest
+		exec := &stubGateMergeExecutor{
+			protected: true,
+			onMerge: func(req GateMergeRequest) (*GateMergeResponse, error) {
+				gateMergeCalls++
+				lastReq = req
+				return &GateMergeResponse{
+					DecisionID:      "dec_01",
+					MergedCommitOID: "9999999999999999999999999999999999999999",
+					EnforcedResult:  "PASSED",
+				}, nil
+			},
+		}
 		gateClient := &stubGatePolicyClient{
 			policy: &GateBranchPolicy{
 				RepoID:         "acme/core",
@@ -218,16 +265,59 @@ func TestMergePR_EnforcesBranchProtectionFailClosed(t *testing.T) {
 				RequiredChecks: []GateRequiredCheck{{CheckName: "ci/test", AppID: "stravin-run"}},
 			},
 		}
-		svc := NewService(store, WithGatePolicyClient(gateClient))
+		gitSpy := &spyMergeRefsGitData{}
+		svc := NewService(store, WithGitDataClient(gitSpy), WithGatePolicyClient(gateClient), WithGateMergeExecutor(exec))
 		pr, _ := svc.OpenPR(ctx, OpenPRInput{
+			RepoID:        "acme/core",
+			Title:         "Needs CI",
+			AuthorID:      "usr_alice",
+			SourceBranch:  "feat/ci",
+			TargetBranch:  "main",
+			HeadCommitOID: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+		})
+		res, err := svc.MergePR(ctx, pr.ID, MergePRInput{ActorID: "usr_maint", Method: "squash"})
+		if err != nil {
+			t.Fatalf("MergePR via Gate failed: %v", err)
+		}
+		if gateMergeCalls != 1 || lastReq.PullRequestID != pr.ID || lastReq.MergeMethod != "squash" {
+			t.Fatalf("unexpected Gate merge call: calls=%d req=%+v", gateMergeCalls, lastReq)
+		}
+		if gitSpy.mergeRefsCalls != 0 {
+			t.Fatalf("Core MergeRefs MUST NOT be called for protected refs, got %d calls", gitSpy.mergeRefsCalls)
+		}
+		if res.MergeCommitOID != "9999999999999999999999999999999999999999" {
+			t.Fatalf("MergeCommitOID = %q, want Gate result OID", res.MergeCommitOID)
+		}
+
+		// Unprotected ref still uses Core MergeRefs.
+		exec.protected = false
+		gateClient.policy = nil
+		prUnprot, _ := svc.OpenPR(ctx, OpenPRInput{
 			RepoID:       "acme/core",
-			Title:        "Needs CI",
+			Title:        "Unprotected feature",
 			AuthorID:     "usr_alice",
-			SourceBranch: "feat/ci",
+			SourceBranch: "feat/sub",
+			TargetBranch: "feat/base",
+		})
+		if _, err := svc.MergePR(ctx, prUnprot.ID, MergePRInput{ActorID: "usr_maint"}); err != nil {
+			t.Fatalf("unprotected MergePR failed: %v", err)
+		}
+		if gitSpy.mergeRefsCalls != 1 {
+			t.Fatalf("expected 1 Core MergeRefs call for unprotected ref, got %d", gitSpy.mergeRefsCalls)
+		}
+
+		// Gate unavailable on protected ref fails closed with ErrGateUnavailable (503).
+		exec.protected = true
+		exec.err = ErrGateUnavailable
+		prDown, _ := svc.OpenPR(ctx, OpenPRInput{
+			RepoID:       "acme/core",
+			Title:        "Gate down protected",
+			AuthorID:     "usr_alice",
+			SourceBranch: "feat/down2",
 			TargetBranch: "main",
 		})
-		if _, err := svc.MergePR(ctx, pr.ID, MergePRInput{ActorID: "usr_maint"}); !errors.Is(err, ErrPolicyBlocked) {
-			t.Fatalf("expected ErrPolicyBlocked when required_checks configured, got %v", err)
+		if _, err := svc.MergePR(ctx, prDown.ID, MergePRInput{ActorID: "usr_maint"}); !errors.Is(err, ErrGateUnavailable) {
+			t.Fatalf("expected ErrGateUnavailable when Gate is down, got %v", err)
 		}
 	})
 

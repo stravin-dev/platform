@@ -58,14 +58,28 @@ func run() error {
 	var coreClient gate.CoreClient = gate.NewLocalCoreClient()
 	var runClient gate.RunClient = gate.NewLocalRunClient()
 	if runURL := os.Getenv("STRAVIN_RUN_URL"); runURL != "" {
-		runClient = gate.NewHTTPRunClient(runURL)
-		opts = append(opts, gate.WithRunClient(runClient))
+		httpRunClient := gate.NewHTTPRunClient(runURL)
+		runClient = httpRunClient
+		opts = append(opts, gate.WithRunClient(runClient), gate.WithCommitChecksProvider(httpRunClient))
 		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
 	}
 	if reviewURL := os.Getenv("STRAVIN_REVIEW_URL"); reviewURL != "" {
 		reviewClient := gate.NewHTTPReviewClient(reviewURL)
-		opts = append(opts, gate.WithReviewClient(reviewClient), gate.WithEligibilityProvider(reviewClient))
+		opts = append(opts,
+			gate.WithReviewClient(reviewClient),
+			gate.WithEligibilityProvider(reviewClient),
+			gate.WithLiveEligibilityProvider(reviewClient),
+		)
 		tp.Logger.Info("configured Stravin Review HTTP client", "url", reviewURL)
+	}
+	if valkeyAddr := os.Getenv("VALKEY_ADDR"); valkeyAddr != "" {
+		evalCache, cacheErr := gate.NewValkeyEvalCache(gate.ValkeyEvalCacheConfig{Addr: valkeyAddr})
+		if cacheErr != nil {
+			return cacheErr
+		}
+		defer func() { _ = evalCache.Close() }()
+		opts = append(opts, gate.WithEvalCache(evalCache))
+		tp.Logger.Info("configured Valkey evaluation cache", "addr", valkeyAddr)
 	}
 
 	var temporalWorker worker.Worker
@@ -114,7 +128,10 @@ func run() error {
 	var handlerOpts []gate.HandlerOption
 	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
 		rbacChecker := rbac.NewHTTPChecker(authURL, nil)
-		opts = append(opts, gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)))
+		opts = append(opts,
+			gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)),
+			gate.WithPrincipalFactProvider(gate.NewHTTPPrincipalFactProvider(authURL, nil)),
+		)
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}
 

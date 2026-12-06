@@ -137,6 +137,7 @@ var (
 	ErrPolicyScopeRequired   = errors.New("review: policy scope admin permission required")
 	ErrSelfApprovalForbidden = errors.New("review: pull request author or initiator cannot approve their own pull request")
 	ErrHeadOIDMismatch       = errors.New("review: pull request head_commit_oid does not match requested head_oid")
+	ErrGateUnavailable       = errors.New("review: merging is temporarily unavailable")
 )
 
 // PullRequest is the core domain entity for a Stravin pull request.

@@ -89,6 +89,7 @@ type RunVerdictData struct {
 	CheckName         string            `json:"check_name"`
 	Conclusion        VerdictConclusion `json:"conclusion"`
 	ReusedFromTreeOID bool              `json:"reused_from_tree_oid"`
+	ChecksStateRev    int64             `json:"checks_state_rev,omitempty"`
 }
 
 // RunVerdictConsumer processes STRAVIN_RUN verdict events into stravin-gate.
@@ -111,7 +112,7 @@ func (c *RunVerdictConsumer) HandleMessage(ctx context.Context, subject string, 
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("unmarshal run verdict: %w", err)
 	}
-	if env.TenantID == "" || env.RepoID == "" || env.Data.QueueEntryID == "" {
+	if env.TenantID == "" || env.RepoID == "" {
 		return fmt.Errorf("%w: missing required verdict envelope fields", ErrInvalidArgument)
 	}
 	if subjTenant, ok := parseRunSubjectTenant(subject); ok {
@@ -124,6 +125,17 @@ func (c *RunVerdictConsumer) HandleMessage(ctx context.Context, subject string, 
 		ctx = otel.GetTextMapPropagator().Extract(ctx, carrier)
 	}
 	ctx = tenant.WithTenant(ctx, env.TenantID)
+
+	// Always bump Valkey checks_state_rev pointer so warm /v1/policies/evaluate cache entries invalidate immediately.
+	if env.Data.CommitOID != "" {
+		c.svc.OnChecksStateChanged(ctx, env.TenantID, env.RepoID, env.Data.CommitOID, env.Data.ChecksStateRev, nil)
+	}
+	if env.Data.QueueEntryID == "" {
+		if env.EventType == "run.checks_state.changed" {
+			return nil
+		}
+		return fmt.Errorf("%w: missing required verdict envelope fields", ErrInvalidArgument)
+	}
 
 	source := env.Data.Source
 	if source == "" {

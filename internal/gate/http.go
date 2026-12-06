@@ -55,6 +55,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/policies", h.handleListBranchPolicies)
 	api.HandleFunc("GET /v1/repos/{repo_id}/policies/{branch_pattern}", h.handleGetBranchPolicy)
 	api.HandleFunc("POST /v1/policies/evaluate", h.handleEvaluatePolicy)
+	api.HandleFunc("POST /v1/merges", h.handleExecuteMerge)
 
 	api.HandleFunc("POST /v1/queues/entries", h.handleEnqueuePR)
 	api.HandleFunc("GET /v1/repos/{repo_id}/queues/{target_branch}", h.handleGetQueue)
@@ -80,8 +81,19 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 			"service": "stravin-gate",
 		})
 	})
+	root.HandleFunc("GET /.well-known/jwks.json", h.handleJWKS)
+	root.HandleFunc("GET /v1/jwks.json", h.handleJWKS)
 	root.Handle("/v1/", h.otelMiddleware(tenant.HTTPMiddleware(api)))
 	return root
+}
+
+func (h *Handler) handleJWKS(w http.ResponseWriter, _ *http.Request) {
+	if h.svc == nil || h.svc.JWKS() == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "JWKS unavailable"})
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	writeJSON(w, http.StatusOK, h.svc.JWKS().Document())
 }
 
 func (h *Handler) otelMiddleware(next http.Handler) http.Handler {
@@ -152,16 +164,62 @@ func (h *Handler) handleGetBranchPolicy(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleEvaluatePolicy(w http.ResponseWriter, r *http.Request) {
-	var in EvaluatePolicyInput
-	if err := decodeJSON(r, &in); err != nil {
+	var raw struct {
+		EvaluatePolicyInput
+		PullRequestID  string `json:"pr_id"`
+		TargetRef      string `json:"target_ref"`
+		BaseOID        string `json:"base_oid"`
+		HeadOID        string `json:"head_oid"`
+		ReviewStateRev int64  `json:"review_state_rev"`
+		MergeMethod    string `json:"merge_method"`
+		ViewerID       string `json:"viewer_id"`
+		IsQueueLand    bool   `json:"is_queue_land"`
+	}
+	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, err)
 		return
 	}
-	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleRead); !ok {
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, raw.RepoID, rbac.RoleRead); !ok {
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
-	res, err := h.svc.EvaluatePolicy(r.Context(), in)
+	if strings.TrimSpace(raw.PullRequestID) != "" {
+		targetRef := strings.TrimSpace(raw.TargetRef)
+		if targetRef == "" {
+			targetRef = raw.TargetBranch
+		}
+		headOID := strings.TrimSpace(raw.HeadOID)
+		if headOID == "" {
+			headOID = raw.CommitOID
+		}
+		// Never trust client-supplied viewer identity when authenticated header is present.
+		viewerID := strings.TrimSpace(raw.ViewerID)
+		if actorID := rbac.ActorFromRequest(r); actorID != "" {
+			viewerID = actorID
+		}
+		out, err := h.svc.EvaluatePRPolicies(r.Context(), EvaluatePRPoliciesInput{
+			RepoID:         raw.RepoID,
+			PullRequestID:  raw.PullRequestID,
+			TargetRef:      targetRef,
+			BaseOID:        raw.BaseOID,
+			HeadOID:        headOID,
+			ReviewStateRev: raw.ReviewStateRev,
+			MergeMethod:    raw.MergeMethod,
+			ViewerID:       viewerID,
+			IsQueueLand:    raw.IsQueueLand,
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		code := http.StatusOK
+		if !out.Mergeable {
+			code = http.StatusUnprocessableEntity
+		}
+		writeJSON(w, code, out)
+		return
+	}
+	res, err := h.svc.EvaluatePolicy(r.Context(), raw.EvaluatePolicyInput)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -171,6 +229,33 @@ func (h *Handler) handleEvaluatePolicy(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusUnprocessableEntity
 	}
 	writeJSON(w, code, res)
+}
+
+func (h *Handler) handleExecuteMerge(w http.ResponseWriter, r *http.Request) {
+	var in DecideAndLandInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	// Server-side RBAC: never trust client-supplied roles.
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, in.RepoID, rbac.RoleMaintainer); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	ctx := r.Context()
+	if actorID := rbac.ActorFromRequest(r); actorID != "" {
+		ctx = withActorID(ctx, actorID)
+		in.ActorID = actorID
+	}
+	if idem := strings.TrimSpace(r.Header.Get("Idempotency-Key")); idem != "" && in.IdempotencyKey == "" {
+		in.IdempotencyKey = idem
+	}
+	res, err := h.svc.DecideAndLand(ctx, in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
@@ -347,14 +432,16 @@ func errorHTTPStatus(err error) int {
 		return http.StatusPreconditionFailed
 	case errors.Is(err, ErrPolicyIneligible), errors.Is(err, ErrVerdictRejected),
 		errors.Is(err, ErrRulesetConflict), errors.Is(err, ErrMergeQueueOwnedByAncestor),
-		errors.Is(err, ErrUnsupportedRuleType):
+		errors.Is(err, ErrUnsupportedRuleType), errors.Is(err, ErrBypassNotAuthorized),
+		errors.Is(err, ErrBypassReasonRequired), errors.Is(err, ErrBypassDisallowedAuthor):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, ErrAlreadyQueued), errors.Is(err, ErrInvalidState),
 		errors.Is(err, ErrMergeConflict), errors.Is(err, ErrRefConflict),
 		errors.Is(err, ErrEpochConflict), errors.Is(err, ErrQueuePaused),
-		errors.Is(err, ErrDuplicateRulesetName):
+		errors.Is(err, ErrDuplicateRulesetName), errors.Is(err, ErrPolicyDigestStale),
+		errors.Is(err, ErrMergeAbortedConcurrent):
 		return http.StatusConflict
-	case errors.Is(err, ErrEligibilityUnavailable):
+	case errors.Is(err, ErrEligibilityUnavailable), errors.Is(err, ErrGateUnavailable):
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
@@ -362,5 +449,14 @@ func errorHTTPStatus(err error) int {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	var mergeErr *MergeAPIError
+	if errors.As(err, &mergeErr) {
+		status := mergeErr.HTTPStatus
+		if status == 0 {
+			status = errorHTTPStatus(err)
+		}
+		writeJSON(w, status, mergeErr)
+		return
+	}
 	writeJSON(w, errorHTTPStatus(err), map[string]string{"error": err.Error()})
 }

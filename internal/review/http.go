@@ -1424,6 +1424,13 @@ func writeError(w http.ResponseWriter, err error) {
 		})
 		return
 	}
+	if errors.Is(err, ErrGateUnavailable) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"code":  "GATE_UNAVAILABLE",
+			"error": "Merging is temporarily unavailable",
+		})
+		return
+	}
 	code := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, ErrNotFound):

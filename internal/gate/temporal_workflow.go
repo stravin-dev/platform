@@ -63,10 +63,11 @@ type MergeQueueWorkflowState struct {
 }
 
 // GateActivities executes durable Temporal activities for speculative merge trees,
-// stravin-run gate builds, fast-cancel, and Core AtomicRefCAS landing.
+// stravin-run gate builds, fast-cancel, DecideAndLand, and Core AtomicRefCAS landing.
 type GateActivities struct {
-	Core CoreClient
-	Run  RunClient
+	Core    CoreClient
+	Run     RunClient
+	Service *Service
 }
 
 // NewGateActivities constructs GateActivities with safe local defaults when clients are nil.
@@ -109,6 +110,14 @@ func (a *GateActivities) CancelGateBuildActivity(ctx context.Context, req Cancel
 	return a.Run.CancelGateBuild(cancelCtx, req)
 }
 
+// DecideAndLandActivity executes the single merge executor activity shared by direct merges and queue lands (ADR-0007 §0.2).
+func (a *GateActivities) DecideAndLandActivity(ctx context.Context, in DecideAndLandInput) (*DecideAndLandResult, error) {
+	if a.Service == nil {
+		return nil, fmt.Errorf("%w: gate service is not wired on GateActivities", ErrGateUnavailable)
+	}
+	return a.Service.DecideAndLand(ctx, in)
+}
+
 // ExecuteAtomicMergeActivity lands a verified speculative commit onto target_branch via CoreClient.AtomicRefCAS.
 func (a *GateActivities) ExecuteAtomicMergeActivity(ctx context.Context, in MergeExecutionInput) (*AtomicRefCASResponse, error) {
 	updates := []RefTransition{
@@ -127,6 +136,7 @@ func (a *GateActivities) ExecuteAtomicMergeActivity(ctx context.Context, in Merg
 		ExpectedEpoch:  in.ExpectedEpoch,
 		IdempotencyKey: in.IdempotencyKey,
 		Updates:        updates,
+		MergeToken:     in.MergeToken,
 	})
 }
 

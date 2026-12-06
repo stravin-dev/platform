@@ -298,6 +298,7 @@ func (s *Service) RecomputeRepoMatches(ctx context.Context, tenantID string, rep
 	if err := s.store.ReplaceRepoMatchedRulesets(ctx, tenantID, repo.RepoID, matches); err != nil {
 		return "", err
 	}
+	s.OnRulesetVersionChanged(ctx, tenantID, repo.RepoID, setVersion)
 	return setVersion, nil
 }
 
@@ -312,11 +313,19 @@ func (s *Service) recomputeReposMatchesBatch(ctx context.Context, tenantID strin
 	}
 	now := s.now()
 	matchesByRepo := make(map[string][]RepoMatchedRuleset, len(repos))
+	versionsByRepo := make(map[string]string, len(repos))
 	for _, repo := range repos {
-		_, matches, _ := resolveLayeredFromScopeMap(tenantID, repo, byScope, now)
+		_, matches, rsv := resolveLayeredFromScopeMap(tenantID, repo, byScope, now)
 		matchesByRepo[repo.RepoID] = matches
+		versionsByRepo[repo.RepoID] = rsv
 	}
-	return s.store.ReplaceReposMatchedRulesets(ctx, tenantID, matchesByRepo)
+	if err := s.store.ReplaceReposMatchedRulesets(ctx, tenantID, matchesByRepo); err != nil {
+		return err
+	}
+	for repoID, rsv := range versionsByRepo {
+		s.OnRulesetVersionChanged(ctx, tenantID, repoID, rsv)
+	}
+	return nil
 }
 
 // RecomputeOnPolicyMutation refreshes gate.repo_matched_rulesets after a property, rename, move, org-move, or default-branch change.
