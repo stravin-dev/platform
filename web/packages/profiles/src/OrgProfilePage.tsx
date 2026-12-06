@@ -84,6 +84,10 @@ const ORG_TAB_TITLE_LABELS: Record<Exclude<OrgTab, "overview">, string> = {
 const MAX_SUBORG_DEPTH = 3;
 const MAX_PINNED_REPOS = 4;
 
+function formatCount(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 export function OrgProfilePage({
   org,
   initialTab = "overview",
@@ -260,13 +264,17 @@ export function OrgProfilePage({
   const roleSummary = useMemo(() => {
     let owners = 0;
     let maintainers = 0;
+    let regularMembers = 0;
     for (const m of members) {
       const role = formatRoleLabel(m.role);
       if (role === "Owner") owners += 1;
       else if (role === "Maintainer") maintainers += 1;
+      else regularMembers += 1;
     }
-    return { owners, maintainers };
-  }, [members]);
+    const totalPeople = profile?.member_count || members.length;
+    const standardMembers = Math.max(regularMembers, totalPeople - owners - maintainers);
+    return { owners, maintainers, members: standardMembers };
+  }, [members, profile?.member_count]);
 
   const go = (path: string) => {
     if (onNavigate) {
@@ -767,8 +775,12 @@ export function OrgProfilePage({
                     ))}
                   </div>
                   <p className="mt-3 text-xs text-text-muted">
-                    {roleSummary.owners} Owners · {roleSummary.maintainers} Maintainers ·{" "}
-                    {profile.team_count || teams.length} Teams
+                    {[
+                      formatCount(roleSummary.owners, "Owner", "Owners"),
+                      formatCount(roleSummary.maintainers, "Maintainer", "Maintainers"),
+                      formatCount(roleSummary.members, "Member", "Members"),
+                      formatCount(profile.team_count || teams.length, "Team", "Teams"),
+                    ].join(" · ")}
                   </p>
                 </>
               )}
