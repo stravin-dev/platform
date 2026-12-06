@@ -209,7 +209,8 @@ func TestTokenManager_LegacyHS256TokenWithoutKIDBackwardsCompatibility(t *testin
 }
 
 func TestTokenManager_ConcurrentRotateMintAndVerify(t *testing.T) {
-	tm := NewTokenManager(nil, WithMaxRetainedKeys(4))
+	// Retain all 6 keys (1 initial + 5 rotations) so concurrent verifies never race with eviction.
+	tm := NewTokenManager(nil, WithMaxRetainedKeys(8))
 
 	var wg sync.WaitGroup
 	for range 4 {
