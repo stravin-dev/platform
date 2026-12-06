@@ -111,6 +111,16 @@ func WithClock(now func() time.Time) ServiceOption {
 	return func(s *Service) { s.now = now }
 }
 
+// WithRepoDirectory injects a RepoDirectory for hierarchical org/repo ruleset resolution.
+func WithRepoDirectory(d RepoDirectory) ServiceOption {
+	return func(s *Service) { s.repoDir = d }
+}
+
+// WithScopeAuthorizer injects a server-side ScopeAuthorizer for ruleset impact and scope checks.
+func WithScopeAuthorizer(a ScopeAuthorizer) ServiceOption {
+	return func(s *Service) { s.scopeAuth = a }
+}
+
 type queuePauseState struct {
 	paused bool
 	reason string
@@ -127,6 +137,8 @@ type Service struct {
 	orch        QueueOrchestrator
 	events      *GateEventPublisher
 	evaluator   PolicyEvaluator
+	repoDir     RepoDirectory
+	scopeAuth   ScopeAuthorizer
 	now         func() time.Time
 
 	mu     sync.Mutex
@@ -216,6 +228,9 @@ func (s *Service) SetBranchPolicy(ctx context.Context, in SetBranchPolicyInput) 
 		return nil, err
 	}
 	if err := s.store.UpsertBranchPolicy(ctx, policy); err != nil {
+		return nil, err
+	}
+	if err := s.syncBranchPolicyToRuleset(ctx, policy); err != nil {
 		return nil, err
 	}
 	return policy, nil
