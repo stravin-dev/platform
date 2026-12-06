@@ -32,10 +32,13 @@ type Store interface {
 	ListOpenByRepo(ctx context.Context, tenantID, repoID string) ([]*PullRequest, error)
 	ListByStack(ctx context.Context, tenantID, stackID string) ([]*PullRequest, error)
 	UpdatePullRequest(ctx context.Context, pr *PullRequest) error
+	IncrementReviewStateRev(ctx context.Context, tenantID, prID string) (int64, error)
 	NextPRNumber(ctx context.Context, tenantID, repoID string) (int64, error)
 
 	CreateReview(ctx context.Context, rev *Review) error
+	GetReview(ctx context.Context, tenantID, prID, reviewID string) (*Review, error)
 	ListReviews(ctx context.Context, tenantID, prID string) ([]*Review, error)
+	DismissReview(ctx context.Context, tenantID, prID, reviewID, dismissedBy, reason string, dismissedAt time.Time) (*Review, error)
 
 	CreateInlineComment(ctx context.Context, comment *InlineComment) error
 	GetInlineComment(ctx context.Context, tenantID, prID, commentID string) (*InlineComment, error)

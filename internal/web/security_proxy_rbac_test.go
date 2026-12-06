@@ -822,8 +822,8 @@ func TestSecurity141_BFFGateBranchPoliciesAndPRMergeEndToEnd(t *testing.T) {
 				t.Fatalf("alice get saved policy: got %d (%s), want 200", getRec.Code, getRec.Body.String())
 			}
 
-			// 4. Open PR #2 -> blocked (422) until approved, then merges cleanly (200).
-			open2 := `{"title":"Second PR","author_id":"` + aliceID + `","source_branch":"feat/2","target_branch":"main","head_commit_oid":"2222222222222222222222222222222222222222","base_commit_oid":"1111111111111111111111111111111111111111","object_format":"sha1"}`
+			// 4. Open PR #2 -> blocked (422) until approved by a non-author reviewer, then merges cleanly (200).
+			open2 := `{"title":"Second PR","author_id":"usr_pr_author","source_branch":"feat/2","target_branch":"main","head_commit_oid":"2222222222222222222222222222222222222222","base_commit_oid":"1111111111111111111111111111111111111111","object_format":"sha1"}`
 			if rec := sendAs(aliceCookies, aliceCSRF, http.MethodPost, "/api/v1/review/repos/"+escaped+"/pulls", open2); rec.Code != http.StatusCreated {
 				t.Fatalf("open PR #2: got %d (%s), want 201", rec.Code, rec.Body.String())
 			}

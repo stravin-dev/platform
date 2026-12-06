@@ -337,6 +337,27 @@ func (m *MemoryStore) UpdatePullRequest(_ context.Context, pr *PullRequest) erro
 	return nil
 }
 
+func (m *MemoryStore) IncrementReviewStateRev(_ context.Context, tenantID, prID string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	pr, ok := m.prs[k]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	pr.ReviewStateRev++
+	return pr.ReviewStateRev, nil
+}
+
+func cloneReview(r *Review) *Review {
+	cp := *r
+	if r.DismissedAt != nil {
+		t := *r.DismissedAt
+		cp.DismissedAt = &t
+	}
+	return &cp
+}
+
 func (m *MemoryStore) CreateReview(_ context.Context, rev *Review) error {
 	if rev == nil || rev.TenantID == "" || rev.PullRequestID == "" {
 		return fmt.Errorf("%w: tenant_id and pull_request_id are required", ErrInvalidArgument)
@@ -347,9 +368,20 @@ func (m *MemoryStore) CreateReview(_ context.Context, rev *Review) error {
 	if _, ok := m.prs[k]; !ok {
 		return ErrNotFound
 	}
-	cp := *rev
-	m.reviews[k] = append(m.reviews[k], &cp)
+	m.reviews[k] = append(m.reviews[k], cloneReview(rev))
 	return nil
+}
+
+func (m *MemoryStore) GetReview(_ context.Context, tenantID, prID, reviewID string) (*Review, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	for _, r := range m.reviews[k] {
+		if r.ID == reviewID {
+			return cloneReview(r), nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*Review, error) {
@@ -359,10 +391,25 @@ func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*
 	list := m.reviews[k]
 	out := make([]*Review, len(list))
 	for i, r := range list {
-		cp := *r
-		out[i] = &cp
+		out[i] = cloneReview(r)
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) DismissReview(_ context.Context, tenantID, prID, reviewID, dismissedBy, reason string, dismissedAt time.Time) (*Review, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	for _, r := range m.reviews[k] {
+		if r.ID == reviewID {
+			t := dismissedAt
+			r.DismissedBy = dismissedBy
+			r.DismissedAt = &t
+			r.DismissalReason = reason
+			return cloneReview(r), nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 func cloneInlineComment(c *InlineComment) *InlineComment {

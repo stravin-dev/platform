@@ -16,6 +16,7 @@ import (
 
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/tenant"
 )
 
@@ -32,6 +33,7 @@ type Service struct {
 	assignableResolver AssignableResolver
 	usernameCache      *usernameCache
 	gatePolicy         GatePolicyClient
+	rbac               rbac.Checker
 	routeMap           RouteMapPublisher
 	httpsCloneBase     string
 	sshCloneBase       string
@@ -69,6 +71,11 @@ func WithOrgAuthorizer(a OrgAuthorizer) ServiceOption {
 // WithGatePolicyClient attaches a GatePolicyClient backed by stravin-gate for branch protection checks on merge.
 func WithGatePolicyClient(c GatePolicyClient) ServiceOption {
 	return func(s *Service) { s.gatePolicy = c }
+}
+
+// WithServiceRBACChecker attaches an RBAC checker used by service-layer guards such as restrict_review_dismissals.
+func WithServiceRBACChecker(c rbac.Checker) ServiceOption {
+	return func(s *Service) { s.rbac = c }
 }
 
 // WithRouteMapPublisher attaches a Valkey/in-memory route map publisher consumed by stravin-edge.
@@ -111,6 +118,9 @@ type OpenPRInput struct {
 	Title          string         `json:"title"`
 	Description    string         `json:"description"`
 	AuthorID       string         `json:"author_id"`
+	InitiatorID    string         `json:"initiator_id,omitempty"`
+	OnBehalfOf     string         `json:"on_behalf_of,omitempty"`
+	LastPusherID   string         `json:"last_pusher_id,omitempty"`
 	SourceBranch   string         `json:"source_branch"`
 	TargetBranch   string         `json:"target_branch"`
 	HeadCommitOID  string         `json:"head_commit_oid"`
@@ -162,8 +172,11 @@ type MergePRResult struct {
 type SubmitReviewInput struct {
 	PullRequestID string         `json:"pull_request_id"`
 	ReviewerID    string         `json:"reviewer_id"`
+	ActorKind     ActorKind      `json:"actor_kind,omitempty"`
 	Decision      ReviewDecision `json:"decision"`
 	Summary       string         `json:"summary"`
+	CommitOID     string         `json:"commit_oid,omitempty"`
+	TreeOID       string         `json:"tree_oid,omitempty"`
 }
 
 // CreateInlineCommentInput creates a new diff thread or replies to an existing thread.
@@ -252,6 +265,15 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 	if in.Draft {
 		state = PRStateDraft
 	}
+	authorID := strings.TrimSpace(in.AuthorID)
+	initiatorID := strings.TrimSpace(in.InitiatorID)
+	if initiatorID == "" {
+		initiatorID = strings.TrimSpace(in.OnBehalfOf)
+	}
+	lastPusherID := strings.TrimSpace(in.LastPusherID)
+	if lastPusherID == "" {
+		lastPusherID = authorID
+	}
 	now := s.now()
 	pr := &PullRequest{
 		ID:                  prID,
@@ -260,7 +282,10 @@ func (s *Service) OpenPR(ctx context.Context, in OpenPRInput) (*PullRequest, err
 		Number:              num,
 		Title:               strings.TrimSpace(in.Title),
 		Description:         in.Description,
-		AuthorID:            strings.TrimSpace(in.AuthorID),
+		AuthorID:            authorID,
+		InitiatorID:         initiatorID,
+		LastPusherID:        lastPusherID,
+		ReviewStateRev:      1,
 		SourceBranch:        source,
 		TargetBranch:        target,
 		HeadCommitOID:       headOID,
@@ -390,14 +415,19 @@ func (s *Service) UpdatePR(ctx context.Context, prID string, in UpdatePRInput) (
 	if in.Description != nil {
 		pr.Description = *in.Description
 	}
+	reviewStateChanged := false
 	if in.Draft != nil {
 		if pr.State == PRStateClosed {
 			return nil, fmt.Errorf("%w: cannot toggle draft on closed pull request", ErrInvalidState)
 		}
+		prevState := pr.State
 		if *in.Draft {
 			pr.State = PRStateDraft
 		} else {
 			pr.State = PRStateOpen
+		}
+		if pr.State != prevState {
+			reviewStateChanged = true
 		}
 	}
 	if in.StackMergeMode != nil {
@@ -459,6 +489,9 @@ func (s *Service) UpdatePR(ctx context.Context, prID string, in UpdatePRInput) (
 		}
 	}
 
+	if reviewStateChanged || recompute {
+		pr.ReviewStateRev++
+	}
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
@@ -493,6 +526,7 @@ func (s *Service) ClosePR(ctx context.Context, prID, actorID string) (*PullReque
 		return nil, fmt.Errorf("%w: cannot close PR in state %s", ErrInvalidState, pr.State)
 	}
 	pr.State = PRStateClosed
+	pr.ReviewStateRev++
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
@@ -528,6 +562,7 @@ func (s *Service) ReopenPR(ctx context.Context, prID, actorID string) (*PullRequ
 	}
 
 	pr.State = PRStateOpen
+	pr.ReviewStateRev++
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
@@ -989,6 +1024,7 @@ func (s *Service) mergeBottomUpCascade(ctx context.Context, tenantID string, pr 
 }
 
 // SubmitReview records a review verdict (APPROVED, CHANGES_REQUESTED, COMMENTED) on a PR.
+// Enforces universal separation of duties: neither pr.AuthorID nor pr.InitiatorID may approve.
 func (s *Service) SubmitReview(ctx context.Context, in SubmitReviewInput) (*Review, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -997,12 +1033,33 @@ func (s *Service) SubmitReview(ctx context.Context, in SubmitReviewInput) (*Revi
 	if !in.Decision.IsValid() {
 		return nil, fmt.Errorf("%w: invalid review decision %q", ErrInvalidArgument, in.Decision)
 	}
-	if strings.TrimSpace(in.ReviewerID) == "" {
+	reviewerID := strings.TrimSpace(in.ReviewerID)
+	if reviewerID == "" {
 		return nil, fmt.Errorf("%w: reviewer_id is required", ErrInvalidArgument)
+	}
+	actorKind, ok := NormalizeActorKind(string(in.ActorKind))
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid actor_kind %q", ErrInvalidArgument, in.ActorKind)
 	}
 	pr, err := s.store.GetPullRequest(ctx, tenantID, in.PullRequestID)
 	if err != nil {
 		return nil, err
+	}
+
+	if in.Decision == ReviewDecisionApproved {
+		if (strings.TrimSpace(pr.AuthorID) != "" && reviewerID == strings.TrimSpace(pr.AuthorID)) ||
+			(strings.TrimSpace(pr.InitiatorID) != "" && reviewerID == strings.TrimSpace(pr.InitiatorID)) {
+			return nil, fmt.Errorf("%w: reviewer %s cannot approve PR #%d", ErrSelfApprovalForbidden, reviewerID, pr.Number)
+		}
+	}
+
+	commitOID := strings.TrimSpace(in.CommitOID)
+	if commitOID == "" {
+		commitOID = strings.TrimSpace(pr.HeadCommitOID)
+	}
+	treeOID := strings.TrimSpace(in.TreeOID)
+	if treeOID == "" && commitOID != "" {
+		treeOID = s.resolveCommitTreeOID(ctx, tenantID, pr.RepoID, commitOID)
 	}
 
 	revID, err := id.NewID()
@@ -1013,13 +1070,19 @@ func (s *Service) SubmitReview(ctx context.Context, in SubmitReviewInput) (*Revi
 		ID:            revID,
 		TenantID:      tenantID,
 		PullRequestID: pr.ID,
-		ReviewerID:    strings.TrimSpace(in.ReviewerID),
+		ReviewerID:    reviewerID,
 		Decision:      in.Decision,
 		Summary:       in.Summary,
+		CommitOID:     commitOID,
+		TreeOID:       treeOID,
+		ActorKind:     actorKind,
 		CreatedAt:     s.now(),
 	}
 	if err := s.store.CreateReview(ctx, rev); err != nil {
 		return nil, err
+	}
+	if _, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID); revErr != nil {
+		return nil, revErr
 	}
 
 	eventID := fmt.Sprintf("review:%s:%s:%s", EventPRReviewed, tenantID, rev.ID)
@@ -1103,6 +1166,9 @@ func (s *Service) CreateInlineComment(ctx context.Context, in CreateInlineCommen
 	}
 	if err := s.store.CreateInlineComment(ctx, comment); err != nil {
 		return nil, err
+	}
+	if _, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID); revErr != nil {
+		return nil, revErr
 	}
 	s.enrichInlineComment(ctx, tenantID, comment)
 	return comment, nil
@@ -1250,6 +1316,11 @@ func (s *Service) SetThreadResolvedBy(ctx context.Context, prID, threadID string
 	updated, err := s.store.SetThreadResolved(ctx, tenantID, prID, threadID, resolved, resolvedBy, resolvedAt)
 	if err != nil {
 		return nil, err
+	}
+	if updated > 0 {
+		if _, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, prID); revErr != nil {
+			return nil, revErr
+		}
 	}
 
 	res := &ThreadResolutionResult{
@@ -1711,6 +1782,9 @@ func (s *Service) HandleCoreRefUpdated(ctx context.Context, env CoreRefUpdatedEn
 
 		oldHead := pr.HeadCommitOID
 		pr.HeadCommitOID = env.Data.OID
+		if pusher := strings.TrimSpace(env.Data.ActorID); pusher != "" {
+			pr.LastPusherID = pusher
+		}
 		if env.Data.ULID != "" {
 			pr.LastRefULID = env.Data.ULID
 		}
@@ -1728,11 +1802,13 @@ func (s *Service) HandleCoreRefUpdated(ctx context.Context, env CoreRefUpdatedEn
 		}
 
 		// If this PR was updated after its parent changed, clear NeedsRebase when re-pushed.
+		// Reviews are never physically dismissed on push; Gate evaluates logical staleness via commit_oid/tree_oid.
 		if oldHead != "" && oldHead != env.Data.OID {
 			pr.NeedsRebase = false
 			_, _ = s.store.MarkCommentsOutdated(ctx, tenantID, pr.ID, env.Data.OID)
 		}
 
+		pr.ReviewStateRev++
 		pr.UpdatedAt = now
 		if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 			return err

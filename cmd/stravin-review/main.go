@@ -62,7 +62,10 @@ func run() error {
 	var keyProvider review.PublicKeyProvider = review.NewInMemoryPublicKeyProvider()
 	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
 		keyProvider = &review.HTTPPublicKeyProvider{BaseURL: authURL}
-		opts = append(opts, review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authURL}))
+		opts = append(opts,
+			review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authURL}),
+			review.WithServiceRBACChecker(rbac.NewHTTPChecker(authURL, nil)),
+		)
 	}
 	if gateURL := strings.TrimSpace(os.Getenv("STRAVIN_GATE_URL")); gateURL != "" {
 		opts = append(opts, review.WithGatePolicyClient(review.NewHTTPGatePolicyClient(gateURL, nil)))

@@ -22,16 +22,29 @@ type GateRequiredCheck struct {
 	AppID     string `json:"app_id"`
 }
 
+// ReviewDismissalRestriction restricts who may manually dismiss pull request reviews (ADR-0007 §2.1 A2).
+type ReviewDismissalRestriction struct {
+	AllowedRoles   []string `json:"allowed_roles,omitempty"`
+	AllowedTeamIDs []string `json:"allowed_team_ids,omitempty"`
+	AllowedUserIDs []string `json:"allowed_user_ids,omitempty"`
+}
+
+// IsEmpty reports whether no dismissal restriction entries are configured.
+func (r *ReviewDismissalRestriction) IsEmpty() bool {
+	return r == nil || (len(r.AllowedRoles) == 0 && len(r.AllowedTeamIDs) == 0 && len(r.AllowedUserIDs) == 0)
+}
+
 // GateBranchPolicy mirrors the branch protection fields returned by stravin-gate.
 type GateBranchPolicy struct {
-	RepoID               string              `json:"repo_id"`
-	BranchPattern        string              `json:"branch_pattern"`
-	PolicyVersion        string              `json:"policy_version"`
-	RequireSignedCommits bool                `json:"require_signed_commits"`
-	RequireLinearHistory bool                `json:"require_linear_history"`
-	RequiredApprovals    int                 `json:"required_approvals"`
-	RequiredChecks       []GateRequiredCheck `json:"required_checks"`
-	MergeQueueEnabled    bool                `json:"merge_queue_enabled"`
+	RepoID                   string                      `json:"repo_id"`
+	BranchPattern            string                      `json:"branch_pattern"`
+	PolicyVersion            string                      `json:"policy_version"`
+	RequireSignedCommits     bool                        `json:"require_signed_commits"`
+	RequireLinearHistory     bool                        `json:"require_linear_history"`
+	RequiredApprovals        int                         `json:"required_approvals"`
+	RequiredChecks           []GateRequiredCheck         `json:"required_checks"`
+	MergeQueueEnabled        bool                        `json:"merge_queue_enabled"`
+	RestrictReviewDismissals *ReviewDismissalRestriction `json:"restrict_review_dismissals,omitempty"`
 }
 
 // GatePolicyClient fetches the active branch protection policy for a repository branch from stravin-gate.
@@ -138,7 +151,7 @@ func (s *Service) enforcePRPolicy(ctx context.Context, tenantID string, pr *Pull
 
 	latestByReviewer := make(map[string]ReviewDecision)
 	for _, rev := range reviews {
-		if rev == nil || strings.TrimSpace(rev.ReviewerID) == "" {
+		if rev == nil || rev.IsDismissed() || strings.TrimSpace(rev.ReviewerID) == "" {
 			continue
 		}
 		if rev.Decision == ReviewDecisionApproved || rev.Decision == ReviewDecisionChangesRequested {
