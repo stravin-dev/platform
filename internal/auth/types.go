@@ -37,26 +37,39 @@ const (
 
 // Canonical PAT prefix, cookie name, and token TTL defaults.
 const (
-	PATPrefix             = "strv_pat_"
-	SCIMTokenPrefix       = "strv_scim_" //#nosec G101 -- public bearer token prefix, not a secret
-	InvitationTokenPrefix = "strv_inv_"  //#nosec G101 -- public invitation token prefix, not a secret
-	SessionCookie         = "stravin_session"
-	DefaultIssuer         = "https://auth.stravin.internal"
-	DefaultAudience       = "stravin-edge"
-	MaxGitTokenTTL        = 120 * time.Second
-	MaxServiceJWT         = 5 * time.Minute
-	DefaultSessionTTL     = 24 * time.Hour
-	DefaultSSOStateTT     = 10 * time.Minute
-	DefaultInvitationTTL  = 7 * 24 * time.Hour
+	PATPrefix                   = "strv_pat_"
+	SCIMTokenPrefix             = "strv_scim_" //#nosec G101 -- public bearer token prefix, not a secret
+	InvitationTokenPrefix       = "strv_inv_"  //#nosec G101 -- public invitation token prefix, not a secret
+	SessionCookie               = "stravin_session"
+	DefaultIssuer               = "https://auth.stravin.internal"
+	DefaultAudience             = "stravin-edge"
+	MaxGitTokenTTL              = 120 * time.Second
+	MaxScopedCoreClaimsTokenTTL = 60 * time.Second
+	MaxServiceJWT               = 5 * time.Minute
+	DefaultSessionTTL           = 24 * time.Hour
+	DefaultSSOStateTT           = 10 * time.Minute
+	DefaultInvitationTTL        = 7 * 24 * time.Hour
+	MaxClaimTeamIDs             = 128
 )
 
-// Principal represents a tenant-scoped local user or service identity.
+// ActorKind classifies the identity type of a principal per ADR-0007.
+type ActorKind string
+
+const (
+	ActorKindHuman   ActorKind = "human"
+	ActorKindAgent   ActorKind = "agent"
+	ActorKindApp     ActorKind = "app"
+	ActorKindService ActorKind = "service"
+)
+
+// Principal represents a tenant-scoped local user, agent, app, or service identity.
 type Principal struct {
 	ID            string    `json:"id"`
 	TenantID      string    `json:"tenant_id"`
 	Username      string    `json:"username"`
 	Email         string    `json:"email"`
 	EmailVerified bool      `json:"email_verified"`
+	ActorKind     ActorKind `json:"actor_kind,omitempty"`
 	PasswordHash  string    `json:"-"`
 	Active        bool      `json:"active"`
 	RevEpoch      int64     `json:"rev_epoch"`
@@ -398,6 +411,81 @@ type OrgTeamMember struct {
 	PrincipalID string    `json:"principal_id"`
 	Role        string    `json:"role"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// OrgScopeRole reports effective_org_role(principal, org) for one ancestor organization scope.
+type OrgScopeRole struct {
+	OrgID string `json:"org_id"`
+	Role  Role   `json:"role"`
+}
+
+// ResolvedPrincipalForRepo carries per-scope org roles, repo_role, bounded ancestor team_ids,
+// actor_kind, on_behalf_of, audit_view_scopes, and claims_epoch per ADR-0007 / platform-auth.md §4.10.
+type ResolvedPrincipalForRepo struct {
+	PrincipalID      string         `json:"principal_id"`
+	ActorKind        ActorKind      `json:"actor_kind"`
+	OnBehalfOf       string         `json:"on_behalf_of,omitempty"`
+	RepoRole         Role           `json:"repo_role"`
+	OrgRoles         []OrgScopeRole `json:"org_roles"`
+	TeamIDs          []string       `json:"team_ids"`
+	TeamIDsTruncated bool           `json:"team_ids_truncated"`
+	AuditViewScopes  []string       `json:"audit_view_scopes"`
+	ClaimsEpoch      int64          `json:"claims_epoch"`
+}
+
+// ResolvePrincipalsForRepoResponse is returned by POST /v1/auth/principals/resolve-for-repo.
+type ResolvePrincipalsForRepoResponse struct {
+	OrgAncestorIDs []string                   `json:"org_ancestor_ids"`
+	Principals     []ResolvedPrincipalForRepo `json:"principals"`
+}
+
+// ExpandedTeamMember represents an active member of an organization team.
+type ExpandedTeamMember struct {
+	PrincipalID string    `json:"principal_id"`
+	Username    string    `json:"username"`
+	Email       string    `json:"email"`
+	ActorKind   ActorKind `json:"actor_kind"`
+	TeamRole    string    `json:"team_role"`
+}
+
+// ExpandedTeam holds a resolved team and its current active members.
+type ExpandedTeam struct {
+	TeamID  string               `json:"team_id"`
+	OrgID   string               `json:"org_id"`
+	Slug    string               `json:"slug"`
+	Members []ExpandedTeamMember `json:"members"`
+}
+
+// ExpandTeamMembersResponse is returned by POST /v1/auth/teams/expand-members.
+type ExpandTeamMembersResponse struct {
+	Teams []ExpandedTeam `json:"teams"`
+}
+
+// ResolveSigningKeysRequest queries active GPG and SSH signing keys by fingerprint, email, or principal_id.
+type ResolveSigningKeysRequest struct {
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Email       string `json:"email,omitempty"`
+	PrincipalID string `json:"principal_id,omitempty"`
+}
+
+// ResolvedSigningKey represents a signing-capable GPG or SSH public key belonging to an active principal.
+type ResolvedSigningKey struct {
+	ID                string    `json:"id"`
+	Kind              string    `json:"kind"` // "gpg" | "ssh"
+	PrincipalID       string    `json:"principal_id"`
+	ActorKind         ActorKind `json:"actor_kind"`
+	Fingerprint       string    `json:"fingerprint"`
+	GPGKeyID          string    `json:"gpg_key_id,omitempty"`
+	Algorithm         string    `json:"algorithm"`
+	Emails            []string  `json:"emails,omitempty"`
+	PublicKeyMaterial string    `json:"public_key_material"`
+	KeyRevEpoch       int64     `json:"key_rev_epoch"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// ResolveSigningKeysResponse is returned by POST /v1/auth/signing-keys/resolve.
+type ResolveSigningKeysResponse struct {
+	Keys []ResolvedSigningKey `json:"keys"`
 }
 
 // ContributionDaily tracks a principal's daily activity counts for a single repository.

@@ -1920,3 +1920,338 @@ func (s *MemoryStore) ListContributionsDaily(_ context.Context, tenantID, princi
 	}
 	return out, nil
 }
+
+// ResolvePrincipalsForRepo computes per-scope effective_org_role (for each ancestor org only),
+// repo_role, bounded ancestor-owned team_ids (capped at MaxClaimTeamIDs), actor_kind, and
+// audit_view_scopes per ADR-0007 / platform-auth.md §4.10.
+func (s *MemoryStore) ResolvePrincipalsForRepo(_ context.Context, tenantID, repoID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	trimmedRepo := strings.TrimSpace(repoID)
+	orgAncestorIDs := []string{}
+	ancestorSet := make(map[string]struct{})
+	if orgPrefix, ok := extractRepoOrgPath(trimmedRepo); ok {
+		if directOrg, found := s.resolveOrgByIDOrPathLocked(tenantID, orgPrefix); found {
+			orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
+			orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
+			orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
+			for _, id := range orgAncestorIDs {
+				ancestorSet[id] = struct{}{}
+			}
+		}
+	}
+
+	out := make([]ResolvedPrincipalForRepo, 0, len(principalIDs))
+	for _, rawPID := range principalIDs {
+		pid := strings.TrimSpace(rawPID)
+		p, exists := s.principals[tenantKey{tenantID, pid}]
+		if !exists || !p.Active {
+			out = append(out, ResolvedPrincipalForRepo{
+				PrincipalID:     pid,
+				ActorKind:       inferActorKind(pid, p.ActorKind),
+				RepoRole:        RoleNone,
+				OrgRoles:        []OrgScopeRole{},
+				TeamIDs:         []string{},
+				AuditViewScopes: []string{},
+			})
+			continue
+		}
+
+		repoRole := s.evaluateProvenanceLocked(tenantID, p.ID, trimmedRepo).EffectiveRole
+
+		memberTeams := make(map[string]OrgTeam)
+		for tk, tm := range s.orgTeamMembers {
+			if tk.tenantID == tenantID && tm.PrincipalID == p.ID {
+				if team, ok := s.orgTeams[tenantKey{tenantID, tm.TeamID}]; ok {
+					memberTeams[team.ID] = team
+				}
+			}
+		}
+
+		// Compute effective_org_role(principal, O) for each ancestor org O using ONLY
+		// memberships and org-targeted team bindings on O or O's ancestors (never descendants or repo bindings).
+		orgRoles := make([]OrgScopeRole, 0, len(orgAncestorIDs))
+		for i, scopeOrgID := range orgAncestorIDs {
+			allowed := make(map[string]struct{}, i+1)
+			for _, ancID := range orgAncestorIDs[:i+1] {
+				allowed[ancID] = struct{}{}
+			}
+			eff := RoleNone
+			for ancID := range allowed {
+				if mem, ok := s.orgMemberships[tenantKey{tenantID, ancID + ":" + p.ID}]; ok {
+					if r, err := ParseRole(string(mem.Role)); err == nil {
+						eff = HigherRole(eff, r)
+					}
+				}
+			}
+			for tk, b := range s.teamRoleBindings {
+				if tk.tenantID != tenantID || b.TargetType != TeamTargetTypeOrg || b.TargetID == "" || b.TargetID == OrgWildcardRepo {
+					continue
+				}
+				team, isMember := memberTeams[b.TeamID]
+				if !isMember {
+					continue
+				}
+				if _, teamInScope := allowed[team.OrgID]; !teamInScope {
+					continue
+				}
+				boundOrg, ok := s.resolveOrgByIDOrPathLocked(tenantID, b.TargetID)
+				if !ok {
+					continue
+				}
+				if _, boundInScope := allowed[boundOrg.ID]; !boundInScope {
+					continue
+				}
+				if !isOrgWithinHierarchy(boundOrg, team.OrgID) {
+					continue
+				}
+				if r, err := ParseRole(string(b.Role)); err == nil {
+					eff = HigherRole(eff, r)
+				}
+			}
+			if eff != RoleNone {
+				orgRoles = append(orgRoles, OrgScopeRole{OrgID: scopeOrgID, Role: eff})
+			}
+		}
+
+		// Ancestor-owned team_ids[] only (teams owned by repo's direct org or its ancestors),
+		// sorted deterministically and capped at MaxClaimTeamIDs (128).
+		teamIDs := make([]string, 0)
+		for _, team := range memberTeams {
+			if _, ok := ancestorSet[team.OrgID]; ok {
+				teamIDs = append(teamIDs, team.ID)
+			}
+		}
+		sort.Strings(teamIDs)
+		truncated := false
+		if len(teamIDs) > MaxClaimTeamIDs {
+			teamIDs = teamIDs[:MaxClaimTeamIDs]
+			truncated = true
+		}
+
+		auditScopes := computeAuditViewScopes(orgRoles, repoRole, trimmedRepo, memberTeams, ancestorSet)
+
+		out = append(out, ResolvedPrincipalForRepo{
+			PrincipalID:      p.ID,
+			ActorKind:        inferActorKind(p.ID, p.ActorKind),
+			RepoRole:         repoRole,
+			OrgRoles:         orgRoles,
+			TeamIDs:          teamIDs,
+			TeamIDsTruncated: truncated,
+			AuditViewScopes:  auditScopes,
+		})
+	}
+
+	return orgAncestorIDs, out, nil
+}
+
+func computeAuditViewScopes(
+	orgRoles []OrgScopeRole,
+	repoRole Role,
+	repoID string,
+	memberTeams map[string]OrgTeam,
+	ancestorSet map[string]struct{},
+) []string {
+	seen := make(map[string]struct{})
+	scopes := make([]string, 0)
+	addScope := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			scopes = append(scopes, s)
+		}
+	}
+	for _, or := range orgRoles {
+		if or.Role.Satisfies(RoleAdmin) {
+			addScope(or.OrgID)
+		}
+	}
+	if repoRole.Satisfies(RoleAdmin) && repoID != "" {
+		addScope(repoID)
+	}
+	for _, team := range memberTeams {
+		if _, inAnc := ancestorSet[team.OrgID]; !inAnc {
+			continue
+		}
+		if v, ok := team.Settings["audit_view"].(bool); ok && v {
+			addScope(team.OrgID)
+		}
+	}
+	return scopes
+}
+
+// ExpandTeamMembers resolves each team reference (team ID or "@org/team-slug") and returns
+// its current active members with actor_kind for CODEOWNERS and allowed_team_ids evaluation.
+func (s *MemoryStore) ExpandTeamMembers(_ context.Context, tenantID string, teamIDs []string) ([]ExpandedTeam, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]ExpandedTeam, 0, len(teamIDs))
+	seenTeams := make(map[string]struct{}, len(teamIDs))
+	for _, rawRef := range teamIDs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		team, found := s.resolveTeamByIDOrSlugLocked(tenantID, ref)
+		if !found {
+			continue
+		}
+		if _, dup := seenTeams[team.ID]; dup {
+			continue
+		}
+		seenTeams[team.ID] = struct{}{}
+
+		members := make([]ExpandedTeamMember, 0)
+		for tk, tm := range s.orgTeamMembers {
+			if tk.tenantID != tenantID || tm.TeamID != team.ID {
+				continue
+			}
+			p, ok := s.principals[tenantKey{tenantID, tm.PrincipalID}]
+			if !ok || !p.Active {
+				continue
+			}
+			role := tm.Role
+			if role == "" {
+				role = "member"
+			}
+			members = append(members, ExpandedTeamMember{
+				PrincipalID: p.ID,
+				Username:    p.Username,
+				Email:       p.Email,
+				ActorKind:   inferActorKind(p.ID, p.ActorKind),
+				TeamRole:    role,
+			})
+		}
+		sort.Slice(members, func(i, j int) bool {
+			return members[i].PrincipalID < members[j].PrincipalID
+		})
+		out = append(out, ExpandedTeam{
+			TeamID:  team.ID,
+			OrgID:   team.OrgID,
+			Slug:    team.Slug,
+			Members: members,
+		})
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) resolveTeamByIDOrSlugLocked(tenantID, ref string) (OrgTeam, bool) {
+	if team, ok := s.orgTeams[tenantKey{tenantID, ref}]; ok {
+		return team, true
+	}
+	clean := strings.TrimPrefix(ref, "@")
+	if idx := strings.LastIndex(clean, "/"); idx > 0 && idx < len(clean)-1 {
+		orgPath := strings.ToLower(strings.TrimSpace(clean[:idx]))
+		teamSlug := strings.ToLower(strings.TrimSpace(clean[idx+1:]))
+		if org, ok := s.resolveOrgByIDOrPathLocked(tenantID, orgPath); ok {
+			for tk, team := range s.orgTeams {
+				if tk.tenantID == tenantID && team.OrgID == org.ID && strings.EqualFold(team.Slug, teamSlug) {
+					return team, true
+				}
+			}
+		}
+	}
+	return OrgTeam{}, false
+}
+
+// ResolveSigningKeys finds active principals' GPG keys and signing-enabled SSH keys
+// matching fingerprint, email, and/or principal_id.
+func (s *MemoryStore) ResolveSigningKeys(_ context.Context, tenantID string, req ResolveSigningKeysRequest) ([]ResolvedSigningKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	fp := strings.TrimSpace(req.Fingerprint)
+	fpUpper := strings.ToUpper(fp)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	pid := strings.TrimSpace(req.PrincipalID)
+
+	keys := make([]ResolvedSigningKey, 0)
+
+	for tk, k := range s.gpgKeys {
+		if tk.tenantID != tenantID {
+			continue
+		}
+		if pid != "" && k.PrincipalID != pid {
+			continue
+		}
+		p, ok := s.principals[tenantKey{tenantID, k.PrincipalID}]
+		if !ok || !p.Active {
+			continue
+		}
+		if fp != "" && !strings.EqualFold(k.Fingerprint, fpUpper) && !strings.EqualFold(k.KeyID, fpUpper) {
+			continue
+		}
+		if email != "" && !gpgKeyMatchesEmail(k, p, email) {
+			continue
+		}
+		keys = append(keys, ResolvedSigningKey{
+			ID:                k.ID,
+			Kind:              "gpg",
+			PrincipalID:       p.ID,
+			ActorKind:         inferActorKind(p.ID, p.ActorKind),
+			Fingerprint:       k.Fingerprint,
+			GPGKeyID:          k.KeyID,
+			Algorithm:         k.Algorithm,
+			Emails:            append([]string(nil), k.Emails...),
+			PublicKeyMaterial: k.ArmoredKey,
+			KeyRevEpoch:       p.RevEpoch,
+			CreatedAt:         k.CreatedAt,
+		})
+	}
+
+	for tk, k := range s.sshKeys {
+		if tk.tenantID != tenantID || !k.SigningEnabled {
+			continue
+		}
+		if pid != "" && k.PrincipalID != pid {
+			continue
+		}
+		p, ok := s.principals[tenantKey{tenantID, k.PrincipalID}]
+		if !ok || !p.Active {
+			continue
+		}
+		if fp != "" && k.Fingerprint != fp {
+			continue
+		}
+		if email != "" && !strings.EqualFold(p.Email, email) {
+			continue
+		}
+		var emails []string
+		if p.Email != "" {
+			emails = []string{p.Email}
+		}
+		keys = append(keys, ResolvedSigningKey{
+			ID:                k.ID,
+			Kind:              "ssh",
+			PrincipalID:       p.ID,
+			ActorKind:         inferActorKind(p.ID, p.ActorKind),
+			Fingerprint:       k.Fingerprint,
+			Algorithm:         k.Algorithm,
+			Emails:            emails,
+			PublicKeyMaterial: k.PublicKeyMaterial,
+			KeyRevEpoch:       p.RevEpoch,
+			CreatedAt:         k.CreatedAt,
+		})
+	}
+
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Kind != keys[j].Kind {
+			return keys[i].Kind < keys[j].Kind
+		}
+		return keys[i].ID < keys[j].ID
+	})
+	return keys, nil
+}
+
+func gpgKeyMatchesEmail(k GPGPublicKey, p Principal, emailLower string) bool {
+	for _, e := range k.Emails {
+		if strings.EqualFold(strings.TrimSpace(e), emailLower) {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(p.Email), emailLower)
+}

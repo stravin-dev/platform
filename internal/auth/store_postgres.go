@@ -38,7 +38,8 @@ func (s *PostgresStore) EnsureSchema(ctx context.Context) error {
 ALTER TABLE auth.user_profiles ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE auth.organizations ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE auth.org_teams ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
-ALTER TABLE auth.org_team_members ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';`
+ALTER TABLE auth.org_team_members ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
+ALTER TABLE auth.principals ADD COLUMN IF NOT EXISTS actor_kind TEXT NOT NULL DEFAULT 'human';`
 	if _, err := s.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure auth schema: %w", err)
 	}
@@ -82,11 +83,12 @@ func mapPGError(err error) error {
 }
 
 func (s *PostgresStore) CreatePrincipal(ctx context.Context, p Principal) error {
+	actorKind := inferActorKind(p.ID, p.ActorKind)
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO auth.principals
-			(tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		p.TenantID, p.ID, p.Username, p.Email, p.EmailVerified, p.PasswordHash, p.Active, p.RevEpoch, p.CreatedAt, p.UpdatedAt,
+			(tenant_id, id, username, email, email_verified, actor_kind, password_hash, active, rev_epoch, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		p.TenantID, p.ID, p.Username, p.Email, p.EmailVerified, string(actorKind), p.PasswordHash, p.Active, p.RevEpoch, p.CreatedAt, p.UpdatedAt,
 	)
 	return mapPGError(err)
 }
@@ -94,15 +96,17 @@ func (s *PostgresStore) CreatePrincipal(ctx context.Context, p Principal) error 
 func (s *PostgresStore) GetPrincipalByID(ctx context.Context, tenantID, principalID string) (Principal, error) {
 	var p Principal
 	var pwHash *string
+	var actorKind string
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		SELECT tenant_id, id, username, email, email_verified, actor_kind, password_hash, active, rev_epoch, created_at, updated_at
 		FROM auth.principals
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, principalID,
-	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
+	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &actorKind, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return Principal{}, mapPGError(err)
 	}
+	p.ActorKind = inferActorKind(p.ID, ActorKind(actorKind))
 	if pwHash != nil {
 		p.PasswordHash = *pwHash
 	}
@@ -112,15 +116,17 @@ func (s *PostgresStore) GetPrincipalByID(ctx context.Context, tenantID, principa
 func (s *PostgresStore) GetPrincipalByUsername(ctx context.Context, tenantID, username string) (Principal, error) {
 	var p Principal
 	var pwHash *string
+	var actorKind string
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		SELECT tenant_id, id, username, email, email_verified, actor_kind, password_hash, active, rev_epoch, created_at, updated_at
 		FROM auth.principals
 		WHERE tenant_id = $1 AND username = $2`,
 		tenantID, username,
-	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
+	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &actorKind, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return Principal{}, mapPGError(err)
 	}
+	p.ActorKind = inferActorKind(p.ID, ActorKind(actorKind))
 	if pwHash != nil {
 		p.PasswordHash = *pwHash
 	}
@@ -130,15 +136,17 @@ func (s *PostgresStore) GetPrincipalByUsername(ctx context.Context, tenantID, us
 func (s *PostgresStore) GetPrincipalByEmail(ctx context.Context, tenantID, email string) (Principal, error) {
 	var p Principal
 	var pwHash *string
+	var actorKind string
 	err := s.pool.QueryRow(ctx, `
-		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		SELECT tenant_id, id, username, email, email_verified, actor_kind, password_hash, active, rev_epoch, created_at, updated_at
 		FROM auth.principals
 		WHERE tenant_id = $1 AND email = $2`,
 		tenantID, email,
-	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
+	).Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &actorKind, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return Principal{}, mapPGError(err)
 	}
+	p.ActorKind = inferActorKind(p.ID, ActorKind(actorKind))
 	if pwHash != nil {
 		p.PasswordHash = *pwHash
 	}
@@ -146,11 +154,12 @@ func (s *PostgresStore) GetPrincipalByEmail(ctx context.Context, tenantID, email
 }
 
 func (s *PostgresStore) UpdatePrincipal(ctx context.Context, p Principal) error {
+	actorKind := inferActorKind(p.ID, p.ActorKind)
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE auth.principals
-		SET username = $3, email = $4, email_verified = $5, active = $6, updated_at = $7
+		SET username = $3, email = $4, email_verified = $5, actor_kind = $6, active = $7, updated_at = $8
 		WHERE tenant_id = $1 AND id = $2`,
-		p.TenantID, p.ID, p.Username, p.Email, p.EmailVerified, p.Active, p.UpdatedAt,
+		p.TenantID, p.ID, p.Username, p.Email, p.EmailVerified, string(actorKind), p.Active, p.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -163,7 +172,7 @@ func (s *PostgresStore) UpdatePrincipal(ctx context.Context, p Principal) error 
 
 func (s *PostgresStore) ListPrincipals(ctx context.Context, tenantID string) ([]Principal, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT tenant_id, id, username, email, email_verified, password_hash, active, rev_epoch, created_at, updated_at
+		SELECT tenant_id, id, username, email, email_verified, actor_kind, password_hash, active, rev_epoch, created_at, updated_at
 		FROM auth.principals
 		WHERE tenant_id = $1
 		ORDER BY created_at ASC`,
@@ -178,9 +187,11 @@ func (s *PostgresStore) ListPrincipals(ctx context.Context, tenantID string) ([]
 	for rows.Next() {
 		var p Principal
 		var pwHash *string
-		if err := rows.Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		var actorKind string
+		if err := rows.Scan(&p.TenantID, &p.ID, &p.Username, &p.Email, &p.EmailVerified, &actorKind, &pwHash, &p.Active, &p.RevEpoch, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
+		p.ActorKind = inferActorKind(p.ID, ActorKind(actorKind))
 		if pwHash != nil {
 			p.PasswordHash = *pwHash
 		}
@@ -2539,4 +2550,351 @@ func (s *PostgresStore) ListContributionsDaily(ctx context.Context, tenantID, pr
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ResolvePrincipalsForRepo computes per-scope effective_org_role (for each ancestor org only),
+// repo_role, bounded ancestor-owned team_ids (capped at MaxClaimTeamIDs), actor_kind, and
+// audit_view_scopes per ADR-0007 / platform-auth.md §4.10.
+func (s *PostgresStore) ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
+	trimmedRepo := strings.TrimSpace(repoID)
+	orgAncestorIDs := []string{}
+	ancestorSet := make(map[string]struct{})
+	if orgPrefix, ok := extractRepoOrgPath(trimmedRepo); ok {
+		directOrg, err := s.GetOrganizationByFullPath(ctx, tenantID, orgPrefix)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, nil, err
+		}
+		if err == nil {
+			orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
+			orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
+			orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
+			for _, id := range orgAncestorIDs {
+				ancestorSet[id] = struct{}{}
+			}
+		}
+	}
+
+	if len(principalIDs) == 0 {
+		return orgAncestorIDs, []ResolvedPrincipalForRepo{}, nil
+	}
+
+	repoRoles, err := s.GetEffectiveRolesBatch(ctx, tenantID, principalIDs, trimmedRepo)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	out := make([]ResolvedPrincipalForRepo, 0, len(principalIDs))
+	for _, rawPID := range principalIDs {
+		pid := strings.TrimSpace(rawPID)
+		p, err := s.GetPrincipalByID(ctx, tenantID, pid)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				out = append(out, ResolvedPrincipalForRepo{
+					PrincipalID:     pid,
+					ActorKind:       inferActorKind(pid, ""),
+					RepoRole:        RoleNone,
+					OrgRoles:        []OrgScopeRole{},
+					TeamIDs:         []string{},
+					AuditViewScopes: []string{},
+				})
+				continue
+			}
+			return nil, nil, err
+		}
+		if !p.Active {
+			out = append(out, ResolvedPrincipalForRepo{
+				PrincipalID:     p.ID,
+				ActorKind:       inferActorKind(p.ID, p.ActorKind),
+				RepoRole:        RoleNone,
+				OrgRoles:        []OrgScopeRole{},
+				TeamIDs:         []string{},
+				AuditViewScopes: []string{},
+			})
+			continue
+		}
+
+		orgRoles, err := s.resolveOrgScopeRolesPG(ctx, tenantID, p.ID, orgAncestorIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		teamIDs, truncated, memberTeams, err := s.resolveAncestorTeamsPG(ctx, tenantID, p.ID, orgAncestorIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		repoRole := repoRoles[p.ID]
+		auditScopes := computeAuditViewScopes(orgRoles, repoRole, trimmedRepo, memberTeams, ancestorSet)
+
+		out = append(out, ResolvedPrincipalForRepo{
+			PrincipalID:      p.ID,
+			ActorKind:        inferActorKind(p.ID, p.ActorKind),
+			RepoRole:         repoRole,
+			OrgRoles:         orgRoles,
+			TeamIDs:          teamIDs,
+			TeamIDsTruncated: truncated,
+			AuditViewScopes:  auditScopes,
+		})
+	}
+	return orgAncestorIDs, out, nil
+}
+
+func (s *PostgresStore) resolveOrgScopeRolesPG(ctx context.Context, tenantID, principalID string, orgAncestorIDs []string) ([]OrgScopeRole, error) {
+	orgRoles := make([]OrgScopeRole, 0, len(orgAncestorIDs))
+	for i, scopeOrgID := range orgAncestorIDs {
+		allowedScopeIDs := orgAncestorIDs[:i+1]
+		var maxRank int
+		err := s.pool.QueryRow(ctx, `
+			WITH grants AS (
+				SELECT m.role
+				FROM auth.org_memberships m
+				WHERE m.tenant_id = $1 AND m.principal_id = $2
+				  AND m.org_id = ANY($3)
+				UNION ALL
+				SELECT b.role
+				FROM auth.team_role_bindings b
+				INNER JOIN auth.org_team_members tm
+					ON tm.tenant_id = b.tenant_id AND tm.team_id = b.team_id
+				INNER JOIN auth.org_teams t
+					ON t.tenant_id = b.tenant_id AND t.id = b.team_id
+				INNER JOIN auth.organizations bound_org
+					ON bound_org.tenant_id = b.tenant_id
+				   AND (b.target_id = bound_org.id OR LOWER(b.target_id) = LOWER(bound_org.full_path))
+				   AND (bound_org.id = t.org_id OR t.org_id = ANY(bound_org.ancestor_ids))
+				WHERE b.tenant_id = $1 AND tm.principal_id = $2
+				  AND b.target_type = 'org' AND b.target_id <> $4
+				  AND t.org_id = ANY($3)
+				  AND bound_org.id = ANY($3)
+			)
+			SELECT COALESCE(MAX(
+				CASE LOWER(role)
+					WHEN 'owner' THEN 5
+					WHEN 'admin' THEN 4
+					WHEN 'maintainer' THEN 3
+					WHEN 'write' THEN 2
+					WHEN 'read' THEN 1
+					ELSE 0
+				END
+			), 0)
+			FROM grants`,
+			tenantID, principalID, allowedScopeIDs, OrgWildcardRepo,
+		).Scan(&maxRank)
+		if err != nil {
+			return nil, fmt.Errorf("resolve org scope role %s: %w", scopeOrgID, mapPGError(err))
+		}
+		if r := roleFromRank(maxRank); r != RoleNone {
+			orgRoles = append(orgRoles, OrgScopeRole{OrgID: scopeOrgID, Role: r})
+		}
+	}
+	return orgRoles, nil
+}
+
+func (s *PostgresStore) resolveAncestorTeamsPG(ctx context.Context, tenantID, principalID string, orgAncestorIDs []string) ([]string, bool, map[string]OrgTeam, error) {
+	if len(orgAncestorIDs) == 0 {
+		return []string{}, false, map[string]OrgTeam{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id, t.org_id, t.slug, t.name, t.settings_json
+		FROM auth.org_team_members tm
+		INNER JOIN auth.org_teams t
+			ON t.tenant_id = tm.tenant_id AND t.id = tm.team_id
+		WHERE tm.tenant_id = $1 AND tm.principal_id = $2
+		  AND t.org_id = ANY($3)
+		ORDER BY t.id ASC`,
+		tenantID, principalID, orgAncestorIDs,
+	)
+	if err != nil {
+		return nil, false, nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	teamIDs := make([]string, 0)
+	memberTeams := make(map[string]OrgTeam)
+	for rows.Next() {
+		var t OrgTeam
+		var settingsRaw []byte
+		if err := rows.Scan(&t.ID, &t.OrgID, &t.Slug, &t.Name, &settingsRaw); err != nil {
+			return nil, false, nil, err
+		}
+		t.TenantID = tenantID
+		t.Settings = unmarshalSettingsJSON(settingsRaw)
+		memberTeams[t.ID] = t
+		teamIDs = append(teamIDs, t.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, nil, err
+	}
+	truncated := false
+	if len(teamIDs) > MaxClaimTeamIDs {
+		teamIDs = teamIDs[:MaxClaimTeamIDs]
+		truncated = true
+	}
+	return teamIDs, truncated, memberTeams, nil
+}
+
+// ExpandTeamMembers resolves each team reference (team ID or "@org/team-slug") and returns
+// its current active members with actor_kind for CODEOWNERS and allowed_team_ids evaluation.
+func (s *PostgresStore) ExpandTeamMembers(ctx context.Context, tenantID string, teamIDs []string) ([]ExpandedTeam, error) {
+	out := make([]ExpandedTeam, 0, len(teamIDs))
+	seen := make(map[string]struct{}, len(teamIDs))
+	for _, rawRef := range teamIDs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		team, err := s.resolveTeamRefPG(ctx, tenantID, ref)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if _, dup := seen[team.ID]; dup {
+			continue
+		}
+		seen[team.ID] = struct{}{}
+
+		rows, err := s.pool.Query(ctx, `
+			SELECT p.id, p.username, p.email, p.actor_kind, tm.role
+			FROM auth.org_team_members tm
+			INNER JOIN auth.principals p
+				ON p.tenant_id = tm.tenant_id AND p.id = tm.principal_id AND p.active = TRUE
+			WHERE tm.tenant_id = $1 AND tm.team_id = $2
+			ORDER BY p.id ASC`,
+			tenantID, team.ID,
+		)
+		if err != nil {
+			return nil, mapPGError(err)
+		}
+		members := make([]ExpandedTeamMember, 0)
+		for rows.Next() {
+			var m ExpandedTeamMember
+			var actorKind string
+			if err := rows.Scan(&m.PrincipalID, &m.Username, &m.Email, &actorKind, &m.TeamRole); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			m.ActorKind = inferActorKind(m.PrincipalID, ActorKind(actorKind))
+			if m.TeamRole == "" {
+				m.TeamRole = "member"
+			}
+			members = append(members, m)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+
+		out = append(out, ExpandedTeam{
+			TeamID:  team.ID,
+			OrgID:   team.OrgID,
+			Slug:    team.Slug,
+			Members: members,
+		})
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) resolveTeamRefPG(ctx context.Context, tenantID, ref string) (OrgTeam, error) {
+	team, err := s.GetOrgTeamByID(ctx, tenantID, ref)
+	if err == nil {
+		return team, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return OrgTeam{}, err
+	}
+	clean := strings.TrimPrefix(ref, "@")
+	idx := strings.LastIndex(clean, "/")
+	if idx <= 0 || idx >= len(clean)-1 {
+		return OrgTeam{}, ErrNotFound
+	}
+	orgPath := strings.ToLower(strings.TrimSpace(clean[:idx]))
+	teamSlug := strings.ToLower(strings.TrimSpace(clean[idx+1:]))
+	org, err := s.GetOrganizationByFullPath(ctx, tenantID, orgPath)
+	if err != nil {
+		return OrgTeam{}, err
+	}
+	return s.GetOrgTeamBySlug(ctx, tenantID, org.ID, teamSlug)
+}
+
+// ResolveSigningKeys finds active principals' GPG keys and signing-enabled SSH keys
+// matching fingerprint, email, and/or principal_id.
+func (s *PostgresStore) ResolveSigningKeys(ctx context.Context, tenantID string, req ResolveSigningKeysRequest) ([]ResolvedSigningKey, error) {
+	fp := strings.TrimSpace(req.Fingerprint)
+	fpUpper := strings.ToUpper(fp)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	pid := strings.TrimSpace(req.PrincipalID)
+
+	keys := make([]ResolvedSigningKey, 0)
+
+	gpgRows, err := s.pool.Query(ctx, `
+		SELECT k.id, k.principal_id, p.actor_kind, k.fingerprint, k.key_id, k.algorithm, k.emails, k.armored_key, p.rev_epoch, k.created_at
+		FROM auth.gpg_keys k
+		INNER JOIN auth.principals p
+			ON p.tenant_id = k.tenant_id AND p.id = k.principal_id AND p.active = TRUE
+		WHERE k.tenant_id = $1
+		  AND ($2 = '' OR k.principal_id = $2)
+		  AND ($3 = '' OR UPPER(k.fingerprint) = $3 OR UPPER(k.key_id) = $3)
+		  AND ($4 = '' OR LOWER(p.email) = $4 OR $4 = ANY(k.emails))
+		ORDER BY k.id ASC`,
+		tenantID, pid, fpUpper, email,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	for gpgRows.Next() {
+		var k ResolvedSigningKey
+		var actorKind string
+		if err := gpgRows.Scan(&k.ID, &k.PrincipalID, &actorKind, &k.Fingerprint, &k.GPGKeyID, &k.Algorithm, &k.Emails, &k.PublicKeyMaterial, &k.KeyRevEpoch, &k.CreatedAt); err != nil {
+			gpgRows.Close()
+			return nil, err
+		}
+		k.Kind = "gpg"
+		k.ActorKind = inferActorKind(k.PrincipalID, ActorKind(actorKind))
+		keys = append(keys, k)
+	}
+	if err := gpgRows.Err(); err != nil {
+		gpgRows.Close()
+		return nil, err
+	}
+	gpgRows.Close()
+
+	sshRows, err := s.pool.Query(ctx, `
+		SELECT k.id, k.principal_id, p.actor_kind, k.fingerprint, k.algorithm, p.email, k.public_key_material, p.rev_epoch, k.created_at
+		FROM auth.public_keys k
+		INNER JOIN auth.principals p
+			ON p.tenant_id = k.tenant_id AND p.id = k.principal_id AND p.active = TRUE
+		WHERE k.tenant_id = $1
+		  AND k.signing_enabled = TRUE
+		  AND ($2 = '' OR k.principal_id = $2)
+		  AND ($3 = '' OR k.fingerprint = $3)
+		  AND ($4 = '' OR LOWER(p.email) = $4)
+		ORDER BY k.id ASC`,
+		tenantID, pid, fp, email,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	for sshRows.Next() {
+		var k ResolvedSigningKey
+		var actorKind, pEmail string
+		if err := sshRows.Scan(&k.ID, &k.PrincipalID, &actorKind, &k.Fingerprint, &k.Algorithm, &pEmail, &k.PublicKeyMaterial, &k.KeyRevEpoch, &k.CreatedAt); err != nil {
+			sshRows.Close()
+			return nil, err
+		}
+		k.Kind = "ssh"
+		k.ActorKind = inferActorKind(k.PrincipalID, ActorKind(actorKind))
+		if pEmail != "" {
+			k.Emails = []string{pEmail}
+		}
+		keys = append(keys, k)
+	}
+	if err := sshRows.Err(); err != nil {
+		sshRows.Close()
+		return nil, err
+	}
+	sshRows.Close()
+
+	return keys, nil
 }
