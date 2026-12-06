@@ -318,7 +318,9 @@ describe("PeopleListView (#333)", () => {
     expect(within(peopleCard).queryByText(/View all/i)).not.toBeInTheDocument();
     expect(within(peopleCard).queryByRole("button", { name: /View all/i })).not.toBeInTheDocument();
     expect(within(peopleCard).getByTitle("Alice Chen (@alice)")).toBeInTheDocument();
-    expect(within(peopleCard).getByText(/2 Owners · 1 Maintainers · 2 Teams/)).toBeInTheDocument();
+    expect(
+      within(peopleCard).getByText("2 Owners · 1 Maintainer · 0 Members · 2 Teams"),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Verified Domain/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("people-filter-sidebar")).not.toBeInTheDocument();
     expect(screen.queryByText("dave@acme.dev")).not.toBeInTheDocument();
@@ -334,6 +336,121 @@ describe("PeopleListView (#333)", () => {
     });
     expect(screen.getByTestId("person-member-row-alice")).toBeInTheDocument();
     expect(screen.getByTestId("person-invite-row-inv_1")).toBeInTheDocument();
+  });
+
+  it("reconciles People card role breakdown with header total for standard-member-only orgs (#412)", async () => {
+    const soloMemberOrg: OrganizationView = {
+      ...ACME_ORG,
+      member_count: 1,
+      team_count: 0,
+    };
+    const soloMembers: OrgMemberView[] = [
+      {
+        org_id: "org_acme",
+        principal_id: "u_solo",
+        username: "sam",
+        display_name: "Sam Patel",
+        role: "member",
+        visibility: "public",
+        created_at: "2026-04-01T09:15Z",
+      },
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) return jsonResponse(OWNER_SESSION);
+      if (url.endsWith("/api/v1/orgs/acme")) return jsonResponse(soloMemberOrg);
+      if (url.includes("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: [] });
+      if (url.endsWith("/api/v1/orgs/acme/members")) return jsonResponse({ members: soloMembers });
+      if (url.endsWith("/api/v1/orgs/acme/teams")) return jsonResponse({ teams: [] });
+      if (url.endsWith("/api/v1/orgs/acme/invitations")) return jsonResponse({ invitations: [] });
+      if (url.endsWith("/api/v1/orgs/acme/children")) return jsonResponse({ organizations: [] });
+      if (url.includes("/api/v1/orgs/acme/pulls")) return jsonResponse({ pull_requests: [] });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="acme" initialTab="overview" client={client} />
+      </AuthProvider>,
+    );
+
+    const peopleCard = await screen.findByRole("region", { name: "People" });
+    expect(within(peopleCard).getByText("1")).toBeInTheDocument();
+    expect(
+      within(peopleCard).getByText("0 Owners · 0 Maintainers · 1 Member · 0 Teams"),
+    ).toBeInTheDocument();
+  });
+
+  it("reconciles People card role breakdown with header total for mixed roles (#412)", async () => {
+    const mixedOrg: OrganizationView = {
+      ...ACME_ORG,
+      member_count: 4,
+      team_count: 1,
+    };
+    const mixedMembers: OrgMemberView[] = [
+      {
+        org_id: "org_acme",
+        principal_id: "u_1",
+        username: "alice",
+        display_name: "Alice Chen",
+        role: "owner",
+        visibility: "public",
+        created_at: "2026-01-01T09:15Z",
+      },
+      {
+        org_id: "org_acme",
+        principal_id: "u_2",
+        username: "carol",
+        display_name: "Carol Diaz",
+        role: "maintainer",
+        visibility: "public",
+        created_at: "2026-02-01T09:15Z",
+      },
+      {
+        org_id: "org_acme",
+        principal_id: "u_3",
+        username: "sam",
+        display_name: "Sam Patel",
+        role: "member",
+        visibility: "public",
+        created_at: "2026-03-01T09:15Z",
+      },
+      {
+        org_id: "org_acme",
+        principal_id: "u_4",
+        username: "zoe",
+        display_name: "Zoe Lin",
+        role: "read",
+        visibility: "public",
+        created_at: "2026-04-01T09:15Z",
+      },
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) return jsonResponse(OWNER_SESSION);
+      if (url.endsWith("/api/v1/orgs/acme")) return jsonResponse(mixedOrg);
+      if (url.includes("/api/v1/orgs/acme/repos")) return jsonResponse({ repositories: [] });
+      if (url.endsWith("/api/v1/orgs/acme/members")) return jsonResponse({ members: mixedMembers });
+      if (url.endsWith("/api/v1/orgs/acme/teams")) return jsonResponse({ teams: [] });
+      if (url.endsWith("/api/v1/orgs/acme/invitations")) return jsonResponse({ invitations: [] });
+      if (url.endsWith("/api/v1/orgs/acme/children")) return jsonResponse({ organizations: [] });
+      if (url.includes("/api/v1/orgs/acme/pulls")) return jsonResponse({ pull_requests: [] });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <OrgProfilePage org="acme" initialTab="overview" client={client} />
+      </AuthProvider>,
+    );
+
+    const peopleCard = await screen.findByRole("region", { name: "People" });
+    expect(within(peopleCard).getByText("4")).toBeInTheDocument();
+    expect(
+      within(peopleCard).getByText("1 Owner · 1 Maintainer · 2 Members · 1 Team"),
+    ).toBeInTheDocument();
   });
 });
 
