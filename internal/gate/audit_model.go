@@ -329,6 +329,15 @@ type ColdAuditSink interface {
 	WriteRoutinePass(ctx context.Context, record *RuleEvaluationRecord) error
 }
 
+// AuditChainVerificationUpdate advances a single chain head's incremental verifier cursor (ADR-0007 §4.3).
+type AuditChainVerificationUpdate struct {
+	ChainID          string
+	LastVerifiedSeq  int64
+	LastVerifiedHash string
+	LastVerifiedAt   time.Time
+	LastCheckpointID string
+}
+
 // AuditStore defines tenant-scoped persistence for immutable audit chains, heads, and retention policies.
 type AuditStore interface {
 	AcquireAuditChainLease(ctx context.Context, req AcquireChainLeaseRequest) (*AuditChainHead, error)
@@ -352,9 +361,13 @@ type AuditStore interface {
 	) (*AuditBatchCommitResult, error)
 
 	GetAuditChainHead(ctx context.Context, tenantID, chainID string) (*AuditChainHead, error)
+	ListAuditTenants(ctx context.Context) ([]string, error)
 	ListAuditChainHeads(ctx context.Context, tenantID string, tableName AuditTableName, scopeID string) ([]*AuditChainHead, error)
 	ListRuleEvaluationsByChain(ctx context.Context, tenantID, repoID string, chainPartition int16, afterSeq int64, limit int) ([]*RuleEvaluationRecord, error)
+	ListRuleEvaluationsInRange(ctx context.Context, tenantID, repoID string, chainPartition int16, afterSeq, upToSeq int64, limit int) ([]*RuleEvaluationRecord, error)
 	ListRulesetAuditLogByScope(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq int64, limit int) ([]*RulesetAuditLogRecord, error)
+	ListRulesetAuditLogInRange(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq, upToSeq int64, limit int) ([]*RulesetAuditLogRecord, error)
+	UpdateAuditChainHeadsVerification(ctx context.Context, tenantID string, updates []AuditChainVerificationUpdate) error
 
 	UpsertAuditRetentionPolicy(ctx context.Context, policy *AuditRetentionPolicy) error
 	GetAuditRetentionPolicy(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string) (*AuditRetentionPolicy, error)

@@ -704,6 +704,27 @@ func (s *PostgresStore) GetAuditChainHead(ctx context.Context, tenantID, chainID
 	return scanAuditChainHead(row)
 }
 
+func (s *PostgresStore) ListAuditTenants(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT tenant_id
+		FROM gate.audit_chain_heads
+		ORDER BY tenant_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var tid string
+		if scanErr := rows.Scan(&tid); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, tid)
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) ListAuditChainHeads(ctx context.Context, tenantID string, tableName AuditTableName, scopeID string) ([]*AuditChainHead, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+auditChainHeadCols+`
@@ -731,6 +752,10 @@ func (s *PostgresStore) ListAuditChainHeads(ctx context.Context, tenantID string
 }
 
 func (s *PostgresStore) ListRuleEvaluationsByChain(ctx context.Context, tenantID, repoID string, chainPartition int16, afterSeq int64, limit int) ([]*RuleEvaluationRecord, error) {
+	return s.ListRuleEvaluationsInRange(ctx, tenantID, repoID, chainPartition, afterSeq, 0, limit)
+}
+
+func (s *PostgresStore) ListRuleEvaluationsInRange(ctx context.Context, tenantID, repoID string, chainPartition int16, afterSeq, upToSeq int64, limit int) ([]*RuleEvaluationRecord, error) {
 	if limit <= 0 {
 		limit = 500
 	}
@@ -745,10 +770,14 @@ func (s *PostgresStore) ListRuleEvaluationsByChain(ctx context.Context, tenantID
 			chain_partition, chain_seq, prev_event_hash, event_hash,
 			trace_id, occurred_at, tombstoned_at
 		FROM gate.rule_evaluations
-		WHERE tenant_id = $1 AND repo_id = $2 AND chain_partition = $3 AND chain_seq > $4
+		WHERE tenant_id = $1
+		  AND repo_id = $2
+		  AND chain_partition = $3
+		  AND chain_seq > $4
+		  AND ($5 <= 0 OR chain_seq <= $5)
 		ORDER BY chain_seq ASC
-		LIMIT $5`,
-		tenantID, repoID, chainPartition, afterSeq, limit,
+		LIMIT $6`,
+		tenantID, repoID, chainPartition, afterSeq, upToSeq, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -791,6 +820,10 @@ func (s *PostgresStore) ListRuleEvaluationsByChain(ctx context.Context, tenantID
 }
 
 func (s *PostgresStore) ListRulesetAuditLogByScope(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq int64, limit int) ([]*RulesetAuditLogRecord, error) {
+	return s.ListRulesetAuditLogInRange(ctx, tenantID, scopeType, scopeID, afterSeq, 0, limit)
+}
+
+func (s *PostgresStore) ListRulesetAuditLogInRange(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq, upToSeq int64, limit int) ([]*RulesetAuditLogRecord, error) {
 	if limit <= 0 {
 		limit = 500
 	}
@@ -801,10 +834,14 @@ func (s *PostgresStore) ListRulesetAuditLogByScope(ctx context.Context, tenantID
 			before_json, after_json, policy_version, bundle_sha256, dedup_id,
 			chain_seq, prev_event_hash, event_hash, trace_id, occurred_at, tombstoned_at
 		FROM gate.ruleset_audit_log
-		WHERE tenant_id = $1 AND scope_type = $2 AND scope_id = $3 AND chain_seq > $4
+		WHERE tenant_id = $1
+		  AND scope_type = $2
+		  AND scope_id = $3
+		  AND chain_seq > $4
+		  AND ($5 <= 0 OR chain_seq <= $5)
 		ORDER BY chain_seq ASC
-		LIMIT $5`,
-		tenantID, string(scopeType), scopeID, afterSeq, limit,
+		LIMIT $6`,
+		tenantID, string(scopeType), scopeID, afterSeq, upToSeq, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -838,6 +875,45 @@ func (s *PostgresStore) ListRulesetAuditLogByScope(ctx context.Context, tenantID
 		out = append(out, &r)
 	}
 	return out, rows.Err()
+}
+
+// UpdateAuditChainHeadsVerification advances last_verified_seq, last_verified_hash, last_verified_at,
+// and last_checkpoint_id across multiple chains in ONE batched UNNEST SQL statement (zero N+1).
+func (s *PostgresStore) UpdateAuditChainHeadsVerification(ctx context.Context, tenantID string, updates []AuditChainVerificationUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	ids := make([]string, len(updates))
+	seqs := make([]int64, len(updates))
+	hashes := make([]string, len(updates))
+	verifiedAts := make([]time.Time, len(updates))
+	checkpointIDs := make([]string, len(updates))
+	for i, u := range updates {
+		ts := u.LastVerifiedAt.UTC()
+		if ts.IsZero() {
+			ts = time.Now().UTC()
+		}
+		ids[i] = u.ChainID
+		seqs[i] = u.LastVerifiedSeq
+		hashes[i] = u.LastVerifiedHash
+		verifiedAts[i] = ts
+		checkpointIDs[i] = u.LastCheckpointID
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE gate.audit_chain_heads AS h
+		SET last_verified_seq = v.last_verified_seq,
+		    last_verified_hash = v.last_verified_hash,
+		    last_verified_at = v.last_verified_at,
+		    last_checkpoint_id = v.last_checkpoint_id,
+		    updated_at = v.last_verified_at
+		FROM UNNEST($2::text[], $3::bigint[], $4::text[], $5::timestamptz[], $6::text[])
+		  AS v(id, last_verified_seq, last_verified_hash, last_verified_at, last_checkpoint_id)
+		WHERE h.tenant_id = $1
+		  AND h.id = v.id
+		  AND h.last_verified_seq <= v.last_verified_seq`,
+		tenantID, ids, seqs, hashes, verifiedAts, checkpointIDs,
+	)
+	return err
 }
 
 func (s *PostgresStore) UpsertAuditRetentionPolicy(ctx context.Context, p *AuditRetentionPolicy) error {

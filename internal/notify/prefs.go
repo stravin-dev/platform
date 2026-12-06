@@ -83,9 +83,23 @@ func IsWithinQuietHours(qh QuietHours, now time.Time) bool {
 	return curMin >= startMin || curMin < endMin
 }
 
-// ShouldBypassQuietHours reports whether a critical security alert bypasses quiet hours.
+// IsHighPriorityTrigger reports whether triggerType is a high-priority security or governance alert
+// that bypasses digest batching, mute filters, and (when allowed) quiet hours (ADR-0007 §4.6).
+func IsHighPriorityTrigger(triggerType string) bool {
+	switch strings.TrimSpace(triggerType) {
+	case "auth.security_alert",
+		"gate.rule.bypassed",
+		"gate.ruleset.enforcement_downgraded",
+		"gate.audit.verification_failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// ShouldBypassQuietHours reports whether a critical security or governance alert bypasses quiet hours.
 func ShouldBypassQuietHours(qh QuietHours, triggerType string) bool {
-	return qh.AllowSecurityAlerts && triggerType == "auth.security_alert"
+	return qh.AllowSecurityAlerts && IsHighPriorityTrigger(triggerType)
 }
 
 // ShouldDeferExternal determines whether external channel delivery should be deferred
@@ -94,7 +108,7 @@ func ShouldDeferExternal(prefs Preferences, triggerType string, now time.Time) (
 	if IsWithinQuietHours(prefs.QuietHours, now) && !ShouldBypassQuietHours(prefs.QuietHours, triggerType) {
 		return true, ChannelDeliveryStatusHeldQuietHours
 	}
-	if triggerType == "auth.security_alert" {
+	if IsHighPriorityTrigger(triggerType) {
 		return false, ""
 	}
 	if prefs.DigestCadence == DigestCadenceHourly || prefs.DigestCadence == DigestCadenceDaily {

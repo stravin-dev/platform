@@ -22,15 +22,17 @@ const (
 
 // AuditAppenderConfig configures the asynchronous batched single-writer audit appender (ADR-0007 §4.3).
 type AuditAppenderConfig struct {
-	LeaseOwner    string
-	LeaseTTL      time.Duration
-	MaxBatchSize  int
-	FlushInterval time.Duration
-	MaxRetries    int
-	QueueSize     int
-	ColdSink      ColdAuditSink
-	Logger        *slog.Logger
-	Now           func() time.Time
+	LeaseOwner     string
+	LeaseTTL       time.Duration
+	MaxBatchSize   int
+	FlushInterval  time.Duration
+	MaxRetries     int
+	QueueSize      int
+	ColdSink       ColdAuditSink
+	Events         *GateEventPublisher
+	OwnersResolver ScopeOwnersResolver
+	Logger         *slog.Logger
+	Now            func() time.Time
 }
 
 type evalWorkItem struct {
@@ -61,16 +63,18 @@ type configChainWorker struct {
 // BEFORE computing SHA-256 chain links, re-links cleanly on retry conflict, and invokes
 // per-message commit callbacks (JetStream ACK) ONLY AFTER the Postgres transaction commits.
 type AuditAppender struct {
-	store         AuditStore
-	leaseOwner    string
-	leaseTTL      time.Duration
-	maxBatchSize  int
-	flushInterval time.Duration
-	maxRetries    int
-	queueSize     int
-	coldSink      ColdAuditSink
-	logger        *slog.Logger
-	now           func() time.Time
+	store          AuditStore
+	leaseOwner     string
+	leaseTTL       time.Duration
+	maxBatchSize   int
+	flushInterval  time.Duration
+	maxRetries     int
+	queueSize      int
+	coldSink       ColdAuditSink
+	events         *GateEventPublisher
+	ownersResolver ScopeOwnersResolver
+	logger         *slog.Logger
+	now            func() time.Time
 
 	mu            sync.Mutex
 	closed        bool
@@ -124,20 +128,22 @@ func NewAuditAppender(store AuditStore, cfg AuditAppenderConfig) *AuditAppender 
 	runCtx, runCancel := context.WithCancel(context.Background())
 
 	return &AuditAppender{
-		store:         store,
-		leaseOwner:    owner,
-		leaseTTL:      leaseTTL,
-		maxBatchSize:  maxBatch,
-		flushInterval: flushInterval,
-		maxRetries:    maxRetries,
-		queueSize:     queueSize,
-		coldSink:      cfg.ColdSink,
-		logger:        logger,
-		now:           nowFn,
-		runCtx:        runCtx,
-		runCancel:     runCancel,
-		evalWorkers:   make(map[string]*evalChainWorker),
-		configWorkers: make(map[string]*configChainWorker),
+		store:          store,
+		leaseOwner:     owner,
+		leaseTTL:       leaseTTL,
+		maxBatchSize:   maxBatch,
+		flushInterval:  flushInterval,
+		maxRetries:     maxRetries,
+		queueSize:      queueSize,
+		coldSink:       cfg.ColdSink,
+		events:         cfg.Events,
+		ownersResolver: cfg.OwnersResolver,
+		logger:         logger,
+		now:            nowFn,
+		runCtx:         runCtx,
+		runCancel:      runCancel,
+		evalWorkers:    make(map[string]*evalChainWorker),
+		configWorkers:  make(map[string]*configChainWorker),
 	}
 }
 
@@ -550,15 +556,24 @@ func (a *AuditAppender) commitEvalBatchWithRetry(chain AuditChainKey, leaseToken
 			}
 		}
 
+		var committed []*RuleEvaluationRecord
 		_, err := a.store.CommitRuleEvaluationBatch(
 			a.runCtx,
 			chain,
 			a.leaseOwner,
 			*leaseToken,
 			candidates,
-			LinkRuleEvaluationBatch,
+			func(head *AuditChainHead, newCandidates []*RuleEvaluationRecord) ([]*RuleEvaluationRecord, error) {
+				linked, linkErr := LinkRuleEvaluationBatch(head, newCandidates)
+				if linkErr != nil {
+					return nil, linkErr
+				}
+				committed = linked
+				return linked, nil
+			},
 		)
 		if err == nil {
+			a.emitCommittedEvalEvents(committed)
 			return nil
 		}
 		lastErr = err
@@ -570,6 +585,43 @@ func (a *AuditAppender) commitEvalBatchWithRetry(chain AuditChainKey, leaseToken
 		return err
 	}
 	return fmt.Errorf("commit eval batch after %d attempts: %w", a.maxRetries, lastErr)
+}
+
+func (a *AuditAppender) emitCommittedEvalEvents(records []*RuleEvaluationRecord) {
+	if a.events == nil || len(records) == 0 {
+		return
+	}
+	for _, rec := range records {
+		if rec == nil {
+			continue
+		}
+		evalPayload := buildRuleEvaluatedPayload(rec)
+		if err := a.events.Publish(a.runCtx, EventRuleEvaluated, "evt_eval_"+rec.ID, rec.TenantID, rec.RepoID, rec.ActorID, evalPayload); err != nil {
+			a.logger.Warn("failed to publish rule.evaluated event", "tenant_id", rec.TenantID, "eval_id", rec.ID, "err", err)
+		}
+
+		bypassed, exempted := extractBypassAndExemptSummaries(rec)
+		if rec.BypassUsed || rec.EnforcedResult == AuditEnforcedBypassed || len(bypassed) > 0 {
+			var owners []string
+			if a.ownersResolver != nil {
+				owners = a.ownersResolver(a.runCtx, rec.TenantID, RulesetScopeRepo, rec.RepoID)
+			}
+			bypassPayload := buildRuleBypassedPayload(rec, bypassed, owners)
+			if err := a.events.Publish(a.runCtx, EventRuleBypassed, "evt_bypass_"+rec.ID, rec.TenantID, rec.RepoID, rec.ActorID, bypassPayload); err != nil {
+				a.logger.Warn("failed to publish rule.bypassed event", "tenant_id", rec.TenantID, "eval_id", rec.ID, "err", err)
+			}
+		}
+		if rec.ExemptUsed || rec.EnforcedResult == AuditEnforcedExempt || len(exempted) > 0 {
+			var owners []string
+			if a.ownersResolver != nil {
+				owners = a.ownersResolver(a.runCtx, rec.TenantID, RulesetScopeRepo, rec.RepoID)
+			}
+			exemptPayload := buildRuleExemptedPayload(rec, exempted, owners)
+			if err := a.events.Publish(a.runCtx, EventRuleExempted, "evt_exempt_"+rec.ID, rec.TenantID, rec.RepoID, rec.ActorID, exemptPayload); err != nil {
+				a.logger.Warn("failed to publish rule.exempted event", "tenant_id", rec.TenantID, "eval_id", rec.ID, "err", err)
+			}
+		}
+	}
 }
 
 func (a *AuditAppender) runConfigWorker(w *configChainWorker) {

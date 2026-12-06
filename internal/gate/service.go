@@ -144,6 +144,11 @@ func WithConfigAuditSink(sink ConfigAuditSink) ServiceOption {
 	return func(s *Service) { s.configAuditSink = sink }
 }
 
+// WithScopeOwnersResolver injects a resolver returning scope owner/admin principal IDs for high-priority alerts.
+func WithScopeOwnersResolver(r ScopeOwnersResolver) ServiceOption {
+	return func(s *Service) { s.ownersResolver = r }
+}
+
 // WithPreLandHeadCheck injects an optional pre-land head_oid re-check hook (used for deterministic concurrency testing).
 func WithPreLandHeadCheck(fn func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)) ServiceOption {
 	return func(s *Service) { s.preLandHeadCheck = fn }
@@ -195,6 +200,7 @@ type Service struct {
 	jwks             *JWKSManager
 	auditSink        TerminalAuditSink
 	configAuditSink  ConfigAuditSink
+	ownersResolver   ScopeOwnersResolver
 	preLandHeadCheck func(ctx context.Context, tenantID, repoID string, items []BatchEligibilityRequestItem) (bool, error)
 	orch             QueueOrchestrator
 	events           *GateEventPublisher

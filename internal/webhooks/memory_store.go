@@ -132,8 +132,18 @@ func (m *MemoryStore) MatchEndpoints(_ context.Context, tenantID, repoID, eventT
 }
 
 func matchesEventType(subscribed []string, eventType string) bool {
+	optIn := IsOptInEvent(eventType)
 	for _, ev := range subscribed {
-		if ev == "*" || ev == eventType {
+		if ev == eventType {
+			return true
+		}
+		if optIn {
+			continue
+		}
+		if ev == "*" {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(ev, ".*"); ok && strings.HasPrefix(eventType, prefix+".") {
 			return true
 		}
 	}

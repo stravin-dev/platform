@@ -29,6 +29,14 @@ const (
 	EventBatchUpdated  = "gate.batch.updated"
 	EventEntryMerged   = "gate.entry.merged"
 	EventEntryEvicted  = "gate.entry.evicted"
+
+	// Compliance audit & ruleset governance events (ADR-0007 §4.2, §4.3, §4.6 / platform#438).
+	EventRuleEvaluated                = "gate.rule.evaluated"
+	EventRuleBypassed                 = "gate.rule.bypassed"
+	EventRuleExempted                 = "gate.rule.exempted"
+	EventRulesetEnforcementDowngraded = "gate.ruleset.enforcement_downgraded"
+	EventAuditVerificationFailed      = "gate.audit.verification_failed"
+	EventAuditCheckpoint              = "gate.audit.checkpoint"
 )
 
 // GateEventPublisher publishes STRAVIN_GATE domain events via pkg/events.Publisher
@@ -42,7 +50,8 @@ func NewGateEventPublisher(pub events.Publisher) *GateEventPublisher {
 	return &GateEventPublisher{pub: pub}
 }
 
-// Publish emits an envelope on stravin.gate.<tenant_id>.<repo_id>.<suffix>.
+// Publish emits an envelope on stravin.gate.<tenant_id>.<scope_or_repo>.<suffix>.
+// When repoID is empty (tenant-wide audit events), "_" is used as the NATS subject token.
 func (p *GateEventPublisher) Publish(ctx context.Context, eventType, eventID, tenantID, repoID, actorID string, payload any) error {
 	if p == nil || p.pub == nil {
 		return nil
@@ -52,7 +61,11 @@ func (p *GateEventPublisher) Publish(ctx context.Context, eventType, eventID, te
 		return fmt.Errorf("marshal %s payload: %w", eventType, err)
 	}
 	suffix := strings.TrimPrefix(eventType, "gate.")
-	subject := fmt.Sprintf("stravin.gate.%s.%s.%s", tenantID, repoID, suffix)
+	subjectScope := strings.TrimSpace(repoID)
+	if subjectScope == "" {
+		subjectScope = "_"
+	}
+	subject := fmt.Sprintf("stravin.gate.%s.%s.%s", tenantID, subjectScope, suffix)
 	env := events.Envelope{
 		EventID:    eventID,
 		EventType:  eventType,

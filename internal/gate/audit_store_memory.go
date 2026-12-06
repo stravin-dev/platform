@@ -311,6 +311,25 @@ func (s *MemoryStore) GetAuditChainHead(_ context.Context, tenantID, chainID str
 	return cloneAuditChainHead(head), nil
 }
 
+func (s *MemoryStore) ListAuditTenants(_ context.Context) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, h := range s.auditChainHeads {
+		if h.TenantID == "" {
+			continue
+		}
+		if _, ok := seen[h.TenantID]; ok {
+			continue
+		}
+		seen[h.TenantID] = struct{}{}
+		out = append(out, h.TenantID)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (s *MemoryStore) ListAuditChainHeads(_ context.Context, tenantID string, tableName AuditTableName, scopeID string) ([]*AuditChainHead, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -334,35 +353,78 @@ func (s *MemoryStore) ListAuditChainHeads(_ context.Context, tenantID string, ta
 }
 
 func (s *MemoryStore) ListRuleEvaluationsByChain(_ context.Context, tenantID, repoID string, chainPartition int16, afterSeq int64, limit int) ([]*RuleEvaluationRecord, error) {
+	return s.ListRuleEvaluationsInRange(context.Background(), tenantID, repoID, chainPartition, afterSeq, 0, limit)
+}
+
+func (s *MemoryStore) ListRuleEvaluationsInRange(_ context.Context, tenantID, repoID string, chainPartition int16, afterSeq, upToSeq int64, limit int) ([]*RuleEvaluationRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows := s.ruleEvaluations[entityKey(tenantID, EvalChainID(repoID, chainPartition))]
 	var out []*RuleEvaluationRecord
 	for _, r := range rows {
-		if r.ChainSeq > afterSeq {
-			out = append(out, cloneRuleEvaluation(r))
-			if limit > 0 && len(out) >= limit {
-				break
-			}
+		if r.ChainSeq <= afterSeq {
+			continue
+		}
+		if upToSeq > 0 && r.ChainSeq > upToSeq {
+			break
+		}
+		out = append(out, cloneRuleEvaluation(r))
+		if limit > 0 && len(out) >= limit {
+			break
 		}
 	}
 	return out, nil
 }
 
 func (s *MemoryStore) ListRulesetAuditLogByScope(_ context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq int64, limit int) ([]*RulesetAuditLogRecord, error) {
+	return s.ListRulesetAuditLogInRange(context.Background(), tenantID, scopeType, scopeID, afterSeq, 0, limit)
+}
+
+func (s *MemoryStore) ListRulesetAuditLogInRange(_ context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq, upToSeq int64, limit int) ([]*RulesetAuditLogRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows := s.rulesetAuditLogs[entityKey(tenantID, ConfigChainID(scopeType, scopeID))]
 	var out []*RulesetAuditLogRecord
 	for _, r := range rows {
-		if r.ChainSeq > afterSeq {
-			out = append(out, cloneRulesetAuditLog(r))
-			if limit > 0 && len(out) >= limit {
-				break
-			}
+		if r.ChainSeq <= afterSeq {
+			continue
+		}
+		if upToSeq > 0 && r.ChainSeq > upToSeq {
+			break
+		}
+		out = append(out, cloneRulesetAuditLog(r))
+		if limit > 0 && len(out) >= limit {
+			break
 		}
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) UpdateAuditChainHeadsVerification(_ context.Context, tenantID string, updates []AuditChainVerificationUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range updates {
+		head, ok := s.auditChainHeads[entityKey(tenantID, u.ChainID)]
+		if !ok {
+			continue
+		}
+		if u.LastVerifiedSeq < head.LastVerifiedSeq {
+			continue
+		}
+		verifiedAt := u.LastVerifiedAt.UTC()
+		if verifiedAt.IsZero() {
+			verifiedAt = time.Now().UTC()
+		}
+		head.LastVerifiedSeq = u.LastVerifiedSeq
+		head.LastVerifiedHash = u.LastVerifiedHash
+		head.LastVerifiedAt = &verifiedAt
+		head.LastCheckpointID = u.LastCheckpointID
+		head.UpdatedAt = verifiedAt
+	}
+	return nil
 }
 
 func (s *MemoryStore) UpsertAuditRetentionPolicy(_ context.Context, policy *AuditRetentionPolicy) error {

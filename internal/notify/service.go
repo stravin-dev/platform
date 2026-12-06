@@ -587,7 +587,7 @@ func (s *Service) recordDelivery(ctx context.Context, item InboxItem, ch Channel
 }
 
 func shouldNotifyForLevel(level NotificationLevel, ev NotificationEvent, principalID string) bool {
-	if ev.TriggerType == "auth.security_alert" {
+	if IsHighPriorityTrigger(ev.TriggerType) {
 		return true
 	}
 	switch level {

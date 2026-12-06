@@ -353,7 +353,11 @@ func (s *Service) FanOutEvent(ctx context.Context, env events.Envelope) ([]Deliv
 	if strings.TrimSpace(env.TenantID) == "" || strings.TrimSpace(env.EventType) == "" {
 		return nil, fmt.Errorf("%w: tenant_id and event_type are required", ErrInvalidArgument)
 	}
-	endpoints, err := s.store.MatchEndpoints(ctx, env.TenantID, env.RepoID, env.EventType)
+	matchRepo := strings.TrimSpace(env.RepoID)
+	if matchRepo == "" || matchRepo == "_" {
+		matchRepo = "*"
+	}
+	endpoints, err := s.store.MatchEndpoints(ctx, env.TenantID, matchRepo, env.EventType)
 	if err != nil {
 		return nil, err
 	}
@@ -535,6 +539,7 @@ func (s *Service) deliverRawPayload(ctx context.Context, ep Endpoint, eventID, e
 			"X-Stravin-Event":          eventType,
 			"X-Stravin-Event-ID":       eventID,
 			"X-Stravin-Delivery":       deliveryID,
+			"X-Stravin-Priority":       EventPriority(eventType),
 			"X-Stravin-Timestamp":      ts,
 			"X-Stravin-Schema-Version": "1.0",
 			"X-Stravin-Signature-256":  sig,
