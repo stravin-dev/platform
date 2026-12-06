@@ -52,12 +52,15 @@ type Store interface {
 	RevokePAT(ctx context.Context, tenantID, tokenID string, revokedAt time.Time) error
 	RevokeAllPrincipalPATs(ctx context.Context, tenantID, principalID string, revokedAt time.Time) error
 
-	// Coarse RBAC Role Bindings
+	// Coarse RBAC Role Bindings & Ruleset Principal Context (ADR-0007)
 	UpsertRoleBinding(ctx context.Context, b RoleBinding) error
 	DeleteRoleBinding(ctx context.Context, tenantID, principalID, repoID string) error
 	GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error)
 	GetEffectiveRolesBatch(ctx context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error)
 	GetPermissionProvenance(ctx context.Context, tenantID, principalID, target string) (PermissionProvenance, error)
+	ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error)
+	ExpandTeamMembers(ctx context.Context, tenantID string, teamIDs []string) ([]ExpandedTeam, error)
+	ResolveSigningKeys(ctx context.Context, tenantID string, req ResolveSigningKeysRequest) ([]ResolvedSigningKey, error)
 
 	// Enterprise SSO Providers, Auth States & External Identities
 	UpsertSSOProvider(ctx context.Context, p SSOProvider) error

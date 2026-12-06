@@ -18,6 +18,12 @@ const (
 	ValkeyJTIKeyPrefix = "auth:jti:revoked:"
 	// ValkeyRevEpochPrefix matches platform-auth.md §6: auth:rev_epoch:{tenant_id}:{principal_id}.
 	ValkeyRevEpochPrefix = "auth:rev_epoch:"
+	// ValkeyClaimsEpochPrefix matches ADR-0007 §5.1 / platform-auth.md §6:
+	// auth:claims_epoch:{tenant_id}:{principal_id}.
+	ValkeyClaimsEpochPrefix = "auth:claims_epoch:"
+	// ValkeyClaimsCachePrefix matches ADR-0007 §5.1 / platform-auth.md §4.10:
+	// auth:claims:{tenant_id}:{principal_id}:{claims_epoch}:{repo_id}.
+	ValkeyClaimsCachePrefix = "auth:claims:"
 
 	defaultValkeyDialTimeout = 200 * time.Millisecond
 	defaultValkeyOpTimeout   = 100 * time.Millisecond
@@ -25,12 +31,14 @@ const (
 )
 
 // RevocationStore is the GoF Strategy interface for writing and querying the
-// low-latency Valkey jti deny-list and principal revocation epoch.
+// low-latency Valkey jti deny-list, principal revocation epoch, and O(1) claims_epoch.
 type RevocationStore interface {
 	RevokeJTI(ctx context.Context, tenantID, jti string, ttl time.Duration) error
 	IsJTIRevoked(ctx context.Context, tenantID, jti string) (bool, error)
 	SetRevocationEpoch(ctx context.Context, tenantID, principalID string, epoch int64) error
 	GetRevocationEpoch(ctx context.Context, tenantID, principalID string) (int64, error)
+	IncrementClaimsEpoch(ctx context.Context, tenantID, principalID string) (int64, error)
+	GetClaimsEpoch(ctx context.Context, tenantID, principalID string) (int64, error)
 }
 
 // ValkeyJTIKey returns the canonical Valkey key read by stravin-edge.
@@ -41,6 +49,17 @@ func ValkeyJTIKey(tenantID, jti string) string {
 // ValkeyRevEpochKey returns the canonical Valkey key for a principal's revocation epoch.
 func ValkeyRevEpochKey(tenantID, principalID string) string {
 	return ValkeyRevEpochPrefix + tenantID + ":" + principalID
+}
+
+// ValkeyClaimsEpochKey returns the canonical Valkey key for a principal's O(1) claims invalidation epoch.
+func ValkeyClaimsEpochKey(tenantID, principalID string) string {
+	return ValkeyClaimsEpochPrefix + tenantID + ":" + principalID
+}
+
+// ValkeyClaimsCacheKey returns the versioned edge claims cache key per ADR-0007 §5.1:
+// auth:claims:{tenant_id}:{principal_id}:{claims_epoch}:{repo_id}.
+func ValkeyClaimsCacheKey(tenantID, principalID string, claimsEpoch int64, repoID string) string {
+	return ValkeyClaimsCachePrefix + tenantID + ":" + principalID + ":" + strconv.FormatInt(claimsEpoch, 10) + ":" + repoID
 }
 
 // ValkeyRevocationConfig configures a pooled RESP2 ValkeyRevocationStore.
@@ -162,6 +181,42 @@ func (s *ValkeyRevocationStore) GetRevocationEpoch(ctx context.Context, tenantID
 		return 0, fmt.Errorf("%w: tenant_id and principal_id are required", ErrInvalidInput)
 	}
 	resp, err := s.execCommand(ctx, "GET", ValkeyRevEpochKey(tenantID, principalID))
+	if err != nil {
+		return 0, err
+	}
+	if resp == nil {
+		return 0, nil
+	}
+	str, ok := resp.(string)
+	if !ok {
+		return 0, fmt.Errorf("unexpected valkey GET response %T", resp)
+	}
+	return strconv.ParseInt(str, 10, 64)
+}
+
+// IncrementClaimsEpoch atomically runs INCR auth:claims_epoch:{tenant_id}:{principal_id}
+// in Valkey, orphaning every repo claims cache entry for that principal in O(1).
+func (s *ValkeyRevocationStore) IncrementClaimsEpoch(ctx context.Context, tenantID, principalID string) (int64, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(principalID) == "" {
+		return 0, fmt.Errorf("%w: tenant_id and principal_id are required", ErrInvalidInput)
+	}
+	resp, err := s.execCommand(ctx, "INCR", ValkeyClaimsEpochKey(tenantID, principalID))
+	if err != nil {
+		return 0, err
+	}
+	n, ok := resp.(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected valkey INCR response %T", resp)
+	}
+	return n, nil
+}
+
+// GetClaimsEpoch reads GET auth:claims_epoch:{tenant_id}:{principal_id} from Valkey (0 if unset).
+func (s *ValkeyRevocationStore) GetClaimsEpoch(ctx context.Context, tenantID, principalID string) (int64, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(principalID) == "" {
+		return 0, fmt.Errorf("%w: tenant_id and principal_id are required", ErrInvalidInput)
+	}
+	resp, err := s.execCommand(ctx, "GET", ValkeyClaimsEpochKey(tenantID, principalID))
 	if err != nil {
 		return 0, err
 	}
@@ -298,10 +353,11 @@ func readRESPReply(br *bufio.Reader) (any, error) {
 // MemoryRevocationStore is an in-memory RevocationStore with TTL expiration
 // for unit tests and local standalone runs without Valkey.
 type MemoryRevocationStore struct {
-	mu     sync.RWMutex
-	now    func() time.Time
-	jtis   map[string]time.Time
-	epochs map[string]int64
+	mu           sync.RWMutex
+	now          func() time.Time
+	jtis         map[string]time.Time
+	epochs       map[string]int64
+	claimsEpochs map[string]int64
 }
 
 var _ RevocationStore = (*MemoryRevocationStore)(nil)
@@ -312,9 +368,10 @@ func NewMemoryRevocationStore(nowFn func() time.Time) *MemoryRevocationStore {
 		nowFn = time.Now
 	}
 	return &MemoryRevocationStore{
-		now:    nowFn,
-		jtis:   make(map[string]time.Time),
-		epochs: make(map[string]int64),
+		now:          nowFn,
+		jtis:         make(map[string]time.Time),
+		epochs:       make(map[string]int64),
+		claimsEpochs: make(map[string]int64),
 	}
 }
 
@@ -363,4 +420,26 @@ func (m *MemoryRevocationStore) GetRevocationEpoch(_ context.Context, tenantID, 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.epochs[ValkeyRevEpochKey(tenantID, principalID)], nil
+}
+
+// IncrementClaimsEpoch atomically increments the principal's claims_epoch counter.
+func (m *MemoryRevocationStore) IncrementClaimsEpoch(_ context.Context, tenantID, principalID string) (int64, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(principalID) == "" {
+		return 0, fmt.Errorf("%w: tenant_id and principal_id are required", ErrInvalidInput)
+	}
+	key := ValkeyClaimsEpochKey(tenantID, principalID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.claimsEpochs[key]++
+	return m.claimsEpochs[key], nil
+}
+
+// GetClaimsEpoch reads the principal's claims_epoch counter (0 if unset).
+func (m *MemoryRevocationStore) GetClaimsEpoch(_ context.Context, tenantID, principalID string) (int64, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(principalID) == "" {
+		return 0, fmt.Errorf("%w: tenant_id and principal_id are required", ErrInvalidInput)
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.claimsEpochs[ValkeyClaimsEpochKey(tenantID, principalID)], nil
 }

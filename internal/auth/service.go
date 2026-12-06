@@ -150,11 +150,12 @@ func (s *Service) JWKS() *JWKSManager { return s.jwks }
 
 // CreatePrincipalRequest creates a new local tenant-scoped principal.
 type CreatePrincipalRequest struct {
-	Username      string `json:"username"`
-	DisplayName   string `json:"display_name,omitempty"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
-	Password      string `json:"password,omitempty"`
+	Username      string    `json:"username"`
+	DisplayName   string    `json:"display_name,omitempty"`
+	Email         string    `json:"email"`
+	EmailVerified bool      `json:"email_verified"`
+	ActorKind     ActorKind `json:"actor_kind,omitempty"`
+	Password      string    `json:"password,omitempty"`
 }
 
 // CreatePrincipal creates a local principal, hashing any provided password with Argon2id,
@@ -171,6 +172,10 @@ func (s *Service) CreatePrincipal(ctx context.Context, req CreatePrincipalReques
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if username == "" || email == "" || !strings.Contains(email, "@") {
 		return Principal{}, fmt.Errorf("%w: username and valid email are required", ErrInvalidInput)
+	}
+	actorKind, err := ParseActorKind(string(req.ActorKind))
+	if err != nil {
+		return Principal{}, err
 	}
 	personalSlug := strings.ToLower(username)
 	if _, err := s.store.GetOrganizationBySlug(ctx, tenantID, personalSlug); err == nil {
@@ -193,11 +198,12 @@ func (s *Service) CreatePrincipal(ctx context.Context, req CreatePrincipalReques
 	}
 	now := s.now().UTC()
 	p := Principal{
-		ID:            "usr_" + rawID,
+		ID:            principalIDPrefix(actorKind) + rawID,
 		TenantID:      tenantID,
 		Username:      username,
 		Email:         email,
 		EmailVerified: req.EmailVerified,
+		ActorKind:     actorKind,
 		PasswordHash:  pwHash,
 		Active:        true,
 		RevEpoch:      0,
@@ -602,13 +608,31 @@ func (s *Service) GetSSHKeyByID(ctx context.Context, keyID string) (SSHPublicKey
 	return s.store.GetSSHKeyByID(ctx, tenantID, strings.TrimSpace(keyID))
 }
 
-// DeleteSSHKey removes an SSH public key from the tenant.
+// DeleteSSHKey removes an SSH public key from the tenant and emits ssh_signing_key.revoked
+// when the deleted key was enabled for commit/tag signing (ADR-0007 §5.3).
 func (s *Service) DeleteSSHKey(ctx context.Context, keyID string) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return err
 	}
-	return s.store.DeleteSSHKey(ctx, tenantID, strings.TrimSpace(keyID))
+	trimmedID := strings.TrimSpace(keyID)
+	key, err := s.store.GetSSHKeyByID(ctx, tenantID, trimmedID)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteSSHKey(ctx, tenantID, trimmedID); err != nil {
+		return err
+	}
+	if key.SigningEnabled {
+		_ = s.publishAuthEvent(ctx, tenantID, key.PrincipalID, "ssh_signing_key.revoked", "auth.ssh_signing_key.revoked", map[string]any{
+			"key_id":       key.ID,
+			"principal_id": key.PrincipalID,
+			"fingerprint":  key.Fingerprint,
+			"algorithm":    key.Algorithm,
+			"reason":       "ssh_signing_key_deleted",
+		})
+	}
+	return nil
 }
 
 // --- GPG Public Keys ---
@@ -669,13 +693,30 @@ func (s *Service) GetGPGKeyByID(ctx context.Context, keyID string) (GPGPublicKey
 	return s.store.GetGPGKeyByID(ctx, tenantID, strings.TrimSpace(keyID))
 }
 
-// DeleteGPGKey removes a GPG public key from the tenant.
+// DeleteGPGKey removes a GPG public key from the tenant and emits gpg_key.revoked
+// for Core's in-process signing-key cache eviction (ADR-0007 §5.3).
 func (s *Service) DeleteGPGKey(ctx context.Context, keyID string) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return err
 	}
-	return s.store.DeleteGPGKey(ctx, tenantID, strings.TrimSpace(keyID))
+	trimmedID := strings.TrimSpace(keyID)
+	key, err := s.store.GetGPGKeyByID(ctx, tenantID, trimmedID)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteGPGKey(ctx, tenantID, trimmedID); err != nil {
+		return err
+	}
+	_ = s.publishAuthEvent(ctx, tenantID, key.PrincipalID, "gpg_key.revoked", "auth.gpg_key.revoked", map[string]any{
+		"key_id":       key.ID,
+		"gpg_key_id":   key.KeyID,
+		"principal_id": key.PrincipalID,
+		"fingerprint":  key.Fingerprint,
+		"algorithm":    key.Algorithm,
+		"reason":       "gpg_key_deleted",
+	})
+	return nil
 }
 
 // --- Personal Access Tokens (PATs) ---
@@ -801,18 +842,23 @@ func (s *Service) RevokePAT(ctx context.Context, tokenID string) error {
 
 // --- Off-Hot-Path STS JWT Minting & Instant Valkey/NATS Revocation ---
 
-// ExchangeTokenRequest requests a short-lived Ed25519 JWT verified locally by stravin-edge.
+// ExchangeTokenRequest requests a short-lived Ed25519 JWT verified locally by stravin-edge/stravin-node.
 type ExchangeTokenRequest struct {
-	PrincipalID string   `json:"principal_id"`
-	Audience    string   `json:"audience,omitempty"`
-	RepoID      string   `json:"repo_id,omitempty"`
-	CommitOID   string   `json:"commit_oid,omitempty"`
-	RefGlobs    []string `json:"ref_globs,omitempty"`
-	Scopes      []string `json:"scopes"`
-	TTLSeconds  int64    `json:"ttl_seconds,omitempty"`
+	PrincipalID   string   `json:"principal_id"`
+	Audience      string   `json:"audience,omitempty"`
+	RepoID        string   `json:"repo_id,omitempty"`
+	CommitOID     string   `json:"commit_oid,omitempty"`
+	RefGlobs      []string `json:"ref_globs,omitempty"`
+	Scopes        []string `json:"scopes"`
+	OnBehalfOf    string   `json:"on_behalf_of,omitempty"`
+	IncludeClaims bool     `json:"include_claims,omitempty"`
+	TTLSeconds    int64    `json:"ttl_seconds,omitempty"`
 }
 
 // ExchangeToken mints a short-lived Ed25519 JWT for an active principal.
+// When on_behalf_of is supplied, it is permitted only for agent principals acting on behalf
+// of an active human principal in the same tenant. When include_claims is true, verified
+// per-scope principal claims are embedded and token TTL is capped at <= 60s.
 func (s *Service) ExchangeToken(ctx context.Context, req ExchangeTokenRequest) (MintedToken, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -834,22 +880,64 @@ func (s *Service) ExchangeToken(ctx context.Context, req ExchangeTokenRequest) (
 		return MintedToken{}, err
 	}
 
+	actorKind := inferActorKind(p.ID, p.ActorKind)
+	onBehalfOf := strings.TrimSpace(req.OnBehalfOf)
+	if onBehalfOf != "" {
+		if actorKind != ActorKindAgent {
+			return MintedToken{}, fmt.Errorf("%w: on_behalf_of is only valid for agent principals", ErrInvalidInput)
+		}
+		initiator, err := s.store.GetPrincipalByID(ctx, tenantID, onBehalfOf)
+		if err != nil {
+			return MintedToken{}, err
+		}
+		if !initiator.Active {
+			return MintedToken{}, ErrPrincipalInactive
+		}
+		if inferActorKind(initiator.ID, initiator.ActorKind) != ActorKindHuman {
+			return MintedToken{}, fmt.Errorf("%w: on_behalf_of must reference a human principal", ErrInvalidInput)
+		}
+		onBehalfOf = initiator.ID
+	}
+
 	var ttl time.Duration
 	if req.TTLSeconds > 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
 	}
 
-	minted, err := s.jwks.MintToken(MintTokenRequest{
-		TenantID:  tenantID,
-		Subject:   p.ID,
-		Audience:  req.Audience,
-		RepoID:    req.RepoID,
-		CommitOID: req.CommitOID,
-		RefGlobs:  req.RefGlobs,
-		Scopes:    scopes,
-		RevEpoch:  p.RevEpoch,
-		TTL:       ttl,
-	})
+	mintReq := MintTokenRequest{
+		TenantID:   tenantID,
+		Subject:    p.ID,
+		Audience:   req.Audience,
+		RepoID:     req.RepoID,
+		CommitOID:  req.CommitOID,
+		RefGlobs:   req.RefGlobs,
+		Scopes:     scopes,
+		ActorKind:  actorKind,
+		OnBehalfOf: onBehalfOf,
+		RevEpoch:   p.RevEpoch,
+		TTL:        ttl,
+	}
+
+	if req.IncludeClaims {
+		if strings.TrimSpace(req.RepoID) == "" {
+			return MintedToken{}, fmt.Errorf("%w: repo_id is required when include_claims is true", ErrInvalidInput)
+		}
+		resolved, err := s.ResolvePrincipalsForRepo(ctx, req.RepoID, []string{p.ID})
+		if err != nil {
+			return MintedToken{}, err
+		}
+		if len(resolved.Principals) > 0 {
+			rp := resolved.Principals[0]
+			mintReq.OrgRoles = rp.OrgRoles
+			mintReq.RepoRole = rp.RepoRole
+			mintReq.TeamIDs = rp.TeamIDs
+			mintReq.TeamIDsTruncated = rp.TeamIDsTruncated
+			mintReq.ClaimsEpoch = rp.ClaimsEpoch
+		}
+		mintReq.IncludePrincipalClaims = true
+	}
+
+	minted, err := s.jwks.MintToken(mintReq)
 	if err != nil {
 		return MintedToken{}, err
 	}
@@ -1172,6 +1260,7 @@ func (s *Service) GetPermissionProvenance(ctx context.Context, principalID, targ
 }
 
 func (s *Service) publishAuthEvent(ctx context.Context, tenantID, actorID, subjectSuffix, eventType string, payload map[string]any) error {
+	s.bumpClaimsEpochForEvent(ctx, tenantID, subjectSuffix, payload)
 	if s.events == nil {
 		return nil
 	}

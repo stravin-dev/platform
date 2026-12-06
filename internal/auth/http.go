@@ -62,6 +62,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("POST /v1/auth/gpg-keys", h.handleRegisterGPGKey)
 	api.HandleFunc("GET /v1/auth/gpg-keys", h.handleListGPGKeys)
 	api.HandleFunc("DELETE /v1/auth/gpg-keys/{id}", h.handleDeleteGPGKey)
+	api.HandleFunc("POST /v1/auth/signing-keys/resolve", h.handleResolveSigningKeys)
 
 	// Personal Access Tokens (PATs)
 	api.HandleFunc("POST /v1/auth/pats", h.handleCreatePAT)
@@ -75,7 +76,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("POST /v1/auth/principals/{id}/revoke", h.handleRevokePrincipal)
 	api.HandleFunc("POST /v1/auth/jwks/rotate", h.handleRotateJWKS)
 
-	// Coarse RBAC
+	// Coarse RBAC & Ruleset Principal Context (ADR-0007)
 	api.HandleFunc("PUT /v1/auth/rbac/bindings", h.handleSetRoleBinding)
 	api.HandleFunc("DELETE /v1/auth/rbac/bindings", h.handleDeleteRoleBinding)
 	api.HandleFunc("POST /v1/auth/rbac/check", h.handleCheckPermission)
@@ -83,6 +84,8 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("GET /v1/auth/rbac/assignable", h.handleListAssignable)
 	api.HandleFunc("GET /v1/auth/rbac/provenance", h.handleGetPermissionProvenance)
 	api.HandleFunc("GET /v1/rbac/provenance", h.handleGetPermissionProvenance)
+	api.HandleFunc("POST /v1/auth/principals/resolve-for-repo", h.handleResolvePrincipalsForRepo)
+	api.HandleFunc("POST /v1/auth/teams/expand-members", h.handleExpandTeamMembers)
 
 	// Enterprise SSO (OIDC, Google OIDC Preset, optional WorkOS SSO)
 	api.HandleFunc("GET /v1/auth/sso/providers", h.handleListSSOProviders)
@@ -189,8 +192,9 @@ func (h *HTTPHandler) handleCreatePrincipal(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	// Never trust self-asserted email verification on public HTTP self-registration.
+	// Never trust self-asserted email verification or non-human actor kinds on public HTTP self-registration.
 	req.EmailVerified = false
+	req.ActorKind = ActorKindHuman
 	p, err := h.svc.CreatePrincipal(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
@@ -790,6 +794,53 @@ func (h *HTTPHandler) handleListAssignable(w http.ResponseWriter, r *http.Reques
 	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
 	minRole := Role(strings.TrimSpace(r.URL.Query().Get("min_role")))
 	res, err := h.svc.ListAssignableForRepo(r.Context(), repoID, minRole)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleResolvePrincipalsForRepo(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RepoID       string   `json:"repo_id"`
+		PrincipalIDs []string `json:"principal_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.ResolvePrincipalsForRepo(r.Context(), req.RepoID, req.PrincipalIDs)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleExpandTeamMembers(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TeamIDs []string `json:"team_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.ExpandTeamMembers(r.Context(), req.TeamIDs)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleResolveSigningKeys(w http.ResponseWriter, r *http.Request) {
+	var req ResolveSigningKeysRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.ResolveSigningKeys(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
 		return

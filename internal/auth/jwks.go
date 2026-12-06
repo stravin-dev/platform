@@ -14,34 +14,49 @@ import (
 	"stravin.dev/platform/pkg/id"
 )
 
-// JWTClaims matches stravin-dev/core's stravin-edge JWKSAuthenticator claims contract.
+// JWTClaims matches stravin-dev/core's stravin-edge JWKSAuthenticator and ADR-0007 claims contract.
 type JWTClaims struct {
-	Iss       string   `json:"iss"`
-	Sub       string   `json:"sub"`
-	Aud       string   `json:"aud"`
-	JTI       string   `json:"jti"`
-	TenantID  string   `json:"tenant_id"`
-	RepoID    string   `json:"repo_id,omitempty"`
-	CommitOID string   `json:"commit_oid,omitempty"`
-	RefGlobs  []string `json:"ref_globs,omitempty"`
-	Scopes    []string `json:"scopes"`
-	RevEpoch  int64    `json:"rev_epoch"`
-	Iat       int64    `json:"iat"`
-	Nbf       int64    `json:"nbf"`
-	Exp       int64    `json:"exp"`
+	Iss              string         `json:"iss"`
+	Sub              string         `json:"sub"`
+	Aud              string         `json:"aud"`
+	JTI              string         `json:"jti"`
+	TenantID         string         `json:"tenant_id"`
+	RepoID           string         `json:"repo_id,omitempty"`
+	CommitOID        string         `json:"commit_oid,omitempty"`
+	RefGlobs         []string       `json:"ref_globs,omitempty"`
+	Scopes           []string       `json:"scopes"`
+	ActorKind        ActorKind      `json:"actor_kind,omitempty"`
+	OnBehalfOf       string         `json:"on_behalf_of,omitempty"`
+	OrgRoles         []OrgScopeRole `json:"org_roles,omitempty"`
+	RepoRole         Role           `json:"repo_role,omitempty"`
+	TeamIDs          []string       `json:"team_ids,omitempty"`
+	TeamIDsTruncated bool           `json:"team_ids_truncated,omitempty"`
+	ClaimsEpoch      int64          `json:"claims_epoch,omitempty"`
+	RevEpoch         int64          `json:"rev_epoch"`
+	Iat              int64          `json:"iat"`
+	Nbf              int64          `json:"nbf"`
+	Exp              int64          `json:"exp"`
 }
 
 // MintTokenRequest specifies parameters for minting a short-lived JWT.
 type MintTokenRequest struct {
-	TenantID  string
-	Subject   string
-	Audience  string
-	RepoID    string
-	CommitOID string
-	RefGlobs  []string
-	Scopes    []string
-	RevEpoch  int64
-	TTL       time.Duration
+	TenantID               string
+	Subject                string
+	Audience               string
+	RepoID                 string
+	CommitOID              string
+	RefGlobs               []string
+	Scopes                 []string
+	ActorKind              ActorKind
+	OnBehalfOf             string
+	OrgRoles               []OrgScopeRole
+	RepoRole               Role
+	TeamIDs                []string
+	TeamIDsTruncated       bool
+	ClaimsEpoch            int64
+	IncludePrincipalClaims bool
+	RevEpoch               int64
+	TTL                    time.Duration
 }
 
 // MintedToken holds the signed compact JWS and its metadata.
@@ -259,9 +274,23 @@ func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 		return MintedToken{}, fmt.Errorf("%w: invalid commit_oid", ErrInvalidInput)
 	}
 
+	hasPrincipalClaims := req.IncludePrincipalClaims ||
+		len(req.OrgRoles) > 0 ||
+		req.RepoRole != RoleNone ||
+		len(req.TeamIDs) > 0 ||
+		req.TeamIDsTruncated ||
+		req.ClaimsEpoch > 0
+
 	ttl := req.TTL
 	if ttl <= 0 {
-		ttl = MaxGitTokenTTL
+		if hasPrincipalClaims {
+			ttl = MaxScopedCoreClaimsTokenTTL
+		} else {
+			ttl = MaxGitTokenTTL
+		}
+	}
+	if hasPrincipalClaims && ttl > MaxScopedCoreClaimsTokenTTL {
+		ttl = MaxScopedCoreClaimsTokenTTL
 	}
 	if req.CommitOID != "" && ttl > MaxGitTokenTTL {
 		ttl = MaxGitTokenTTL
@@ -278,20 +307,36 @@ func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 	now := m.now().UTC()
 	exp := now.Add(ttl)
 
+	var orgRoles []OrgScopeRole
+	if len(req.OrgRoles) > 0 {
+		orgRoles = append([]OrgScopeRole(nil), req.OrgRoles...)
+	}
+	var teamIDs []string
+	if len(req.TeamIDs) > 0 {
+		teamIDs = append([]string(nil), req.TeamIDs...)
+	}
+
 	claims := JWTClaims{
-		Iss:       m.issuer,
-		Sub:       subject,
-		Aud:       audience,
-		JTI:       jti,
-		TenantID:  tenantID,
-		RepoID:    strings.TrimSpace(req.RepoID),
-		CommitOID: strings.TrimSpace(req.CommitOID),
-		RefGlobs:  append([]string(nil), req.RefGlobs...),
-		Scopes:    append([]string(nil), req.Scopes...),
-		RevEpoch:  req.RevEpoch,
-		Iat:       now.Unix(),
-		Nbf:       now.Unix(),
-		Exp:       exp.Unix(),
+		Iss:              m.issuer,
+		Sub:              subject,
+		Aud:              audience,
+		JTI:              jti,
+		TenantID:         tenantID,
+		RepoID:           strings.TrimSpace(req.RepoID),
+		CommitOID:        strings.TrimSpace(req.CommitOID),
+		RefGlobs:         append([]string(nil), req.RefGlobs...),
+		Scopes:           append([]string(nil), req.Scopes...),
+		ActorKind:        req.ActorKind,
+		OnBehalfOf:       strings.TrimSpace(req.OnBehalfOf),
+		OrgRoles:         orgRoles,
+		RepoRole:         req.RepoRole,
+		TeamIDs:          teamIDs,
+		TeamIDsTruncated: req.TeamIDsTruncated,
+		ClaimsEpoch:      req.ClaimsEpoch,
+		RevEpoch:         req.RevEpoch,
+		Iat:              now.Unix(),
+		Nbf:              now.Unix(),
+		Exp:              exp.Unix(),
 	}
 
 	m.mu.RLock()
