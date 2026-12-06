@@ -36,10 +36,12 @@ type Store interface {
 	UpdateLease(ctx context.Context, lease RunnerLease) error
 	ListActiveLeasesByRun(ctx context.Context, tenantID, runID string) ([]RunnerLease, error)
 
-	// Verdicts & partitioned tree_oid reuse
+	// Verdicts, commit check queries & partitioned tree_oid reuse
 	RecordVerdict(ctx context.Context, verdict CheckVerdict) error
 	FindReusableVerdict(ctx context.Context, key TreeOIDReuseKey) (CheckVerdict, bool, error)
 	ListVerdictsByRun(ctx context.Context, tenantID, runID string) ([]CheckVerdict, error)
+	ListCommitChecks(ctx context.Context, tenantID, repoID, commitOID string) (CommitChecksResult, error)
+	BumpCommitChecksStateRev(ctx context.Context, tenantID, repoID, commitOID string) (int64, error)
 
 	// Artifacts
 	CreateArtifact(ctx context.Context, art Artifact, overwrite bool) error

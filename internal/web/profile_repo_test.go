@@ -69,6 +69,10 @@ func (s *stubCoreGitData) DeleteRef(_ context.Context, req *review.DeleteRefRequ
 	return &review.DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev1"}, nil
 }
 
+func (s *stubCoreGitData) ListChangedPaths(_ context.Context, _ *review.ListChangedPathsRequest) ([]review.ChangedPath, error) {
+	return []review.ChangedPath{}, nil
+}
+
 func newBrowserTestEnv(t *testing.T, gd review.GitDataClient) *testEnv {
 	t.Helper()
 	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})

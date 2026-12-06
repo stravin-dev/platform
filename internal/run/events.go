@@ -13,9 +13,10 @@ const (
 	// StreamRun is the NATS JetStream stream for stravin-run domain events.
 	StreamRun = "STRAVIN_RUN"
 
-	EventJobQueued       = "run.job.queued"
-	EventVerdictRecorded = "run.verdict.recorded"
-	EventRunCompleted    = "run.completed"
+	EventJobQueued          = "run.job.queued"
+	EventVerdictRecorded    = "run.verdict.recorded"
+	EventRunCompleted       = "run.completed"
+	EventChecksStateUpdated = "run.checks_state.updated"
 )
 
 // JobQueuedPayload is emitted on run.job.queued for third-party microVM autoscalers.
@@ -31,18 +32,38 @@ type JobQueuedPayload struct {
 
 // VerdictRecordedPayload is emitted on run.verdict.recorded for Review and Gate consumers.
 type VerdictRecordedPayload struct {
-	VerdictID         string     `json:"verdict_id"`
-	RunID             string     `json:"run_id"`
-	BatchRunID        string     `json:"batch_run_id,omitempty"`
-	QueueEntryID      string     `json:"queue_entry_id,omitempty"`
-	CommitOID         string     `json:"commit_oid"`
-	TreeOID           string     `json:"tree_oid"`
-	CheckName         string     `json:"check_name"`
-	AppID             string     `json:"app_id"`
-	RunnerPool        string     `json:"runner_pool"`
-	PolicyVersion     string     `json:"policy_version"`
-	Conclusion        Conclusion `json:"conclusion"`
-	ReusedFromTreeOID bool       `json:"reused_from_tree_oid"`
+	VerdictID          string             `json:"verdict_id"`
+	RunID              string             `json:"run_id"`
+	BatchRunID         string             `json:"batch_run_id,omitempty"`
+	QueueEntryID       string             `json:"queue_entry_id,omitempty"`
+	CommitOID          string             `json:"commit_oid"`
+	TreeOID            string             `json:"tree_oid"`
+	CheckName          string             `json:"check_name"`
+	AppID              string             `json:"app_id"`
+	RunnerPool         string             `json:"runner_pool"`
+	RunnerPoolClass    RunnerPoolClass    `json:"runner_pool_class"`
+	WorkflowPath       string             `json:"workflow_path"`
+	WorkflowSource     WorkflowSourceKind `json:"workflow_source"`
+	WorkflowSourceOID  string             `json:"workflow_source_oid"`
+	TriggerEvent       string             `json:"trigger_event,omitempty"`
+	CheckBindingDigest string             `json:"check_binding_digest"`
+	PolicyVersion      string             `json:"policy_version"`
+	Conclusion         Conclusion         `json:"conclusion"`
+	ReusedFromTreeOID  bool               `json:"reused_from_tree_oid"`
+	ChecksStateRev     int64              `json:"checks_state_rev,omitempty"`
+}
+
+// ChecksStateUpdatedPayload is emitted on run.checks_state.updated whenever check state changes
+// on a commit, allowing Gate's NATS consumer to maintain a Valkey checks_state_rev pointer.
+type ChecksStateUpdatedPayload struct {
+	CommitOID          string             `json:"commit_oid"`
+	ChecksStateRev     int64              `json:"checks_state_rev"`
+	RunID              string             `json:"run_id,omitempty"`
+	CheckName          string             `json:"check_name,omitempty"`
+	Conclusion         Conclusion         `json:"conclusion,omitempty"`
+	CheckBindingDigest string             `json:"check_binding_digest,omitempty"`
+	WorkflowSource     WorkflowSourceKind `json:"workflow_source,omitempty"`
+	RunnerPoolClass    RunnerPoolClass    `json:"runner_pool_class,omitempty"`
 }
 
 // RunCompletedPayload is emitted on run.completed when a workflow run reaches a terminal state.

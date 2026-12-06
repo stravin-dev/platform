@@ -92,6 +92,12 @@ func (s *stubBrowserGitData) DeleteRef(_ context.Context, req *DeleteRefRequest)
 	return &DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev1"}, nil
 }
 
+func (s *stubBrowserGitData) ListChangedPaths(_ context.Context, req *ListChangedPathsRequest) ([]ChangedPath, error) {
+	s.lastTenantID = req.TenantID
+	s.lastRepoID = req.RepoID
+	return []ChangedPath{}, nil
+}
+
 func generateTestSSHSignature(t *testing.T, payload string) (armoredPub string, armoredSig string) {
 	t.Helper()
 	pubRaw, privRaw, err := ed25519.GenerateKey(rand.Reader)

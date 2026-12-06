@@ -116,6 +116,10 @@ func (s *spyGitDataClient) DeleteRef(_ context.Context, req *DeleteRefRequest) (
 	return &DeleteRefResponse{Deleted: true, RefName: req.RefName, PreviousOID: "prev_spy"}, nil
 }
 
+func (s *spyGitDataClient) ListChangedPaths(_ context.Context, _ *ListChangedPathsRequest) ([]ChangedPath, error) {
+	return []ChangedPath{}, nil
+}
+
 func TestPRDiffAndCommits_OrgRepoCatalogCoreKeysAndRefResolution(t *testing.T) {
 	store := NewMemoryStore()
 	git := newSpyGitDataClient()

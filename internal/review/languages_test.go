@@ -57,6 +57,10 @@ func (m *langMockGitData) DeleteRef(_ context.Context, _ *review.DeleteRefReques
 	return nil, errors.New("not implemented")
 }
 
+func (m *langMockGitData) ListChangedPaths(_ context.Context, _ *review.ListChangedPathsRequest) ([]review.ChangedPath, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (m *langMockGitData) ListRefs(_ context.Context, req *review.ListRefsRequest) (*review.ListRefsResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -42,6 +42,8 @@ const (
 	GitDataMergeRefsMethod = "/" + GitDataServiceName + "/MergeRefs"
 	// GitDataDeleteRefMethod is the full gRPC method path for DeleteRef.
 	GitDataDeleteRefMethod = "/" + GitDataServiceName + "/DeleteRef"
+	// GitDataListChangedPathsMethod is the full gRPC method path for ListChangedPaths.
+	GitDataListChangedPathsMethod = "/" + GitDataServiceName + "/ListChangedPaths"
 	// GitDataCodecName matches stravin-dev/core's registered JSON codec name.
 	GitDataCodecName = "stravin-gitdata"
 
@@ -315,6 +317,26 @@ type DeleteRefResponse struct {
 	PreviousOID string `json:"previous_oid"`
 }
 
+// DefaultMaxChangedPaths is the hard ceiling for GitData.ListChangedPaths (ADR-0007 §2.1).
+const DefaultMaxChangedPaths = 100_000
+
+// ListChangedPathsRequest matches stravin-dev/core internal/rpc/gitdata.go.
+type ListChangedPathsRequest struct {
+	TenantID string `json:"tenant_id"`
+	RepoID   string `json:"repo_id"`
+	BaseOID  string `json:"base_oid,omitempty"`
+	HeadOID  string `json:"head_oid"`
+	ThreeDot bool   `json:"three_dot,omitempty"`
+	MaxPaths uint32 `json:"max_paths,omitempty"`
+}
+
+// ChangedPath matches stravin-dev/core internal/rpc/gitdata.go.
+type ChangedPath struct {
+	OldPath    string `json:"old_path,omitempty"`
+	NewPath    string `json:"new_path,omitempty"`
+	ChangeKind string `json:"change_kind"`
+}
+
 // GitDataClient abstracts Core's GitData gRPC service for dependency inversion and testing.
 type GitDataClient interface {
 	InitRepo(ctx context.Context, req *InitRepoRequest) (*InitRepoResponse, error)
@@ -325,6 +347,7 @@ type GitDataClient interface {
 	GetCommitLog(ctx context.Context, req *GetCommitLogRequest) (*GetCommitLogResponse, error)
 	MergeRefs(ctx context.Context, req *MergeRefsRequest) (*MergeRefsResponse, error)
 	DeleteRef(ctx context.Context, req *DeleteRefRequest) (*DeleteRefResponse, error)
+	ListChangedPaths(ctx context.Context, req *ListChangedPathsRequest) ([]ChangedPath, error)
 }
 
 // CoreGitDataOption configures a CoreGitDataClient.
@@ -582,6 +605,63 @@ func (c *CoreGitDataClient) DeleteRef(ctx context.Context, req *DeleteRefRequest
 	out := new(DeleteRefResponse)
 	if err := c.cc.Invoke(outCtx, GitDataDeleteRefMethod, req, out, grpc.ForceCodec(gitDataCodec{})); err != nil {
 		return nil, fmt.Errorf("gitdata DeleteRef: %w", err)
+	}
+	return out, nil
+}
+
+// ListChangedPaths invokes /stravin.core.v1.GitData/ListChangedPaths server-streaming RPC
+// and collects all changed paths up to MaxPaths (default 100,000), failing closed above the ceiling.
+func (c *CoreGitDataClient) ListChangedPaths(ctx context.Context, req *ListChangedPathsRequest) (paths []ChangedPath, err error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: ListChangedPaths request is nil", ErrInvalidArgument)
+	}
+	ctx, span := startGitDataSpan(ctx, GitDataListChangedPathsMethod, req.TenantID, req.RepoID)
+	defer func() { endGitDataSpan(span, err) }()
+	outCtx, err := c.prepareContext(ctx, req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+
+	wireReq := *req
+	maxPaths := int(wireReq.MaxPaths)
+	if maxPaths <= 0 {
+		maxPaths = DefaultMaxChangedPaths
+		wireReq.MaxPaths = DefaultMaxChangedPaths
+	}
+
+	desc := &grpc.StreamDesc{
+		StreamName:    "ListChangedPaths",
+		ServerStreams: true,
+		ClientStreams: false,
+	}
+	cs, err := c.cc.NewStream(outCtx, desc, GitDataListChangedPathsMethod, grpc.ForceCodec(gitDataCodec{}))
+	if err != nil {
+		return nil, fmt.Errorf("gitdata ListChangedPaths stream: %w", err)
+	}
+	if err := cs.SendMsg(&wireReq); err != nil {
+		return nil, fmt.Errorf("gitdata ListChangedPaths send: %w", err)
+	}
+	if err := cs.CloseSend(); err != nil {
+		return nil, fmt.Errorf("gitdata ListChangedPaths close send: %w", err)
+	}
+
+	out := make([]ChangedPath, 0, 64)
+	for {
+		entry := new(ChangedPath)
+		recvErr := cs.RecvMsg(entry)
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			if st, ok := status.FromError(recvErr); ok && (st.Code() == codes.ResourceExhausted || strings.Contains(st.Message(), "PATH_LIMIT_EXCEEDED")) {
+				return nil, fmt.Errorf("%w: %w", ErrCodeownersDiffTooLarge, recvErr)
+			}
+			return nil, fmt.Errorf("gitdata ListChangedPaths recv: %w", recvErr)
+		}
+		if len(out) >= maxPaths {
+			return nil, fmt.Errorf("%w: stream exceeded max_paths (%d)", ErrCodeownersDiffTooLarge, maxPaths)
+		}
+		out = append(out, *entry)
 	}
 	return out, nil
 }

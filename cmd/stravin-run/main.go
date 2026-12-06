@@ -118,6 +118,7 @@ func runServer() error {
 				review.WithInternalGRPCToken(os.Getenv(review.EnvInternalGRPCToken)),
 			),
 		}
+		opts = append(opts, run.WithGitWorkflowFetcher(gitFetcher))
 		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
 	}
 
@@ -199,6 +200,9 @@ func runServer() error {
 	var handlerOpts []run.HandlerOption
 	if authURL := strings.TrimSpace(os.Getenv("STRAVIN_AUTH_URL")); authURL != "" {
 		handlerOpts = append(handlerOpts, run.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
+	}
+	if internalTok := strings.TrimSpace(os.Getenv(review.EnvInternalGRPCToken)); internalTok != "" {
+		handlerOpts = append(handlerOpts, run.WithInternalToken(internalTok))
 	}
 
 	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc, handlerOpts...)))
