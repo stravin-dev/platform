@@ -2,6 +2,7 @@ package gate
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,10 +23,14 @@ const (
 	// DefaultCoalesceWindow is the 250-500ms trailing-edge window for invalidation bursts (ADR-0007 §4.7).
 	DefaultCoalesceWindow = 300 * time.Millisecond
 
+	// DefaultMemoryEvalCacheMaxEntries bounds in-memory eval cache entries and revision pointer maps.
+	DefaultMemoryEvalCacheMaxEntries = 4096
+
 	defaultEvalValkeyDialTimeout = 200 * time.Millisecond
 	defaultEvalValkeyOpTimeout   = 100 * time.Millisecond
 	defaultEvalValkeyPoolSize    = 16
 	defaultRevPointerTTLSeconds  = 86400
+	defaultRevPointerTTL         = time.Duration(defaultRevPointerTTLSeconds) * time.Second
 	maxRESPBulkLen               = 4 << 20
 	maxRESPArrayLen              = 64
 )
@@ -55,54 +60,140 @@ type EvalCacheStore interface {
 	SetRulesetSetVersion(ctx context.Context, tenantID, repoID, version string) error
 }
 
-type memCacheEntry struct {
-	payload   []byte
+type lruItem[V any] struct {
+	key       string
+	value     V
 	expiresAt time.Time
 }
 
-// MemoryEvalCache is a thread-safe in-memory EvalCacheStore with identical key and revision pointer semantics.
-type MemoryEvalCache struct {
-	mu           sync.RWMutex
-	now          func() time.Time
-	entries      map[string]memCacheEntry
-	checksRev    map[string]string
-	rulesetVer   map[string]string
-	checksRevInt map[string]int64
+type boundedLRU[V any] struct {
+	maxEntries int
+	order      *list.List
+	items      map[string]*list.Element
 }
 
-// NewMemoryEvalCache constructs an in-memory EvalCacheStore.
+func newBoundedLRU[V any](maxEntries int) *boundedLRU[V] {
+	if maxEntries <= 0 {
+		maxEntries = DefaultMemoryEvalCacheMaxEntries
+	}
+	return &boundedLRU[V]{
+		maxEntries: maxEntries,
+		order:      list.New(),
+		items:      make(map[string]*list.Element),
+	}
+}
+
+func (c *boundedLRU[V]) get(key string, now time.Time) (V, bool) {
+	var zero V
+	elem, ok := c.items[key]
+	if !ok {
+		return zero, false
+	}
+	item := elem.Value.(*lruItem[V])
+	if !item.expiresAt.IsZero() && now.After(item.expiresAt) {
+		c.order.Remove(elem)
+		delete(c.items, key)
+		return zero, false
+	}
+	c.order.MoveToFront(elem)
+	return item.value, true
+}
+
+func (c *boundedLRU[V]) put(key string, val V, expiresAt time.Time, now time.Time) {
+	if elem, ok := c.items[key]; ok {
+		item := elem.Value.(*lruItem[V])
+		item.value = val
+		item.expiresAt = expiresAt
+		c.order.MoveToFront(elem)
+		return
+	}
+	item := &lruItem[V]{key: key, value: val, expiresAt: expiresAt}
+	c.items[key] = c.order.PushFront(item)
+	c.evictOverflow(now)
+}
+
+func (c *boundedLRU[V]) evictOverflow(now time.Time) {
+	// First drop expired tail entries, then evict LRU tail until within maxEntries.
+	for c.order.Len() > c.maxEntries {
+		tail := c.order.Back()
+		if tail == nil {
+			break
+		}
+		item := tail.Value.(*lruItem[V])
+		c.order.Remove(tail)
+		delete(c.items, item.key)
+	}
+	for tail := c.order.Back(); tail != nil; {
+		item := tail.Value.(*lruItem[V])
+		if item.expiresAt.IsZero() || !now.After(item.expiresAt) {
+			break
+		}
+		prev := tail.Prev()
+		c.order.Remove(tail)
+		delete(c.items, item.key)
+		tail = prev
+	}
+}
+
+func (c *boundedLRU[V]) len() int {
+	return len(c.items)
+}
+
+type checksRevEntry struct {
+	strVal string
+	intVal int64
+}
+
+// MemoryEvalCache is a thread-safe, bounded-LRU in-memory EvalCacheStore with identical key and revision pointer semantics.
+type MemoryEvalCache struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	entries    *boundedLRU[[]byte]
+	checksRev  *boundedLRU[checksRevEntry]
+	rulesetVer *boundedLRU[string]
+}
+
+// NewMemoryEvalCache constructs an in-memory EvalCacheStore bounded to DefaultMemoryEvalCacheMaxEntries.
 func NewMemoryEvalCache(nowFn func() time.Time) *MemoryEvalCache {
+	return NewMemoryEvalCacheWithLimit(nowFn, DefaultMemoryEvalCacheMaxEntries)
+}
+
+// NewMemoryEvalCacheWithLimit constructs an in-memory EvalCacheStore bounded to maxEntries per map.
+func NewMemoryEvalCacheWithLimit(nowFn func() time.Time, maxEntries int) *MemoryEvalCache {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultMemoryEvalCacheMaxEntries
+	}
 	return &MemoryEvalCache{
-		now:          nowFn,
-		entries:      make(map[string]memCacheEntry),
-		checksRev:    make(map[string]string),
-		rulesetVer:   make(map[string]string),
-		checksRevInt: make(map[string]int64),
+		now:        nowFn,
+		entries:    newBoundedLRU[[]byte](maxEntries),
+		checksRev:  newBoundedLRU[checksRevEntry](maxEntries),
+		rulesetVer: newBoundedLRU[string](maxEntries),
 	}
 }
 
 func (m *MemoryEvalCache) Lookup(_ context.Context, tenantID, repoID, prID, baseOID, headOID string, reviewStateRev int64) (*RulesetEvaluationOutcome, string, string, bool, error) {
-	m.mu.RLock()
-	rv := m.rulesetVer[RulesetSetVersionKey(tenantID, repoID)]
-	if rv == "" {
+	now := m.now()
+	m.mu.Lock()
+	rv, ok := m.rulesetVer.get(RulesetSetVersionKey(tenantID, repoID), now)
+	if !ok || rv == "" {
 		rv = "0"
 	}
-	cr := m.checksRev[ChecksStateRevKey(tenantID, repoID, headOID)]
-	if cr == "" {
-		cr = "0"
+	cr := "0"
+	if ce, ok := m.checksRev.get(ChecksStateRevKey(tenantID, repoID, headOID), now); ok && ce.strVal != "" {
+		cr = ce.strVal
 	}
 	key := EvalCacheKey(tenantID, repoID, prID, baseOID, headOID, rv, reviewStateRev, cr)
-	entry, ok := m.entries[key]
-	m.mu.RUnlock()
+	payload, hit := m.entries.get(key, now)
+	m.mu.Unlock()
 
-	if !ok || m.now().After(entry.expiresAt) {
+	if !hit {
 		return nil, rv, cr, false, nil
 	}
 	var out RulesetEvaluationOutcome
-	if err := json.Unmarshal(entry.payload, &out); err != nil {
+	if err := json.Unmarshal(payload, &out); err != nil {
 		return nil, rv, cr, false, nil
 	}
 	return &out, rv, cr, true, nil
@@ -126,39 +217,42 @@ func (m *MemoryEvalCache) Store(_ context.Context, tenantID, repoID, prID, baseO
 		return err
 	}
 	key := EvalCacheKey(tenantID, repoID, prID, baseOID, headOID, rulesetSetVersion, reviewStateRev, checksStateRev)
+	now := m.now()
 	m.mu.Lock()
-	m.entries[key] = memCacheEntry{
-		payload:   raw,
-		expiresAt: m.now().Add(ttl),
-	}
+	m.entries.put(key, raw, now.Add(ttl), now)
 	m.mu.Unlock()
 	return nil
 }
 
 func (m *MemoryEvalCache) BumpChecksStateRev(_ context.Context, tenantID, repoID, commitOID string, rev int64) error {
 	k := ChecksStateRevKey(tenantID, repoID, commitOID)
+	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cur, _ := m.checksRev.get(k, now)
 	if rev > 0 {
-		if rev > m.checksRevInt[k] {
-			m.checksRevInt[k] = rev
-			m.checksRev[k] = strconv.FormatInt(rev, 10)
+		if rev > cur.intVal {
+			cur.intVal = rev
+			cur.strVal = strconv.FormatInt(rev, 10)
+			m.checksRev.put(k, cur, now.Add(defaultRevPointerTTL), now)
 		}
 		return nil
 	}
-	m.checksRevInt[k]++
-	m.checksRev[k] = strconv.FormatInt(m.checksRevInt[k], 10)
+	cur.intVal++
+	cur.strVal = strconv.FormatInt(cur.intVal, 10)
+	m.checksRev.put(k, cur, now.Add(defaultRevPointerTTL), now)
 	return nil
 }
 
 func (m *MemoryEvalCache) SetRulesetSetVersion(_ context.Context, tenantID, repoID, version string) error {
 	k := RulesetSetVersionKey(tenantID, repoID)
-	m.mu.Lock()
-	if strings.TrimSpace(version) == "" {
-		m.rulesetVer[k] = strconv.FormatInt(m.now().UnixNano(), 10)
-	} else {
-		m.rulesetVer[k] = strings.TrimSpace(version)
+	now := m.now()
+	val := strings.TrimSpace(version)
+	if val == "" {
+		val = strconv.FormatInt(now.UnixNano(), 10)
 	}
+	m.mu.Lock()
+	m.rulesetVer.put(k, val, now.Add(defaultRevPointerTTL), now)
 	m.mu.Unlock()
 	return nil
 }

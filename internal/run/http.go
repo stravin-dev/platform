@@ -279,9 +279,11 @@ func (h *Handler) handleRerunRun(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleGetCommitChecks(w http.ResponseWriter, r *http.Request) {
 	repoID := strings.TrimSpace(r.PathValue("repo_id"))
 	commitOID := strings.TrimSpace(r.PathValue("commit_oid"))
-	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
-		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
-		return
+	if !h.isInternalServiceRequest(r) {
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+			writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+			return
+		}
 	}
 	res, err := h.svc.GetCommitChecks(r.Context(), repoID, commitOID)
 	if err != nil {

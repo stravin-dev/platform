@@ -143,14 +143,41 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("stravin-auth resolve-for-repo returned HTTP %d", resp.StatusCode)
 	}
+	type wireOrgScopeRole struct {
+		OrgID string `json:"org_id"`
+		Role  string `json:"role"`
+	}
+	type wirePrincipalFact struct {
+		PrincipalID string             `json:"principal_id"`
+		ActorKind   string             `json:"actor_kind"`
+		RepoRole    string             `json:"repo_role"`
+		TeamIDs     []string           `json:"team_ids"`
+		OrgRoles    []wireOrgScopeRole `json:"org_roles"`
+	}
 	var body struct {
-		Principals []PrincipalFact `json:"principals"`
+		Principals []wirePrincipalFact `json:"principals"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
 		return nil, err
 	}
-	for _, pf := range body.Principals {
-		out[strings.TrimSpace(pf.PrincipalID)] = pf
+	for _, wp := range body.Principals {
+		pid := strings.TrimSpace(wp.PrincipalID)
+		var orgRoles map[string]string
+		if len(wp.OrgRoles) > 0 {
+			orgRoles = make(map[string]string, len(wp.OrgRoles))
+			for _, or := range wp.OrgRoles {
+				if oid := strings.TrimSpace(or.OrgID); oid != "" {
+					orgRoles[oid] = strings.TrimSpace(or.Role)
+				}
+			}
+		}
+		out[pid] = PrincipalFact{
+			PrincipalID: pid,
+			ActorKind:   wp.ActorKind,
+			RepoRole:    wp.RepoRole,
+			TeamIDs:     wp.TeamIDs,
+			OrgRoles:    orgRoles,
+		}
 	}
 	return out, nil
 }
@@ -221,6 +248,10 @@ func (s *Service) EvaluatePRPolicies(ctx context.Context, in EvaluatePRPoliciesI
 	headOID := strings.TrimSpace(in.HeadOID)
 	if repoID == "" || prID == "" || targetRef == "" {
 		return nil, fmt.Errorf("%w: repo_id, pr_id, and target_ref are required", ErrInvalidArgument)
+	}
+
+	if actorIDFromContext(ctx) == "" && strings.TrimSpace(in.ViewerID) != "" {
+		ctx = withActorID(ctx, in.ViewerID)
 	}
 
 	// Fast path: 1 Valkey RTT lookup when base_oid and head_oid are supplied by Review (0 Review/Run RPCs on warm hits).
@@ -315,6 +346,10 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 	}
 	if prID == "" && len(in.StackItems) == 0 {
 		return nil, fmt.Errorf("%w: pr_id or stack_items is required", ErrInvalidArgument)
+	}
+
+	if actorIDFromContext(ctx) == "" && strings.TrimSpace(in.ActorID) != "" {
+		ctx = withActorID(ctx, in.ActorID)
 	}
 
 	// Phase 2.3 ships with no bypass execution yet.
@@ -883,19 +918,28 @@ func (s *Service) loadMatchedBranchRulesetsWithVersion(ctx context.Context, tena
 	rsv := ComputeRulesetSetVersion(matches)
 	vers := make(map[string]int64, len(matches))
 	rulesets := make([]*Ruleset, 0, len(matches))
+	wantedIDs := make([]string, 0, len(matches))
 	for _, m := range matches {
 		if m.TargetCategory != RulesetCategoryBranch || m.Enforcement == EnforcementDisabled {
 			continue
 		}
-		rs, gErr := s.store.GetRuleset(ctx, tenantID, m.RulesetID)
-		if gErr != nil || rs == nil || rs.Enforcement == EnforcementDisabled {
-			continue
+		wantedIDs = append(wantedIDs, m.RulesetID)
+	}
+	if len(wantedIDs) > 0 {
+		loaded, batchErr := s.store.GetRulesetsByIDs(ctx, tenantID, wantedIDs)
+		if batchErr != nil {
+			return nil, nil, "", batchErr
 		}
-		if !MatchesRefSelector(rs.TargetCategory, rs.RefSelector, targetRef, defaultBranch) {
-			continue
+		for _, rs := range loaded {
+			if rs == nil || rs.Enforcement == EnforcementDisabled {
+				continue
+			}
+			if !MatchesRefSelector(rs.TargetCategory, rs.RefSelector, targetRef, defaultBranch) {
+				continue
+			}
+			rulesets = append(rulesets, rs)
+			vers[rs.ID] = rs.PolicyVersion
 		}
-		rulesets = append(rulesets, rs)
-		vers[rs.ID] = rs.PolicyVersion
 	}
 
 	// Fallback: if no materialized rulesets exist yet, also inspect repo-scoped rulesets and legacy branch_policies.
@@ -941,11 +985,19 @@ func (s *Service) readMatchedPolicyVersions(ctx context.Context, tenantID, repoI
 			current[m.RulesetID] = m.PolicyVersion
 		}
 	}
+	var missingIDs []string
 	for rsID := range initial {
-		if _, found := current[rsID]; !found {
-			rs, gErr := s.store.GetRuleset(ctx, tenantID, rsID)
-			if gErr == nil && rs != nil {
-				current[rsID] = rs.PolicyVersion
+		if _, found := current[rsID]; !found && !strings.HasPrefix(rsID, "rs_bp_") {
+			missingIDs = append(missingIDs, rsID)
+		}
+	}
+	if len(missingIDs) > 0 {
+		loaded, batchErr := s.store.GetRulesetsByIDs(ctx, tenantID, missingIDs)
+		if batchErr == nil {
+			for _, rs := range loaded {
+				if rs != nil {
+					current[rs.ID] = rs.PolicyVersion
+				}
 			}
 		}
 	}

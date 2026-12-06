@@ -193,11 +193,13 @@ func (h *Handler) handleEvaluatePolicy(w http.ResponseWriter, r *http.Request) {
 			headOID = raw.CommitOID
 		}
 		// Never trust client-supplied viewer identity when authenticated header is present.
+		ctx := r.Context()
 		viewerID := strings.TrimSpace(raw.ViewerID)
 		if actorID := rbac.ActorFromRequest(r); actorID != "" {
 			viewerID = actorID
+			ctx = withActorID(ctx, actorID)
 		}
-		out, err := h.svc.EvaluatePRPolicies(r.Context(), EvaluatePRPoliciesInput{
+		out, err := h.svc.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
 			RepoID:         raw.RepoID,
 			PullRequestID:  raw.PullRequestID,
 			TargetRef:      targetRef,

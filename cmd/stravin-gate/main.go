@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -59,6 +60,7 @@ func run() error {
 	var runClient gate.RunClient = gate.NewLocalRunClient()
 	if runURL := os.Getenv("STRAVIN_RUN_URL"); runURL != "" {
 		httpRunClient := gate.NewHTTPRunClient(runURL)
+		httpRunClient.InternalToken = strings.TrimSpace(os.Getenv("STRAVIN_INTERNAL_GRPC_TOKEN"))
 		runClient = httpRunClient
 		opts = append(opts, gate.WithRunClient(runClient), gate.WithCommitChecksProvider(httpRunClient))
 		tp.Logger.Info("configured Stravin Run HTTP client", "url", runURL)
@@ -82,8 +84,11 @@ func run() error {
 		tp.Logger.Info("configured Valkey evaluation cache", "addr", valkeyAddr)
 	}
 
-	var temporalWorker worker.Worker
-	if temporalAddr := resolveTemporalAddr(os.Getenv); temporalAddr != "" {
+	var (
+		temporalClient client.Client
+		temporalAddr   string
+	)
+	if temporalAddr = resolveTemporalAddr(os.Getenv); temporalAddr != "" {
 		dialOpts, optErr := newTemporalClientOptions(temporalAddr, envOr("TEMPORAL_NAMESPACE", "default"))
 		if optErr != nil {
 			return optErr
@@ -93,19 +98,11 @@ func run() error {
 			return tErr
 		}
 		defer tc.Close()
+		temporalClient = tc
 
 		opts = append(opts, gate.WithOrchestrator(
 			gate.NewTemporalSDKOrchestrator(tc, gate.TaskQueueGate, coreClient, runClient),
 		))
-
-		w := worker.New(tc, gate.TaskQueueGate, worker.Options{})
-		gate.RegisterTemporalWorker(w, coreClient, runClient)
-		if startErr := w.Start(); startErr != nil {
-			return startErr
-		}
-		temporalWorker = w
-		defer temporalWorker.Stop()
-		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
 	}
 
 	var js jetstream.JetStream
@@ -136,6 +133,16 @@ func run() error {
 	}
 
 	svc := gate.NewService(store, opts...)
+
+	if temporalClient != nil {
+		w := worker.New(temporalClient, gate.TaskQueueGate, worker.Options{})
+		gate.RegisterTemporalWorker(w, coreClient, runClient, svc)
+		if startErr := w.Start(); startErr != nil {
+			return startErr
+		}
+		defer w.Stop()
+		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
+	}
 
 	if js != nil {
 		consumer := gate.NewRunVerdictConsumer(svc, tp.Logger)

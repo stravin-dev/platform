@@ -149,6 +149,23 @@ func (s *MemoryStore) GetRuleset(_ context.Context, tenantID, rulesetID string) 
 	return cloneRuleset(rs), nil
 }
 
+func (s *MemoryStore) GetRulesetsByIDs(_ context.Context, tenantID string, rulesetIDs []string) ([]*Ruleset, error) {
+	ids := dedupeTrimStrings(rulesetIDs)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*Ruleset, 0, len(ids))
+	for _, id := range ids {
+		if rs, ok := s.rulesets[entityKey(tenantID, id)]; ok {
+			out = append(out, cloneRuleset(rs))
+		}
+	}
+	sortRulesetsDeterministic(out)
+	return out, nil
+}
+
 func (s *MemoryStore) GetRulesetBySourceBranchPolicy(_ context.Context, tenantID, branchPolicyID string) (*Ruleset, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
@@ -464,10 +465,13 @@ func (c *LocalRunClient) GetCommitChecks(_ context.Context, _, _, _ string) ([]C
 	return nil, 0, nil
 }
 
+const internalTokenHeaderName = "X-Stravin-Internal-Token" //nolint:gosec // G101: HTTP header name, not a credential
+
 // HTTPRunClient calls stravin-run over HTTP with mandatory X-Stravin-Tenant-ID propagation.
 type HTTPRunClient struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL       string
+	Client        *http.Client
+	InternalToken string
 }
 
 // NewHTTPRunClient creates an HTTP adapter for stravin-run.
@@ -539,6 +543,12 @@ func (c *HTTPRunClient) GetGateBuild(ctx context.Context, tenantID, batchRunID s
 		return nil, err
 	}
 	httpReq.Header.Set(tenant.HeaderName, tenantID)
+	if actorID := actorIDFromContext(ctx); actorID != "" {
+		httpReq.Header.Set(rbac.ActorHeaderName, actorID)
+	}
+	if tok := strings.TrimSpace(c.InternalToken); tok != "" {
+		httpReq.Header.Set(internalTokenHeaderName, tok)
+	}
 	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq)
@@ -571,6 +581,12 @@ func (c *HTTPRunClient) GetCommitChecks(ctx context.Context, tenantID, repoID, c
 		return nil, 0, err
 	}
 	httpReq.Header.Set(tenant.HeaderName, tenantID)
+	if actorID := actorIDFromContext(ctx); actorID != "" {
+		httpReq.Header.Set(rbac.ActorHeaderName, actorID)
+	}
+	if tok := strings.TrimSpace(c.InternalToken); tok != "" {
+		httpReq.Header.Set(internalTokenHeaderName, tok)
+	}
 	telemetry.InjectHTTP(ctx, httpReq)
 
 	resp, err := c.Client.Do(httpReq) //nolint:gosec // operator-configured stravin-run endpoint

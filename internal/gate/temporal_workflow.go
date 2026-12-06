@@ -84,10 +84,19 @@ func NewGateActivities(core CoreClient, run RunClient) *GateActivities {
 	}
 }
 
+// NewGateActivitiesWithService constructs GateActivities wired with svc for DecideAndLandActivity.
+func NewGateActivitiesWithService(core CoreClient, run RunClient, svc *Service) *GateActivities {
+	acts := NewGateActivities(core, run)
+	acts.Service = svc
+	return acts
+}
+
 // RegisterTemporalWorker registers the stravin-gate merge queue workflow and activities on w.
-func RegisterTemporalWorker(w worker.Worker, core CoreClient, run RunClient) {
+func RegisterTemporalWorker(w worker.Worker, core CoreClient, run RunClient, svc *Service) *GateActivities {
+	acts := NewGateActivitiesWithService(core, run, svc)
 	w.RegisterWorkflow(MergeQueueWorkflow)
-	w.RegisterActivity(NewGateActivities(core, run))
+	w.RegisterActivity(acts)
+	return acts
 }
 
 // ComputeSpeculativeMergeActivity computes a speculative merge tree via CoreClient.
