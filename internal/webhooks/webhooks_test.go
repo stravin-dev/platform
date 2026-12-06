@@ -66,14 +66,15 @@ func TestHMACSigningAndSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAESGCMCipher: %v", err)
 	}
-	ct, err := cipher.Encrypt([]byte(secret))
+	aad := EndpointSecretAAD("tenant_test", "whep_test")
+	ct, err := cipher.Encrypt([]byte(secret), aad)
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
 	if bytes.Equal(ct, []byte(secret)) {
 		t.Fatalf("ciphertext must not equal plaintext")
 	}
-	pt, err := cipher.Decrypt(ct)
+	pt, err := cipher.Decrypt(ct, aad)
 	if err != nil || string(pt) != secret {
 		t.Fatalf("Decrypt mismatch: got %q, err %v", string(pt), err)
 	}
