@@ -127,6 +127,16 @@ func TestValidateMigrationSQL_CatchesViolations(t *testing.T) {
 			sql:      `CREATE EXTENSION IF NOT EXISTS "uuid-ossp";`,
 			wantRule: "no-postgres-extensions",
 		},
+		{
+			name:     "partitioned table missing partition key in PK",
+			sql:      `CREATE TABLE gate.bad (tenant_id TEXT NOT NULL, id TEXT NOT NULL, occurred_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (tenant_id, id)) PARTITION BY RANGE (occurred_at);`,
+			wantRule: "composite-primary-key",
+		},
+		{
+			name:     "partitioned table wrong PK order",
+			sql:      `CREATE TABLE gate.bad (tenant_id TEXT NOT NULL, id TEXT NOT NULL, occurred_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (occurred_at, tenant_id, id)) PARTITION BY RANGE (occurred_at);`,
+			wantRule: "composite-primary-key",
+		},
 	}
 
 	for _, tc := range cases {
