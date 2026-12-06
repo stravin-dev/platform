@@ -16,6 +16,7 @@ import (
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -137,11 +138,7 @@ func run() error {
 
 	addr := envOr("STRAVIN_AUTH_ADDR", ":8081")
 	secureCookies := strings.EqualFold(os.Getenv("STRAVIN_AUTH_SECURE_COOKIES"), "true")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-auth", auth.NewHTTPHandler(svc, secureCookies)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-auth", auth.NewHTTPHandler(svc, secureCookies)))
 
 	errCh := make(chan error, 1)
 	go func() {

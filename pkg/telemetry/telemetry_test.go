@@ -3,10 +3,21 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,12 +78,15 @@ func TestBootstrapWithOTLPEndpointAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "")
+
 	p, err := Bootstrap(ctx, Config{
 		ServiceName:          "stravin-otlp-test",
 		ServiceVersion:       "1.2.3",
 		LogLevel:             slog.LevelInfo,
 		LogWriter:            &buf,
 		OTLPEndpoint:         "http://127.0.0.1:1",
+		OTLPAllowInsecure:    true,
 		MetricExportInterval: time.Hour,
 	})
 	if err != nil {
@@ -258,4 +272,119 @@ func TestNATSInjectExtractAndEventMetric(t *testing.T) {
 	if !found {
 		t.Fatal("expected stravin_events_consumed_total metric")
 	}
+}
+
+func TestBootstrapOTLPFailsClosedOnInsecureWithoutOptIn(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "")
+
+	_, err := Bootstrap(context.Background(), Config{
+		ServiceName:  "stravin-prod-test",
+		OTLPEndpoint: "http://127.0.0.1:4317",
+	})
+	if err == nil {
+		t.Fatal("expected Bootstrap to fail closed on http:// OTLP endpoint without OTEL_EXPORTER_OTLP_INSECURE=true")
+	}
+}
+
+func TestBootstrapOTLPNegotiatesTLS13X25519MLKEM768(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "")
+
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "localhost"},
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	caFile := filepath.Join(dir, "ca.crt")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatalf("write ca: %v", err)
+	}
+	srvCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("load server keypair: %v", err)
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{srvCert},
+		NextProtos:   []string{"h2"},
+	})
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	stateCh := make(chan tls.ConnectionState, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		tlsConn := conn.(*tls.Conn)
+		if hsErr := tlsConn.Handshake(); hsErr == nil {
+			select {
+			case stateCh <- tlsConn.ConnectionState():
+			default:
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var buf bytes.Buffer
+	p, err := Bootstrap(ctx, Config{
+		ServiceName:          "stravin-otlp-tls-test",
+		LogWriter:            &buf,
+		OTLPEndpoint:         "https://" + ln.Addr().String(),
+		OTLPTLSCAFile:        caFile,
+		MetricExportInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Bootstrap() TLS error: %v", err)
+	}
+
+	_, span := p.TracerProvider.Tracer("test").Start(ctx, "tls-check")
+	span.End()
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer flushCancel()
+	_ = p.TracerProvider.ForceFlush(flushCtx)
+
+	select {
+	case state := <-stateCh:
+		if state.Version != tls.VersionTLS13 {
+			t.Fatalf("OTLP negotiated TLS %#x, want TLS 1.3", state.Version)
+		}
+		if state.CurveID != tls.X25519MLKEM768 {
+			t.Fatalf("OTLP negotiated KEX %v, want tls.X25519MLKEM768", state.CurveID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OTLP TLS 1.3 handshake")
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer shutdownCancel()
+	_ = p.Shutdown(shutdownCtx)
 }

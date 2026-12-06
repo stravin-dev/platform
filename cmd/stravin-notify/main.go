@@ -18,6 +18,7 @@ import (
 	"stravin.dev/platform/pkg/db"
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -98,11 +99,7 @@ func run() error {
 	}
 
 	addr := envOr("STRAVIN_NOTIFY_ADDR", ":8086")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-notify", notify.NewHandler(svc)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-notify", notify.NewHandler(svc)))
 
 	errCh := make(chan error, 1)
 	go func() {

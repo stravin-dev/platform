@@ -1,0 +1,95 @@
+# Production OpenTelemetry Collector configuration for stravin-dev/platform.
+# Enforces TLS 1.3 mTLS (SPIFFE workload certs) on both ingress OTLP receivers
+# and the upstream otlp/obs exporter. Go's TLS 1.3 stack negotiates hybrid
+# post-quantum X25519MLKEM768 key exchange by default, protecting exported
+# telemetry against Harvest-Now, Decrypt-Later (HNDL) interception.
+# NEVER set tls.insecure: true in production.
+
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls:
+          min_version: "1.3"
+          cert_file: ${env:STRAVIN_OTLP_SERVER_CERT:-/run/spiffe/tls.crt}
+          key_file: ${env:STRAVIN_OTLP_SERVER_KEY:-/run/spiffe/tls.key}
+          client_ca_file: ${env:STRAVIN_OTLP_CLIENT_CA:-/run/spiffe/ca.crt}
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          min_version: "1.3"
+          cert_file: ${env:STRAVIN_OTLP_SERVER_CERT:-/run/spiffe/tls.crt}
+          key_file: ${env:STRAVIN_OTLP_SERVER_KEY:-/run/spiffe/tls.key}
+          client_ca_file: ${env:STRAVIN_OTLP_CLIENT_CA:-/run/spiffe/ca.crt}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  resource/stack:
+    attributes:
+      - key: stravin.stack
+        value: platform
+        action: upsert
+
+  batch:
+    timeout: 2s
+    send_batch_size: 512
+
+exporters:
+  otlp/obs:
+    endpoint: ${env:STRAVIN_OBS_OTLP_ENDPOINT:-otel-gateway.stravin-obs.svc.cluster.local:4317}
+    tls:
+      insecure: false
+      min_version: "1.3"
+      ca_file: ${env:STRAVIN_OTLP_CA:-/run/spiffe/ca.crt}
+      cert_file: ${env:STRAVIN_OTLP_CLIENT_CERT:-/run/spiffe/tls.crt}
+      key_file: ${env:STRAVIN_OTLP_CLIENT_KEY:-/run/spiffe/tls.key}
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 2048
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 60s
+
+service:
+  extensions:
+    - health_check
+  pipelines:
+    traces:
+      receivers:
+        - otlp
+      processors:
+        - memory_limiter
+        - resource/stack
+        - batch
+      exporters:
+        - otlp/obs
+    metrics:
+      receivers:
+        - otlp
+      processors:
+        - memory_limiter
+        - resource/stack
+        - batch
+      exporters:
+        - otlp/obs
+    logs:
+      receivers:
+        - otlp
+      processors:
+        - memory_limiter
+        - resource/stack
+        - batch
+      exporters:
+        - otlp/obs
