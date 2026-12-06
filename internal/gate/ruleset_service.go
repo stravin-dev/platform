@@ -44,10 +44,11 @@ type UpdateRulesetInput struct {
 	ActorID         string              `json:"-"`
 }
 
-// RulesetMutationResult wraps the saved Ruleset and any non-blocking save-time warnings.
+// RulesetMutationResult wraps the saved Ruleset, optional published bundle_sha256, and any non-blocking save-time warnings.
 type RulesetMutationResult struct {
-	Ruleset  *Ruleset         `json:"ruleset"`
-	Warnings []RulesetWarning `json:"warnings,omitempty"`
+	Ruleset      *Ruleset         `json:"ruleset"`
+	BundleSHA256 string           `json:"bundle_sha256,omitempty"`
+	Warnings     []RulesetWarning `json:"warnings,omitempty"`
 }
 
 // CreateRuleset validates, checks ADR-0007 §1.5 composition, persists, and refreshes materialized matches.
@@ -121,11 +122,15 @@ func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*Ru
 	if err := s.recomputeMatchesForRuleset(ctx, tenantID, rs, nil); err != nil {
 		return nil, err
 	}
-	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionCreate, rs.CreatedBy, rs.ScopeType, rs.ScopeID, rs.ID, nil, rs, rs.PolicyVersion)
+	bundleSHA, err := s.publishScopePolicy(ctx, tenantID, rs.ScopeType, rs.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionCreate, rs.CreatedBy, rs.ScopeType, rs.ScopeID, rs.ID, nil, rs, rs.PolicyVersion, bundleSHA)
 	if reasons := DetectRulesetDowngrade(nil, rs); len(reasons) > 0 {
 		s.emitRulesetDowngraded(ctx, tenantID, AuditActionCreate, rs.CreatedBy, AuditActorHuman, rs.ScopeType, rs.ScopeID, rs.ID, rs.Name, rs.PolicyVersion, "", rs.Enforcement, reasons, nil)
 	}
-	return &RulesetMutationResult{Ruleset: rs, Warnings: warnings}, nil
+	return &RulesetMutationResult{Ruleset: rs, BundleSHA256: bundleSHA, Warnings: warnings}, nil
 }
 
 // GetRuleset fetches a single ruleset scoped to (tenant, scopeType, scopeID, rulesetID).
@@ -227,6 +232,10 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 	if err := s.recomputeMatchesForRuleset(ctx, tenantID, updated, prevMatchedRepos); err != nil {
 		return nil, err
 	}
+	bundleSHA, err := s.publishScopePolicy(ctx, tenantID, updated.ScopeType, updated.ScopeID)
+	if err != nil {
+		return nil, err
+	}
 	downgrades := DetectRulesetDowngrade(existing, updated)
 	action := AuditActionUpdate
 	if existing.Enforcement != updated.Enforcement {
@@ -239,11 +248,11 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 			}
 		}
 	}
-	s.emitRulesetConfigAudit(ctx, tenantID, action, updated.UpdatedBy, updated.ScopeType, updated.ScopeID, updated.ID, existing, updated, updated.PolicyVersion)
+	s.emitRulesetConfigAudit(ctx, tenantID, action, updated.UpdatedBy, updated.ScopeType, updated.ScopeID, updated.ID, existing, updated, updated.PolicyVersion, bundleSHA)
 	if len(downgrades) > 0 {
 		s.emitRulesetDowngraded(ctx, tenantID, action, updated.UpdatedBy, AuditActorHuman, updated.ScopeType, updated.ScopeID, updated.ID, updated.Name, updated.PolicyVersion, existing.Enforcement, updated.Enforcement, downgrades, nil)
 	}
-	return &RulesetMutationResult{Ruleset: updated, Warnings: warnings}, nil
+	return &RulesetMutationResult{Ruleset: updated, BundleSHA256: bundleSHA, Warnings: warnings}, nil
 }
 
 // DeleteRuleset enforces If-Match optimistic concurrency, deletes the ruleset, and refreshes materialized matches.
@@ -267,6 +276,10 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 		}
 	}
 	_ = s.recomputeReposMatchesBatch(ctx, tenantID, repos)
+	bundleSHA, err := s.publishScopePolicy(ctx, tenantID, scopeType, strings.TrimSpace(scopeID))
+	if err != nil {
+		return err
+	}
 	var beforeSnap any
 	var prevName string
 	var prevEnf RulesetEnforcement
@@ -276,7 +289,7 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 		prevEnf = existing.Enforcement
 	}
 	actor := actorIDFromContext(ctx)
-	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionDelete, actor, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), beforeSnap, nil, expectedVersion)
+	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionDelete, actor, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), beforeSnap, nil, expectedVersion, bundleSHA)
 	s.emitRulesetDowngraded(ctx, tenantID, AuditActionDelete, actor, AuditActorHuman, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), prevName, expectedVersion, prevEnf, EnforcementDisabled, []DowngradeReason{DowngradeRulesetDeleted}, nil)
 	return nil
 }
@@ -332,6 +345,17 @@ func (s *Service) RecordPolicyConfigMutation(
 	return nil
 }
 
+func (s *Service) publishScopePolicy(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string) (string, error) {
+	if s.policyPublisher == nil {
+		return "", nil
+	}
+	res, err := s.policyPublisher.PublishScope(ctx, tenantID, scopeType, scopeID)
+	if err != nil {
+		return "", err
+	}
+	return res.BundleSHA256, nil
+}
+
 func (s *Service) emitRulesetConfigAudit(
 	ctx context.Context,
 	tenantID string,
@@ -342,6 +366,7 @@ func (s *Service) emitRulesetConfigAudit(
 	rulesetID string,
 	before, after any,
 	policyVersion int64,
+	bundleSHA256 string,
 ) {
 	if s.configAuditSink == nil {
 		return
@@ -370,6 +395,7 @@ func (s *Service) emitRulesetConfigAudit(
 		BeforeJSON:    beforeRaw,
 		AfterJSON:     afterRaw,
 		PolicyVersion: policyVersion,
+		BundleSHA256:  strings.TrimSpace(bundleSHA256),
 		DedupID:       fmt.Sprintf("%s:%s:v%d:%s", action, rulesetID, policyVersion, rawID),
 		OccurredAt:    s.now().UTC().Truncate(time.Microsecond),
 	})
@@ -559,29 +585,132 @@ func (s *Service) recomputeReposMatchesBatch(ctx context.Context, tenantID strin
 	return nil
 }
 
-// RecomputeOnPolicyMutation refreshes gate.repo_matched_rulesets after a property, rename, move, org-move, or default-branch change.
+// RecomputeOnPolicyMutation refreshes gate.repo_matched_rulesets and republishes affected org PolicyData scopes
+// after a property, rename, move, org-move, or default-branch change (ADR-0007 §5.2, §5.5).
 func (s *Service) RecomputeOnPolicyMutation(ctx context.Context, req RulesetImpactRequest) error {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return err
 	}
+	orgScopes := make(map[string]struct{})
+	addAncestors := func(ancs []OrgAncestor) {
+		for _, a := range ancs {
+			if strings.TrimSpace(a.OrgID) != "" {
+				orgScopes[a.OrgID] = struct{}{}
+			}
+		}
+	}
+	if s.repoDir != nil && strings.TrimSpace(req.OldOrgPath) != "" {
+		if ancs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, req.OldOrgPath); ancErr == nil {
+			addAncestors(ancs)
+		}
+	}
+
 	if req.MutationKind == PolicyMutationOrgMove && s.repoDir != nil {
 		ancs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, req.NewOrgPath)
 		if ancErr == nil && len(ancs) > 0 {
+			addAncestors(ancs)
 			repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, ancs[len(ancs)-1].OrgID)
 			if listErr != nil {
 				return listErr
 			}
-			return s.recomputeReposMatchesBatch(ctx, tenantID, repos)
+			if err := s.recomputeReposMatchesBatch(ctx, tenantID, repos); err != nil {
+				return err
+			}
+			for _, repo := range repos {
+				addAncestors(repo.OrgAncestors)
+			}
 		}
+	} else if strings.TrimSpace(req.RepoID) != "" {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, req.RepoID)
+		if _, err := s.RecomputeRepoMatches(ctx, tenantID, meta); err != nil {
+			return err
+		}
+		addAncestors(meta.OrgAncestors)
+	}
+
+	if s.policyPublisher == nil || len(orgScopes) == 0 {
 		return nil
 	}
-	if strings.TrimSpace(req.RepoID) != "" {
-		meta, _ := s.resolveRepoMetadata(ctx, tenantID, req.RepoID)
-		_, err := s.RecomputeRepoMatches(ctx, tenantID, meta)
-		return err
+	orgIDs := make([]string, 0, len(orgScopes))
+	for orgID := range orgScopes {
+		orgIDs = append(orgIDs, orgID)
+	}
+	sort.Strings(orgIDs)
+	for _, orgID := range orgIDs {
+		bundleSHA, pubErr := s.publishScopePolicy(ctx, tenantID, RulesetScopeOrg, orgID)
+		if pubErr != nil {
+			return pubErr
+		}
+		if action := auditActionForPolicyMutation(req.MutationKind); action != "" {
+			s.emitRulesetConfigAudit(ctx, tenantID, action, req.ActorID, RulesetScopeOrg, orgID, "", nil, map[string]any{
+				"mutation_kind": req.MutationKind,
+				"repo_id":       req.RepoID,
+				"bundle_sha256": bundleSHA,
+			}, 0, bundleSHA)
+		}
 	}
 	return nil
+}
+
+func auditActionForPolicyMutation(kind PolicyMutationKind) AuditConfigAction {
+	switch kind {
+	case PolicyMutationPropertyChange:
+		return AuditActionPropertyChange
+	case PolicyMutationRepoRename:
+		return AuditActionRepoRenamed
+	case PolicyMutationRepoMove:
+		return AuditActionRepoMoved
+	case PolicyMutationOrgMove:
+		return AuditActionOrgMoved
+	case PolicyMutationDefaultBranchChange:
+		return AuditActionDefaultBranchChanged
+	default:
+		return ""
+	}
+}
+
+// GetRepoCutoverStatus returns the per-repository legacy-to-native ruleset cutover status (ADR-0007 §6).
+func (s *Service) GetRepoCutoverStatus(ctx context.Context, repoID string) (*RepoCutoverStatus, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cutover == nil {
+		return &RepoCutoverStatus{
+			TenantID:             tenantID,
+			RepoID:               strings.TrimSpace(repoID),
+			State:                CutoverStateLegacy,
+			PushEnforced:         false,
+			ShowNotEnforcedBadge: true,
+			UpdatedAt:            s.now(),
+		}, nil
+	}
+	return s.cutover.GetStatus(ctx, tenantID, repoID)
+}
+
+// CutoverRepo switches a repository from legacy Wasm branch hooks to Core's native ruleset chain.
+func (s *Service) CutoverRepo(ctx context.Context, repoID, actorID string) (*RepoCutoverStatus, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cutover == nil {
+		return nil, errors.New("cutover orchestrator is not configured")
+	}
+	return s.cutover.CutoverRepo(ctx, tenantID, repoID, actorID)
+}
+
+// RollbackRepoCutover restores legacy Wasm hooks and reverts a repository's cutover status.
+func (s *Service) RollbackRepoCutover(ctx context.Context, repoID, actorID, reason string) (*RepoCutoverStatus, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cutover == nil {
+		return nil, errors.New("cutover orchestrator is not configured")
+	}
+	return s.cutover.RollbackRepo(ctx, tenantID, repoID, actorID, reason)
 }
 
 // CheckRulesetImpact implements POST /v1/rulesets/impact (ADR-0007 §1.3, §7.1):

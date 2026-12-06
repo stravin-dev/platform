@@ -179,6 +179,16 @@ func WithScopeAuthorizer(a ScopeAuthorizer) ServiceOption {
 	return func(s *Service) { s.scopeAuth = a }
 }
 
+// WithPolicyPublisher injects a PolicyPublisher for signing and publishing per-scope PolicyData to Core.
+func WithPolicyPublisher(p *PolicyPublisher) ServiceOption {
+	return func(s *Service) { s.policyPublisher = p }
+}
+
+// WithCutoverOrchestrator injects a CutoverOrchestrator for per-repo cutover from legacy Wasm hooks.
+func WithCutoverOrchestrator(c *CutoverOrchestrator) ServiceOption {
+	return func(s *Service) { s.cutover = c }
+}
+
 type queuePauseState struct {
 	paused bool
 	reason string
@@ -207,6 +217,8 @@ type Service struct {
 	evaluator        PolicyEvaluator
 	repoDir          RepoDirectory
 	scopeAuth        ScopeAuthorizer
+	policyPublisher  *PolicyPublisher
+	cutover          *CutoverOrchestrator
 	now              func() time.Time
 
 	mu     sync.Mutex

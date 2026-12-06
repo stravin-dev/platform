@@ -29,10 +29,13 @@ func (h *Handler) registerRulesetRoutes(api *http.ServeMux) {
 	api.HandleFunc("PATCH /v1/orgs/{org_id}/rulesets/{ruleset_id}", h.handleUpdateOrgRuleset)
 	api.HandleFunc("DELETE /v1/orgs/{org_id}/rulesets/{ruleset_id}", h.handleDeleteOrgRuleset)
 
-	// Repo-scoped rulesets CRUD + effective view
+	// Repo-scoped rulesets CRUD + effective view + cutover
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets", h.handleListRepoRulesets)
 	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets", h.handleCreateRepoRuleset)
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/effective", h.handleGetEffectiveRules)
+	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/cutover", h.handleGetRepoCutoverStatus)
+	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets/cutover", h.handleCutoverRepo)
+	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets/cutover/rollback", h.handleRollbackRepoCutover)
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGetRepoRuleset)
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleUpdateRepoRuleset)
 	api.HandleFunc("DELETE /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleDeleteRepoRuleset)
@@ -266,6 +269,52 @@ func (h *Handler) handleGetEffectiveRules(w http.ResponseWriter, r *http.Request
 	}
 	ref := r.URL.Query().Get("ref")
 	res, err := h.svc.GetEffectiveRules(r.Context(), repoID, ref)
+	if err != nil {
+		writeRulesetError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleGetRepoCutoverStatus(w http.ResponseWriter, r *http.Request) {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := h.enforceScopeRBAC(r, RulesetScopeRepo, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	res, err := h.svc.GetRepoCutoverStatus(r.Context(), repoID)
+	if err != nil {
+		writeRulesetError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleCutoverRepo(w http.ResponseWriter, r *http.Request) {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := h.enforceScopeRBAC(r, RulesetScopeRepo, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	res, err := h.svc.CutoverRepo(r.Context(), repoID, rbac.ActorFromRequest(r))
+	if err != nil {
+		writeRulesetError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleRollbackRepoCutover(w http.ResponseWriter, r *http.Request) {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := h.enforceScopeRBAC(r, RulesetScopeRepo, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := h.svc.RollbackRepoCutover(r.Context(), repoID, rbac.ActorFromRequest(r), body.Reason)
 	if err != nil {
 		writeRulesetError(w, err)
 		return
