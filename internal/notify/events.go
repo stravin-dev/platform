@@ -128,24 +128,33 @@ func (c *EventConsumer) HandleMessage(ctx context.Context, subject string, raw [
 		})
 	}
 
+	// High-volume routine rule.evaluated events are machine-audit only (opt-in webhooks), not human inbox noise.
+	if env.EventType == "gate.rule.evaluated" {
+		return nil
+	}
+
 	var fields eventPayloadFields
 	if len(env.Payload) > 0 {
 		_ = json.Unmarshal(env.Payload, &fields)
 	}
 
+	repoID := strings.TrimSpace(env.RepoID)
+	if repoID == "_" {
+		repoID = ""
+	}
 	threadKey := fields.ThreadKey
 	if threadKey == "" {
-		threadKey = fmt.Sprintf("%s:%s:%s", env.TenantID, env.RepoID, env.EventID)
+		threadKey = fmt.Sprintf("%s:%s:%s", env.TenantID, repoID, env.EventID)
 	}
 	title := fields.Title
 	if title == "" {
-		title = fmt.Sprintf("Event %s in %s", env.EventType, env.RepoID)
+		title = defaultTitleForEvent(env.EventType, repoID)
 	}
 
 	_, err := c.svc.ProcessEvent(ctx, NotificationEvent{
 		EventID:             env.EventID,
 		TenantID:            env.TenantID,
-		RepoID:              env.RepoID,
+		RepoID:              repoID,
 		ThreadKey:           threadKey,
 		TriggerType:         env.EventType,
 		Title:               title,
@@ -157,6 +166,26 @@ func (c *EventConsumer) HandleMessage(ctx context.Context, subject string, raw [
 		OccurredAt:          env.OccurredAt,
 	})
 	return err
+}
+
+func defaultTitleForEvent(eventType, repoID string) string {
+	switch eventType {
+	case "gate.rule.bypassed":
+		return fmt.Sprintf("Ruleset bypassed in %s", repoID)
+	case "gate.rule.exempted":
+		return fmt.Sprintf("Ruleset exemption applied in %s", repoID)
+	case "gate.ruleset.enforcement_downgraded":
+		if repoID != "" {
+			return fmt.Sprintf("Ruleset enforcement downgraded on %s", repoID)
+		}
+		return "Ruleset enforcement downgraded"
+	case "gate.audit.verification_failed":
+		return "Audit hash-chain verification failed"
+	case "gate.audit.checkpoint":
+		return "Audit Merkle checkpoint anchored"
+	default:
+		return fmt.Sprintf("Event %s in %s", eventType, repoID)
+	}
 }
 
 func parseSubjectTenant(subject string) (string, bool) {

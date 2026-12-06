@@ -25,6 +25,32 @@ type StreamBinding struct {
 	Durable       string
 }
 
+// Canonical STRAVIN_GATE audit & governance webhook event types (ADR-0007 §4.6 / platform#438).
+const (
+	EventGateRuleEvaluated                = "gate.rule.evaluated"
+	EventGateRuleBypassed                 = "gate.rule.bypassed"
+	EventGateRuleExempted                 = "gate.rule.exempted"
+	EventGateRulesetEnforcementDowngraded = "gate.ruleset.enforcement_downgraded"
+	EventGateAuditVerificationFailed      = "gate.audit.verification_failed"
+	EventGateAuditCheckpoint              = "gate.audit.checkpoint"
+)
+
+// IsOptInEvent reports whether eventType requires explicit subscription opt-in
+// and must NOT be delivered via wildcard ("*" or "<product>.*") subscriptions (ADR-0007 §4.6).
+func IsOptInEvent(eventType string) bool {
+	return strings.TrimSpace(eventType) == EventGateRuleEvaluated
+}
+
+// EventPriority returns "high" for high-priority compliance/security governance events and "normal" otherwise.
+func EventPriority(eventType string) string {
+	switch strings.TrimSpace(eventType) {
+	case EventGateRuleBypassed, EventGateRulesetEnforcementDowngraded, EventGateAuditVerificationFailed:
+		return "high"
+	default:
+		return "normal"
+	}
+}
+
 // DefaultStreamBindings lists the four platform JetStream streams consumed by stravin-webhooks.
 var DefaultStreamBindings = []StreamBinding{
 	{Stream: "STRAVIN_CORE", FilterSubject: "stravin.core.>", Durable: "webhooks-core-fanout"},
@@ -53,6 +79,7 @@ func NewEventConsumer(svc *Service, logger *slog.Logger) *EventConsumer {
 }
 
 // MapSubjectToEventType deterministically maps "stravin.<product>.<tenant>.<repo>.<event>"
+// (as well as tenant-wide "stravin.gate.<tenant>.audit.<event>" and "stravin.gate.<tenant>._.audit.<event>")
 // to "<product>.<event>" and extracts the subject's tenant_id.
 func MapSubjectToEventType(subject string) (eventType string, subjectTenant string, ok bool) {
 	parts := strings.Split(subject, ".")
@@ -61,6 +88,9 @@ func MapSubjectToEventType(subject string) (eventType string, subjectTenant stri
 	}
 	product := parts[1]
 	subjectTenant = parts[2]
+	if product == "gate" && len(parts) == 5 && parts[3] == "audit" {
+		return "gate.audit." + parts[4], subjectTenant, true
+	}
 	eventSuffix := strings.Join(parts[4:], ".")
 	return product + "." + eventSuffix, subjectTenant, true
 }

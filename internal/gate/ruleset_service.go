@@ -122,6 +122,9 @@ func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*Ru
 		return nil, err
 	}
 	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionCreate, rs.CreatedBy, rs.ScopeType, rs.ScopeID, rs.ID, nil, rs, rs.PolicyVersion)
+	if reasons := DetectRulesetDowngrade(nil, rs); len(reasons) > 0 {
+		s.emitRulesetDowngraded(ctx, tenantID, AuditActionCreate, rs.CreatedBy, AuditActorHuman, rs.ScopeType, rs.ScopeID, rs.ID, rs.Name, rs.PolicyVersion, "", rs.Enforcement, reasons, nil)
+	}
 	return &RulesetMutationResult{Ruleset: rs, Warnings: warnings}, nil
 }
 
@@ -224,11 +227,22 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 	if err := s.recomputeMatchesForRuleset(ctx, tenantID, updated, prevMatchedRepos); err != nil {
 		return nil, err
 	}
+	downgrades := DetectRulesetDowngrade(existing, updated)
 	action := AuditActionUpdate
 	if existing.Enforcement != updated.Enforcement {
 		action = AuditActionEnforcementChange
+	} else {
+		for _, r := range downgrades {
+			if r == DowngradeBypassListGrown || r == DowngradeExemptAdded {
+				action = AuditActionBypassListChange
+				break
+			}
+		}
 	}
 	s.emitRulesetConfigAudit(ctx, tenantID, action, updated.UpdatedBy, updated.ScopeType, updated.ScopeID, updated.ID, existing, updated, updated.PolicyVersion)
+	if len(downgrades) > 0 {
+		s.emitRulesetDowngraded(ctx, tenantID, action, updated.UpdatedBy, AuditActorHuman, updated.ScopeType, updated.ScopeID, updated.ID, updated.Name, updated.PolicyVersion, existing.Enforcement, updated.Enforcement, downgrades, nil)
+	}
 	return &RulesetMutationResult{Ruleset: updated, Warnings: warnings}, nil
 }
 
@@ -254,10 +268,16 @@ func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType,
 	}
 	_ = s.recomputeReposMatchesBatch(ctx, tenantID, repos)
 	var beforeSnap any
+	var prevName string
+	var prevEnf RulesetEnforcement
 	if existing != nil {
 		beforeSnap = existing
+		prevName = existing.Name
+		prevEnf = existing.Enforcement
 	}
-	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionDelete, actorIDFromContext(ctx), scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), beforeSnap, nil, expectedVersion)
+	actor := actorIDFromContext(ctx)
+	s.emitRulesetConfigAudit(ctx, tenantID, AuditActionDelete, actor, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), beforeSnap, nil, expectedVersion)
+	s.emitRulesetDowngraded(ctx, tenantID, AuditActionDelete, actor, AuditActorHuman, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), prevName, expectedVersion, prevEnf, EnforcementDisabled, []DowngradeReason{DowngradeRulesetDeleted}, nil)
 	return nil
 }
 
@@ -353,6 +373,104 @@ func (s *Service) emitRulesetConfigAudit(
 		DedupID:       fmt.Sprintf("%s:%s:v%d:%s", action, rulesetID, policyVersion, rawID),
 		OccurredAt:    s.now().UTC().Truncate(time.Microsecond),
 	})
+}
+
+func (s *Service) emitRulesetDowngraded(
+	ctx context.Context,
+	tenantID string,
+	action AuditConfigAction,
+	actorID string,
+	actorKind AuditActorKind,
+	scopeType RulesetScopeType,
+	scopeID string,
+	rulesetID string,
+	rulesetName string,
+	policyVersion int64,
+	prevEnforcement RulesetEnforcement,
+	newEnforcement RulesetEnforcement,
+	reasons []DowngradeReason,
+	droppedRulesetIDs []string,
+) {
+	if s.events == nil || len(reasons) == 0 {
+		return
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return
+	}
+	var owners []string
+	if s.ownersResolver != nil {
+		owners = s.ownersResolver(ctx, tenantID, scopeType, scopeID)
+	}
+	if actorKind == "" {
+		actorKind = AuditActorHuman
+	}
+	targetName := rulesetName
+	if targetName == "" {
+		targetName = rulesetID
+	}
+	if targetName == "" {
+		targetName = scopeID
+	}
+	reasonStr := formatDowngradeReasons(reasons)
+	payload := RulesetEnforcementDowngradedPayload{
+		Priority:            EventPriorityHigh,
+		Title:               fmt.Sprintf("Ruleset enforcement downgraded on %s (%s)", scopeID, targetName),
+		BodySnippet:         fmt.Sprintf("Actor %s triggered %s on %s/%s (%s).", actorID, action, scopeType, scopeID, reasonStr),
+		ThreadKey:           fmt.Sprintf("%s:%s:alert:downgrade:%s", tenantID, scopeID, rawID),
+		ScopeType:           scopeType,
+		ScopeID:             scopeID,
+		RulesetID:           rulesetID,
+		RulesetName:         rulesetName,
+		PolicyVersion:       policyVersion,
+		PreviousEnforcement: prevEnforcement,
+		NewEnforcement:      newEnforcement,
+		Reasons:             reasons,
+		DroppedRulesetIDs:   droppedRulesetIDs,
+		MutationAction:      action,
+		ActorID:             strings.TrimSpace(actorID),
+		ActorKind:           actorKind,
+		CandidatePrincipals: owners,
+		OccurredAt:          s.now().UTC().Truncate(time.Microsecond),
+	}
+	_ = s.events.Publish(ctx, EventRulesetEnforcementDowngraded, "evt_downgrade_"+rawID, tenantID, scopeID, strings.TrimSpace(actorID), payload)
+}
+
+// EmitDroppedRulesetsDowngrade emits a high-priority ruleset.enforcement_downgraded event
+// when a property, rename, move, org-move, or default-branch mutation drops matching rulesets (ADR-0007 §4.2).
+func (s *Service) EmitDroppedRulesetsDowngrade(
+	ctx context.Context,
+	action AuditConfigAction,
+	actorID string,
+	actorKind AuditActorKind,
+	scopeType RulesetScopeType,
+	scopeID string,
+	droppedRulesetIDs []string,
+) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if len(droppedRulesetIDs) == 0 {
+		return nil
+	}
+	s.emitRulesetDowngraded(
+		ctx,
+		tenantID,
+		action,
+		actorID,
+		actorKind,
+		scopeType,
+		strings.TrimSpace(scopeID),
+		"",
+		"",
+		0,
+		EnforcementActive,
+		EnforcementDisabled,
+		[]DowngradeReason{DowngradeRulesetDroppedByMutate},
+		droppedRulesetIDs,
+	)
+	return nil
 }
 
 func marshalAuditSnapshot(v any) ([]byte, error) {

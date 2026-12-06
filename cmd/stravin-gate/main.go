@@ -105,13 +105,17 @@ func run() error {
 		))
 	}
 
-	var js jetstream.JetStream
+	var (
+		js         jetstream.JetStream
+		gateEvents *gate.GateEventPublisher
+	)
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		nc, pub, natsErr := events.Connect(natsURL)
 		if natsErr != nil {
 			return natsErr
 		}
 		defer nc.Close()
+		gateEvents = gate.NewGateEventPublisher(pub)
 		opts = append(opts, gate.WithEventPublisher(pub))
 
 		jsConn, jsErr := jetstream.New(nc)
@@ -132,10 +136,15 @@ func run() error {
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}
 
-	var auditAppender *gate.AuditAppender
+	var (
+		auditAppender *gate.AuditAppender
+		checkpointJob *gate.AuditCheckpointJob
+		auditVerifier *gate.AuditVerifier
+	)
 	if auditStore, ok := store.(gate.AuditStore); ok {
 		auditAppender = gate.NewAuditAppender(auditStore, gate.AuditAppenderConfig{
 			ColdSink: gate.NewMemoryColdAuditSink(),
+			Events:   gateEvents,
 			Logger:   tp.Logger,
 		})
 		defer auditAppender.Close()
@@ -143,6 +152,31 @@ func run() error {
 			gate.WithTerminalAuditSink(auditAppender),
 			gate.WithConfigAuditSink(auditAppender),
 		)
+
+		var kmsSigner gate.KMSSigner = gate.NewLocalKMSSigner()
+		var lockStore gate.ObjectLockStore = gate.NewMemoryObjectLockStore()
+		if s3Endpoint := os.Getenv("STRAVIN_AUDIT_CHECKPOINT_S3_ENDPOINT"); s3Endpoint != "" {
+			if s3Bucket := os.Getenv("STRAVIN_AUDIT_CHECKPOINT_S3_BUCKET"); s3Bucket != "" {
+				if s3Store, s3Err := gate.NewS3ObjectLockStore(gate.S3ObjectLockStoreConfig{
+					Endpoint:       s3Endpoint,
+					Bucket:         s3Bucket,
+					Region:         os.Getenv("STRAVIN_AUDIT_CHECKPOINT_S3_REGION"),
+					AccessKey:      os.Getenv("AWS_ACCESS_KEY_ID"),
+					SecretKey:      os.Getenv("AWS_SECRET_ACCESS_KEY"),
+					ForcePathStyle: true,
+				}); s3Err == nil {
+					lockStore = s3Store
+				}
+			}
+		}
+		checkpointJob = gate.NewAuditCheckpointJob(auditStore, kmsSigner, lockStore, gate.AuditCheckpointJobConfig{
+			Events: gateEvents,
+			Logger: tp.Logger,
+		})
+		auditVerifier = gate.NewAuditVerifier(auditStore, kmsSigner, lockStore, gate.AuditVerifierConfig{
+			Events: gateEvents,
+			Logger: tp.Logger,
+		})
 	}
 
 	svc := gate.NewService(store, opts...)
@@ -155,6 +189,21 @@ func run() error {
 		}
 		defer w.Stop()
 		tp.Logger.Info("connected to Temporal orchestrator", "addr", temporalAddr, "task_queue", gate.TaskQueueGate)
+	}
+
+	if checkpointJob != nil {
+		go func() {
+			if err := checkpointJob.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				tp.Logger.Error("audit checkpoint job stopped", "err", err)
+			}
+		}()
+	}
+	if auditVerifier != nil {
+		go func() {
+			if err := auditVerifier.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				tp.Logger.Error("audit verifier job stopped", "err", err)
+			}
+		}()
 	}
 
 	if js != nil {
