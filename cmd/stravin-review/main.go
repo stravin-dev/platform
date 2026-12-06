@@ -66,6 +66,7 @@ func run() error {
 			review.WithOrgAuthorizer(&review.HTTPOrgAuthorizer{BaseURL: authURL}),
 			review.WithServiceRBACChecker(rbac.NewHTTPChecker(authURL, nil)),
 			review.WithActorTeamResolver(review.NewHTTPActorTeamResolver(authURL, nil)),
+			review.WithCodeownersAuthClient(review.NewHTTPCodeownersAuthClient(authURL, nil)),
 		)
 	}
 	if gateURL := strings.TrimSpace(os.Getenv("STRAVIN_GATE_URL")); gateURL != "" {

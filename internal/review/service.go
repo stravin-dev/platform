@@ -23,24 +23,29 @@ import (
 // Service orchestrates Pull Request lifecycle, Stacked PR resolution & merge cascades,
 // inline diff comment threads, commit signature verification, and Core GitData reads.
 type Service struct {
-	store              Store
-	gitData            GitDataClient
-	verifier           *SignatureVerifier
-	commitFetcher      CommitPayloadFetcher
-	publisher          *ReviewEventPublisher
-	orgAuthorizer      OrgAuthorizer
-	principalResolver  PrincipalResolver
-	assignableResolver AssignableResolver
-	usernameCache      *usernameCache
-	gatePolicy         GatePolicyClient
-	impactChecker      RulesetImpactChecker
-	auditRecorder      PolicyAuditRecorder
-	rbac               rbac.Checker
-	teamResolver       ActorTeamResolver
-	routeMap           RouteMapPublisher
-	httpsCloneBase     string
-	sshCloneBase       string
-	now                func() time.Time
+	store                  Store
+	gitData                GitDataClient
+	verifier               *SignatureVerifier
+	commitFetcher          CommitPayloadFetcher
+	publisher              *ReviewEventPublisher
+	orgAuthorizer          OrgAuthorizer
+	principalResolver      PrincipalResolver
+	assignableResolver     AssignableResolver
+	usernameCache          *usernameCache
+	gatePolicy             GatePolicyClient
+	impactChecker          RulesetImpactChecker
+	auditRecorder          PolicyAuditRecorder
+	rbac                   rbac.Checker
+	teamResolver           ActorTeamResolver
+	codeownersCache        *CodeownersMatchCache
+	codeownersTeamExpander CodeownersTeamExpander
+	codeownersRoleResolver CodeownersPrincipalEligibilityResolver
+	codeownersUserLookup   CodeownersUserLookup
+	codeownersRepoAdmins   CodeownersRepoAdminResolver
+	routeMap               RouteMapPublisher
+	httpsCloneBase         string
+	sshCloneBase           string
+	now                    func() time.Time
 }
 
 // ServiceOption configures optional dependencies on Service.
@@ -96,6 +101,42 @@ func WithActorTeamResolver(r ActorTeamResolver) ServiceOption {
 	return func(s *Service) { s.teamResolver = r }
 }
 
+// WithCodeownersMatchCache overrides the default immutable CODEOWNERS match cache.
+func WithCodeownersMatchCache(c *CodeownersMatchCache) ServiceOption {
+	return func(s *Service) { s.codeownersCache = c }
+}
+
+// WithCodeownersTeamExpander attaches a live team membership expander (stravin-auth ExpandTeamMembers).
+func WithCodeownersTeamExpander(e CodeownersTeamExpander) ServiceOption {
+	return func(s *Service) { s.codeownersTeamExpander = e }
+}
+
+// WithCodeownersPrincipalEligibilityResolver attaches a live principal role & actor_kind resolver.
+func WithCodeownersPrincipalEligibilityResolver(r CodeownersPrincipalEligibilityResolver) ServiceOption {
+	return func(s *Service) { s.codeownersRoleResolver = r }
+}
+
+// WithCodeownersUserLookup attaches an optional @user / email resolver for CODEOWNERS evaluation.
+func WithCodeownersUserLookup(u CodeownersUserLookup) ServiceOption {
+	return func(s *Service) { s.codeownersUserLookup = u }
+}
+
+// WithCodeownersRepoAdminResolver attaches an optional repo admin resolver for implicit @repo-admins ownership.
+func WithCodeownersRepoAdminResolver(r CodeownersRepoAdminResolver) ServiceOption {
+	return func(s *Service) { s.codeownersRepoAdmins = r }
+}
+
+// WithCodeownersAuthClient attaches a combined stravin-auth client for both team expansion and role eligibility.
+func WithCodeownersAuthClient(c *HTTPCodeownersAuthClient) ServiceOption {
+	return func(s *Service) {
+		if c == nil {
+			return
+		}
+		s.codeownersTeamExpander = c
+		s.codeownersRoleResolver = c
+	}
+}
+
 // WithRouteMapPublisher attaches a Valkey/in-memory route map publisher consumed by stravin-edge.
 func WithRouteMapPublisher(pub RouteMapPublisher) ServiceOption {
 	return func(s *Service) { s.routeMap = pub }
@@ -116,6 +157,7 @@ func WithCloneBaseURLs(httpsBase, sshBase string) ServiceOption {
 // NewService constructs a Review Service.
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
+<<<<<<< HEAD
 		store:          store,
 		usernameCache:  newUsernameCache(),
 		impactChecker:  AllowAllRulesetImpactChecker{},
@@ -123,6 +165,14 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 		httpsCloneBase: defaultHTTPSCloneBase,
 		sshCloneBase:   defaultSSHCloneBase,
 		now:            func() time.Time { return time.Now().UTC() },
+=======
+		store:           store,
+		usernameCache:   newUsernameCache(),
+		codeownersCache: NewCodeownersMatchCache(),
+		httpsCloneBase:  defaultHTTPSCloneBase,
+		sshCloneBase:    defaultSSHCloneBase,
+		now:             func() time.Time { return time.Now().UTC() },
+>>>>>>> ce2dc9c (feat(review): CODEOWNERS parser, linear-time matcher, immutable cache & benchmark (#431))
 	}
 	for _, opt := range opts {
 		if opt != nil {

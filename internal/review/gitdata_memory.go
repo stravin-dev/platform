@@ -23,6 +23,7 @@ type inMemoryGitRepo struct {
 	pathCommits   map[string]CommitSummary
 	rootEntries   []TreeEntry
 	blobs         map[string][]byte
+	changedPaths  map[string][]ChangedPath
 }
 
 // InMemoryGitDataClient is a thread-safe in-memory GitDataClient supporting InitRepo and read RPCs for tests.
@@ -383,4 +384,58 @@ func (m *InMemoryGitDataClient) DeleteRef(_ context.Context, req *DeleteRefReque
 		}
 	}
 	return nil, status.Error(codes.NotFound, "ref not found")
+}
+
+// SetChangedPaths seeds ListChangedPaths responses for (tenantID, repoID, baseOID, headOID) in tests.
+func (m *InMemoryGitDataClient) SetChangedPaths(tenantID, repoID, baseOID, headOID string, paths []ChangedPath) {
+	key, err := validateInMemoryKey(tenantID, repoID)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	repo, ok := m.repos[key]
+	if !ok {
+		repo = &inMemoryGitRepo{
+			defaultBranch: "main",
+			blobs:         make(map[string][]byte),
+			pathCommits:   make(map[string]CommitSummary),
+		}
+		m.repos[key] = repo
+	}
+	if repo.changedPaths == nil {
+		repo.changedPaths = make(map[string][]ChangedPath)
+	}
+	cp := make([]ChangedPath, len(paths))
+	copy(cp, paths)
+	repo.changedPaths[baseOID+".."+headOID] = cp
+}
+
+// ListChangedPaths returns stored changed paths for (TenantID, RepoID, BaseOID, HeadOID),
+// enforcing MaxPaths (default 100,000) with fail-closed ErrCodeownersDiffTooLarge.
+func (m *InMemoryGitDataClient) ListChangedPaths(_ context.Context, req *ListChangedPathsRequest) ([]ChangedPath, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "gitdata: ListChangedPaths request is nil")
+	}
+	key, err := validateInMemoryKey(req.TenantID, req.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	maxPaths := int(req.MaxPaths)
+	if maxPaths <= 0 {
+		maxPaths = DefaultMaxChangedPaths
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	repo, ok := m.repos[key]
+	if !ok || repo.changedPaths == nil {
+		return []ChangedPath{}, nil
+	}
+	paths := repo.changedPaths[req.BaseOID+".."+req.HeadOID]
+	if len(paths) > maxPaths {
+		return nil, fmt.Errorf("%w: changed paths %d exceeds max_paths %d", ErrCodeownersDiffTooLarge, len(paths), maxPaths)
+	}
+	out := make([]ChangedPath, len(paths))
+	copy(out, paths)
+	return out, nil
 }
