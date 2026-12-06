@@ -11,12 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
-
 	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/internal/web"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -41,8 +39,7 @@ func run() error {
 
 	var blobFetcher web.BlobFetcher
 	if coreAddr := strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR")); coreAddr != "" {
-		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
-		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, dialErr := transport.DialInternalGRPC(coreAddr)
 		if dialErr != nil {
 			return dialErr
 		}
@@ -77,11 +74,7 @@ func run() error {
 	}
 
 	addr := envOr("STRAVIN_WEB_ADDR", ":8080")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-web", handler),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-web", handler))
 
 	errCh := make(chan error, 1)
 	go func() {

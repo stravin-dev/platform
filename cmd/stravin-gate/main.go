@@ -20,6 +20,7 @@ import (
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -127,11 +128,7 @@ func run() error {
 	}
 
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-gate", gate.NewHandler(svc, handlerOpts...)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-gate", gate.NewHandler(svc, handlerOpts...)))
 
 	errCh := make(chan error, 1)
 	go func() {

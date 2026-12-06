@@ -15,8 +15,6 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/internal/run"
@@ -25,6 +23,7 @@ import (
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -108,8 +107,7 @@ func runServer() error {
 		coreAddr = strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR"))
 	}
 	if coreAddr != "" {
-		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
-		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, dialErr := transport.DialInternalGRPC(coreAddr)
 		if dialErr != nil {
 			return dialErr
 		}
@@ -203,11 +201,7 @@ func runServer() error {
 		handlerOpts = append(handlerOpts, run.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
 	}
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc, handlerOpts...)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc, handlerOpts...)))
 
 	errCh := make(chan error, 1)
 	go func() {

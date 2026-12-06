@@ -18,6 +18,7 @@ import (
 	"stravin.dev/platform/pkg/events"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -101,11 +102,7 @@ func run() error {
 	}
 
 	addr := envOr("STRAVIN_WEBHOOKS_ADDR", ":8085")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-webhooks", webhooks.NewHandler(svc, handlerOpts...)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-webhooks", webhooks.NewHandler(svc, handlerOpts...)))
 
 	errCh := make(chan error, 1)
 	go func() {

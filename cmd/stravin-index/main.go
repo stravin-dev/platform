@@ -13,13 +13,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"stravin.dev/platform/internal/index"
 	"stravin.dev/platform/internal/review"
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
+	"stravin.dev/platform/pkg/transport"
 )
 
 func main() {
@@ -51,8 +50,7 @@ func run() error {
 		coreAddr = strings.TrimSpace(os.Getenv("STRAVIN_CORE_NODE_ADDR"))
 	}
 	if coreAddr != "" {
-		// shortcut: insecure transport for local Docker/dev; production uses Cilium eBPF WireGuard/SPIFFE mTLS.
-		conn, dialErr := grpc.NewClient(coreAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, dialErr := transport.DialInternalGRPC(coreAddr)
 		if dialErr != nil {
 			return dialErr
 		}
@@ -116,11 +114,7 @@ func run() error {
 	}
 
 	addr := envOr("STRAVIN_INDEX_ADDR", ":8087")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           telemetry.HTTPMiddleware("stravin-index", index.NewHandler(engine, handlerOpts...)),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-index", index.NewHandler(engine, handlerOpts...)))
 
 	errCh := make(chan error, 1)
 	go func() {

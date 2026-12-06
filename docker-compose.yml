@@ -97,6 +97,7 @@ services:
       STRAVIN_AVATAR_S3_SECRET_KEY: "${STRAVIN_AVATAR_S3_SECRET_KEY:-test}"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_AUTH_PORT:-8091}:8081"
     healthcheck:
@@ -125,8 +126,10 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_GATE_URL: "http://stravin-gate:8084"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_GRPC_ALLOW_INSECURE: "${STRAVIN_GRPC_ALLOW_INSECURE:-true}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_REVIEW_PORT:-8092}:8082"
     healthcheck:
@@ -156,6 +159,7 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_GRPC_ALLOW_INSECURE: "${STRAVIN_GRPC_ALLOW_INSECURE:-true}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       STRAVIN_RUN_S3_ENDPOINT: "${STRAVIN_RUN_S3_ENDPOINT:-http://floci:4566}"
       STRAVIN_RUN_S3_BUCKET: "${STRAVIN_RUN_S3_BUCKET:-stravin-run-blobs}"
@@ -163,6 +167,7 @@ services:
       STRAVIN_RUN_S3_ACCESS_KEY: "${STRAVIN_RUN_S3_ACCESS_KEY:-test}"
       STRAVIN_RUN_S3_SECRET_KEY: "${STRAVIN_RUN_S3_SECRET_KEY:-test}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_RUN_PORT:-8093}:8083"
     healthcheck:
@@ -219,8 +224,10 @@ services:
       STRAVIN_RUN_URL: "http://stravin-run:8083"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_GRPC_ALLOW_INSECURE: "${STRAVIN_GRPC_ALLOW_INSECURE:-true}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_GATE_PORT:-8094}:8084"
     healthcheck:
@@ -245,6 +252,7 @@ services:
       DATABASE_URL: "postgres://${POSTGRES_USER:-stravin}:${POSTGRES_PASSWORD:-stravin}@postgres:5432/${POSTGRES_DB:-stravin}?sslmode=disable&search_path=webhooks"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_WEBHOOKS_PORT:-8095}:8085"
     healthcheck:
@@ -273,6 +281,7 @@ services:
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_NOTIFY_PORT:-8096}:8086"
     healthcheck:
@@ -300,8 +309,10 @@ services:
       STRAVIN_AUTH_URL: "http://stravin-auth:8081"
       STRAVIN_REVIEW_URL: "http://stravin-review:8082"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_GRPC_ALLOW_INSECURE: "${STRAVIN_GRPC_ALLOW_INSECURE:-true}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
     ports:
       - "${STRAVIN_INDEX_PORT:-8097}:8087"
     healthcheck:
@@ -343,6 +354,7 @@ services:
       STRAVIN_NOTIFY_URL: "http://stravin-notify:8086"
       STRAVIN_INDEX_URL: "http://stravin-index:8087"
       STRAVIN_CORE_NODE_ADDR: "${STRAVIN_CORE_NODE_ADDR:-stravin-node:9090}"
+      STRAVIN_GRPC_ALLOW_INSECURE: "${STRAVIN_GRPC_ALLOW_INSECURE:-true}"
       STRAVIN_CORE_EDGE_URL: "${STRAVIN_CORE_EDGE_URL:-http://stravin-edge:8080}"
       STRAVIN_CORE_EDGE_TOKEN: "${STRAVIN_CORE_EDGE_TOKEN:-stravin-local-platform-token}"
       STRAVIN_INTERNAL_GRPC_TOKEN: "${STRAVIN_INTERNAL_GRPC_TOKEN:-stravin-local-internal-grpc-token}"
@@ -351,6 +363,7 @@ services:
       STRAVIN_WEB_DIST_DIR: "${STRAVIN_WEB_DIST_DIR:-web/apps/shell/dist}"
       NATS_URL: "${NATS_URL:-nats://nats:4222}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://platform-otel-collector:4317}"
+      OTEL_EXPORTER_OTLP_INSECURE: "${OTEL_EXPORTER_OTLP_INSECURE:-true}"
       STRAVIN_OTLP_HTTP_TRACES_URL: "${STRAVIN_OTLP_HTTP_TRACES_URL:-http://platform-otel-collector:4318/v1/traces}"
     ports:
       - "${STRAVIN_WEB_PORT:-3000}:8080"

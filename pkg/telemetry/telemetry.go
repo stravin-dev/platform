@@ -25,6 +25,9 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc/credentials"
+
+	"stravin.dev/platform/pkg/transport"
 )
 
 const defaultMetricExportInterval = 10 * time.Second
@@ -42,6 +45,11 @@ type Config struct {
 	LogLevel             slog.Level
 	LogWriter            io.Writer
 	OTLPEndpoint         string
+	OTLPTLSCAFile        string
+	OTLPTLSCertFile      string
+	OTLPTLSKeyFile       string
+	OTLPTLSServerName    string
+	OTLPAllowInsecure    bool
 	MetricExportInterval time.Duration
 }
 
@@ -125,7 +133,10 @@ func Bootstrap(ctx context.Context, cfg Config) (*Provider, error) {
 
 	otlpEnabled := rawEndpoint != ""
 	if otlpEnabled {
-		endpoint, useInsecure := parseOTLPEndpoint(rawEndpoint)
+		endpoint, useInsecure, resolveErr := resolveOTLPEndpoint(rawEndpoint, cfg.OTLPAllowInsecure)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
 
 		traceExpOpts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
 		metricExpOpts := []otlpmetricgrpc.Option{otlpmetricgrpc.WithEndpoint(endpoint)}
@@ -134,6 +145,20 @@ func Bootstrap(ctx context.Context, cfg Config) (*Provider, error) {
 			traceExpOpts = append(traceExpOpts, otlptracegrpc.WithInsecure())
 			metricExpOpts = append(metricExpOpts, otlpmetricgrpc.WithInsecure())
 			logExpOpts = append(logExpOpts, otlploggrpc.WithInsecure())
+		} else {
+			tlsCfg, tlsErr := transport.LoadClientTLSConfig(transport.TLSConfig{
+				CAFile:     firstNonEmpty(cfg.OTLPTLSCAFile, os.Getenv("OTEL_EXPORTER_OTLP_CERTIFICATE")),
+				CertFile:   firstNonEmpty(cfg.OTLPTLSCertFile, os.Getenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE")),
+				KeyFile:    firstNonEmpty(cfg.OTLPTLSKeyFile, os.Getenv("OTEL_EXPORTER_OTLP_CLIENT_KEY")),
+				ServerName: firstNonEmpty(cfg.OTLPTLSServerName, os.Getenv("STRAVIN_OTLP_TLS_SERVER_NAME")),
+			})
+			if tlsErr != nil {
+				return nil, fmt.Errorf("init otlp tls credentials: %w", tlsErr)
+			}
+			creds := credentials.NewTLS(tlsCfg)
+			traceExpOpts = append(traceExpOpts, otlptracegrpc.WithTLSCredentials(creds))
+			metricExpOpts = append(metricExpOpts, otlpmetricgrpc.WithTLSCredentials(creds))
+			logExpOpts = append(logExpOpts, otlploggrpc.WithTLSCredentials(creds))
 		}
 
 		traceExp, err := otlptracegrpc.New(ctx, traceExpOpts...)
@@ -213,15 +238,30 @@ func (p *Provider) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func parseOTLPEndpoint(raw string) (string, bool) {
+func resolveOTLPEndpoint(raw string, cfgAllowInsecure bool) (string, bool, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	envInsecure := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_INSECURE"))
+	allowInsecure := cfgAllowInsecure || strings.EqualFold(envInsecure, "true") || envInsecure == "1"
+
 	if after, ok := strings.CutPrefix(trimmed, "http://"); ok {
-		return after, true
+		if !allowInsecure {
+			return "", false, fmt.Errorf("telemetry: insecure OTLP endpoint %q requires OTEL_EXPORTER_OTLP_INSECURE=true (use https:// with TLS 1.3 in production)", raw)
+		}
+		return after, true, nil
 	}
 	if after, ok := strings.CutPrefix(trimmed, "https://"); ok {
-		return after, false
+		return after, false, nil
 	}
-	return trimmed, true
+	return trimmed, allowInsecure, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func registerServiceInfo(mp *sdkmetric.MeterProvider, serviceName, serviceVersion string) {
