@@ -29,6 +29,7 @@ func WithRBACChecker(checker rbac.Checker) HandlerOption {
 type Handler struct {
 	svc        *Service
 	rbac       rbac.Checker
+	scopeAuth  ScopeAuthorizer
 	reqCounter metric.Int64Counter
 }
 
@@ -63,6 +64,8 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 
 	api.HandleFunc("GET /v1/batches/{batch_id}", h.handleGetSpeculativeBatch)
 	api.HandleFunc("POST /v1/verdicts", h.handleRecordVerdict)
+
+	h.registerRulesetRoutes(api)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -338,13 +341,18 @@ func errorHTTPStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrInvalidArgument), errors.Is(err, tenant.ErrMissingTenant):
 		return http.StatusBadRequest
-	case errors.Is(err, ErrTenantMismatch):
+	case errors.Is(err, ErrTenantMismatch), errors.Is(err, ErrPolicyScopeRequired):
 		return http.StatusForbidden
-	case errors.Is(err, ErrPolicyIneligible), errors.Is(err, ErrVerdictRejected):
+	case errors.Is(err, ErrPreconditionFailed):
+		return http.StatusPreconditionFailed
+	case errors.Is(err, ErrPolicyIneligible), errors.Is(err, ErrVerdictRejected),
+		errors.Is(err, ErrRulesetConflict), errors.Is(err, ErrMergeQueueOwnedByAncestor),
+		errors.Is(err, ErrUnsupportedRuleType):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, ErrAlreadyQueued), errors.Is(err, ErrInvalidState),
 		errors.Is(err, ErrMergeConflict), errors.Is(err, ErrRefConflict),
-		errors.Is(err, ErrEpochConflict), errors.Is(err, ErrQueuePaused):
+		errors.Is(err, ErrEpochConflict), errors.Is(err, ErrQueuePaused),
+		errors.Is(err, ErrDuplicateRulesetName):
 		return http.StatusConflict
 	case errors.Is(err, ErrEligibilityUnavailable):
 		return http.StatusServiceUnavailable

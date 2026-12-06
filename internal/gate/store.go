@@ -27,4 +27,25 @@ type Store interface {
 	ListVerdictsForEntry(ctx context.Context, tenantID, entryID string) ([]*GateVerdict, error)
 	ListVerdictsForBatch(ctx context.Context, tenantID, batchRunID string) ([]*GateVerdict, error)
 	FindReusableTreeOIDVerdict(ctx context.Context, key TreeOIDCacheKey) (*GateVerdict, error)
+
+	// Hierarchical rulesets (ADR-0007 / platform#433)
+	CreateRuleset(ctx context.Context, rs *Ruleset) error
+	UpdateRuleset(ctx context.Context, rs *Ruleset, expectedVersion int64) error
+	DeleteRuleset(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID, rulesetID string, expectedVersion int64) error
+	GetRuleset(ctx context.Context, tenantID, rulesetID string) (*Ruleset, error)
+	GetRulesetBySourceBranchPolicy(ctx context.Context, tenantID, branchPolicyID string) (*Ruleset, error)
+	ListRulesetsByScope(ctx context.Context, tenantID string, scopeType RulesetScopeType, scopeID string) ([]*Ruleset, error)
+	ListRulesetsByScopes(ctx context.Context, tenantID string, scopes []RulesetScopeRef) ([]*Ruleset, error)
+
+	// Materialized repo <-> ruleset matching (gate.repo_matched_rulesets)
+	ReplaceRepoMatchedRulesets(ctx context.Context, tenantID, repoID string, matches []RepoMatchedRuleset) error
+	ListRepoMatchedRulesets(ctx context.Context, tenantID, repoID string) ([]RepoMatchedRuleset, error)
+	ListReposMatchedByRuleset(ctx context.Context, tenantID, rulesetID string) ([]string, error)
+
+	// Operational merge decisions (gate.merge_decisions, non-chained)
+	UpsertMergeDecision(ctx context.Context, decision *MergeDecision) error
+	GetMergeDecision(ctx context.Context, tenantID, decisionID string) (*MergeDecision, error)
+
+	// Idempotent legacy branch_policies -> repo Branch rulesets migration
+	MigrateBranchPolicies(ctx context.Context, tenantID string) (int, error)
 }

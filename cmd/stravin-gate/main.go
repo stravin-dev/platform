@@ -111,6 +111,13 @@ func run() error {
 		tp.Logger.Info("connected to NATS JetStream", "url", natsURL)
 	}
 
+	var handlerOpts []gate.HandlerOption
+	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
+		rbacChecker := rbac.NewHTTPChecker(authURL, nil)
+		opts = append(opts, gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)))
+		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
+	}
+
 	svc := gate.NewService(store, opts...)
 
 	if js != nil {
@@ -120,11 +127,6 @@ func run() error {
 				tp.Logger.Error("STRAVIN_RUN verdict consumer stopped", "err", cErr)
 			}
 		}()
-	}
-
-	var handlerOpts []gate.HandlerOption
-	if authURL := os.Getenv("STRAVIN_AUTH_URL"); authURL != "" {
-		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
 	}
 
 	addr := envOr("STRAVIN_GATE_ADDR", ":8084")

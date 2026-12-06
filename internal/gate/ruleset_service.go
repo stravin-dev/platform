@@ -1,0 +1,883 @@
+package gate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"stravin.dev/platform/pkg/id"
+	"stravin.dev/platform/pkg/rbac"
+	"stravin.dev/platform/pkg/tenant"
+)
+
+const repoScopeDepth = 1000
+
+// CreateRulesetInput carries fields for POST /v1/{scope}/rulesets.
+type CreateRulesetInput struct {
+	ScopeType      RulesetScopeType   `json:"-"`
+	ScopeID        string             `json:"-"`
+	ScopePath      string             `json:"scope_path,omitempty"`
+	Name           string             `json:"name"`
+	TargetCategory RulesetCategory    `json:"target_category,omitempty"`
+	Enforcement    RulesetEnforcement `json:"enforcement,omitempty"`
+	RepoSelector   RepoSelector       `json:"repo_selector,omitempty"`
+	RefSelector    RefSelector        `json:"ref_selector,omitempty"`
+	Rules          []RulesetRule      `json:"rules"`
+	ActorID        string             `json:"-"`
+}
+
+// UpdateRulesetInput carries partial/full update fields for PATCH /v1/{scope}/rulesets/{ruleset_id}.
+type UpdateRulesetInput struct {
+	ScopeType       RulesetScopeType    `json:"-"`
+	ScopeID         string              `json:"-"`
+	RulesetID       string              `json:"-"`
+	ExpectedVersion int64               `json:"-"`
+	ScopePath       *string             `json:"scope_path,omitempty"`
+	Name            *string             `json:"name,omitempty"`
+	Enforcement     *RulesetEnforcement `json:"enforcement,omitempty"`
+	RepoSelector    *RepoSelector       `json:"repo_selector,omitempty"`
+	RefSelector     *RefSelector        `json:"ref_selector,omitempty"`
+	Rules           *[]RulesetRule      `json:"rules,omitempty"`
+	ActorID         string              `json:"-"`
+}
+
+// RulesetMutationResult wraps the saved Ruleset and any non-blocking save-time warnings.
+type RulesetMutationResult struct {
+	Ruleset  *Ruleset         `json:"ruleset"`
+	Warnings []RulesetWarning `json:"warnings,omitempty"`
+}
+
+// CreateRuleset validates, checks ADR-0007 §1.5 composition, persists, and refreshes materialized matches.
+func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*RulesetMutationResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	rsID, err := id.NewID()
+	if err != nil {
+		return nil, err
+	}
+	rsID = "rs_" + rsID
+
+	rules := make([]RulesetRule, len(in.Rules))
+	for i, r := range in.Rules {
+		rid := strings.TrimSpace(r.ID)
+		if rid == "" {
+			gen, idErr := id.NewID()
+			if idErr != nil {
+				return nil, idErr
+			}
+			rid = "rr_" + gen
+		}
+		rules[i] = RulesetRule{
+			ID:        rid,
+			TenantID:  tenantID,
+			RulesetID: rsID,
+			RuleType:  r.RuleType,
+			Params:    r.Params,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+	}
+
+	rs := &Ruleset{
+		ID:             rsID,
+		TenantID:       tenantID,
+		ScopeType:      in.ScopeType,
+		ScopeID:        in.ScopeID,
+		ScopePath:      in.ScopePath,
+		Name:           in.Name,
+		TargetCategory: in.TargetCategory,
+		Enforcement:    in.Enforcement,
+		PolicyVersion:  1,
+		RepoSelector:   in.RepoSelector,
+		RefSelector:    in.RefSelector,
+		Rules:          rules,
+		CreatedBy:      strings.TrimSpace(in.ActorID),
+		UpdatedBy:      strings.TrimSpace(in.ActorID),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if rs.ScopePath == "" && rs.ScopeType == RulesetScopeOrg && s.repoDir != nil {
+		if ancs, ancErr := s.repoDir.GetOrgAncestors(ctx, tenantID, rs.ScopeID); ancErr == nil && len(ancs) > 0 {
+			rs.ScopePath = ancs[len(ancs)-1].OrgPath
+		}
+	}
+	if err := NormalizeAndValidateRuleset(rs); err != nil {
+		return nil, err
+	}
+
+	warnings, err := s.validateRulesetSaveComposition(ctx, tenantID, rs)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.CreateRuleset(ctx, rs); err != nil {
+		return nil, err
+	}
+	if err := s.recomputeMatchesForRuleset(ctx, tenantID, rs, nil); err != nil {
+		return nil, err
+	}
+	return &RulesetMutationResult{Ruleset: rs, Warnings: warnings}, nil
+}
+
+// GetRuleset fetches a single ruleset scoped to (tenant, scopeType, scopeID, rulesetID).
+func (s *Service) GetRuleset(ctx context.Context, scopeType RulesetScopeType, scopeID, rulesetID string) (*Ruleset, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rs, err := s.store.GetRuleset(ctx, tenantID, strings.TrimSpace(rulesetID))
+	if err != nil {
+		return nil, err
+	}
+	if rs.ScopeType != scopeType || rs.ScopeID != strings.TrimSpace(scopeID) {
+		return nil, ErrNotFound
+	}
+	return rs, nil
+}
+
+// ListRulesets lists all rulesets owned by a specific scope.
+func (s *Service) ListRulesets(ctx context.Context, scopeType RulesetScopeType, scopeID string) ([]*Ruleset, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ListRulesetsByScope(ctx, tenantID, scopeType, strings.TrimSpace(scopeID))
+}
+
+// UpdateRuleset enforces If-Match optimistic concurrency, validates composition, updates, and refreshes materialized matches.
+func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*RulesetMutationResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.ExpectedVersion < 1 {
+		return nil, fmt.Errorf("%w: If-Match policy_version header is required", ErrPreconditionFailed)
+	}
+	existing, err := s.GetRuleset(ctx, in.ScopeType, in.ScopeID, in.RulesetID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.PolicyVersion != in.ExpectedVersion {
+		return nil, ErrPreconditionFailed
+	}
+
+	prevMatchedRepos, _ := s.store.ListReposMatchedByRuleset(ctx, tenantID, existing.ID)
+	now := s.now()
+	updated := cloneRuleset(existing)
+	if in.Name != nil {
+		updated.Name = *in.Name
+	}
+	if in.ScopePath != nil {
+		updated.ScopePath = *in.ScopePath
+	}
+	if in.Enforcement != nil {
+		updated.Enforcement = *in.Enforcement
+	}
+	if in.RepoSelector != nil {
+		updated.RepoSelector = *in.RepoSelector
+	}
+	if in.RefSelector != nil {
+		updated.RefSelector = *in.RefSelector
+	}
+	if in.Rules != nil {
+		newRules := make([]RulesetRule, len(*in.Rules))
+		for i, r := range *in.Rules {
+			rid := strings.TrimSpace(r.ID)
+			if rid == "" {
+				gen, idErr := id.NewID()
+				if idErr != nil {
+					return nil, idErr
+				}
+				rid = "rr_" + gen
+			}
+			newRules[i] = RulesetRule{
+				ID:        rid,
+				TenantID:  tenantID,
+				RulesetID: updated.ID,
+				RuleType:  r.RuleType,
+				Params:    r.Params,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+		}
+		updated.Rules = newRules
+	}
+	updated.UpdatedBy = strings.TrimSpace(in.ActorID)
+	updated.UpdatedAt = now
+
+	if err := NormalizeAndValidateRuleset(updated); err != nil {
+		return nil, err
+	}
+	warnings, err := s.validateRulesetSaveComposition(ctx, tenantID, updated)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.UpdateRuleset(ctx, updated, in.ExpectedVersion); err != nil {
+		return nil, err
+	}
+	if err := s.recomputeMatchesForRuleset(ctx, tenantID, updated, prevMatchedRepos); err != nil {
+		return nil, err
+	}
+	return &RulesetMutationResult{Ruleset: updated, Warnings: warnings}, nil
+}
+
+// DeleteRuleset enforces If-Match optimistic concurrency, deletes the ruleset, and refreshes materialized matches.
+func (s *Service) DeleteRuleset(ctx context.Context, scopeType RulesetScopeType, scopeID, rulesetID string, expectedVersion int64) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if expectedVersion < 1 {
+		return fmt.Errorf("%w: If-Match policy_version header is required", ErrPreconditionFailed)
+	}
+	prevMatchedRepos, _ := s.store.ListReposMatchedByRuleset(ctx, tenantID, strings.TrimSpace(rulesetID))
+	if err := s.store.DeleteRuleset(ctx, tenantID, scopeType, strings.TrimSpace(scopeID), strings.TrimSpace(rulesetID), expectedVersion); err != nil {
+		return err
+	}
+	for _, repoID := range prevMatchedRepos {
+		if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
+			_, _ = s.RecomputeRepoMatches(ctx, tenantID, meta)
+		}
+	}
+	return nil
+}
+
+// GetEffectiveRules resolves all matching layered rulesets for (repoID, targetRef) and composes them per ADR-0007 §1.5.
+func (s *Service) GetEffectiveRules(ctx context.Context, repoID, targetRef string) (*EffectiveRulesResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repoID = strings.TrimSpace(repoID)
+	if repoID == "" {
+		return nil, fmt.Errorf("%w: repo_id is required", ErrInvalidArgument)
+	}
+	meta, _ := s.resolveRepoMetadata(ctx, tenantID, repoID)
+	defaultBranch := meta.DefaultBranch
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	normRef := strings.TrimSpace(targetRef)
+	if normRef == "" {
+		normRef = NormalizeTargetRef(RulesetCategoryBranch, defaultBranch)
+	} else if !strings.HasPrefix(normRef, "refs/") {
+		normRef = NormalizeTargetRef(RulesetCategoryBranch, normRef)
+	}
+
+	layered, setVersion, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, meta)
+	if err != nil {
+		return nil, err
+	}
+
+	matchedForRef := make([]ScopedRuleset, 0, len(layered))
+	for _, item := range layered {
+		if item.Ruleset.Enforcement == EnforcementDisabled {
+			continue
+		}
+		if MatchesRefSelector(item.Ruleset.TargetCategory, item.Ruleset.RefSelector, normRef, defaultBranch) {
+			matchedForRef = append(matchedForRef, item)
+		}
+	}
+	return ComposeEffectiveRules(repoID, normRef, setVersion, matchedForRef), nil
+}
+
+// RecomputeRepoMatches recomputes and persists gate.repo_matched_rulesets for repo and returns the new ruleset_set_version.
+func (s *Service) RecomputeRepoMatches(ctx context.Context, tenantID string, repo RepoMetadata) (string, error) {
+	scopes, depthByScope, pathByOrg := buildRepoScopes(repo)
+	rulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, scopes)
+	if err != nil {
+		return "", err
+	}
+	now := s.now()
+	matches := make([]RepoMatchedRuleset, 0, len(rulesets))
+	for _, rs := range rulesets {
+		if rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		if rs.ScopeType == RulesetScopeOrg {
+			orgPath := rs.ScopePath
+			if orgPath == "" {
+				orgPath = pathByOrg[rs.ScopeID]
+			}
+			if !MatchesRepoSelector(rs.RepoSelector, repo, rs.ScopeID, orgPath) {
+				continue
+			}
+		}
+		matches = append(matches, RepoMatchedRuleset{
+			ID:             "rmr_" + repo.RepoID + "_" + rs.ID,
+			TenantID:       tenantID,
+			RepoID:         repo.RepoID,
+			RulesetID:      rs.ID,
+			ScopeType:      rs.ScopeType,
+			ScopeID:        rs.ScopeID,
+			ScopeDepth:     depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}],
+			TargetCategory: rs.TargetCategory,
+			Enforcement:    rs.Enforcement,
+			PolicyVersion:  rs.PolicyVersion,
+			UpdatedAt:      now,
+		})
+	}
+	setVersion := ComputeRulesetSetVersion(matches)
+	for i := range matches {
+		matches[i].RulesetSetVersion = setVersion
+	}
+	if err := s.store.ReplaceRepoMatchedRulesets(ctx, tenantID, repo.RepoID, matches); err != nil {
+		return "", err
+	}
+	return setVersion, nil
+}
+
+// RecomputeOnPolicyMutation refreshes gate.repo_matched_rulesets after a property, rename, move, org-move, or default-branch change.
+func (s *Service) RecomputeOnPolicyMutation(ctx context.Context, req RulesetImpactRequest) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if req.MutationKind == PolicyMutationOrgMove && s.repoDir != nil {
+		ancs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, req.NewOrgPath)
+		if ancErr == nil && len(ancs) > 0 {
+			repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, ancs[len(ancs)-1].OrgID)
+			if listErr != nil {
+				return listErr
+			}
+			for _, repo := range repos {
+				if _, err := s.RecomputeRepoMatches(ctx, tenantID, repo); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if strings.TrimSpace(req.RepoID) != "" {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, req.RepoID)
+		_, err := s.RecomputeRepoMatches(ctx, tenantID, meta)
+		return err
+	}
+	return nil
+}
+
+// CheckRulesetImpact implements POST /v1/rulesets/impact (ADR-0007 §1.3, §7.1):
+// evaluates which active/evaluate rulesets would be added or dropped by a proposed policy-relevant mutation
+// and verifies server-side that actorID holds admin on every dropped ruleset's owning scope.
+func (s *Service) CheckRulesetImpact(ctx context.Context, req RulesetImpactRequest) (*RulesetImpactResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.TenantID != "" && !tenant.Match(tenantID, req.TenantID) {
+		return nil, ErrTenantMismatch
+	}
+	actorID := strings.TrimSpace(req.ActorID)
+
+	beforeSet := make(map[string]*Ruleset)
+	afterSet := make(map[string]*Ruleset)
+
+	switch req.MutationKind {
+	case PolicyMutationPropertyChange, PolicyMutationRepoRename, PolicyMutationRepoMove, PolicyMutationDefaultBranchChange:
+		repoID := strings.TrimSpace(req.RepoID)
+		if repoID == "" {
+			return nil, fmt.Errorf("%w: repo_id is required for %s", ErrInvalidArgument, req.MutationKind)
+		}
+		baseMeta, _ := s.resolveRepoMetadata(ctx, tenantID, repoID)
+		beforeMeta := cloneRepoMetadata(baseMeta)
+		afterMeta := cloneRepoMetadata(baseMeta)
+
+		if req.OldFullName != "" {
+			beforeMeta.FullPath = req.OldFullName
+		}
+		if req.NewFullName != "" {
+			afterMeta.FullPath = req.NewFullName
+		}
+		if req.OldOrgPath != "" {
+			beforeMeta.OrgPath = req.OldOrgPath
+			if s.repoDir != nil {
+				if ancs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, req.OldOrgPath); ancErr == nil {
+					beforeMeta.OrgAncestors = ancs
+					if len(ancs) > 0 {
+						beforeMeta.OrgID = ancs[len(ancs)-1].OrgID
+					}
+				}
+			}
+		}
+		if req.NewOrgPath != "" {
+			afterMeta.OrgPath = req.NewOrgPath
+			if s.repoDir != nil {
+				if ancs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, req.NewOrgPath); ancErr == nil {
+					afterMeta.OrgAncestors = ancs
+					if len(ancs) > 0 {
+						afterMeta.OrgID = ancs[len(ancs)-1].OrgID
+					}
+				}
+			} else if req.OldOrgPath != "" && req.NewOrgPath != req.OldOrgPath {
+				afterMeta.OrgAncestors = filterAncestorsByPathPrefix(afterMeta.OrgAncestors, req.NewOrgPath)
+			}
+		}
+		if req.BeforeProperties != nil {
+			beforeMeta.CustomProps = req.BeforeProperties
+		}
+		if req.AfterProperties != nil {
+			afterMeta.CustomProps = req.AfterProperties
+		}
+		if req.OldDefaultBranch != "" {
+			beforeMeta.DefaultBranch = req.OldDefaultBranch
+		}
+		if req.NewDefaultBranch != "" {
+			afterMeta.DefaultBranch = req.NewDefaultBranch
+		}
+
+		if err := s.collectRepoImpactSets(ctx, tenantID, req.MutationKind, beforeMeta, afterMeta, beforeSet, afterSet); err != nil {
+			return nil, err
+		}
+
+	case PolicyMutationOrgMove:
+		if s.repoDir == nil {
+			return &RulesetImpactResponse{Allowed: true}, nil
+		}
+		oldPath := strings.Trim(strings.TrimSpace(req.OldOrgPath), "/")
+		if oldPath == "" {
+			oldPath = strings.Trim(strings.TrimSpace(req.OrgPath), "/")
+		}
+		newPath := strings.Trim(strings.TrimSpace(req.NewOrgPath), "/")
+		if oldPath == "" || newPath == "" {
+			return nil, fmt.Errorf("%w: old_org_path and new_org_path are required for org_moved", ErrInvalidArgument)
+		}
+		oldAncs, ancErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, oldPath)
+		if ancErr != nil || len(oldAncs) == 0 {
+			return &RulesetImpactResponse{Allowed: true}, nil
+		}
+		movedOrg := oldAncs[len(oldAncs)-1]
+		newParentPath := parentOrgPath(newPath)
+		var newAncs []OrgAncestor
+		if newParentPath != "" {
+			if pAncs, pErr := s.repoDir.GetOrgAncestorsByPath(ctx, tenantID, newParentPath); pErr == nil {
+				newAncs = append(newAncs, pAncs...)
+			}
+		}
+		newAncs = append(newAncs, OrgAncestor{
+			OrgID:   movedOrg.OrgID,
+			OrgPath: newPath,
+			Depth:   len(newAncs),
+		})
+
+		repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, movedOrg.OrgID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, repo := range repos {
+			afterRepo := cloneRepoMetadata(repo)
+			afterRepo.FullPath = replacePathPrefix(repo.FullPath, oldPath, newPath)
+			afterRepo.OrgPath = replacePathPrefix(repo.OrgPath, oldPath, newPath)
+			afterRepo.OrgAncestors = rebuildSubtreeAncestors(repo.OrgAncestors, movedOrg.OrgID, newAncs, oldPath, newPath)
+			if err := s.collectRepoImpactSets(ctx, tenantID, PolicyMutationOrgMove, repo, afterRepo, beforeSet, afterSet); err != nil {
+				return nil, err
+			}
+		}
+
+	default:
+		return nil, fmt.Errorf("%w: unsupported mutation_kind %q", ErrInvalidArgument, req.MutationKind)
+	}
+
+	resp := &RulesetImpactResponse{Allowed: true}
+	for id := range beforeSet {
+		resp.BeforeRulesetIDs = append(resp.BeforeRulesetIDs, id)
+	}
+	for id := range afterSet {
+		resp.AfterRulesetIDs = append(resp.AfterRulesetIDs, id)
+		if _, existed := beforeSet[id]; !existed {
+			resp.AddedRulesetIDs = append(resp.AddedRulesetIDs, id)
+		}
+	}
+	sort.Strings(resp.BeforeRulesetIDs)
+	sort.Strings(resp.AfterRulesetIDs)
+	sort.Strings(resp.AddedRulesetIDs)
+
+	var dropped []*Ruleset
+	for id, rs := range beforeSet {
+		if _, still := afterSet[id]; !still {
+			dropped = append(dropped, rs)
+		}
+	}
+	sortRulesetsDeterministic(dropped)
+
+	reqScopesSeen := make(map[string]struct{})
+	var missingScopes []string
+	for _, rs := range dropped {
+		resp.DroppedRulesets = append(resp.DroppedRulesets, DroppedRuleset{
+			RulesetID:   rs.ID,
+			Name:        rs.Name,
+			ScopeType:   string(rs.ScopeType),
+			ScopeID:     rs.ScopeID,
+			ScopePath:   rs.ScopePath,
+			Enforcement: string(rs.Enforcement),
+		})
+		scopeKey := string(rs.ScopeType) + ":" + rs.ScopeID
+		if _, seen := reqScopesSeen[scopeKey]; !seen {
+			reqScopesSeen[scopeKey] = struct{}{}
+			resp.RequiredScopes = append(resp.RequiredScopes, scopeKey)
+			if s.scopeAuth != nil {
+				var allowed bool
+				var authErr error
+				switch {
+				case actorID == "":
+					allowed = false
+				case rs.ScopeType == RulesetScopeOrg:
+					allowed, authErr = s.scopeAuth.CheckOrgRole(ctx, tenantID, actorID, rs.ScopeID, rbac.RoleAdmin)
+				default:
+					allowed, authErr = s.scopeAuth.CheckRepoRole(ctx, tenantID, actorID, rs.ScopeID, rbac.RoleAdmin)
+				}
+				if authErr != nil || !allowed {
+					missingScopes = append(missingScopes, scopeKey)
+				}
+			}
+		}
+	}
+	sort.Strings(resp.RequiredScopes)
+
+	if len(missingScopes) > 0 {
+		sort.Strings(missingScopes)
+		resp.Allowed = false
+		resp.Code = "POLICY_SCOPE_REQUIRED"
+		resp.Reason = fmt.Sprintf("mutation drops active/evaluate rulesets requiring admin on scopes: %s", strings.Join(missingScopes, ", "))
+		return resp, &PolicyScopeRequiredError{Response: resp}
+	}
+	return resp, nil
+}
+
+// MigrateBranchPolicies runs idempotent migration from legacy gate.branch_policies to repo-scoped Branch rulesets.
+func (s *Service) MigrateBranchPolicies(ctx context.Context) (int, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return s.store.MigrateBranchPolicies(ctx, tenantID)
+}
+
+func (s *Service) syncBranchPolicyToRuleset(ctx context.Context, bp *BranchPolicy) error {
+	if bp == nil {
+		return nil
+	}
+	rs := BranchPolicyToRuleset(bp)
+	existing, err := s.store.GetRulesetBySourceBranchPolicy(ctx, bp.TenantID, bp.ID)
+	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := s.store.CreateRuleset(ctx, rs); err != nil && !errors.Is(err, ErrDuplicateRulesetName) {
+			return err
+		}
+	} else {
+		rs.ID = existing.ID
+		rs.CreatedAt = existing.CreatedAt
+		for i := range rs.Rules {
+			rs.Rules[i].RulesetID = existing.ID
+		}
+		if err := s.store.UpdateRuleset(ctx, rs, existing.PolicyVersion); err != nil {
+			return err
+		}
+	}
+	meta, _ := s.resolveRepoMetadata(ctx, bp.TenantID, bp.RepoID)
+	_, err = s.RecomputeRepoMatches(ctx, bp.TenantID, meta)
+	return err
+}
+
+func (s *Service) collectRepoImpactSets(
+	ctx context.Context,
+	tenantID string,
+	kind PolicyMutationKind,
+	beforeMeta, afterMeta RepoMetadata,
+	beforeSet, afterSet map[string]*Ruleset,
+) error {
+	beforeLayered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, beforeMeta)
+	if err != nil {
+		return err
+	}
+	afterLayered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, afterMeta)
+	if err != nil {
+		return err
+	}
+	if kind == PolicyMutationDefaultBranchChange {
+		oldRef := NormalizeTargetRef(RulesetCategoryBranch, beforeMeta.DefaultBranch)
+		newRef := NormalizeTargetRef(RulesetCategoryBranch, afterMeta.DefaultBranch)
+		for _, item := range beforeLayered {
+			if item.Ruleset.Enforcement == EnforcementDisabled {
+				continue
+			}
+			if MatchesRefSelector(item.Ruleset.TargetCategory, item.Ruleset.RefSelector, oldRef, beforeMeta.DefaultBranch) {
+				beforeSet[item.Ruleset.ID] = item.Ruleset
+			}
+		}
+		for _, item := range afterLayered {
+			if item.Ruleset.Enforcement == EnforcementDisabled {
+				continue
+			}
+			// Check whether the old default branch still remains protected after changing default branch.
+			if MatchesRefSelector(item.Ruleset.TargetCategory, item.Ruleset.RefSelector, oldRef, afterMeta.DefaultBranch) {
+				afterSet[item.Ruleset.ID] = item.Ruleset
+			}
+			// Also note rulesets newly covering the new default branch.
+			if newRef != oldRef && MatchesRefSelector(item.Ruleset.TargetCategory, item.Ruleset.RefSelector, newRef, afterMeta.DefaultBranch) {
+				if _, already := beforeSet[item.Ruleset.ID]; !already {
+					afterSet[item.Ruleset.ID] = item.Ruleset
+				}
+			}
+		}
+		return nil
+	}
+	for _, item := range beforeLayered {
+		if item.Ruleset.Enforcement != EnforcementDisabled {
+			beforeSet[item.Ruleset.ID] = item.Ruleset
+		}
+	}
+	for _, item := range afterLayered {
+		if item.Ruleset.Enforcement != EnforcementDisabled {
+			afterSet[item.Ruleset.ID] = item.Ruleset
+		}
+	}
+	return nil
+}
+
+func (s *Service) validateRulesetSaveComposition(ctx context.Context, tenantID string, cand *Ruleset) ([]RulesetWarning, error) {
+	if cand.Enforcement != EnforcementActive {
+		return nil, nil
+	}
+	if cand.ScopeType == RulesetScopeRepo {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, cand.ScopeID)
+		layered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, meta)
+		if err != nil {
+			return nil, err
+		}
+		return ValidateSaveTimeComposition(
+			ScopedRuleset{Ruleset: cand, ScopeDepth: repoScopeDepth},
+			layered,
+			meta.RepoID,
+			meta.DefaultBranch,
+		)
+	}
+
+	// Org-scoped ruleset: check against ancestors + same-scope + every matched repo in subtree.
+	candDepth := 0
+	var ancestorScopes []RulesetScopeRef
+	depthByScope := map[RulesetScopeRef]int{}
+	if s.repoDir != nil {
+		if ancs, ancErr := s.repoDir.GetOrgAncestors(ctx, tenantID, cand.ScopeID); ancErr == nil && len(ancs) > 0 {
+			for _, anc := range ancs {
+				ref := RulesetScopeRef{ScopeType: RulesetScopeOrg, ScopeID: anc.OrgID}
+				ancestorScopes = append(ancestorScopes, ref)
+				depthByScope[ref] = anc.Depth
+				if anc.OrgID == cand.ScopeID {
+					candDepth = anc.Depth
+				}
+			}
+		}
+	}
+	if len(ancestorScopes) == 0 {
+		ref := RulesetScopeRef{ScopeType: RulesetScopeOrg, ScopeID: cand.ScopeID}
+		ancestorScopes = append(ancestorScopes, ref)
+		depthByScope[ref] = 0
+	}
+
+	// Validate against ancestor + same-scope rulesets even when no repos are registered yet.
+	scopeRulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, ancestorScopes)
+	if err != nil {
+		return nil, err
+	}
+	layeredScope := make([]ScopedRuleset, 0, len(scopeRulesets))
+	for _, rs := range scopeRulesets {
+		layeredScope = append(layeredScope, ScopedRuleset{
+			Ruleset:    rs,
+			ScopeDepth: depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}],
+		})
+	}
+	var allWarnings []RulesetWarning
+	w, err := ValidateSaveTimeComposition(ScopedRuleset{Ruleset: cand, ScopeDepth: candDepth}, layeredScope, "", "main")
+	if err != nil {
+		return nil, err
+	}
+	allWarnings = append(allWarnings, w...)
+
+	// Validate against every repo in the org subtree that matches cand's RepoSelector (catches descendant conflicts).
+	if s.repoDir != nil {
+		repos, listErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, cand.ScopeID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, repo := range repos {
+			if !MatchesRepoSelector(cand.RepoSelector, repo, cand.ScopeID, cand.ScopePath) {
+				continue
+			}
+			layered, _, lErr := s.resolveLayeredRulesetsForRepo(ctx, tenantID, repo)
+			if lErr != nil {
+				return nil, lErr
+			}
+			rw, rErr := ValidateSaveTimeComposition(
+				ScopedRuleset{Ruleset: cand, ScopeDepth: candDepth},
+				layered,
+				repo.RepoID,
+				repo.DefaultBranch,
+			)
+			if rErr != nil {
+				return nil, rErr
+			}
+			allWarnings = append(allWarnings, rw...)
+		}
+	}
+	return dedupeWarnings(allWarnings), nil
+}
+
+func (s *Service) recomputeMatchesForRuleset(ctx context.Context, tenantID string, rs *Ruleset, prevMatchedRepos []string) error {
+	repoSet := make(map[string]RepoMetadata)
+	for _, repoID := range prevMatchedRepos {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, repoID)
+		repoSet[repoID] = meta
+	}
+	if rs.ScopeType == RulesetScopeRepo {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, rs.ScopeID)
+		repoSet[rs.ScopeID] = meta
+	} else if s.repoDir != nil {
+		repos, err := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, rs.ScopeID)
+		if err != nil {
+			return err
+		}
+		for _, repo := range repos {
+			repoSet[repo.RepoID] = repo
+		}
+	}
+	for _, meta := range repoSet {
+		if _, err := s.RecomputeRepoMatches(ctx, tenantID, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) resolveRepoMetadata(ctx context.Context, tenantID, repoID string) (RepoMetadata, bool) {
+	if s.repoDir != nil {
+		if m, err := s.repoDir.GetRepoMetadata(ctx, tenantID, repoID); err == nil && m != nil {
+			return *m, true
+		}
+	}
+	return RepoMetadata{
+		TenantID:      tenantID,
+		RepoID:        repoID,
+		DefaultBranch: "main",
+	}, false
+}
+
+func (s *Service) resolveLayeredRulesetsForRepo(ctx context.Context, tenantID string, repo RepoMetadata) ([]ScopedRuleset, string, error) {
+	scopes, depthByScope, pathByOrg := buildRepoScopes(repo)
+	rulesets, err := s.store.ListRulesetsByScopes(ctx, tenantID, scopes)
+	if err != nil {
+		return nil, "", err
+	}
+	layered := make([]ScopedRuleset, 0, len(rulesets))
+	matches := make([]RepoMatchedRuleset, 0, len(rulesets))
+	for _, rs := range rulesets {
+		if rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		if rs.ScopeType == RulesetScopeOrg {
+			orgPath := rs.ScopePath
+			if orgPath == "" {
+				orgPath = pathByOrg[rs.ScopeID]
+			}
+			if !MatchesRepoSelector(rs.RepoSelector, repo, rs.ScopeID, orgPath) {
+				continue
+			}
+		}
+		depth := depthByScope[RulesetScopeRef{ScopeType: rs.ScopeType, ScopeID: rs.ScopeID}]
+		layered = append(layered, ScopedRuleset{Ruleset: rs, ScopeDepth: depth})
+		matches = append(matches, RepoMatchedRuleset{
+			RulesetID:     rs.ID,
+			Enforcement:   rs.Enforcement,
+			PolicyVersion: rs.PolicyVersion,
+		})
+	}
+	return layered, ComputeRulesetSetVersion(matches), nil
+}
+
+func buildRepoScopes(repo RepoMetadata) ([]RulesetScopeRef, map[RulesetScopeRef]int, map[string]string) {
+	scopes := make([]RulesetScopeRef, 0, len(repo.OrgAncestors)+1)
+	depthByScope := make(map[RulesetScopeRef]int, len(repo.OrgAncestors)+1)
+	pathByOrg := make(map[string]string, len(repo.OrgAncestors))
+	for _, anc := range repo.OrgAncestors {
+		ref := RulesetScopeRef{ScopeType: RulesetScopeOrg, ScopeID: anc.OrgID}
+		scopes = append(scopes, ref)
+		depthByScope[ref] = anc.Depth
+		pathByOrg[anc.OrgID] = anc.OrgPath
+	}
+	repoRef := RulesetScopeRef{ScopeType: RulesetScopeRepo, ScopeID: repo.RepoID}
+	scopes = append(scopes, repoRef)
+	depthByScope[repoRef] = repoScopeDepth
+	return scopes, depthByScope, pathByOrg
+}
+
+func filterAncestorsByPathPrefix(ancs []OrgAncestor, newOrgPath string) []OrgAncestor {
+	normNew := strings.Trim(strings.TrimSpace(newOrgPath), "/")
+	var out []OrgAncestor
+	for _, a := range ancs {
+		p := strings.Trim(a.OrgPath, "/")
+		if p == normNew || strings.HasPrefix(normNew, p+"/") {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func parentOrgPath(orgPath string) string {
+	idx := strings.LastIndex(orgPath, "/")
+	if idx <= 0 {
+		return ""
+	}
+	return orgPath[:idx]
+}
+
+func replacePathPrefix(fullPath, oldPrefix, newPrefix string) string {
+	full := strings.Trim(fullPath, "/")
+	if full == oldPrefix {
+		return newPrefix
+	}
+	if strings.HasPrefix(full, oldPrefix+"/") {
+		return newPrefix + strings.TrimPrefix(full, oldPrefix)
+	}
+	return full
+}
+
+func rebuildSubtreeAncestors(existing []OrgAncestor, movedOrgID string, newPrefix []OrgAncestor, oldPath, newPath string) []OrgAncestor {
+	out := append([]OrgAncestor(nil), newPrefix...)
+	foundMoved := false
+	for _, anc := range existing {
+		if anc.OrgID == movedOrgID {
+			foundMoved = true
+			continue
+		}
+		if foundMoved {
+			out = append(out, OrgAncestor{
+				OrgID:   anc.OrgID,
+				OrgPath: replacePathPrefix(anc.OrgPath, oldPath, newPath),
+				Depth:   len(out),
+			})
+		}
+	}
+	return out
+}
+
+func dedupeWarnings(in []RulesetWarning) []RulesetWarning {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]RulesetWarning, 0, len(in))
+	for _, w := range in {
+		key := w.Code + "\x00" + w.Message + "\x00" + strings.Join(w.AffectedRulesetIDs, ",") + "\x00" + strings.Join(w.AffectedRepoIDs, ",")
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, w)
+	}
+	return out
+}
