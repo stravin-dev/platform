@@ -166,6 +166,7 @@ func (p *HTTPPrincipalFactProvider) resolvePrincipalsHTTP(ctx context.Context, t
 	type wirePrincipalFact struct {
 		PrincipalID     string             `json:"principal_id"`
 		ActorKind       string             `json:"actor_kind"`
+		OnBehalfOf      string             `json:"on_behalf_of"`
 		RepoRole        string             `json:"repo_role"`
 		TeamIDs         []string           `json:"team_ids"`
 		OrgRoles        []wireOrgScopeRole `json:"org_roles"`
@@ -192,6 +193,7 @@ func (p *HTTPPrincipalFactProvider) resolvePrincipalsHTTP(ctx context.Context, t
 		out[pid] = PrincipalFact{
 			PrincipalID:     pid,
 			ActorKind:       wp.ActorKind,
+			OnBehalfOf:      strings.TrimSpace(wp.OnBehalfOf),
 			RepoRole:        wp.RepoRole,
 			TeamIDs:         wp.TeamIDs,
 			OrgRoles:        orgRoles,
@@ -236,6 +238,8 @@ type DecideAndLandInput struct {
 	AcknowledgedRuleIDs   []string                      `json:"acknowledged_rule_ids,omitempty"`
 	BypassReason          string                        `json:"bypass_reason,omitempty"`
 	EvaluatedPolicyDigest string                        `json:"evaluated_policy_digest,omitempty"`
+	BypassValidatedAtEnq  bool                          `json:"-"`
+	BypassRulesetVersions []RulesetVersionSnapshot      `json:"-"`
 }
 
 // DecideAndLandResult is returned by POST /v1/merges and shared queue lands (review-gate.md §4.2).
@@ -249,6 +253,7 @@ type DecideAndLandResult struct {
 	EnforcedResult        EnforcedResult `json:"enforced_result"`
 	ShadowResult          ShadowResult   `json:"shadow_result"`
 	BypassedRuleIDs       []string       `json:"bypassed_rule_ids"`
+	ExemptedRuleIDs       []string       `json:"exempted_rule_ids,omitempty"`
 	ReusedSpeculative     bool           `json:"reused_speculative,omitempty"`
 	MergeToken            string         `json:"-"`
 }
@@ -278,14 +283,15 @@ func (s *Service) EvaluatePRPolicies(ctx context.Context, in EvaluatePRPoliciesI
 	var cachedRV, cachedCR string
 	if s.evalCache != nil && baseOID != "" && headOID != "" {
 		if cached, rv, cr, hit, cacheErr := s.evalCache.Lookup(ctx, tenantID, repoID, prID, baseOID, headOID, in.ReviewStateRev); cacheErr == nil && hit && cached != nil {
-			var viewerFact *PrincipalFact
-			return ApplyViewerBypassOverlay(cached, viewerFact), nil
+			return s.applyViewerBypassOverlayForRequest(ctx, tenantID, repoID, targetRef, cached, in.ViewerID, nil, nil), nil
 		} else {
 			cachedRV, cachedCR = rv, cr
 		}
 	}
 
 	// Cache miss: coalesce concurrent misses for the exact (tenant, repo, pr_id, base_oid, head_oid).
+	var missRulesets []*Ruleset
+	var missPR *PREvaluationFacts
 	outcome, err := s.evalCoalescer.Do(tenantID, repoID, prID, baseOID, headOID, func() (*RulesetEvaluationOutcome, error) {
 		facts, rulesets, rulesetSetVer, checks, checksRev, expectedBase, principals, err := s.fetchEvalFactsParallel(
 			ctx, tenantID, repoID, prID, targetRef, baseOID, headOID, in.ViewerID,
@@ -293,6 +299,8 @@ func (s *Service) EvaluatePRPolicies(ctx context.Context, in EvaluatePRPoliciesI
 		if err != nil {
 			return nil, err
 		}
+		missRulesets = rulesets
+		missPR = facts
 		effBase := baseOID
 		if effBase == "" {
 			effBase = expectedBase
@@ -342,7 +350,48 @@ func (s *Service) EvaluatePRPolicies(ctx context.Context, in EvaluatePRPoliciesI
 	if err != nil {
 		return nil, err
 	}
-	return ApplyViewerBypassOverlay(outcome, nil), nil
+	return s.applyViewerBypassOverlayForRequest(ctx, tenantID, repoID, targetRef, outcome, in.ViewerID, missRulesets, missPR), nil
+}
+
+// applyViewerBypassOverlayForRequest computes per-viewer bypass metadata in memory without mutating
+// or polluting the shared Valkey evaluation cache (ADR-0007 §4.7).
+func (s *Service) applyViewerBypassOverlayForRequest(
+	ctx context.Context,
+	tenantID, repoID, targetRef string,
+	cached *RulesetEvaluationOutcome,
+	viewerID string,
+	rulesets []*Ruleset,
+	pr *PREvaluationFacts,
+) *RulesetEvaluationOutcome {
+	if cached == nil {
+		return nil
+	}
+	if !s.bypassEnabled {
+		return ApplyViewerBypassOverlay(cached, nil)
+	}
+	viewerID = strings.TrimSpace(viewerID)
+	if viewerID == "" {
+		viewerID = actorIDFromContext(ctx)
+	}
+	if len(rulesets) == 0 && len(cached.FailingRuleIDs) > 0 {
+		loaded, _, err := s.loadMatchedBranchRulesets(ctx, tenantID, repoID, targetRef)
+		if err == nil {
+			rulesets = loaded
+		}
+	}
+	var viewerFact *PrincipalFact
+	if viewerID != "" {
+		if resolved, err := s.resolvePrincipals(ctx, tenantID, repoID, []string{viewerID}); err == nil {
+			if pf, ok := resolved[viewerID]; ok {
+				viewerFact = &pf
+			}
+		}
+	}
+	var repoMeta *RepoMetadata
+	if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
+		repoMeta = &meta
+	}
+	return ApplyViewerBypassOverlayWithConfig(ctx, tenantID, cached, true, rulesets, viewerFact, pr, repoMeta, s.teamDir)
 }
 
 // DecideAndLand is the single merge executor shared by POST /v1/merges and merge-queue lands (ADR-0007 §0.2).
@@ -371,13 +420,17 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 	if actorIDFromContext(ctx) == "" && strings.TrimSpace(in.ActorID) != "" {
 		ctx = withActorID(ctx, in.ActorID)
 	}
+	actorID := strings.TrimSpace(in.ActorID)
+	if actorID == "" {
+		actorID = actorIDFromContext(ctx)
+	}
 
-	// Phase 2.3 ships with no bypass execution yet.
-	if len(in.BypassRuleIDs) > 0 || in.BypassAllFailing {
+	// Gate explicit bypass requests immediately when rulesets.bypass_enabled is false.
+	if !s.bypassEnabled && (len(in.BypassRuleIDs) > 0 || in.BypassAllFailing) {
 		return nil, &MergeAPIError{
 			HTTPStatus: http.StatusUnprocessableEntity,
 			Code:       "BYPASS_NOT_AUTHORIZED",
-			ErrorMsg:   "rule bypass is not enabled on this branch",
+			ErrorMsg:   "rule bypass is not enabled (rulesets.bypass_enabled is false)",
 			Err:        ErrBypassNotAuthorized,
 		}
 	}
@@ -474,8 +527,11 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		headOID = prFacts[len(prFacts)-1].HeadCommitOID
 	}
 
-	// Resolve live principal roles/teams/actor_kind for all candidate principals across all PRs in one call.
+	// Resolve live principal roles/teams/actor_kind for all candidate principals and the executing actor in one call.
 	principalIDs := collectCandidatePrincipals(prFacts)
+	if actorID != "" {
+		principalIDs = append(principalIDs, actorID)
+	}
 	principals, err := s.resolvePrincipals(ctx, tenantID, repoID, principalIDs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve live principal facts: %w", ErrGateUnavailable, err)
@@ -485,9 +541,14 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 	var combinedOutcome *RulesetEvaluationOutcome
 	var allFailing []string
 	var allUnmet []UnmetRequirement
+	failingByPR := make(map[string][]*PREvaluationFacts)
+	anyDraft := false
 	shadowResult := ShadowResultNone
 
 	for idx, pf := range prFacts {
+		if pf.IsDraft {
+			anyDraft = true
+		}
 		prChecks := checks
 		// For multi-PR FULL_STACK_ATOMIC, tip checks govern the combined tip; each PR must pass its own approvals/CODEOWNERS/conversations.
 		evalOut := EvaluateRulesets(RulesetEvalRequest{
@@ -508,6 +569,9 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		}
 		if !evalOut.Mergeable {
 			allFailing = append(allFailing, evalOut.FailingRuleIDs...)
+			for _, rid := range evalOut.FailingRuleIDs {
+				failingByPR[rid] = append(failingByPR[rid], pf)
+			}
 			for _, u := range evalOut.UnmetRequirements {
 				msg := u.Message
 				if len(prFacts) > 1 {
@@ -523,16 +587,82 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		}
 	}
 
+	allFailing = dedupeTrimStrings(allFailing)
 	digest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, allFailing)
-	if len(allUnmet) > 0 {
+	enforcedResult := EnforcedResultPassed
+	var bypassOutcome *BypassEvalOutcome
+
+	if anyDraft && len(allUnmet) > 0 {
 		return nil, &MergeAPIError{
 			HTTPStatus:            http.StatusUnprocessableEntity,
 			Code:                  "RULES_NOT_MET",
 			ErrorMsg:              allUnmet[0].Message,
 			EvaluatedPolicyDigest: digest,
 			UnmetRequirements:     allUnmet,
-			BlockingRuleIDs:       dedupeTrimStrings(allFailing),
+			BlockingRuleIDs:       allFailing,
 			Err:                   ErrPolicyIneligible,
+		}
+	}
+
+	if len(allUnmet) > 0 || len(in.BypassRuleIDs) > 0 || in.BypassAllFailing {
+		var actorFact *PrincipalFact
+		if actorID != "" {
+			if pf, ok := principals[actorID]; ok {
+				actorFact = &pf
+			} else {
+				actorFact = &PrincipalFact{PrincipalID: actorID, ActorKind: "human", RepoRole: "read"}
+			}
+		}
+		var repoMeta *RepoMetadata
+		if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
+			repoMeta = &meta
+		}
+		submittedDigest := in.EvaluatedPolicyDigest
+		if in.IsQueueLand && in.BypassValidatedAtEnq && strings.TrimSpace(submittedDigest) != "" {
+			// For Bypass & Enqueue entries whose digest was already validated at enqueue time,
+			// allow base_oid advancement during queue wait ONLY when the matched rulesets'
+			// (ruleset_id, policy_version) set and pinned head_oid still match the enqueue snapshot.
+			currentVersions := snapshotRulesetVersions(matchedRules)
+			if len(in.BypassRulesetVersions) == 0 ||
+				!rulesetVersionSnapshotsEqual(in.BypassRulesetVersions, currentVersions) ||
+				strings.TrimSpace(in.HeadOID) == "" ||
+				strings.TrimSpace(in.HeadOID) != strings.TrimSpace(headOID) {
+				return nil, &MergeAPIError{
+					HTTPStatus:            http.StatusConflict,
+					Code:                  "POLICY_DIGEST_STALE",
+					ErrorMsg:              "ruleset policy_version or head_oid changed while waiting in merge queue; re-evaluate and re-enqueue",
+					EvaluatedPolicyDigest: digest,
+					BlockingRuleIDs:       allFailing,
+					Err:                   ErrPolicyDigestStale,
+				}
+			}
+			submittedDigest = digest
+		}
+		var bErr error
+		bypassOutcome, bErr = EvaluateBypassRequest(ctx, BypassEvalRequest{
+			TenantID:              tenantID,
+			BypassEnabled:         s.bypassEnabled,
+			Rulesets:              matchedRules,
+			PRFacts:               prFacts,
+			FailingRulesByPR:      failingByPR,
+			FailingRuleIDs:        allFailing,
+			UnmetRequirements:     allUnmet,
+			EvaluatedPolicyDigest: digest,
+			Actor:                 actorFact,
+			RepoMeta:              repoMeta,
+			TeamDir:               s.teamDir,
+			BypassRuleIDs:         in.BypassRuleIDs,
+			BypassAllFailing:      in.BypassAllFailing,
+			AcknowledgedRuleIDs:   in.AcknowledgedRuleIDs,
+			BypassReason:          in.BypassReason,
+			SubmittedDigest:       submittedDigest,
+		})
+		if bErr != nil {
+			return nil, bErr
+		}
+		enforcedResult = bypassOutcome.EnforcedResult
+		if combinedOutcome != nil {
+			combinedOutcome = applyBypassAttributionsToOutcome(combinedOutcome, bypassOutcome)
 		}
 	}
 
@@ -643,6 +773,42 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 
 	// Step 7: Commit LANDED row in gate.merge_decisions and hand to async audit sink.
 	now := s.now()
+	var (
+		actorKind       = "human"
+		orgID           = ""
+		prAuthorID      = ""
+		prInitiatorID   = ""
+		lastPusherID    = ""
+		bypassUsed      = false
+		exemptUsed      = false
+		bypassedRuleIDs = []string{}
+		exemptedRuleIDs []string
+	)
+	if actorID != "" {
+		if pf, ok := principals[actorID]; ok && strings.TrimSpace(pf.ActorKind) != "" {
+			actorKind = pf.ActorKind
+		}
+	}
+	if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
+		orgID = meta.OrgID
+	}
+	if len(prFacts) > 0 && prFacts[len(prFacts)-1] != nil {
+		tip := prFacts[len(prFacts)-1]
+		prAuthorID = tip.AuthorID
+		prInitiatorID = tip.InitiatorID
+		lastPusherID = tip.LastPusherID
+	}
+	if bypassOutcome != nil {
+		bypassUsed = bypassOutcome.BypassUsed
+		exemptUsed = bypassOutcome.ExemptUsed
+		if len(bypassOutcome.BypassedRuleIDs) > 0 {
+			bypassedRuleIDs = bypassOutcome.BypassedRuleIDs
+		}
+		if len(bypassOutcome.ExemptedRuleIDs) > 0 {
+			exemptedRuleIDs = bypassOutcome.ExemptedRuleIDs
+		}
+	}
+
 	decision := &MergeDecision{
 		ID:                    decisionID,
 		TenantID:              tenantID,
@@ -655,10 +821,17 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		ResultOID:             resultOID,
 		MergedCommitOID:       committedOID,
 		EvaluatedPolicyDigest: digest,
-		EnforcedResult:        string(EnforcedResultPassed),
+		EnforcedResult:        string(enforcedResult),
 		ShadowResult:          string(shadowResult),
 		Status:                MergeDecisionLanded,
-		ActorID:               in.ActorID,
+		ActorID:               actorID,
+		ActorKind:             actorKind,
+		OrgID:                 orgID,
+		PRAuthorID:            prAuthorID,
+		PRInitiatorID:         prInitiatorID,
+		LastPusherID:          lastPusherID,
+		BypassUsed:            bypassUsed,
+		ExemptUsed:            exemptUsed,
 		CreatedAt:             now,
 		UpdatedAt:             now,
 	}
@@ -669,14 +842,15 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		s.auditSink.RecordLandedMerge(ctx, decision, combinedOutcome)
 	}
 	if s.events != nil {
-		_ = s.events.Publish(ctx, EventEntryMerged, decisionID+":landed", tenantID, repoID, in.ActorID, map[string]any{
+		_ = s.events.Publish(ctx, EventEntryMerged, decisionID+":landed", tenantID, repoID, actorID, map[string]any{
 			"decision_id":       decisionID,
 			"pr_id":             prID,
 			"queue_entry_id":    in.QueueEntryID,
 			"target_ref":        targetRef,
 			"merged_commit_oid": committedOID,
-			"enforced_result":   EnforcedResultPassed,
+			"enforced_result":   enforcedResult,
 			"shadow_result":     shadowResult,
+			"bypassed_rule_ids": bypassedRuleIDs,
 		})
 	}
 
@@ -687,9 +861,10 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		ExpectedBaseOID:       expectedBase,
 		EvaluatedHeadOID:      headOID,
 		EvaluatedPolicyDigest: digest,
-		EnforcedResult:        EnforcedResultPassed,
+		EnforcedResult:        enforcedResult,
 		ShadowResult:          shadowResult,
-		BypassedRuleIDs:       []string{},
+		BypassedRuleIDs:       bypassedRuleIDs,
+		ExemptedRuleIDs:       exemptedRuleIDs,
 		ReusedSpeculative:     reusedSpeculative,
 		MergeToken:            minted.Token,
 	}, nil

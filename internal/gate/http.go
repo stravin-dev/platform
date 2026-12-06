@@ -287,9 +287,16 @@ func (h *Handler) handleEnqueuePR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if strings.TrimSpace(in.TargetBranch) == "" && strings.TrimSpace(in.TargetRef) != "" {
+		in.TargetBranch = NormalizeBranchName(in.TargetRef)
+	}
+	if strings.TrimSpace(in.EnqueuedBy) == "" && strings.TrimSpace(in.ActorID) != "" {
+		in.EnqueuedBy = strings.TrimSpace(in.ActorID)
+	}
 	if actorID := rbac.ActorFromRequest(r); actorID != "" {
 		ctx = withActorID(ctx, actorID)
 		in.EnqueuedBy = actorID
+		in.ActorID = actorID
 	}
 	entry, err := h.svc.EnqueuePR(ctx, in)
 	if err != nil {
@@ -436,7 +443,8 @@ func errorHTTPStatus(err error) int {
 		return http.StatusPreconditionFailed
 	case errors.Is(err, ErrPolicyIneligible), errors.Is(err, ErrVerdictRejected),
 		errors.Is(err, ErrRulesetConflict), errors.Is(err, ErrMergeQueueOwnedByAncestor),
-		errors.Is(err, ErrUnsupportedRuleType), errors.Is(err, ErrBypassNotAuthorized),
+		errors.Is(err, ErrUnsupportedRuleType), errors.Is(err, ErrInvalidActorScope),
+		errors.Is(err, ErrBypassNotAuthorized),
 		errors.Is(err, ErrBypassReasonRequired), errors.Is(err, ErrBypassDisallowedAuthor):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, ErrAlreadyQueued), errors.Is(err, ErrInvalidState),

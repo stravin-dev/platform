@@ -64,8 +64,12 @@ func setupCutoverFixture(t *testing.T) (
 		AuditSink:   appender,
 	})
 
+	teamDir := NewMemoryTeamDirectory()
+	teamDir.SetTeamOwner("tenant_cut", "team_release", "org_acme")
+
 	svc := NewService(store,
 		WithRepoDirectory(repoDir),
+		WithTeamDirectory(teamDir),
 		WithJWKSManager(jwks),
 		WithPolicyPublisher(publisher),
 		WithCutoverOrchestrator(cutover),

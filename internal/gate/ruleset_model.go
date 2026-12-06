@@ -112,13 +112,16 @@ type RefSelector struct {
 
 // RulesetRule is a single typed rule inside a Ruleset.
 type RulesetRule struct {
-	ID        string          `json:"id"`
-	TenantID  string          `json:"tenant_id,omitempty"`
-	RulesetID string          `json:"ruleset_id,omitempty"`
-	RuleType  RuleType        `json:"rule_type"`
-	Params    json.RawMessage `json:"params"`
-	CreatedAt time.Time       `json:"created_at,omitempty"`
-	UpdatedAt time.Time       `json:"updated_at,omitempty"`
+	ID                        string          `json:"id"`
+	TenantID                  string          `json:"tenant_id,omitempty"`
+	RulesetID                 string          `json:"ruleset_id,omitempty"`
+	RuleType                  RuleType        `json:"rule_type"`
+	Params                    json.RawMessage `json:"params"`
+	BypassPolicy              BypassPolicy    `json:"bypass_policy,omitempty"`
+	BypassActors              []BypassActor   `json:"bypass_actors,omitempty"`
+	BypassDisallowedForAuthor *bool           `json:"bypass_disallowed_for_author,omitempty"`
+	CreatedAt                 time.Time       `json:"created_at,omitempty"`
+	UpdatedAt                 time.Time       `json:"updated_at,omitempty"`
 }
 
 // Ruleset defines a hierarchical, composable governance ruleset stored in gate.rulesets.
@@ -134,6 +137,8 @@ type Ruleset struct {
 	PolicyVersion        int64              `json:"policy_version"`
 	RepoSelector         RepoSelector       `json:"repo_selector,omitempty"`
 	RefSelector          RefSelector        `json:"ref_selector,omitempty"`
+	DefaultBypassActors  []BypassActor      `json:"default_bypass_actors,omitempty"`
+	RequireBypassReason  *bool              `json:"require_bypass_reason,omitempty"`
 	Rules                []RulesetRule      `json:"rules"`
 	SourceBranchPolicyID string             `json:"source_branch_policy_id,omitempty"`
 	CreatedBy            string             `json:"created_by,omitempty"`
@@ -184,6 +189,13 @@ type MergeDecision struct {
 	ShadowResult          string              `json:"shadow_result,omitempty"`
 	Status                MergeDecisionStatus `json:"status"`
 	ActorID               string              `json:"actor_id,omitempty"`
+	ActorKind             string              `json:"actor_kind,omitempty"`
+	OrgID                 string              `json:"org_id,omitempty"`
+	PRAuthorID            string              `json:"pr_author_id,omitempty"`
+	PRInitiatorID         string              `json:"pr_initiator_id,omitempty"`
+	LastPusherID          string              `json:"last_pusher_id,omitempty"`
+	BypassUsed            bool                `json:"bypass_used,omitempty"`
+	ExemptUsed            bool                `json:"exempt_used,omitempty"`
 	AbortReason           string              `json:"abort_reason,omitempty"`
 	CreatedAt             time.Time           `json:"created_at"`
 	UpdatedAt             time.Time           `json:"updated_at"`
@@ -350,6 +362,15 @@ func NormalizeAndValidateRuleset(rs *Ruleset) error {
 	if err := normalizeRefSelector(rs.TargetCategory, &rs.RefSelector); err != nil {
 		return err
 	}
+	if rs.RequireBypassReason == nil {
+		t := true
+		rs.RequireBypassReason = &t
+	}
+	normDefaultBypass, err := NormalizeAndValidateBypassActors(rs.ScopeType, rs.DefaultBypassActors)
+	if err != nil {
+		return err
+	}
+	rs.DefaultBypassActors = normDefaultBypass
 	if err := normalizeRulesetRules(rs); err != nil {
 		return err
 	}
@@ -447,6 +468,43 @@ func normalizeRulesetRules(rs *Ruleset) error {
 		r.RuleType = RuleType(strings.TrimSpace(string(r.RuleType)))
 		if r.RuleType == "" {
 			return fmt.Errorf("%w: rule_type is required", ErrInvalidArgument)
+		}
+		// Extract any legacy inline bypass fields from Params before rule-specific param normalization.
+		inlinePol, inlineActors, inlineDefaults, inlineReqReason, inlineDisallowAuth := extractInlineRuleBypassMeta(r.Params)
+		if r.BypassPolicy == "" && inlinePol != "" {
+			r.BypassPolicy = inlinePol
+		}
+		if len(r.BypassActors) == 0 && len(inlineActors) > 0 {
+			r.BypassActors = inlineActors
+		}
+		if r.BypassDisallowedForAuthor == nil && inlineDisallowAuth != nil {
+			v := *inlineDisallowAuth
+			r.BypassDisallowedForAuthor = &v
+		}
+		if len(rs.DefaultBypassActors) == 0 && len(inlineDefaults) > 0 {
+			normDefaults, err := NormalizeAndValidateBypassActors(rs.ScopeType, inlineDefaults)
+			if err != nil {
+				return err
+			}
+			rs.DefaultBypassActors = normDefaults
+		}
+		if inlineReqReason != nil && rs.RequireBypassReason == nil {
+			v := *inlineReqReason
+			rs.RequireBypassReason = &v
+		}
+		normPol, err := NormalizeBypassPolicy(r.BypassPolicy)
+		if err != nil {
+			return err
+		}
+		r.BypassPolicy = normPol
+		normActors, err := NormalizeAndValidateBypassActors(rs.ScopeType, r.BypassActors)
+		if err != nil {
+			return err
+		}
+		r.BypassActors = normActors
+		if r.BypassDisallowedForAuthor == nil && (r.RuleType == RulePullRequestApprovals || r.RuleType == RuleCodeOwnersReview) {
+			t := true
+			r.BypassDisallowedForAuthor = &t
 		}
 		switch r.RuleType {
 		case RuleRequiredDeployments, RuleCodeScanning:

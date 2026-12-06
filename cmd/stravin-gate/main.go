@@ -132,6 +132,7 @@ func run() error {
 		opts = append(opts,
 			gate.WithScopeAuthorizer(gate.NewRBACScopeAuthorizer(rbacChecker)),
 			gate.WithPrincipalFactProvider(gate.NewHTTPPrincipalFactProvider(authURL, nil)),
+			gate.WithTeamDirectory(gate.NewHTTPTeamDirectory(authURL, nil)),
 		)
 		handlerOpts = append(handlerOpts, gate.WithRBACChecker(rbacChecker))
 	}
@@ -198,6 +199,11 @@ func run() error {
 			gate.WithCutoverOrchestrator(cutoverOrch),
 		)
 		tp.Logger.Info("configured Core Admin API PolicyData publisher", "url", coreAdminURL)
+	}
+
+	if v := strings.TrimSpace(os.Getenv("STRAVIN_RULESETS_BYPASS_ENABLED")); strings.EqualFold(v, "true") || v == "1" {
+		opts = append(opts, gate.WithBypassEnabled(true))
+		tp.Logger.Info("rulesets.bypass_enabled feature flag enabled")
 	}
 
 	svc := gate.NewService(store, opts...)

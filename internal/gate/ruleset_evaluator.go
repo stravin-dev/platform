@@ -15,16 +15,20 @@ import (
 type RuleResult string
 
 const (
-	RuleResultPass RuleResult = "PASS"
-	RuleResultFail RuleResult = "FAIL"
+	RuleResultPass     RuleResult = "PASS"
+	RuleResultFail     RuleResult = "FAIL"
+	RuleResultBypassed RuleResult = "BYPASSED"
+	RuleResultExempt   RuleResult = "EXEMPT"
 )
 
 // EnforcedResult summarizes the outcome of all active rulesets on a target.
 type EnforcedResult string
 
 const (
-	EnforcedResultPassed EnforcedResult = "PASSED"
-	EnforcedResultFailed EnforcedResult = "FAILED"
+	EnforcedResultPassed   EnforcedResult = "PASSED"
+	EnforcedResultFailed   EnforcedResult = "FAILED"
+	EnforcedResultBypassed EnforcedResult = "BYPASSED"
+	EnforcedResultExempt   EnforcedResult = "EXEMPT"
 )
 
 // ShadowResult summarizes the outcome of all evaluate-mode rulesets on a target.
@@ -41,7 +45,8 @@ const (
 type PrincipalFact struct {
 	PrincipalID     string            `json:"principal_id"`
 	ActorKind       string            `json:"actor_kind"` // human | agent | app | service
-	RepoRole        string            `json:"repo_role"`  // read | write | maintainer | admin | owner
+	OnBehalfOf      string            `json:"on_behalf_of,omitempty"`
+	RepoRole        string            `json:"repo_role"` // read | write | maintainer | admin | owner
 	TeamIDs         []string          `json:"team_ids,omitempty"`
 	OrgRoles        map[string]string `json:"org_roles,omitempty"`
 	OrgAncestorIDs  []string          `json:"org_ancestor_ids,omitempty"`
@@ -130,17 +135,18 @@ type PREvaluationFacts struct {
 
 // RulesetEvalRequest supplies all live inputs to EvaluateRulesets.
 type RulesetEvalRequest struct {
-	TenantID        string
-	RepoID          string
-	TargetRef       string
-	ExpectedBaseOID string
-	HeadOID         string
-	MergeMethod     string
-	IsQueueLand     bool
-	Rulesets        []*Ruleset
-	PR              PREvaluationFacts
-	Checks          []CommitCheckFact
-	Principals      map[string]PrincipalFact
+	TenantID                   string
+	RepoID                     string
+	TargetRef                  string
+	ExpectedBaseOID            string
+	HeadOID                    string
+	MergeMethod                string
+	IsQueueLand                bool
+	SkipStatusChecksForEnqueue bool
+	Rulesets                   []*Ruleset
+	PR                         PREvaluationFacts
+	Checks                     []CommitCheckFact
+	Principals                 map[string]PrincipalFact
 }
 
 // RuleUnmetRequirement describes a single unmet condition inside a rule evaluation.
@@ -181,6 +187,10 @@ type EvaluatedRuleResult struct {
 	ViewerCanBypass       bool                   `json:"viewer_can_bypass"`
 	ViewerBypassAuthority *ViewerBypassAuthority `json:"viewer_bypass_authority,omitempty"`
 	NotBypassableReason   *string                `json:"not_bypassable_reason"`
+	BypassActorID         string                 `json:"bypass_actor_id,omitempty"`
+	BypassActorType       string                 `json:"bypass_actor_type,omitempty"`
+	BypassMode            string                 `json:"bypass_mode,omitempty"`
+	BypassReason          string                 `json:"bypass_reason,omitempty"`
 }
 
 // EvaluatedRulesetResult groups rule results under their owning ruleset.
@@ -216,6 +226,43 @@ type RulesetEvaluationOutcome struct {
 	Rulesets              []EvaluatedRulesetResult `json:"rulesets"`
 	Requirements          []CollapsedRequirement   `json:"requirements"`
 	UnmetRequirements     []UnmetRequirement       `json:"unmet_requirements,omitempty"`
+	PRAuthorID            string                   `json:"pr_author_id,omitempty"`
+	PRInitiatorID         string                   `json:"pr_initiator_id,omitempty"`
+	LastPusherID          string                   `json:"last_pusher_id,omitempty"`
+}
+
+// snapshotRulesetVersions returns the canonical sorted (ruleset_id, policy_version) slice for all
+// non-disabled rulesets, matching the rulesets array hashed by ComputeEvaluatedPolicyDigest.
+func snapshotRulesetVersions(rulesets []*Ruleset) []RulesetVersionSnapshot {
+	out := make([]RulesetVersionSnapshot, 0, len(rulesets))
+	for _, rs := range rulesets {
+		if rs == nil || rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		out = append(out, RulesetVersionSnapshot{
+			RulesetID:     rs.ID,
+			PolicyVersion: rs.PolicyVersion,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RulesetID != out[j].RulesetID {
+			return out[i].RulesetID < out[j].RulesetID
+		}
+		return out[i].PolicyVersion < out[j].PolicyVersion
+	})
+	return out
+}
+
+func rulesetVersionSnapshotsEqual(a, b []RulesetVersionSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].RulesetID != b[i].RulesetID || a[i].PolicyVersion != b[i].PolicyVersion {
+			return false
+		}
+	}
+	return true
 }
 
 // ComputeEvaluatedPolicyDigest computes ADR-0007 §7.3:
@@ -304,6 +351,9 @@ func EvaluateRulesets(req RulesetEvalRequest) *RulesetEvaluationOutcome {
 		ShadowResult:   ShadowResultNone,
 		Rulesets:       make([]EvaluatedRulesetResult, 0, len(activeOrShadow)),
 		Requirements:   make([]CollapsedRequirement, 0),
+		PRAuthorID:     strings.TrimSpace(req.PR.AuthorID),
+		PRInitiatorID:  strings.TrimSpace(req.PR.InitiatorID),
+		LastPusherID:   strings.TrimSpace(req.PR.LastPusherID),
 	}
 	if outcome.BaseOID == "" {
 		outcome.BaseOID = strings.TrimSpace(req.PR.BaseCommitOID)
@@ -350,7 +400,15 @@ func EvaluateRulesets(req RulesetEvalRequest) *RulesetEvaluationOutcome {
 			case RulePullRequestApprovals:
 				rr = evaluatePRApprovalsRule(rule, req.PR, req.Principals, consumedCodeowners)
 			case RuleRequiredStatusChecks:
-				rr = evaluateRequiredStatusChecksRule(rule, req.PR, outcome.BaseOID, req.Checks)
+				if req.SkipStatusChecksForEnqueue {
+					rr = EvaluatedRuleResult{
+						RuleID:   rule.ID,
+						RuleType: rule.RuleType,
+						Result:   RuleResultPass,
+					}
+				} else {
+					rr = evaluateRequiredStatusChecksRule(rule, req.PR, outcome.BaseOID, req.Checks)
+				}
 			case RuleRequireConversationResolved:
 				rr = evaluateConversationResolutionRule(rule, req.PR)
 			case RuleAllowedMergeMethods:

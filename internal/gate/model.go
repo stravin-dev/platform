@@ -184,28 +184,41 @@ type StackItem struct {
 	Eligibility   EligibilitySnapshot `json:"eligibility"`
 }
 
+// RulesetVersionSnapshot binds a Bypass & Enqueue entry to the exact (ruleset_id, policy_version)
+// set validated at enqueue time so queue-land detects policy edits made while waiting in the queue.
+type RulesetVersionSnapshot struct {
+	RulesetID     string `json:"ruleset_id"`
+	PolicyVersion int64  `json:"policy_version"`
+}
+
 // MergeQueueEntry represents an enqueued single PR or stacked PR group.
 type MergeQueueEntry struct {
-	ID                 string         `json:"id"`
-	TenantID           string         `json:"tenant_id"`
-	RepoID             string         `json:"repo_id"`
-	TargetBranch       string         `json:"target_branch"`
-	PullRequestID      string         `json:"pull_request_id"`
-	StackID            string         `json:"stack_id,omitempty"`
-	StackMergeMode     StackMergeMode `json:"stack_merge_mode"`
-	StackItems         []StackItem    `json:"stack_items,omitempty"`
-	HeadCommitOID      string         `json:"head_commit_oid"`
-	TreeOID            string         `json:"tree_oid,omitempty"`
-	SpeculativeBatchID string         `json:"speculative_batch_id,omitempty"`
-	PolicyVersion      string         `json:"policy_version"`
-	Priority           QueuePriority  `json:"priority"`
-	Position           int            `json:"position"`
-	State              EntryState     `json:"state"`
-	InfraRetryCount    int            `json:"infra_retry_count"`
-	EvictionReason     string         `json:"eviction_reason,omitempty"`
-	EnqueuedBy         string         `json:"enqueued_by"`
-	EnqueuedAt         time.Time      `json:"enqueued_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
+	ID                          string                   `json:"id"`
+	TenantID                    string                   `json:"tenant_id"`
+	RepoID                      string                   `json:"repo_id"`
+	TargetBranch                string                   `json:"target_branch"`
+	PullRequestID               string                   `json:"pull_request_id"`
+	StackID                     string                   `json:"stack_id,omitempty"`
+	StackMergeMode              StackMergeMode           `json:"stack_merge_mode"`
+	StackItems                  []StackItem              `json:"stack_items,omitempty"`
+	HeadCommitOID               string                   `json:"head_commit_oid"`
+	TreeOID                     string                   `json:"tree_oid,omitempty"`
+	SpeculativeBatchID          string                   `json:"speculative_batch_id,omitempty"`
+	PolicyVersion               string                   `json:"policy_version"`
+	Priority                    QueuePriority            `json:"priority"`
+	Position                    int                      `json:"position"`
+	State                       EntryState               `json:"state"`
+	InfraRetryCount             int                      `json:"infra_retry_count"`
+	EvictionReason              string                   `json:"eviction_reason,omitempty"`
+	EnqueuedBy                  string                   `json:"enqueued_by"`
+	BypassRuleIDs               []string                 `json:"bypass_rule_ids,omitempty"`
+	BypassAllFailing            bool                     `json:"bypass_all_failing,omitempty"`
+	AcknowledgedRuleIDs         []string                 `json:"acknowledged_rule_ids,omitempty"`
+	BypassReason                string                   `json:"bypass_reason,omitempty"`
+	BypassEvaluatedPolicyDigest string                   `json:"bypass_evaluated_policy_digest,omitempty"`
+	BypassRulesetVersions       []RulesetVersionSnapshot `json:"bypass_ruleset_versions,omitempty"`
+	EnqueuedAt                  time.Time                `json:"enqueued_at"`
+	UpdatedAt                   time.Time                `json:"updated_at"`
 }
 
 // SpeculativeBatch tracks a speculative merge tree and its stravin-run check execution.

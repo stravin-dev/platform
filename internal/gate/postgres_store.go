@@ -154,6 +154,34 @@ func (s *PostgresStore) ListBranchPolicies(ctx context.Context, tenantID, repoID
 	return out, rows.Err()
 }
 
+func marshalQueueEntryBypassJSON(e *MergeQueueEntry) (bypassRuleJSON, ackRuleJSON, rulesetVersJSON []byte, err error) {
+	bypassRuleIDs := e.BypassRuleIDs
+	if bypassRuleIDs == nil {
+		bypassRuleIDs = []string{}
+	}
+	bypassRuleJSON, err = json.Marshal(bypassRuleIDs)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal bypass_rule_ids: %w", err)
+	}
+	ackRuleIDs := e.AcknowledgedRuleIDs
+	if ackRuleIDs == nil {
+		ackRuleIDs = []string{}
+	}
+	ackRuleJSON, err = json.Marshal(ackRuleIDs)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal acknowledged_rule_ids: %w", err)
+	}
+	rsVers := e.BypassRulesetVersions
+	if rsVers == nil {
+		rsVers = []RulesetVersionSnapshot{}
+	}
+	rulesetVersJSON, err = json.Marshal(rsVers)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("marshal bypass_ruleset_versions: %w", err)
+	}
+	return bypassRuleJSON, ackRuleJSON, rulesetVersJSON, nil
+}
+
 func (s *PostgresStore) CreateQueueEntry(ctx context.Context, e *MergeQueueEntry) error {
 	stackItems := e.StackItems
 	if stackItems == nil {
@@ -163,22 +191,35 @@ func (s *PostgresStore) CreateQueueEntry(ctx context.Context, e *MergeQueueEntry
 	if err != nil {
 		return fmt.Errorf("marshal stack_items: %w", err)
 	}
+	bypassRuleJSON, ackRuleJSON, rulesetVersJSON, err := marshalQueueEntryBypassJSON(e)
+	if err != nil {
+		return err
+	}
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO gate.merge_queue_entries (
 			tenant_id, id, repo_id, target_branch, pull_request_id,
 			stack_id, stack_merge_mode, stack_items_json, head_commit_oid, tree_oid,
 			speculative_batch_id, policy_version, priority, position, state,
-			infra_retry_count, eviction_reason, enqueued_by, enqueued_at, updated_at
+			infra_retry_count, eviction_reason, enqueued_by,
+			bypass_rule_ids_json, bypass_all_failing, acknowledged_rule_ids_json,
+			bypass_reason, bypass_evaluated_policy_digest, bypass_ruleset_versions_json,
+			enqueued_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5,
 			$6, $7, $8::jsonb, $9, $10,
 			$11, $12, $13, $14, $15,
-			$16, $17, $18, $19, $20
+			$16, $17, $18,
+			$19::jsonb, $20, $21::jsonb,
+			$22, $23, $24::jsonb,
+			$25, $26
 		)`,
 		e.TenantID, e.ID, e.RepoID, e.TargetBranch, e.PullRequestID,
 		e.StackID, string(e.StackMergeMode), string(stackJSON), e.HeadCommitOID, e.TreeOID,
 		nullableText(e.SpeculativeBatchID), e.PolicyVersion, string(e.Priority), e.Position, string(e.State),
-		e.InfraRetryCount, e.EvictionReason, e.EnqueuedBy, e.EnqueuedAt, e.UpdatedAt,
+		e.InfraRetryCount, e.EvictionReason, e.EnqueuedBy,
+		string(bypassRuleJSON), e.BypassAllFailing, string(ackRuleJSON),
+		e.BypassReason, e.BypassEvaluatedPolicyDigest, string(rulesetVersJSON),
+		e.EnqueuedAt, e.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("create merge queue entry: %w", err)
@@ -195,6 +236,10 @@ func (s *PostgresStore) UpdateQueueEntry(ctx context.Context, e *MergeQueueEntry
 	if err != nil {
 		return fmt.Errorf("marshal stack_items: %w", err)
 	}
+	bypassRuleJSON, ackRuleJSON, rulesetVersJSON, err := marshalQueueEntryBypassJSON(e)
+	if err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE gate.merge_queue_entries SET
 			speculative_batch_id = $3,
@@ -203,11 +248,20 @@ func (s *PostgresStore) UpdateQueueEntry(ctx context.Context, e *MergeQueueEntry
 			infra_retry_count = $6,
 			eviction_reason = $7,
 			stack_items_json = $8::jsonb,
-			updated_at = $9
+			bypass_rule_ids_json = $9::jsonb,
+			bypass_all_failing = $10,
+			acknowledged_rule_ids_json = $11::jsonb,
+			bypass_reason = $12,
+			bypass_evaluated_policy_digest = $13,
+			bypass_ruleset_versions_json = $14::jsonb,
+			updated_at = $15
 		WHERE tenant_id = $1 AND id = $2`,
 		e.TenantID, e.ID, nullableText(e.SpeculativeBatchID),
 		e.Position, string(e.State), e.InfraRetryCount, e.EvictionReason,
-		string(stackJSON), e.UpdatedAt,
+		string(stackJSON),
+		string(bypassRuleJSON), e.BypassAllFailing, string(ackRuleJSON),
+		e.BypassReason, e.BypassEvaluatedPolicyDigest, string(rulesetVersJSON),
+		e.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("update merge queue entry: %w", err)
@@ -222,17 +276,23 @@ const entrySelectCols = `
 	tenant_id, id, repo_id, target_branch, pull_request_id,
 	stack_id, stack_merge_mode, stack_items_json, head_commit_oid, tree_oid,
 	COALESCE(speculative_batch_id, ''), policy_version, priority, position, state,
-	infra_retry_count, eviction_reason, enqueued_by, enqueued_at, updated_at`
+	infra_retry_count, eviction_reason, enqueued_by,
+	bypass_rule_ids_json, bypass_all_failing, acknowledged_rule_ids_json,
+	bypass_reason, bypass_evaluated_policy_digest, bypass_ruleset_versions_json,
+	enqueued_at, updated_at`
 
 func scanQueueEntry(row pgx.Row) (*MergeQueueEntry, error) {
 	var e MergeQueueEntry
 	var stackMode, priority, state string
-	var stackRaw []byte
+	var stackRaw, bypassRulesRaw, ackRulesRaw, rulesetVersRaw []byte
 	err := row.Scan(
 		&e.TenantID, &e.ID, &e.RepoID, &e.TargetBranch, &e.PullRequestID,
 		&e.StackID, &stackMode, &stackRaw, &e.HeadCommitOID, &e.TreeOID,
 		&e.SpeculativeBatchID, &e.PolicyVersion, &priority, &e.Position, &state,
-		&e.InfraRetryCount, &e.EvictionReason, &e.EnqueuedBy, &e.EnqueuedAt, &e.UpdatedAt,
+		&e.InfraRetryCount, &e.EvictionReason, &e.EnqueuedBy,
+		&bypassRulesRaw, &e.BypassAllFailing, &ackRulesRaw,
+		&e.BypassReason, &e.BypassEvaluatedPolicyDigest, &rulesetVersRaw,
+		&e.EnqueuedAt, &e.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -245,6 +305,15 @@ func scanQueueEntry(row pgx.Row) (*MergeQueueEntry, error) {
 	e.State = EntryState(state)
 	if len(stackRaw) > 0 {
 		_ = json.Unmarshal(stackRaw, &e.StackItems)
+	}
+	if len(bypassRulesRaw) > 0 {
+		_ = json.Unmarshal(bypassRulesRaw, &e.BypassRuleIDs)
+	}
+	if len(ackRulesRaw) > 0 {
+		_ = json.Unmarshal(ackRulesRaw, &e.AcknowledgedRuleIDs)
+	}
+	if len(rulesetVersRaw) > 0 {
+		_ = json.Unmarshal(rulesetVersRaw, &e.BypassRulesetVersions)
 	}
 	return &e, nil
 }

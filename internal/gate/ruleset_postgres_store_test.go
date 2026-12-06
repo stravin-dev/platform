@@ -31,8 +31,8 @@ func TestPostgresStore_BatchParamBuilders(t *testing.T) {
 		},
 	}
 
-	ids, types, params, created, updated := buildRulesBatchParams(rs)
-	if len(ids) != 2 || len(types) != 2 || len(params) != 2 || len(created) != 2 || len(updated) != 2 {
+	ids, types, params, bypassPols, bypassActors, disallowAuth, created, updated := buildRulesBatchParams(rs)
+	if len(ids) != 2 || len(types) != 2 || len(params) != 2 || len(bypassPols) != 2 || len(bypassActors) != 2 || len(disallowAuth) != 2 || len(created) != 2 || len(updated) != 2 {
 		t.Fatalf("batch array length mismatch")
 	}
 	if params[0] != "{}" || params[1] != `{"min_approvals":2}` {
@@ -342,5 +342,180 @@ func TestPostgresStore_MigrateBranchPoliciesTx_BatchedSQL(t *testing.T) {
 	}
 	if len(txNoop.queries) != 1 || len(txNoop.execs) != 0 {
 		t.Fatalf("idempotent SQL calls = (%d queries, %d execs), want (1, 0)", len(txNoop.queries), len(txNoop.execs))
+	}
+}
+
+type fakeQueueEntryRow struct {
+	vals []any
+}
+
+func (r fakeQueueEntryRow) Scan(dest ...any) error {
+	if len(dest) != len(r.vals) {
+		return fmt.Errorf("scan dest count %d != vals count %d", len(dest), len(r.vals))
+	}
+	for i := range dest {
+		switch d := dest[i].(type) {
+		case *string:
+			*d = r.vals[i].(string)
+		case *int:
+			*d = r.vals[i].(int)
+		case *bool:
+			*d = r.vals[i].(bool)
+		case *[]byte:
+			*d = r.vals[i].([]byte)
+		case *time.Time:
+			*d = r.vals[i].(time.Time)
+		default:
+			return fmt.Errorf("unsupported scan dest type %T at index %d", dest[i], i)
+		}
+	}
+	return nil
+}
+
+func TestPostgresStore_QueueEntryBypassScanRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	orig := &MergeQueueEntry{
+		ID:                          "qe_bypass_1",
+		TenantID:                    "t_pg_q",
+		RepoID:                      "repo_1",
+		TargetBranch:                "main",
+		PullRequestID:               "pr_42",
+		StackID:                     "stk_1",
+		StackMergeMode:              StackMergeModeFullStackAtomic,
+		HeadCommitOID:               "head_aaa",
+		TreeOID:                     "tree_aaa",
+		SpeculativeBatchID:          "sb_1",
+		PolicyVersion:               "pv_1",
+		Priority:                    PriorityHigh,
+		Position:                    1,
+		State:                       EntryStateTesting,
+		InfraRetryCount:             0,
+		EnqueuedBy:                  "usr_release",
+		BypassRuleIDs:               []string{"rr_appr", "rr_codeowners"},
+		BypassAllFailing:            true,
+		AcknowledgedRuleIDs:         []string{"rr_appr", "rr_codeowners", "rr_mq"},
+		BypassReason:                "Sev-1 hotfix",
+		BypassEvaluatedPolicyDigest: "epd_deadbeef",
+		BypassRulesetVersions: []RulesetVersionSnapshot{
+			{RulesetID: "rs_org", PolicyVersion: 2},
+			{RulesetID: "rs_repo", PolicyVersion: 5},
+		},
+		EnqueuedAt: now,
+		UpdatedAt:  now,
+	}
+
+	bypassJSON, ackJSON, rsVerJSON, err := marshalQueueEntryBypassJSON(orig)
+	if err != nil {
+		t.Fatalf("marshalQueueEntryBypassJSON: %v", err)
+	}
+	row := fakeQueueEntryRow{
+		vals: []any{
+			orig.TenantID, orig.ID, orig.RepoID, orig.TargetBranch, orig.PullRequestID,
+			orig.StackID, string(orig.StackMergeMode), []byte("[]"), orig.HeadCommitOID, orig.TreeOID,
+			orig.SpeculativeBatchID, orig.PolicyVersion, string(orig.Priority), orig.Position, string(orig.State),
+			orig.InfraRetryCount, orig.EvictionReason, orig.EnqueuedBy,
+			bypassJSON, orig.BypassAllFailing, ackJSON,
+			orig.BypassReason, orig.BypassEvaluatedPolicyDigest, rsVerJSON,
+			orig.EnqueuedAt, orig.UpdatedAt,
+		},
+	}
+
+	got, err := scanQueueEntry(row)
+	if err != nil {
+		t.Fatalf("scanQueueEntry: %v", err)
+	}
+	if len(got.BypassRuleIDs) != 2 || got.BypassRuleIDs[0] != "rr_appr" || got.BypassRuleIDs[1] != "rr_codeowners" {
+		t.Fatalf("BypassRuleIDs = %v, want %v", got.BypassRuleIDs, orig.BypassRuleIDs)
+	}
+	if !got.BypassAllFailing {
+		t.Fatalf("BypassAllFailing = false, want true")
+	}
+	if len(got.AcknowledgedRuleIDs) != 3 || got.AcknowledgedRuleIDs[2] != "rr_mq" {
+		t.Fatalf("AcknowledgedRuleIDs = %v, want %v", got.AcknowledgedRuleIDs, orig.AcknowledgedRuleIDs)
+	}
+	if got.BypassReason != orig.BypassReason || got.BypassEvaluatedPolicyDigest != orig.BypassEvaluatedPolicyDigest {
+		t.Fatalf("bypass reason/digest mismatch: got (%q, %q), want (%q, %q)",
+			got.BypassReason, got.BypassEvaluatedPolicyDigest, orig.BypassReason, orig.BypassEvaluatedPolicyDigest)
+	}
+	if len(got.BypassRulesetVersions) != 2 || got.BypassRulesetVersions[0].RulesetID != "rs_org" || got.BypassRulesetVersions[1].PolicyVersion != 5 {
+		t.Fatalf("BypassRulesetVersions = %+v, want %+v", got.BypassRulesetVersions, orig.BypassRulesetVersions)
+	}
+}
+
+func TestPostgresStore_QueueEntryBypassIntegration(t *testing.T) {
+	dsn := os.Getenv("STRAVIN_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("STRAVIN_TEST_POSTGRES_DSN not set; skipping live Postgres queue bypass round-trip test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pool, err := db.NewPool(ctx, db.Config{DSN: dsn})
+	if err != nil {
+		t.Fatalf("connect postgres: %v", err)
+	}
+	defer pool.Close()
+
+	store := NewPostgresStore(pool)
+	tenantID := "t_pg_q_bypass_" + time.Now().UTC().Format("150405.000000")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	entry := &MergeQueueEntry{
+		ID:                          "qe_pg_bypass_1",
+		TenantID:                    tenantID,
+		RepoID:                      "repo_pg_1",
+		TargetBranch:                "main",
+		PullRequestID:               "pr_pg_1",
+		StackMergeMode:              StackMergeModeFullStackAtomic,
+		HeadCommitOID:               "head_111",
+		TreeOID:                     "tree_111",
+		PolicyVersion:               "pv_1",
+		Priority:                    PriorityNormal,
+		Position:                    1,
+		State:                       EntryStateQueued,
+		EnqueuedBy:                  "usr_release",
+		BypassRuleIDs:               []string{"rr_appr"},
+		BypassAllFailing:            true,
+		AcknowledgedRuleIDs:         []string{"rr_appr", "rr_mq"},
+		BypassReason:                "Emergency production fix",
+		BypassEvaluatedPolicyDigest: "epd_1234567890",
+		BypassRulesetVersions:       []RulesetVersionSnapshot{{RulesetID: "rs_1", PolicyVersion: 3}},
+		EnqueuedAt:                  now,
+		UpdatedAt:                   now,
+	}
+	if err := store.CreateQueueEntry(ctx, entry); err != nil {
+		t.Fatalf("CreateQueueEntry: %v", err)
+	}
+
+	got, err := store.GetQueueEntry(ctx, tenantID, entry.ID)
+	if err != nil {
+		t.Fatalf("GetQueueEntry(after create): %v", err)
+	}
+	if len(got.BypassRuleIDs) != 1 || got.BypassRuleIDs[0] != "rr_appr" || !got.BypassAllFailing ||
+		len(got.AcknowledgedRuleIDs) != 2 || got.BypassReason != entry.BypassReason ||
+		got.BypassEvaluatedPolicyDigest != entry.BypassEvaluatedPolicyDigest ||
+		len(got.BypassRulesetVersions) != 1 || got.BypassRulesetVersions[0].PolicyVersion != 3 {
+		t.Fatalf("GetQueueEntry(after create) dropped bypass fields: %+v", got)
+	}
+
+	got.State = EntryStateTesting
+	got.BypassReason = "Updated emergency justification"
+	got.BypassRuleIDs = []string{"rr_appr", "rr_sig"}
+	got.UpdatedAt = now.Add(time.Second)
+	if err := store.UpdateQueueEntry(ctx, got); err != nil {
+		t.Fatalf("UpdateQueueEntry: %v", err)
+	}
+
+	got2, err := store.GetQueueEntry(ctx, tenantID, entry.ID)
+	if err != nil {
+		t.Fatalf("GetQueueEntry(after update): %v", err)
+	}
+	if got2.State != EntryStateTesting || got2.BypassReason != "Updated emergency justification" ||
+		len(got2.BypassRuleIDs) != 2 || got2.BypassRuleIDs[1] != "rr_sig" ||
+		len(got2.BypassRulesetVersions) != 1 || got2.BypassRulesetVersions[0].RulesetID != "rs_1" {
+		t.Fatalf("GetQueueEntry(after update) mismatch: %+v", got2)
 	}
 }
