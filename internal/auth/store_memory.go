@@ -1929,16 +1929,38 @@ func (s *MemoryStore) ResolvePrincipalsForRepo(_ context.Context, tenantID, repo
 	defer s.mu.RUnlock()
 
 	trimmedRepo := strings.TrimSpace(repoID)
+	var directOrg *Organization
+	if orgPrefix, ok := extractRepoOrgPath(trimmedRepo); ok {
+		if org, found := s.resolveOrgByIDOrPathLocked(tenantID, orgPrefix); found {
+			directOrg = &org
+		}
+	}
+	return s.resolvePrincipalsForScopeLocked(tenantID, trimmedRepo, directOrg, principalIDs)
+}
+
+// ResolvePrincipalsForOrg resolves per-scope effective_org_role, ancestor-owned team_ids,
+// actor_kind, and audit_view_scopes directly for an organization (by ID, slug, or full_path)
+// without requiring a repository under that organization.
+func (s *MemoryStore) ResolvePrincipalsForOrg(_ context.Context, tenantID, orgID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var directOrg *Organization
+	if org, found := s.resolveOrgByIDOrPathLocked(tenantID, strings.TrimSpace(orgID)); found {
+		directOrg = &org
+	}
+	return s.resolvePrincipalsForScopeLocked(tenantID, "", directOrg, principalIDs)
+}
+
+func (s *MemoryStore) resolvePrincipalsForScopeLocked(tenantID, trimmedRepo string, directOrg *Organization, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
 	orgAncestorIDs := []string{}
 	ancestorSet := make(map[string]struct{})
-	if orgPrefix, ok := extractRepoOrgPath(trimmedRepo); ok {
-		if directOrg, found := s.resolveOrgByIDOrPathLocked(tenantID, orgPrefix); found {
-			orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
-			orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
-			orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
-			for _, id := range orgAncestorIDs {
-				ancestorSet[id] = struct{}{}
-			}
+	if directOrg != nil {
+		orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
+		orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
+		orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
+		for _, id := range orgAncestorIDs {
+			ancestorSet[id] = struct{}{}
 		}
 	}
 
@@ -1958,7 +1980,10 @@ func (s *MemoryStore) ResolvePrincipalsForRepo(_ context.Context, tenantID, repo
 			continue
 		}
 
-		repoRole := s.evaluateProvenanceLocked(tenantID, p.ID, trimmedRepo).EffectiveRole
+		repoRole := RoleNone
+		if trimmedRepo != "" {
+			repoRole = s.evaluateProvenanceLocked(tenantID, p.ID, trimmedRepo).EffectiveRole
+		}
 
 		memberTeams := make(map[string]OrgTeam)
 		for tk, tm := range s.orgTeamMembers {

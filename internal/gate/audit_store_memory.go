@@ -95,8 +95,8 @@ func (s *MemoryStore) AcquireAuditChainLease(_ context.Context, req AcquireChain
 	chainID := req.Chain.ChainID()
 	key := entityKey(req.Chain.TenantID, chainID)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 
 	head, ok := s.auditChainHeads[key]
 	if !ok {
@@ -143,8 +143,8 @@ func (s *MemoryStore) CommitRuleEvaluationBatch(
 	chainID := chain.ChainID()
 	key := entityKey(chain.TenantID, chainID)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 
 	head, ok := s.auditChainHeads[key]
 	if !ok {
@@ -228,8 +228,8 @@ func (s *MemoryStore) CommitRulesetAuditLogBatch(
 	chainID := chain.ChainID()
 	key := entityKey(chain.TenantID, chainID)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 
 	head, ok := s.auditChainHeads[key]
 	if !ok {
@@ -302,8 +302,8 @@ func (s *MemoryStore) CommitRulesetAuditLogBatch(
 }
 
 func (s *MemoryStore) GetAuditChainHead(_ context.Context, tenantID, chainID string) (*AuditChainHead, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	head, ok := s.auditChainHeads[entityKey(tenantID, chainID)]
 	if !ok {
 		return nil, ErrNotFound
@@ -312,8 +312,8 @@ func (s *MemoryStore) GetAuditChainHead(_ context.Context, tenantID, chainID str
 }
 
 func (s *MemoryStore) ListAuditTenants(_ context.Context) ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
 	for _, h := range s.auditChainHeads {
@@ -331,8 +331,8 @@ func (s *MemoryStore) ListAuditTenants(_ context.Context) ([]string, error) {
 }
 
 func (s *MemoryStore) ListAuditChainHeads(_ context.Context, tenantID string, tableName AuditTableName, scopeID string) ([]*AuditChainHead, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	var out []*AuditChainHead
 	for _, h := range s.auditChainHeads {
 		if h.TenantID != tenantID {
@@ -357,8 +357,8 @@ func (s *MemoryStore) ListRuleEvaluationsByChain(_ context.Context, tenantID, re
 }
 
 func (s *MemoryStore) ListRuleEvaluationsInRange(_ context.Context, tenantID, repoID string, chainPartition int16, afterSeq, upToSeq int64, limit int) ([]*RuleEvaluationRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	rows := s.ruleEvaluations[entityKey(tenantID, EvalChainID(repoID, chainPartition))]
 	var out []*RuleEvaluationRecord
 	for _, r := range rows {
@@ -381,8 +381,8 @@ func (s *MemoryStore) ListRulesetAuditLogByScope(_ context.Context, tenantID str
 }
 
 func (s *MemoryStore) ListRulesetAuditLogInRange(_ context.Context, tenantID string, scopeType RulesetScopeType, scopeID string, afterSeq, upToSeq int64, limit int) ([]*RulesetAuditLogRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	rows := s.rulesetAuditLogs[entityKey(tenantID, ConfigChainID(scopeType, scopeID))]
 	var out []*RulesetAuditLogRecord
 	for _, r := range rows {
@@ -404,8 +404,8 @@ func (s *MemoryStore) UpdateAuditChainHeadsVerification(_ context.Context, tenan
 	if len(updates) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	for _, u := range updates {
 		head, ok := s.auditChainHeads[entityKey(tenantID, u.ChainID)]
 		if !ok {
@@ -441,15 +441,15 @@ func (s *MemoryStore) UpsertAuditRetentionPolicy(_ context.Context, policy *Audi
 	if cp.ID == "" {
 		cp.ID = fmt.Sprintf("%s:%s", cp.ScopeType, cp.ScopeID)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	s.auditRetention[retentionPolicyKey(cp.TenantID, cp.ScopeType, cp.ScopeID)] = cp
 	return nil
 }
 
 func (s *MemoryStore) GetAuditRetentionPolicy(_ context.Context, tenantID string, scopeType RulesetScopeType, scopeID string) (*AuditRetentionPolicy, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	p, ok := s.auditRetention[retentionPolicyKey(tenantID, scopeType, scopeID)]
 	if !ok {
 		return nil, ErrNotFound

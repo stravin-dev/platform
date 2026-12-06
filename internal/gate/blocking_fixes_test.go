@@ -384,3 +384,138 @@ func TestMemoryEvalCache_BoundedLRUAndExpiryEviction(t *testing.T) {
 		t.Fatalf("rulesetVer len = %d, want 3 (bounded)", got)
 	}
 }
+
+// Contract test proving PrincipalFactAuditAuthorizer + HTTPPrincipalFactProvider authorize
+// non-admin org auditors (top-level and nested orgs, 0 repos, repoDir == nil) against live stravin-auth.
+func TestPrincipalFactAuditAuthorizer_OrgScopeLiveAuthNoRepoDir(t *testing.T) {
+	t.Parallel()
+
+	const tenantID = "acme"
+	ctx := tenant.WithTenant(context.Background(), tenantID)
+
+	authStore := auth.NewMemoryStore()
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: authStore})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	owner, err := authSvc.CreatePrincipal(ctx, auth.CreatePrincipalRequest{
+		Username: "owner", Email: "owner@acme.dev", EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(owner): %v", err)
+	}
+	auditor, err := authSvc.CreatePrincipal(ctx, auth.CreatePrincipalRequest{
+		Username: "auditor", Email: "auditor@acme.dev", EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(auditor): %v", err)
+	}
+	engAuditor, err := authSvc.CreatePrincipal(ctx, auth.CreatePrincipalRequest{
+		Username: "engauditor", Email: "engauditor@acme.dev", EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(engAuditor): %v", err)
+	}
+	member, err := authSvc.CreatePrincipal(ctx, auth.CreatePrincipalRequest{
+		Username: "member", Email: "member@acme.dev", EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(member): %v", err)
+	}
+
+	rootOrg, err := authSvc.CreateOrganization(ctx, owner.ID, auth.CreateOrganizationRequest{
+		Slug: "acme", DisplayName: "Acme",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme): %v", err)
+	}
+	engOrg, err := authSvc.CreateOrganization(ctx, owner.ID, auth.CreateOrganizationRequest{
+		ParentID: rootOrg.ID, Slug: "eng", DisplayName: "Engineering",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme/eng): %v", err)
+	}
+	salesOrg, err := authSvc.CreateOrganization(ctx, owner.ID, auth.CreateOrganizationRequest{
+		ParentID: rootOrg.ID, Slug: "sales", DisplayName: "Sales",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme/sales): %v", err)
+	}
+
+	if err := authStore.UpsertOrgMembership(ctx, auth.OrgMembership{
+		TenantID: tenantID, OrgID: rootOrg.ID, PrincipalID: auditor.ID, Role: auth.RoleRead,
+	}); err != nil {
+		t.Fatalf("UpsertOrgMembership(auditor): %v", err)
+	}
+	rootTeam, err := authSvc.CreateOrgTeam(ctx, owner.ID, rootOrg.FullPath, auth.CreateOrgTeamRequest{
+		Slug: "infosec", Name: "InfoSec",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam(root): %v", err)
+	}
+	if _, err := authSvc.UpdateOrgTeam(ctx, owner.ID, rootOrg.FullPath, rootTeam.Slug, auth.UpdateOrgTeamRequest{
+		Settings: map[string]any{"audit_view": true},
+	}); err != nil {
+		t.Fatalf("UpdateOrgTeam(root): %v", err)
+	}
+	if err := authSvc.AddOrgTeamMember(ctx, owner.ID, rootOrg.FullPath, rootTeam.Slug, auditor.Username); err != nil {
+		t.Fatalf("AddOrgTeamMember(root): %v", err)
+	}
+
+	if err := authStore.UpsertOrgMembership(ctx, auth.OrgMembership{
+		TenantID: tenantID, OrgID: engOrg.ID, PrincipalID: engAuditor.ID, Role: auth.RoleRead,
+	}); err != nil {
+		t.Fatalf("UpsertOrgMembership(engAuditor): %v", err)
+	}
+	engTeam, err := authSvc.CreateOrgTeam(ctx, owner.ID, engOrg.FullPath, auth.CreateOrgTeamRequest{
+		Slug: "eng-sec", Name: "Eng Sec",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam(eng): %v", err)
+	}
+	if _, err := authSvc.UpdateOrgTeam(ctx, owner.ID, engOrg.FullPath, engTeam.Slug, auth.UpdateOrgTeamRequest{
+		Settings: map[string]any{"audit_view": true},
+	}); err != nil {
+		t.Fatalf("UpdateOrgTeam(eng): %v", err)
+	}
+	if err := authSvc.AddOrgTeamMember(ctx, owner.ID, engOrg.FullPath, engTeam.Slug, engAuditor.Username); err != nil {
+		t.Fatalf("AddOrgTeamMember(eng): %v", err)
+	}
+
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	defer authSrv.Close()
+
+	provider := NewHTTPPrincipalFactProvider(authSrv.URL, authSrv.Client())
+	// repoDir == nil, 0 repos created in either org.
+	authorizer := NewPrincipalFactAuditAuthorizer(provider, nil, nil)
+
+	cases := []struct {
+		name      string
+		tenantID  string
+		principal string
+		scopeID   string
+		want      bool
+	}{
+		{"root auditor on root org ID", tenantID, auditor.ID, rootOrg.ID, true},
+		{"root auditor on root org slug", tenantID, auditor.ID, rootOrg.FullPath, true},
+		{"root auditor on nested eng org ID", tenantID, auditor.ID, engOrg.ID, true},
+		{"root auditor on nested eng org path", tenantID, auditor.ID, engOrg.FullPath, true},
+		{"eng auditor on nested eng org ID", tenantID, engAuditor.ID, engOrg.ID, true},
+		{"eng auditor on nested eng org path", tenantID, engAuditor.ID, engOrg.FullPath, true},
+		{"eng auditor denied on parent root org", tenantID, engAuditor.ID, rootOrg.ID, false},
+		{"eng auditor denied on sibling sales org", tenantID, engAuditor.ID, salesOrg.ID, false},
+		{"regular member denied on root org", tenantID, member.ID, rootOrg.ID, false},
+		{"regular member denied on eng org", tenantID, member.ID, engOrg.ID, false},
+		{"cross-tenant denied on root org", "other-tenant", auditor.ID, rootOrg.ID, false},
+	}
+
+	for _, tc := range cases {
+		allowed, err := authorizer.CheckAuditView(ctx, tc.tenantID, tc.principal, RulesetScopeOrg, tc.scopeID)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if allowed != tc.want {
+			t.Fatalf("%s: CheckAuditView = %v, want %v", tc.name, allowed, tc.want)
+		}
+	}
+}

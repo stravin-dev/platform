@@ -177,6 +177,7 @@ func run() error {
 			Events: gateEvents,
 			Logger: tp.Logger,
 		})
+		opts = append(opts, gate.WithAuditVerifier(auditVerifier))
 	}
 
 	jwksMgr, jwksErr := gate.NewJWKSManager(gate.MergeTokenIssuer, 3, nil)

@@ -94,6 +94,9 @@ const UserSettingsPage = lazy(() =>
 const OrgSettingsPage = lazy(() =>
   import("@stravin/settings").then((m) => ({ default: m.OrgSettingsPage })),
 );
+const RuleInsightsPage = lazy(() =>
+  import("@stravin/gate").then((m) => ({ default: m.RuleInsightsPage })),
+);
 
 const OWNER_LINK_CLASS =
   "hidden cursor-pointer font-mono text-xs font-semibold text-text-primary transition-colors hover:text-accent-fg sm:inline";
@@ -195,17 +198,21 @@ function ShellLayout() {
     effectiveRoute.kind === "commits" ||
     effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "tags" ||
-    effectiveRoute.kind === "repo-tab";
-  const isOrgSurface = effectiveRoute.kind === "org";
+    effectiveRoute.kind === "repo-tab" ||
+    effectiveRoute.kind === "repo-rule-insights";
+  const isOrgSurface =
+    effectiveRoute.kind === "org" || effectiveRoute.kind === "org-rule-insights";
   const isUserSurface =
     effectiveRoute.kind === "user" || effectiveRoute.kind === "settings";
   const activeOrg =
     effectiveRoute.kind === "org" ||
+    effectiveRoute.kind === "org-rule-insights" ||
     effectiveRoute.kind === "code" ||
     effectiveRoute.kind === "commits" ||
     effectiveRoute.kind === "branches" ||
     effectiveRoute.kind === "tags" ||
-    effectiveRoute.kind === "repo-tab"
+    effectiveRoute.kind === "repo-tab" ||
+    effectiveRoute.kind === "repo-rule-insights"
       ? effectiveRoute.org
       : null;
   const activeRepo = isRepoSurface ? effectiveRoute.repo : null;
@@ -1417,6 +1424,22 @@ function ShellLayout() {
                     : `/${encodePathSegments(effectiveRoute.org)}/-/settings`,
                 )
               }
+            />
+          ) : effectiveRoute.kind === "org-rule-insights" ? (
+            <RuleInsightsPage
+              scopeType="org"
+              scopeId={effectiveRoute.org}
+              scopeLabel={effectiveRoute.org}
+              client={client}
+              onNavigate={navigate}
+            />
+          ) : effectiveRoute.kind === "repo-rule-insights" ? (
+            <RuleInsightsPage
+              scopeType="repo"
+              scopeId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              scopeLabel={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              client={client}
+              onNavigate={navigate}
             />
           ) : effectiveRoute.kind === "code" ? (
             <RepoOverviewPage

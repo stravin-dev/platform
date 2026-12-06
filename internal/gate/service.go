@@ -179,6 +179,11 @@ func WithScopeAuthorizer(a ScopeAuthorizer) ServiceOption {
 	return func(s *Service) { s.scopeAuth = a }
 }
 
+// WithAuditVerifier injects an AuditVerifier for full-genesis verification on compliance exports (ADR-0007 §4.3).
+func WithAuditVerifier(v *AuditVerifier) ServiceOption {
+	return func(s *Service) { s.auditVerifier = v }
+}
+
 // WithPolicyPublisher injects a PolicyPublisher for signing and publishing per-scope PolicyData to Core.
 func WithPolicyPublisher(p *PolicyPublisher) ServiceOption {
 	return func(s *Service) { s.policyPublisher = p }
@@ -217,6 +222,7 @@ type Service struct {
 	evaluator        PolicyEvaluator
 	repoDir          RepoDirectory
 	scopeAuth        ScopeAuthorizer
+	auditVerifier    *AuditVerifier
 	policyPublisher  *PolicyPublisher
 	cutover          *CutoverOrchestrator
 	now              func() time.Time

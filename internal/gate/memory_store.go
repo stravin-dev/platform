@@ -12,6 +12,7 @@ import (
 // MemoryStore is a thread-safe, tenant-isolated in-memory Store for unit tests and local dev.
 type MemoryStore struct {
 	mu                        sync.RWMutex
+	auditMu                   sync.RWMutex                        // isolates immutable audit chains from operational merge_decisions locks
 	policies                  map[string]*BranchPolicy            // key: tenant|repo|pattern
 	entries                   map[string]*MergeQueueEntry         // key: tenant|entryID
 	batches                   map[string]*SpeculativeBatch        // key: tenant|batchID
