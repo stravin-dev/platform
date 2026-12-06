@@ -31,7 +31,7 @@ type JWTClaims struct {
 	Exp       int64    `json:"exp"`
 }
 
-// MintTokenRequest specifies parameters for minting a short-lived Ed25519 JWT.
+// MintTokenRequest specifies parameters for minting a short-lived JWT.
 type MintTokenRequest struct {
 	TenantID  string
 	Subject   string
@@ -54,21 +54,85 @@ type MintedToken struct {
 	KeyID       string    `json:"kid"`
 }
 
-type signingKey struct {
-	kid       string
-	pub       ed25519.PublicKey
-	priv      ed25519.PrivateKey
-	createdAt time.Time
+// SigningKey is a polymorphic JWT signing and verification key (e.g., Ed25519 OKP or RFC 9864 AKP).
+type SigningKey interface {
+	KID() string
+	Alg() string
+	JWK() JWKDocument
+	Sign(message []byte) ([]byte, error)
+	Verify(message, signature []byte) bool
 }
 
-// JWKDocument represents an RFC 7517 Ed25519 public JWK entry compatible with stravin-edge.
+// Ed25519SigningKey is the default EdDSA (OKP / Ed25519) SigningKey implementation.
+type Ed25519SigningKey struct {
+	kid  string
+	pub  ed25519.PublicKey
+	priv ed25519.PrivateKey
+}
+
+// GenerateEd25519SigningKey generates a fresh Ed25519 SigningKey with a unique kid.
+func GenerateEd25519SigningKey() (*Ed25519SigningKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate ed25519 jwk: %w", err)
+	}
+	rawID, err := id.NewID()
+	if err != nil {
+		return nil, err
+	}
+	return &Ed25519SigningKey{
+		kid:  "key_" + rawID,
+		pub:  pub,
+		priv: priv,
+	}, nil
+}
+
+// KID returns this key's unique JWK key identifier.
+func (k *Ed25519SigningKey) KID() string { return k.kid }
+
+// Alg returns the JWS algorithm identifier ("EdDSA").
+func (k *Ed25519SigningKey) Alg() string { return "EdDSA" }
+
+// JWK returns the RFC 7517 OKP public JWK representation.
+func (k *Ed25519SigningKey) JWK() JWKDocument {
+	return JWKDocument{
+		Kty: "OKP",
+		Crv: "Ed25519",
+		Use: "sig",
+		Alg: k.Alg(),
+		Kid: k.kid,
+		X:   base64.RawURLEncoding.EncodeToString(k.pub),
+	}
+}
+
+// Sign signs message using Ed25519.
+func (k *Ed25519SigningKey) Sign(message []byte) ([]byte, error) {
+	if len(k.priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("invalid ed25519 private key")
+	}
+	return ed25519.Sign(k.priv, message), nil
+}
+
+// Verify verifies an Ed25519 signature over message.
+func (k *Ed25519SigningKey) Verify(message, signature []byte) bool {
+	if len(signature) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(k.pub, message, signature)
+}
+
+// JWKDocument represents an RFC 7517 / RFC 9864 public JWK entry compatible with stravin-edge.
 type JWKDocument struct {
 	Kty string `json:"kty"`
-	Crv string `json:"crv"`
-	Use string `json:"use"`
+	Crv string `json:"crv,omitempty"`
+	Use string `json:"use,omitempty"`
 	Alg string `json:"alg"`
 	Kid string `json:"kid"`
-	X   string `json:"x"`
+	X   string `json:"x,omitempty"`
+	Y   string `json:"y,omitempty"`
+	N   string `json:"n,omitempty"`
+	E   string `json:"e,omitempty"`
+	Pub string `json:"pub,omitempty"`
 }
 
 // JWKSDocument is the RFC 7517 JSON Web Key Set served at GET /.well-known/jwks.json.
@@ -76,15 +140,15 @@ type JWKSDocument struct {
 	Keys []JWKDocument `json:"keys"`
 }
 
-// JWKSManager manages Ed25519 signing keys with overlap-safe rotation and JWT minting.
+// JWKSManager manages polymorphic signing keys with overlap-safe rotation and JWT minting.
 type JWKSManager struct {
 	issuer        string
 	maxRetained   int
 	now           func() time.Time
 	mu            sync.RWMutex
-	active        signingKey
-	retainedOrder []signingKey
-	byKID         map[string]ed25519.PublicKey
+	active        SigningKey
+	retainedOrder []SigningKey
+	byKID         map[string]SigningKey
 }
 
 // NewJWKSManager creates a JWKSManager initialized with a fresh Ed25519 signing keypair.
@@ -103,7 +167,7 @@ func NewJWKSManager(issuer string, maxRetained int, nowFn func() time.Time) (*JW
 		issuer:      issuer,
 		maxRetained: maxRetained,
 		now:         nowFn,
-		byKID:       make(map[string]ed25519.PublicKey),
+		byKID:       make(map[string]SigningKey),
 	}
 	if _, err := m.Rotate(); err != nil {
 		return nil, err
@@ -114,44 +178,55 @@ func NewJWKSManager(issuer string, maxRetained int, nowFn func() time.Time) (*JW
 // Issuer returns the JWT issuer URI configured on this manager.
 func (m *JWKSManager) Issuer() string { return m.issuer }
 
-// ActiveKeyID returns the kid of the currently active Ed25519 signing key.
+// ActiveKeyID returns the kid of the currently active signing key.
 func (m *JWKSManager) ActiveKeyID() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.active.kid
+	if m.active == nil {
+		return ""
+	}
+	return m.active.KID()
 }
 
-// Rotate generates a new active Ed25519 keypair while retaining prior public keys
+// Rotate generates a new active Ed25519 keypair while retaining prior keys
 // up to maxRetained so in-flight tokens continue verifying smoothly.
 func (m *JWKSManager) Rotate() (string, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", fmt.Errorf("generate ed25519 jwk: %w", err)
-	}
-	rawID, err := id.NewID()
+	sk, err := GenerateEd25519SigningKey()
 	if err != nil {
 		return "", err
 	}
-	sk := signingKey{
-		kid:       "key_" + rawID,
-		pub:       pub,
-		priv:      priv,
-		createdAt: m.now().UTC(),
+	return m.RotateWithKey(sk)
+}
+
+// RotateWithKey promotes key to active while retaining prior keys up to maxRetained,
+// supporting mixed-algorithm keysets during rolling migrations.
+func (m *JWKSManager) RotateWithKey(key SigningKey) (string, error) {
+	if key == nil {
+		return "", fmt.Errorf("%w: signing key is required", ErrInvalidInput)
+	}
+	kid := strings.TrimSpace(key.KID())
+	alg := strings.TrimSpace(key.Alg())
+	if kid == "" || kid != key.KID() || alg == "" || alg != key.Alg() || strings.EqualFold(alg, "none") {
+		return "", fmt.Errorf("%w: signing key requires non-empty kid and valid alg", ErrInvalidInput)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.active = sk
-	m.retainedOrder = append([]signingKey{sk}, m.retainedOrder...)
+	if _, exists := m.byKID[kid]; exists {
+		return "", fmt.Errorf("%w: duplicate signing key kid %q", ErrInvalidInput, kid)
+	}
+
+	m.active = key
+	m.retainedOrder = append([]SigningKey{key}, m.retainedOrder...)
 	if len(m.retainedOrder) > m.maxRetained {
 		m.retainedOrder = m.retainedOrder[:m.maxRetained]
 	}
-	m.byKID = make(map[string]ed25519.PublicKey, len(m.retainedOrder))
+	m.byKID = make(map[string]SigningKey, len(m.retainedOrder))
 	for _, k := range m.retainedOrder {
-		m.byKID[k.kid] = k.pub
+		m.byKID[k.KID()] = k
 	}
-	return sk.kid, nil
+	return kid, nil
 }
 
 // Document builds the RFC 7517 JWKS response containing active and retained public keys.
@@ -161,19 +236,12 @@ func (m *JWKSManager) Document() JWKSDocument {
 
 	keys := make([]JWKDocument, 0, len(m.retainedOrder))
 	for _, k := range m.retainedOrder {
-		keys = append(keys, JWKDocument{
-			Kty: "OKP",
-			Crv: "Ed25519",
-			Use: "sig",
-			Alg: "EdDSA",
-			Kid: k.kid,
-			X:   base64.RawURLEncoding.EncodeToString(k.pub),
-		})
+		keys = append(keys, k.JWK())
 	}
 	return JWKSDocument{Keys: keys}
 }
 
-// MintToken signs a compact EdDSA JWT matching stravin-edge's JWKSAuthenticator contract.
+// MintToken signs a compact JWT using the active SigningKey matching stravin-edge's contract.
 func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 	tenantID := strings.TrimSpace(req.TenantID)
 	subject := strings.TrimSpace(req.Subject)
@@ -229,15 +297,18 @@ func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 	m.mu.RLock()
 	active := m.active
 	m.mu.RUnlock()
+	if active == nil {
+		return MintedToken{}, fmt.Errorf("no active signing key")
+	}
 
 	headerJSON, err := json.Marshal(struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
 		Kid string `json:"kid"`
 	}{
-		Alg: "EdDSA",
+		Alg: active.Alg(),
 		Typ: "JWT",
-		Kid: active.kid,
+		Kid: active.KID(),
 	})
 	if err != nil {
 		return MintedToken{}, fmt.Errorf("marshal jwt header: %w", err)
@@ -249,7 +320,10 @@ func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 
 	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." +
 		base64.RawURLEncoding.EncodeToString(claimsJSON)
-	sig := ed25519.Sign(active.priv, []byte(signingInput))
+	sig, err := active.Sign([]byte(signingInput))
+	if err != nil {
+		return MintedToken{}, fmt.Errorf("sign jwt: %w", err)
+	}
 	token := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 
 	return MintedToken{
@@ -258,11 +332,11 @@ func (m *JWKSManager) MintToken(req MintTokenRequest) (MintedToken, error) {
 		JTI:         jti,
 		ExpiresIn:   int64(ttl.Seconds()),
 		ExpiresAt:   exp,
-		KeyID:       active.kid,
+		KeyID:       active.KID(),
 	}, nil
 }
 
-// VerifyToken validates a compact EdDSA JWT against this manager's active/retained public keys.
+// VerifyToken validates a compact JWT against this manager's active/retained keys by kid and alg.
 func (m *JWKSManager) VerifyToken(token, expectedAudience string) (JWTClaims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -276,22 +350,25 @@ func (m *JWKSManager) VerifyToken(token, expectedAudience string) (JWTClaims, er
 		Alg string `json:"alg"`
 		Kid string `json:"kid"`
 	}
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg != "EdDSA" || hdr.Kid == "" {
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg == "" || strings.EqualFold(hdr.Alg, "none") || hdr.Kid == "" {
 		return JWTClaims{}, fmt.Errorf("%w: invalid jwt header", ErrUnauthorized)
 	}
 
 	m.mu.RLock()
-	pub, ok := m.byKID[hdr.Kid]
+	key, ok := m.byKID[hdr.Kid]
 	m.mu.RUnlock()
 	if !ok {
 		return JWTClaims{}, fmt.Errorf("%w: unknown kid %q", ErrUnauthorized, hdr.Kid)
 	}
+	if subtle.ConstantTimeCompare([]byte(hdr.Alg), []byte(key.Alg())) != 1 {
+		return JWTClaims{}, fmt.Errorf("%w: jwt algorithm mismatch for kid %q", ErrUnauthorized, hdr.Kid)
+	}
 
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+	if err != nil || len(sigBytes) == 0 {
 		return JWTClaims{}, fmt.Errorf("%w: invalid jwt signature encoding", ErrUnauthorized)
 	}
-	if !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sigBytes) {
+	if !key.Verify([]byte(parts[0]+"."+parts[1]), sigBytes) {
 		return JWTClaims{}, fmt.Errorf("%w: jwt signature verification failed", ErrUnauthorized)
 	}
 
