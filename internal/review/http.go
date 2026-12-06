@@ -75,6 +75,10 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/commits", h.withRepoRBAC(rbac.RoleRead, h.handleListPRCommits))
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleWrite, h.handleSubmitReview))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/reviews", h.withRepoRBAC(rbac.RoleRead, h.handleListReviews))
+	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews/{review_id}/dismiss", h.withRepoRBAC(rbac.RoleWrite, h.handleDismissReview))
+	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/eligibility", h.withRepoRBAC(rbac.RoleRead, h.handleGetRepoPREligibility))
+	api.HandleFunc("GET /v1/prs/{pr_id}/eligibility", h.handleGetPREligibility)
+	api.HandleFunc("POST /v1/prs/eligibility:batch", h.handleBatchPREligibility)
 	api.HandleFunc("POST /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleWrite, h.handleCreateInlineComment))
 	api.HandleFunc("GET /v1/repos/{repo_id}/pulls/{pr_id}/comments", h.withRepoRBAC(rbac.RoleRead, h.handleListInlineComments))
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/pulls/{pr_id}/comments/{comment_id}", h.withRepoRBAC(rbac.RoleWrite, h.handleUpdateConversationComment))
@@ -234,6 +238,11 @@ func (h *Handler) handleOpenPR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.RepoID = r.PathValue("repo_id")
+	if strings.TrimSpace(in.InitiatorID) == "" && strings.TrimSpace(in.OnBehalfOf) == "" {
+		if obo := strings.TrimSpace(r.Header.Get("X-Stravin-On-Behalf-Of")); obo != "" {
+			in.InitiatorID = obo
+		}
+	}
 	pr, err := h.svc.OpenPR(r.Context(), in)
 	if err != nil {
 		writeError(w, err)
@@ -507,6 +516,18 @@ func (h *Handler) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if strings.TrimSpace(in.ReviewerID) == "" {
+		if actor := rbac.ActorFromRequest(r); actor != "" {
+			in.ReviewerID = actor
+		} else if callerID, _ := extractCallerIdentity(r); callerID != "" {
+			in.ReviewerID = callerID
+		}
+	}
+	if strings.TrimSpace(string(in.ActorKind)) == "" {
+		if kindHeader := strings.TrimSpace(r.Header.Get("X-Stravin-Actor-Kind")); kindHeader != "" {
+			in.ActorKind = ActorKind(kindHeader)
+		}
+	}
 	prID, err := h.resolvePRID(r)
 	if err != nil {
 		writeError(w, err)
@@ -519,6 +540,109 @@ func (h *Handler) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, rev)
+}
+
+func (h *Handler) handleDismissReview(w http.ResponseWriter, r *http.Request) {
+	var in DismissReviewInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, err)
+		return
+	}
+	if actor := rbac.ActorFromRequest(r); actor != "" {
+		in.ActorID = actor
+	} else if strings.TrimSpace(in.ActorID) == "" {
+		if callerID, _ := extractCallerIdentity(r); callerID != "" {
+			in.ActorID = callerID
+		}
+	}
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	in.PullRequestID = prID
+	in.ReviewID = r.PathValue("review_id")
+	dismissed, err := h.svc.DismissReview(r.Context(), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dismissed)
+}
+
+func (h *Handler) handleGetRepoPREligibility(w http.ResponseWriter, r *http.Request) {
+	prID, err := h.resolvePRID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	snap, err := h.svc.GetPREligibility(r.Context(), prID, r.URL.Query().Get("head_oid"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (h *Handler) enforceRepoRead(w http.ResponseWriter, r *http.Request, repoID string) bool {
+	if h.rbac == nil || h.isPublicRepo(r, repoID) {
+		return true
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return false
+	}
+	return true
+}
+
+func (h *Handler) handleGetPREligibility(w http.ResponseWriter, r *http.Request) {
+	prID := strings.TrimSpace(r.PathValue("pr_id"))
+	snap, err := h.svc.GetPREligibility(r.Context(), prID, r.URL.Query().Get("head_oid"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !h.enforceRepoRead(w, r, snap.RepoID) {
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (h *Handler) handleBatchPREligibility(w http.ResponseWriter, r *http.Request) {
+	var req BatchEligibilityRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	reqRepo := strings.TrimSpace(req.RepoID)
+	if reqRepo != "" && !h.enforceRepoRead(w, r, reqRepo) {
+		return
+	}
+	resp, err := h.svc.GetPREligibilityBatch(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.rbac != nil {
+		checkedRepos := make(map[string]struct{})
+		if reqRepo != "" {
+			checkedRepos[reqRepo] = struct{}{}
+		}
+		for _, snap := range resp.Snapshots {
+			if snap == nil {
+				continue
+			}
+			repoID := strings.TrimSpace(snap.RepoID)
+			if _, seen := checkedRepos[repoID]; seen {
+				continue
+			}
+			checkedRepos[repoID] = struct{}{}
+			if !h.enforceRepoRead(w, r, repoID) {
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleListReviews(w http.ResponseWriter, r *http.Request) {
@@ -1174,9 +1298,9 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusUnauthorized
 	case errors.Is(err, ErrForbidden), errors.Is(err, ErrTenantMismatch):
 		code = http.StatusForbidden
-	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalidState), errors.Is(err, ErrStackCycle), errors.Is(err, ErrStackNeedsRebase), errors.Is(err, ErrHeadOIDMismatch):
 		code = http.StatusConflict
-	case errors.Is(err, ErrPolicyBlocked):
+	case errors.Is(err, ErrPolicyBlocked), errors.Is(err, ErrSelfApprovalForbidden):
 		code = http.StatusUnprocessableEntity
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})

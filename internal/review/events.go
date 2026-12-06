@@ -29,13 +29,14 @@ const (
 	AuthOrgDeletedConsumerName = "review-auth-org-deleted"
 	AuthOrgDeletedFilterSubj   = "stravin.auth.*.org.*"
 
-	EventPROpened       = "pr.opened"
-	EventPRUpdated      = "pr.updated"
-	EventPRReviewed     = "pr.reviewed"
-	EventPRMerged       = "pr.merged"
-	EventPRBaseRetarget = "pr.base_retargeted"
-	EventAuthOrgDeleted = "auth.org.deleted"
-	EventAuthOrgMoved   = "auth.org.moved"
+	EventPROpened             = "pr.opened"
+	EventPRUpdated            = "pr.updated"
+	EventPRReviewed           = "pr.reviewed"
+	EventPRMerged             = "pr.merged"
+	EventPRBaseRetarget       = "pr.base_retargeted"
+	EventPREligibilityChanged = "pr.eligibility_changed"
+	EventAuthOrgDeleted       = "auth.org.deleted"
+	EventAuthOrgMoved         = "auth.org.moved"
 )
 
 // CoreRefUpdatedEnvelope matches the STRAVIN_CORE ref.updated contract in core-review.md

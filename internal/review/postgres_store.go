@@ -14,10 +14,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type pgxQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // PostgresStore implements Store backed by a Geo-Ready PostgreSQL pgxpool.
 // Every query leads with tenant_id in WHERE and uses composite PK (tenant_id, id).
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool pgxQuerier
 }
 
 // NewPostgresStore wraps pool in a Geo-Ready PostgresStore.
@@ -32,7 +38,16 @@ ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_by TEXT NOT
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS hidden_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE review.inline_comments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
-ALTER TABLE review.repositories ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;`
+ALTER TABLE review.repositories ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS commit_oid TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS tree_oid TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS actor_kind TEXT NOT NULL DEFAULT 'human';
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS dismissed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS dismissed_at TIMESTAMPTZ;
+ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS dismissal_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS last_pusher_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS initiator_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS review_state_rev BIGINT NOT NULL DEFAULT 1;`
 	if _, err := s.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure review schema: %w", err)
 	}
@@ -41,6 +56,7 @@ ALTER TABLE review.repositories ADD COLUMN IF NOT EXISTS settings_json JSONB NOT
 
 const prSelectColumns = `
 	tenant_id, id, repo_id, number, title, description, author_id,
+	initiator_id, last_pusher_id, review_state_rev,
 	source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 	object_format, state, COALESCE(stack_id, ''), COALESCE(parent_pull_request_id, ''),
 	stack_position, stack_merge_mode, needs_rebase, head_signature_status,
@@ -106,6 +122,7 @@ func scanPR(row pgx.Row) (*PullRequest, error) {
 	var revJSON, asgJSON, lblJSON []byte
 	err := row.Scan(
 		&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
+		&pr.InitiatorID, &pr.LastPusherID, &pr.ReviewStateRev,
 		&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
 		&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
 		&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
@@ -153,9 +170,14 @@ func (s *PostgresStore) CreatePullRequest(ctx context.Context, pr *PullRequest) 
 	if err != nil {
 		return err
 	}
+	reviewStateRev := pr.ReviewStateRev
+	if reviewStateRev <= 0 {
+		reviewStateRev = 1
+	}
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO review.pull_requests (
 			tenant_id, id, repo_id, number, title, description, author_id,
+			initiator_id, last_pusher_id, review_state_rev,
 			source_branch, target_branch, head_commit_oid, base_commit_oid, merge_commit_oid,
 			object_format, state, stack_id, parent_pull_request_id,
 			stack_position, stack_merge_mode, needs_rebase, head_signature_status,
@@ -163,13 +185,15 @@ func (s *PostgresStore) CreatePullRequest(ctx context.Context, pr *PullRequest) 
 			last_ref_ulid, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11, $12,
-			$13, $14, $15, $16,
-			$17, $18, $19, $20,
-			$21, $22, $23,
-			$24, $25, $26
+			$8, $9, $10,
+			$11, $12, $13, $14, $15,
+			$16, $17, $18, $19,
+			$20, $21, $22, $23,
+			$24, $25, $26,
+			$27, $28, $29
 		)`,
 		pr.TenantID, pr.ID, pr.RepoID, pr.Number, pr.Title, pr.Description, pr.AuthorID,
+		pr.InitiatorID, pr.LastPusherID, reviewStateRev,
 		pr.SourceBranch, pr.TargetBranch, pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID,
 		pr.ObjectFormat, string(pr.State), nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase, string(pr.HeadSignatureStatus),
@@ -212,6 +236,7 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 	rows, err := s.pool.Query(ctx, `
 		SELECT
 			pr.tenant_id, pr.id, pr.repo_id, pr.number, pr.title, pr.description, pr.author_id,
+			pr.initiator_id, pr.last_pusher_id, pr.review_state_rev,
 			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
@@ -240,6 +265,7 @@ func (s *PostgresStore) ListPullRequests(ctx context.Context, tenantID string, f
 		var revJSON, asgJSON, lblJSON []byte
 		if scanErr := rows.Scan(
 			&pr.TenantID, &pr.ID, &pr.RepoID, &pr.Number, &pr.Title, &pr.Description, &pr.AuthorID,
+			&pr.InitiatorID, &pr.LastPusherID, &pr.ReviewStateRev,
 			&pr.SourceBranch, &pr.TargetBranch, &pr.HeadCommitOID, &pr.BaseCommitOID, &pr.MergeCommitOID,
 			&pr.ObjectFormat, &state, &pr.StackID, &pr.ParentPullRequestID,
 			&pr.StackPosition, &mergeMode, &pr.NeedsRebase, &sigStatus,
@@ -293,6 +319,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 	query := fmt.Sprintf(`
 		SELECT
 			pr.tenant_id, pr.id, pr.repo_id, pr.number, pr.title, pr.description, pr.author_id,
+			pr.initiator_id, pr.last_pusher_id, pr.review_state_rev,
 			pr.source_branch, pr.target_branch, pr.head_commit_oid, pr.base_commit_oid, pr.merge_commit_oid,
 			pr.object_format, pr.state, COALESCE(pr.stack_id, ''), COALESCE(pr.parent_pull_request_id, ''),
 			pr.stack_position, pr.stack_merge_mode, pr.needs_rebase, pr.head_signature_status,
@@ -328,6 +355,7 @@ func (s *PostgresStore) ListRecentPullRequests(ctx context.Context, tenantID str
 		var revJSON, asgJSON, lblJSON []byte
 		if scanErr := rows.Scan(
 			&item.TenantID, &item.ID, &item.RepoID, &item.Number, &item.Title, &item.Description, &item.AuthorID,
+			&item.InitiatorID, &item.LastPusherID, &item.ReviewStateRev,
 			&item.SourceBranch, &item.TargetBranch, &item.HeadCommitOID, &item.BaseCommitOID, &item.MergeCommitOID,
 			&item.ObjectFormat, &state, &item.StackID, &item.ParentPullRequestID,
 			&item.StackPosition, &mergeMode, &item.NeedsRebase, &sigStatus,
@@ -405,6 +433,22 @@ func collectPRRows(rows pgx.Rows) ([]*PullRequest, error) {
 	return out, nil
 }
 
+func (s *PostgresStore) GetPullRequestsByIDs(ctx context.Context, tenantID string, prIDs []string) ([]*PullRequest, error) {
+	if len(prIDs) == 0 {
+		return []*PullRequest{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+prSelectColumns+`
+		FROM review.pull_requests
+		WHERE tenant_id = $1 AND id = ANY($2)`,
+		tenantID, prIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get pull requests by ids: %w", err)
+	}
+	defer rows.Close()
+	return collectPRRows(rows)
+}
+
 func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) error {
 	revJSON, asgJSON, lblJSON, err := marshalPRSidebarJSON(pr.Reviewers, pr.Assignees, pr.Labels)
 	if err != nil {
@@ -414,25 +458,28 @@ func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) 
 		UPDATE review.pull_requests
 		SET title = $3,
 		    description = $4,
-		    target_branch = $5,
-		    head_commit_oid = $6,
-		    base_commit_oid = $7,
-		    merge_commit_oid = $8,
-		    state = $9,
-		    stack_id = $10,
-		    parent_pull_request_id = $11,
-		    stack_position = $12,
-		    stack_merge_mode = $13,
-		    needs_rebase = $14,
-		    head_signature_status = $15,
-		    reviewers_json = $16,
-		    assignees_json = $17,
-		    labels_json = $18,
-		    last_ref_ulid = $19,
-		    updated_at = $20
+		    initiator_id = $5,
+		    last_pusher_id = $6,
+		    target_branch = $7,
+		    head_commit_oid = $8,
+		    base_commit_oid = $9,
+		    merge_commit_oid = $10,
+		    state = $11,
+		    stack_id = $12,
+		    parent_pull_request_id = $13,
+		    stack_position = $14,
+		    stack_merge_mode = $15,
+		    needs_rebase = $16,
+		    head_signature_status = $17,
+		    reviewers_json = $18,
+		    assignees_json = $19,
+		    labels_json = $20,
+		    last_ref_ulid = $21,
+		    updated_at = $22
 		WHERE tenant_id = $1 AND id = $2`,
-		pr.TenantID, pr.ID, pr.Title, pr.Description, pr.TargetBranch,
-		pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID, string(pr.State),
+		pr.TenantID, pr.ID, pr.Title, pr.Description,
+		pr.InitiatorID, pr.LastPusherID,
+		pr.TargetBranch, pr.HeadCommitOID, pr.BaseCommitOID, pr.MergeCommitOID, string(pr.State),
 		nullableText(pr.StackID), nullableText(pr.ParentPullRequestID),
 		pr.StackPosition, string(pr.StackMergeMode), pr.NeedsRebase,
 		string(pr.HeadSignatureStatus), revJSON, asgJSON, lblJSON, pr.LastRefULID, pr.UpdatedAt,
@@ -446,12 +493,63 @@ func (s *PostgresStore) UpdatePullRequest(ctx context.Context, pr *PullRequest) 
 	return nil
 }
 
+func (s *PostgresStore) IncrementReviewStateRev(ctx context.Context, tenantID, prID string) (int64, error) {
+	var rev int64
+	err := s.pool.QueryRow(ctx, `
+		UPDATE review.pull_requests
+		SET review_state_rev = review_state_rev + 1,
+		    updated_at = NOW()
+		WHERE tenant_id = $1 AND id = $2
+		RETURNING review_state_rev`,
+		tenantID, prID,
+	).Scan(&rev)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("increment review_state_rev: %w", err)
+	}
+	return rev, nil
+}
+
+const reviewSelectColumns = `
+	tenant_id, id, pull_request_id, reviewer_id, decision, summary,
+	commit_oid, tree_oid, actor_kind, dismissed_by, dismissed_at, dismissal_reason, created_at`
+
+func scanReview(row pgx.Row) (*Review, error) {
+	var r Review
+	var decision, actorKind string
+	var dismissedAt sql.NullTime
+	if err := row.Scan(
+		&r.TenantID, &r.ID, &r.PullRequestID, &r.ReviewerID, &decision, &r.Summary,
+		&r.CommitOID, &r.TreeOID, &actorKind, &r.DismissedBy, &dismissedAt, &r.DismissalReason, &r.CreatedAt,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	r.Decision = ReviewDecision(decision)
+	r.ActorKind = ActorKind(actorKind)
+	if dismissedAt.Valid {
+		t := dismissedAt.Time
+		r.DismissedAt = &t
+	}
+	return &r, nil
+}
+
 func (s *PostgresStore) CreateReview(ctx context.Context, rev *Review) error {
+	actorKind := string(rev.ActorKind)
+	if actorKind == "" {
+		actorKind = string(ActorKindHuman)
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO review.reviews (
-			tenant_id, id, pull_request_id, reviewer_id, decision, summary, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		rev.TenantID, rev.ID, rev.PullRequestID, rev.ReviewerID, string(rev.Decision), rev.Summary, rev.CreatedAt,
+			tenant_id, id, pull_request_id, reviewer_id, decision, summary,
+			commit_oid, tree_oid, actor_kind, dismissed_by, dismissed_at, dismissal_reason, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		rev.TenantID, rev.ID, rev.PullRequestID, rev.ReviewerID, string(rev.Decision), rev.Summary,
+		rev.CommitOID, rev.TreeOID, actorKind, rev.DismissedBy, rev.DismissedAt, rev.DismissalReason, rev.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert review: %w", err)
@@ -459,9 +557,17 @@ func (s *PostgresStore) CreateReview(ctx context.Context, rev *Review) error {
 	return nil
 }
 
+func (s *PostgresStore) GetReview(ctx context.Context, tenantID, prID, reviewID string) (*Review, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+reviewSelectColumns+`
+		FROM review.reviews
+		WHERE tenant_id = $1 AND pull_request_id = $2 AND id = $3`,
+		tenantID, prID, reviewID,
+	)
+	return scanReview(row)
+}
+
 func (s *PostgresStore) ListReviews(ctx context.Context, tenantID, prID string) ([]*Review, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT tenant_id, id, pull_request_id, reviewer_id, decision, summary, created_at
+	rows, err := s.pool.Query(ctx, `SELECT `+reviewSelectColumns+`
 		FROM review.reviews
 		WHERE tenant_id = $1 AND pull_request_id = $2
 		ORDER BY created_at ASC`,
@@ -474,15 +580,52 @@ func (s *PostgresStore) ListReviews(ctx context.Context, tenantID, prID string) 
 
 	out := make([]*Review, 0)
 	for rows.Next() {
-		var r Review
-		var decision string
-		if err := rows.Scan(&r.TenantID, &r.ID, &r.PullRequestID, &r.ReviewerID, &decision, &r.Summary, &r.CreatedAt); err != nil {
+		r, err := scanReview(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.Decision = ReviewDecision(decision)
-		out = append(out, &r)
+		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListReviewsByPRIDs(ctx context.Context, tenantID string, prIDs []string) (map[string][]*Review, error) {
+	out := make(map[string][]*Review, len(prIDs))
+	if len(prIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+reviewSelectColumns+`
+		FROM review.reviews
+		WHERE tenant_id = $1 AND pull_request_id = ANY($2)
+		ORDER BY pull_request_id ASC, created_at ASC`,
+		tenantID, prIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list reviews by pr ids: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		r, scanErr := scanReview(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out[r.PullRequestID] = append(out[r.PullRequestID], r)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) DismissReview(ctx context.Context, tenantID, prID, reviewID, dismissedBy, reason string, dismissedAt time.Time) (*Review, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE review.reviews
+		SET dismissed_by = $4,
+		    dismissed_at = $5,
+		    dismissal_reason = $6
+		WHERE tenant_id = $1 AND pull_request_id = $2 AND id = $3
+		RETURNING `+reviewSelectColumns,
+		tenantID, prID, reviewID, dismissedBy, dismissedAt, reason,
+	)
+	return scanReview(row)
 }
 
 func (s *PostgresStore) CreateInlineComment(ctx context.Context, c *InlineComment) error {
@@ -596,6 +739,44 @@ func (s *PostgresStore) ListInlineComments(ctx context.Context, tenantID, prID s
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) ListInlineCommentsByPRIDs(ctx context.Context, tenantID string, prIDs []string) (map[string][]*InlineComment, error) {
+	out := make(map[string][]*InlineComment, len(prIDs))
+	if len(prIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, pull_request_id, thread_id, author_id,
+		       file_path, line_number, commit_oid, body, hidden_reason, resolved,
+		       COALESCE(resolved_by, ''), resolved_at, outdated, created_at, updated_at
+		FROM review.inline_comments
+		WHERE tenant_id = $1 AND pull_request_id = ANY($2)
+		ORDER BY pull_request_id ASC, created_at ASC`,
+		tenantID, prIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list inline comments by pr ids: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var c InlineComment
+		var resolvedAt sql.NullTime
+		if err := rows.Scan(
+			&c.TenantID, &c.ID, &c.PullRequestID, &c.ThreadID, &c.AuthorID,
+			&c.FilePath, &c.LineNumber, &c.CommitOID, &c.Body, &c.HiddenReason, &c.Resolved,
+			&c.ResolvedBy, &resolvedAt, &c.Outdated, &c.CreatedAt, &c.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if resolvedAt.Valid {
+			t := resolvedAt.Time
+			c.ResolvedAt = &t
+		}
+		out[c.PullRequestID] = append(out[c.PullRequestID], &c)
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) SetThreadResolved(ctx context.Context, tenantID, prID, threadID string, resolved bool, resolvedBy string, resolvedAt *time.Time) (int, error) {
 	var dbResolvedBy string
 	var dbResolvedAt *time.Time
@@ -676,6 +857,46 @@ func (s *PostgresStore) GetCommitSignature(ctx context.Context, tenantID, repoID
 	}
 	sig.Status = SignatureStatus(status)
 	return &sig, nil
+}
+
+func (s *PostgresStore) GetCommitSignaturesByCommits(ctx context.Context, tenantID string, keys []CommitSignatureKey) (map[CommitSignatureKey]*CommitSignature, error) {
+	out := make(map[CommitSignatureKey]*CommitSignature, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	repoIDs := make([]string, len(keys))
+	commitOIDs := make([]string, len(keys))
+	for i, k := range keys {
+		repoIDs[i] = k.RepoID
+		commitOIDs[i] = k.CommitOID
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.tenant_id, s.id, s.repo_id, s.commit_oid, s.status,
+		       COALESCE(s.signer_principal_id, ''), COALESCE(s.key_fingerprint, ''), s.verified_at
+		FROM review.commit_signatures s
+		JOIN unnest($2::text[], $3::text[]) AS k(repo_id, commit_oid)
+		  ON s.repo_id = k.repo_id AND s.commit_oid = k.commit_oid
+		WHERE s.tenant_id = $1`,
+		tenantID, repoIDs, commitOIDs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get commit signatures by commits: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sig CommitSignature
+		var status string
+		if err := rows.Scan(
+			&sig.TenantID, &sig.ID, &sig.RepoID, &sig.CommitOID, &status,
+			&sig.SignerPrincipalID, &sig.KeyFingerprint, &sig.VerifiedAt,
+		); err != nil {
+			return nil, err
+		}
+		sig.Status = SignatureStatus(status)
+		out[CommitSignatureKey{RepoID: sig.RepoID, CommitOID: sig.CommitOID}] = &sig
+	}
+	return out, rows.Err()
 }
 
 const repoSelectColumns = `
