@@ -157,22 +157,14 @@ func WithCloneBaseURLs(httpsBase, sshBase string) ServiceOption {
 // NewService constructs a Review Service.
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
-<<<<<<< HEAD
-		store:          store,
-		usernameCache:  newUsernameCache(),
-		impactChecker:  AllowAllRulesetImpactChecker{},
-		auditRecorder:  NoopPolicyAuditRecorder{},
-		httpsCloneBase: defaultHTTPSCloneBase,
-		sshCloneBase:   defaultSSHCloneBase,
-		now:            func() time.Time { return time.Now().UTC() },
-=======
 		store:           store,
 		usernameCache:   newUsernameCache(),
+		impactChecker:   AllowAllRulesetImpactChecker{},
+		auditRecorder:   NoopPolicyAuditRecorder{},
 		codeownersCache: NewCodeownersMatchCache(),
 		httpsCloneBase:  defaultHTTPSCloneBase,
 		sshCloneBase:    defaultSSHCloneBase,
 		now:             func() time.Time { return time.Now().UTC() },
->>>>>>> ce2dc9c (feat(review): CODEOWNERS parser, linear-time matcher, immutable cache & benchmark (#431))
 	}
 	for _, opt := range opts {
 		if opt != nil {

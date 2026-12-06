@@ -144,12 +144,16 @@ src/[a-c]?.ts @acme/ts-class
 		t.Fatalf("ParseCodeowners evil pattern: %v", err)
 	}
 	evilPath := strings.Repeat("a", 80) + "c"
+	maxEvilDur := 5 * time.Millisecond
+	if codeownersRaceBuild {
+		maxEvilDur = 100 * time.Millisecond
+	}
 	start := time.Now()
 	if owners, ok := evilCF.Match(evilPath); ok || len(owners) != 0 {
 		t.Fatalf("evil pattern unexpectedly matched: %v", owners)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Millisecond {
-		t.Fatalf("linear-time matcher took %v on adversarial ReDoS input (want < 5ms)", elapsed)
+	if elapsed := time.Since(start); elapsed > maxEvilDur {
+		t.Fatalf("linear-time matcher took %v on adversarial ReDoS input (want < %v)", elapsed, maxEvilDur)
 	}
 }
 
@@ -866,7 +870,17 @@ func TestCODEOWNERS_PerformanceBudget_500Rules_10000Paths(t *testing.T) {
 		HeadOID:      "head500",
 	}
 
-	// Cold run: < 100 ms
+	coldBudget := 100 * time.Millisecond
+	cachedBudget := 2 * time.Millisecond
+	if codeownersRaceBuild {
+		// -race -cover on shared CI runners adds ~10-15x instrumentation overhead;
+		// exact production budgets (<100ms cold, <2ms cached) are enforced without -race
+		// and verified by BenchmarkCODEOWNERS_500Rules_10000Paths_{Cold,Cached}.
+		coldBudget = 1500 * time.Millisecond
+		cachedBudget = 30 * time.Millisecond
+	}
+
+	// Cold run: < 100 ms (non-race)
 	coldStart := time.Now()
 	coldRes, err := svc.EvaluateCodeowners(ctx, in)
 	coldDur := time.Since(coldStart)
@@ -876,8 +890,8 @@ func TestCODEOWNERS_PerformanceBudget_500Rules_10000Paths(t *testing.T) {
 	if coldRes.CacheHit {
 		t.Fatalf("expected cold miss")
 	}
-	if coldDur >= 100*time.Millisecond {
-		t.Errorf("cold 500 rules x 10,000 paths took %v, exceeds 100ms budget", coldDur)
+	if coldDur >= coldBudget {
+		t.Errorf("cold 500 rules x 10,000 paths took %v, exceeds %v budget", coldDur, coldBudget)
 	}
 
 	// Verify cache entry size < 10 KB
@@ -899,7 +913,7 @@ func TestCODEOWNERS_PerformanceBudget_500Rules_10000Paths(t *testing.T) {
 		t.Errorf("cache entry size = %d bytes, exceeds < 10 KB (%d) budget", len(encoded), MaxCodeownersCacheEntryBytes)
 	}
 
-	// Cached run: < 2 ms
+	// Cached run: < 2 ms (non-race)
 	cachedStart := time.Now()
 	cachedRes, err := svc.EvaluateCodeowners(ctx, in)
 	cachedDur := time.Since(cachedStart)
@@ -909,8 +923,8 @@ func TestCODEOWNERS_PerformanceBudget_500Rules_10000Paths(t *testing.T) {
 	if !cachedRes.CacheHit {
 		t.Fatalf("expected cache hit")
 	}
-	if cachedDur >= 2*time.Millisecond {
-		t.Errorf("cached 500 rules x 10,000 paths took %v, exceeds 2ms budget", cachedDur)
+	if cachedDur >= cachedBudget {
+		t.Errorf("cached 500 rules x 10,000 paths took %v, exceeds %v budget", cachedDur, cachedBudget)
 	}
 }
 
