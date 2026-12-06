@@ -321,6 +321,69 @@ message ListOrganizationTeamsResponse {
   repeated OrgTeam teams = 1;
 }
 
+// ActorKind classifies the identity type of a principal per ADR-0007.
+enum ActorKind {
+  ACTOR_KIND_UNSPECIFIED = 0;
+  ACTOR_KIND_HUMAN = 1;
+  ACTOR_KIND_AGENT = 2;
+  ACTOR_KIND_APP = 3;
+  ACTOR_KIND_SERVICE = 4;
+}
+
+// OrgScopeRole reports effective_org_role(principal, org) for one ancestor organization scope.
+message OrgScopeRole {
+  string org_id = 1;
+  Role role = 2;
+}
+
+// ResolvedPrincipalForRepo carries per-scope roles, bounded ancestor team IDs, and claims_epoch.
+message ResolvedPrincipalForRepo {
+  string principal_id = 1;
+  ActorKind actor_kind = 2;
+  string on_behalf_of = 3;
+  Role repo_role = 4;
+  repeated OrgScopeRole org_roles = 5;
+  repeated string team_ids = 6;
+  bool team_ids_truncated = 7;
+  repeated string audit_view_scopes = 8;
+  int64 claims_epoch = 9;
+}
+
+message ResolvePrincipalsForRepoRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  repeated string principal_ids = 3;
+}
+
+message ResolvePrincipalsForRepoResponse {
+  repeated string org_ancestor_ids = 1;
+  repeated ResolvedPrincipalForRepo principals = 2;
+}
+
+message ExpandedTeamMember {
+  string principal_id = 1;
+  string username = 2;
+  string email = 3;
+  ActorKind actor_kind = 4;
+  string team_role = 5;
+}
+
+message ExpandedTeam {
+  string team_id = 1;
+  string org_id = 2;
+  string slug = 3;
+  repeated ExpandedTeamMember members = 4;
+}
+
+message ExpandTeamMembersRequest {
+  stravin.common.v1.TenantContext context = 1;
+  repeated string team_ids = 2;
+}
+
+message ExpandTeamMembersResponse {
+  repeated ExpandedTeam teams = 1;
+}
+
 // AuthService manages standalone principals, signing keys, PATs, coarse RBAC, and user/org profiles.
 service AuthService {
   rpc GetPrincipal(GetPrincipalRequest) returns (GetPrincipalResponse);
@@ -329,6 +392,8 @@ service AuthService {
   rpc CreatePersonalAccessToken(CreatePersonalAccessTokenRequest) returns (CreatePersonalAccessTokenResponse);
   rpc RevokePersonalAccessToken(RevokePersonalAccessTokenRequest) returns (RevokePersonalAccessTokenResponse);
   rpc CheckPermission(CheckPermissionRequest) returns (CheckPermissionResponse);
+  rpc ResolvePrincipalsForRepo(ResolvePrincipalsForRepoRequest) returns (ResolvePrincipalsForRepoResponse);
+  rpc ExpandTeamMembers(ExpandTeamMembersRequest) returns (ExpandTeamMembersResponse);
   rpc GetUserProfile(GetUserProfileRequest) returns (GetUserProfileResponse);
   rpc UpdateUserProfile(UpdateUserProfileRequest) returns (UpdateUserProfileResponse);
   rpc FollowUser(FollowUserRequest) returns (FollowUserResponse);

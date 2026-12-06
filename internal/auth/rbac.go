@@ -150,3 +150,51 @@ func MinimumRoleForAction(action string) (Role, error) {
 		return RoleNone, fmt.Errorf("%w: unsupported rbac action %q", ErrInvalidInput, action)
 	}
 }
+
+// ParseActorKind validates and normalizes a principal actor kind.
+// An empty string defaults to ActorKindHuman.
+func ParseActorKind(raw string) (ActorKind, error) {
+	switch ActorKind(strings.ToLower(strings.TrimSpace(raw))) {
+	case "", ActorKindHuman:
+		return ActorKindHuman, nil
+	case ActorKindAgent:
+		return ActorKindAgent, nil
+	case ActorKindApp:
+		return ActorKindApp, nil
+	case ActorKindService:
+		return ActorKindService, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported actor_kind %q", ErrInvalidInput, raw)
+	}
+}
+
+// inferActorKind returns the normalized ActorKind for a principal, falling back to
+// canonical ID prefixes (agt_, app_, svc_) when kind is unset.
+func inferActorKind(principalID string, kind ActorKind) ActorKind {
+	if parsed, err := ParseActorKind(string(kind)); err == nil && kind != "" {
+		return parsed
+	}
+	switch {
+	case strings.HasPrefix(principalID, "agt_"):
+		return ActorKindAgent
+	case strings.HasPrefix(principalID, "app_"):
+		return ActorKindApp
+	case strings.HasPrefix(principalID, "svc_"):
+		return ActorKindService
+	default:
+		return ActorKindHuman
+	}
+}
+
+func principalIDPrefix(kind ActorKind) string {
+	switch kind {
+	case ActorKindAgent:
+		return "agt_"
+	case ActorKindApp:
+		return "app_"
+	case ActorKindService:
+		return "svc_"
+	default:
+		return "usr_"
+	}
+}
