@@ -1321,7 +1321,7 @@ export function RepoSettingsPage({
             <div className="space-y-8">
               {/* Repository Name & Template */}
               <section className="space-y-4 border-b border-border-subtle pb-6">
-                <form onSubmit={handleRenameRepo} className="space-y-2">
+                <form onSubmit={handleRenameRepo} className="max-w-xl space-y-2">
                   <label
                     htmlFor="repo-name-input"
                     className="block text-sm font-medium text-text-primary"
@@ -1346,7 +1346,7 @@ export function RepoSettingsPage({
                   </div>
                 </form>
 
-                <form onSubmit={handleSaveTemplate} className="space-y-2 pt-2">
+                <form onSubmit={handleSaveTemplate} className="max-w-xl space-y-2 pt-2">
                   <label className="flex cursor-pointer items-start gap-2.5">
                     <input
                       id="repo-template-checkbox"
@@ -1387,7 +1387,7 @@ export function RepoSettingsPage({
                     The default branch is considered the base branch in your repository, against which all pull requests and code commits are automatically made, unless you specify a different branch.
                   </p>
                 </div>
-                <form onSubmit={handleSaveDefaultBranch} className="flex flex-wrap items-center gap-2">
+                <form onSubmit={handleSaveDefaultBranch} className="flex max-w-xl flex-wrap items-center gap-2">
                   <label htmlFor="repo-default-branch" className="sr-only">
                     Default branch
                   </label>
@@ -1437,7 +1437,7 @@ export function RepoSettingsPage({
                   onSubmit={(e) => {
                     void handleSaveDetails(e);
                   }}
-                  className="space-y-3"
+                  className="max-w-xl space-y-3"
                 >
                   <div>
                     <label
@@ -1490,7 +1490,7 @@ export function RepoSettingsPage({
                 <h2 className="font-display text-lg font-medium text-text-primary">
                   Releases
                 </h2>
-                <form onSubmit={handleSaveReleases} className="space-y-3">
+                <form onSubmit={handleSaveReleases} className="max-w-xl space-y-3">
                   <label className="flex cursor-pointer items-start gap-2.5">
                     <input
                       id="repo-release-immutability"
@@ -1526,7 +1526,7 @@ export function RepoSettingsPage({
                 <h2 className="font-display text-lg font-medium text-text-primary">
                   Features
                 </h2>
-                <form onSubmit={handleSaveFeatures} className="space-y-3">
+                <form onSubmit={handleSaveFeatures} className="max-w-xl space-y-3">
                   <div className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface">
                     <label className="flex cursor-pointer items-start gap-3 p-3.5">
                       <input
@@ -1642,7 +1642,7 @@ export function RepoSettingsPage({
 
                   <form
                     onSubmit={handleDeleteRepo}
-                    className="space-y-3 p-4"
+                    className="max-w-xl space-y-3 p-4"
                   >
                     <div>
                       <p className="text-sm font-medium text-text-primary">
@@ -1685,7 +1685,7 @@ export function RepoSettingsPage({
                 title="Add collaborator or team"
                 description="Grant direct repository permissions to a user or organization team."
               >
-                <form onSubmit={handleAddCollaborator} className="flex flex-wrap items-end gap-3">
+                <form onSubmit={handleAddCollaborator} className="flex max-w-xl flex-wrap items-end gap-3">
                   <div>
                     <label htmlFor="collab-kind" className="block text-xs font-medium text-text-muted">
                       Type
@@ -1899,7 +1899,7 @@ export function RepoSettingsPage({
                 description="Protected refs are enforced synchronously at Stravin Core via Tier 1 wazero pre-receive hooks."
                 actions={<Badge variant="success">Active · Tier 1 Wasm Hook</Badge>}
               >
-                <div className="space-y-4 text-xs">
+                <div className="max-w-xl space-y-4 text-xs">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label htmlFor="branch-pattern" className="block font-medium text-text-muted">
@@ -2041,7 +2041,7 @@ export function RepoSettingsPage({
                 description="Serialize merges with speculative batch validation and tree_oid verdict reuse."
                 actions={<Badge variant="gate">Temporal Serialized Queue</Badge>}
               >
-                <div className="space-y-3 text-xs">
+                <div className="max-w-xl space-y-3 text-xs">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div>
                       <span className="font-medium text-text-primary">Enable Merge Queue</span>
@@ -2145,7 +2145,7 @@ export function RepoSettingsPage({
                 title="Add tag protection rule"
                 description="Prevent non-maintainers from creating, updating, or deleting matching tags."
               >
-                <form onSubmit={handleSaveTagRule} className="space-y-3">
+                <form onSubmit={handleSaveTagRule} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="tag-pattern" className="block text-xs font-medium text-text-muted">
                       Tag name pattern
@@ -2223,7 +2223,7 @@ export function RepoSettingsPage({
                 title="Actions permissions"
                 description="Control which Stravin Run workflows and actions may execute in this repository."
               >
-                <div className="space-y-3 text-xs">
+                <div className="max-w-xl space-y-3 text-xs">
                   <fieldset className="space-y-2">
                     <legend className="font-medium text-text-primary">Execution policy</legend>
                     {(
@@ -2405,7 +2405,7 @@ export function RepoSettingsPage({
                 title="Add deploy key"
                 description="Grant an SSH public key access to this repository only."
               >
-                <form onSubmit={handleAddDeployKey} className="space-y-3">
+                <form onSubmit={handleAddDeployKey} className="max-w-xl space-y-3">
                   <div>
                     <label htmlFor="deploy-key-title" className="block text-xs font-medium text-text-muted">
                       Title
@@ -2507,7 +2507,7 @@ export function RepoSettingsPage({
                     title="New repository secret"
                     description="Secrets are encrypted at rest and masked in workflow logs."
                   >
-                    <form onSubmit={handleSaveSecret} className="space-y-3">
+                    <form onSubmit={handleSaveSecret} className="max-w-xl space-y-3">
                       <div>
                         <label htmlFor="secret-name" className="block text-xs font-medium text-text-muted">
                           Name
@@ -2571,7 +2571,7 @@ export function RepoSettingsPage({
                     title="New repository variable"
                     description="Plain-text configuration values exposed to workflows in this repository."
                   >
-                    <form onSubmit={handleSaveVariable} className="space-y-3">
+                    <form onSubmit={handleSaveVariable} className="max-w-xl space-y-3">
                       <div>
                         <label htmlFor="var-name" className="block text-xs font-medium text-text-muted">
                           Name

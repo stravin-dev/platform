@@ -121,6 +121,7 @@ describe("@stravin/design-system bridge and modes", () => {
       "data-story-id",
       "settings-shell-layout",
     );
+    expect(screen.getByLabelText("Repository name").closest("form")).toHaveClass("max-w-xl");
 
     const mobileButton = screen.getByRole("button", { name: "Mobile 390px" });
     fireEvent.click(mobileButton);

@@ -789,7 +789,7 @@ export function OrgSettingsPage({
 
                   <form
                     onSubmit={(e) => void handleSaveGeneral(e)}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1019,7 +1019,7 @@ export function OrgSettingsPage({
                         "Saved organization policies.",
                       );
                     }}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1122,7 +1122,7 @@ export function OrgSettingsPage({
                           "Saved organization role settings.",
                         );
                       }}
-                      className="space-y-4"
+                      className="max-w-xl space-y-4"
                     >
                       <div>
                         <label
@@ -1190,7 +1190,7 @@ export function OrgSettingsPage({
                         "Saved repository role settings.",
                       );
                     }}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1257,7 +1257,7 @@ export function OrgSettingsPage({
                         "Saved member privileges.",
                       );
                     }}
-                    className="space-y-3"
+                    className="max-w-xl space-y-3"
                   >
                     <label className="flex items-center gap-2 text-xs text-text-primary">
                       <input
@@ -1335,7 +1335,7 @@ export function OrgSettingsPage({
                   <Panel title="Invite Member">
                     <form
                       onSubmit={(e) => void handleInviteMember(e)}
-                      className="flex flex-wrap items-end gap-3"
+                      className="flex max-w-xl flex-wrap items-end gap-3"
                     >
                       <div className="min-w-[220px] flex-1">
                         <label
@@ -1483,7 +1483,7 @@ export function OrgSettingsPage({
                         "Saved repository default settings.",
                       );
                     }}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1585,7 +1585,7 @@ export function OrgSettingsPage({
                         "Saved organization Actions settings.",
                       );
                     }}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1694,7 +1694,7 @@ export function OrgSettingsPage({
                         "Saved organization package policies.",
                       );
                     }}
-                    className="space-y-4"
+                    className="max-w-xl space-y-4"
                   >
                     <div>
                       <label
@@ -1776,7 +1776,7 @@ export function OrgSettingsPage({
                           "Saved authentication security settings.",
                         );
                       }}
-                      className="space-y-4"
+                      className="max-w-xl space-y-4"
                     >
                       <label className="flex items-center gap-2 text-xs text-text-primary">
                         <input
@@ -1881,7 +1881,7 @@ export function OrgSettingsPage({
                           "Saved secrets and variables settings.",
                         );
                       }}
-                      className="space-y-4"
+                      className="max-w-xl space-y-4"
                     >
                       <div>
                         <label

@@ -780,7 +780,7 @@ export function TeamSettingsPage({
               title="Team profile"
               description="Configure team identity, visibility, and parent hierarchy within this organization."
             >
-              <form onSubmit={handleSaveGeneral} className="space-y-4">
+              <form onSubmit={handleSaveGeneral} className="max-w-xl space-y-4">
                 <div>
                   <label htmlFor="team-name" className="block text-xs font-semibold text-text-primary">
                     Team name
@@ -906,7 +906,7 @@ export function TeamSettingsPage({
                 title="Add team member"
                 description="Add an organization member to this team and assign a team role."
               >
-                <form onSubmit={handleAddMember} className="flex flex-wrap items-end gap-3">
+                <form onSubmit={handleAddMember} className="flex max-w-xl flex-wrap items-end gap-3">
                   <div className="min-w-[14rem] flex-1">
                     <label
                       htmlFor="team-add-member-username"
@@ -1018,7 +1018,7 @@ export function TeamSettingsPage({
                 title="Grant repository access"
                 description="Bind this team to a repository with a specific permission level."
               >
-                <form onSubmit={(e) => void handleAddRepoAccess(e)} className="flex flex-wrap items-end gap-3">
+                <form onSubmit={(e) => void handleAddRepoAccess(e)} className="flex max-w-xl flex-wrap items-end gap-3">
                   <div className="min-w-[14rem] flex-1">
                     <label
                       htmlFor="team-add-repo-target"
@@ -1146,7 +1146,7 @@ export function TeamSettingsPage({
               title="Auto assignment"
               description="Automatically assign pull request reviews to individual team members when this team is requested."
             >
-              <form onSubmit={handleSaveCodeReview} className="space-y-4">
+              <form onSubmit={handleSaveCodeReview} className="max-w-xl space-y-4">
                 <label className="flex cursor-pointer items-start gap-2.5">
                   <input
                     id="code-review-enabled"
@@ -1271,7 +1271,7 @@ export function TeamSettingsPage({
               title="Team notification preferences"
               description="Control how @team mentions and pull request review requests are delivered."
             >
-              <form onSubmit={handleSaveNotifications} className="space-y-4">
+              <form onSubmit={handleSaveNotifications} className="max-w-xl space-y-4">
                 <label className="flex cursor-pointer items-start gap-2.5">
                   <input
                     id="team-notify-mentions"
@@ -1399,7 +1399,7 @@ export function TeamSettingsPage({
                   )}
                 </div>
 
-                <form onSubmit={handleDeleteTeam} className="space-y-3 p-4">
+                <form onSubmit={handleDeleteTeam} className="max-w-xl space-y-3 p-4">
                   <div>
                     <h3 className="text-sm font-semibold text-text-primary">Delete this team</h3>
                     <p className="mt-0.5 text-xs text-text-muted">
