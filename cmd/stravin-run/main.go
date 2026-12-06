@@ -201,6 +201,9 @@ func runServer() error {
 	if authURL := strings.TrimSpace(os.Getenv("STRAVIN_AUTH_URL")); authURL != "" {
 		handlerOpts = append(handlerOpts, run.WithRBACChecker(rbac.NewHTTPChecker(authURL, nil)))
 	}
+	if internalTok := strings.TrimSpace(os.Getenv(review.EnvInternalGRPCToken)); internalTok != "" {
+		handlerOpts = append(handlerOpts, run.WithInternalToken(internalTok))
+	}
 
 	srv := transport.NewHTTPServer(addr, telemetry.HTTPMiddleware("stravin-run", run.NewHandler(svc, handlerOpts...)))
 

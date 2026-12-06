@@ -1,6 +1,7 @@
 package run
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 	"stravin.dev/platform/pkg/tenant"
 )
 
+// InternalTokenHeaderName is the canonical internal service-to-service auth header.
+const InternalTokenHeaderName = "X-Stravin-Internal-Token" //nolint:gosec // G101: HTTP header name, not a credential
+
 // HandlerOption customizes a run HTTP Handler.
 type HandlerOption func(*Handler)
 
@@ -26,6 +30,14 @@ type HandlerOption func(*Handler)
 func WithRBACChecker(checker rbac.Checker) HandlerOption {
 	return func(h *Handler) {
 		h.rbac = checker
+	}
+}
+
+// WithInternalToken configures the shared secret used to authenticate internal service callers
+// permitted to ingest trusted stravin-run / protected-pool / target-branch check verdicts.
+func WithInternalToken(token string) HandlerOption {
+	return func(h *Handler) {
+		h.internalToken = strings.TrimSpace(token)
 	}
 }
 
@@ -39,9 +51,10 @@ type ErrorEnvelope struct {
 
 // Handler exposes stravin-run's HTTP API with mandatory tenant middleware and OTel instrumentation.
 type Handler struct {
-	svc        *Service
-	rbac       rbac.Checker
-	reqCounter metric.Int64Counter
+	svc           *Service
+	rbac          rbac.Checker
+	internalToken string
+	reqCounter    metric.Int64Counter
 }
 
 // NewHandler wires all stravin-run HTTP routes (runs, job-leases, SSE logs, artifacts, cache, loopback blobs).
@@ -278,12 +291,53 @@ func (h *Handler) handleGetCommitChecks(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (h *Handler) isInternalServiceRequest(r *http.Request) bool {
+	if h.internalToken == "" {
+		return false
+	}
+	provided := strings.TrimSpace(r.Header.Get(InternalTokenHeaderName))
+	if provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(h.internalToken)) == 1
+}
+
+// enforceExternalCheckProvenance prevents external/human callers from forging reserved internal
+// provenance (app_id=stravin-run, protected/gate pools, or target_branch/pinned_sha workflow_source)
+// and binds app_id to the authenticated caller identity.
+func enforceExternalCheckProvenance(in *RecordCheckVerdictInput, actorID string) error {
+	appID := strings.TrimSpace(in.AppID)
+	if appID == "" || strings.EqualFold(appID, DefaultAppID) {
+		return fmt.Errorf("%w: external callers must specify a non-reserved app_id", ErrPermissionDenied)
+	}
+	if actorID != "" && appID != actorID {
+		return fmt.Errorf("%w: app_id must match authenticated caller identity", ErrPermissionDenied)
+	}
+	if IsProtectedPool(in.RunnerPool) {
+		return fmt.Errorf("%w: external callers cannot assert protected or gate runner pools", ErrPermissionDenied)
+	}
+	wfSource := WorkflowSourceKind(strings.ToLower(strings.TrimSpace(string(in.WorkflowSource))))
+	if IsTrustedWorkflowSource(wfSource) {
+		return fmt.Errorf("%w: external callers cannot assert trusted workflow_source %q", ErrPermissionDenied, wfSource)
+	}
+	if wfSource == "" {
+		in.WorkflowSource = WorkflowSourcePRHead
+	}
+	if actorID != "" {
+		in.AppID = actorID
+	}
+	return nil
+}
+
 func (h *Handler) handleRecordCommitCheck(w http.ResponseWriter, r *http.Request) {
 	repoID := strings.TrimSpace(r.PathValue("repo_id"))
 	commitOID := strings.TrimSpace(r.PathValue("commit_oid"))
-	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite); !ok {
-		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
-		return
+	isInternal := h.isInternalServiceRequest(r)
+	if !isInternal {
+		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite); !ok {
+			writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+			return
+		}
 	}
 	var in RecordCheckVerdictInput
 	if err := decodeJSON(r, &in); err != nil {
@@ -292,8 +346,15 @@ func (h *Handler) handleRecordCommitCheck(w http.ResponseWriter, r *http.Request
 	}
 	in.RepoID = repoID
 	in.CommitOID = commitOID
-	if hdrActor := strings.TrimSpace(r.Header.Get(rbac.ActorHeaderName)); hdrActor != "" || h.rbac != nil {
+	hdrActor := rbac.ActorFromRequest(r)
+	if hdrActor != "" || h.rbac != nil {
 		in.ActorID = hdrActor
+	}
+	if !isInternal {
+		if err := enforceExternalCheckProvenance(&in, hdrActor); err != nil {
+			writeError(w, r, err)
+			return
+		}
 	}
 	verdict, rev, err := h.svc.RecordCheckVerdict(r.Context(), in)
 	if err != nil {

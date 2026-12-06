@@ -768,3 +768,195 @@ func TestSecurity_CrossTenantIsolationCommitChecksAndReuse(t *testing.T) {
 		t.Fatalf("CROSS-TENANT LEAK: tenant-b reused tenant-a tree_oid verdict")
 	}
 }
+
+func TestSecurity_HTTPCheckVerdictRejectsProvenanceSpoofing(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tenantID      = "acme"
+		repoID        = "acme/monorepo"
+		commitOID     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		internalToken = "test-internal-service-secret"
+	)
+
+	store := run.NewMemoryStore()
+	svc := run.NewService(store)
+	checker := &staticRoleChecker{
+		roles: map[string]string{
+			"usr_writer":      rbac.RoleWrite,
+			"app_external_ci": rbac.RoleWrite,
+		},
+	}
+	handler := run.NewHandler(
+		svc,
+		run.WithRBACChecker(checker),
+		run.WithInternalToken(internalToken),
+	)
+	endpoint := "/v1/repos/" + url.PathEscape(repoID) + "/commits/" + commitOID + "/checks"
+
+	spoofCases := []struct {
+		name        string
+		actorID     string
+		internalHdr string
+		payload     run.RecordCheckVerdictInput
+	}{
+		{
+			name:    "spoof_reserved_app_id_stravin_run",
+			actorID: "usr_writer",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:  "unit-tests",
+				AppID:      run.DefaultAppID,
+				RunnerPool: run.PoolDefault,
+				Conclusion: run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "omit_app_id_to_default_to_stravin_run",
+			actorID: "usr_writer",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:  "unit-tests",
+				AppID:      "",
+				RunnerPool: run.PoolDefault,
+				Conclusion: run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_other_external_app_id",
+			actorID: "usr_writer",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:  "unit-tests",
+				AppID:      "app_external_ci",
+				RunnerPool: run.PoolDefault,
+				Conclusion: run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_protected_runner_pool",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:  "unit-tests",
+				AppID:      "app_external_ci",
+				RunnerPool: run.PoolProtected,
+				Conclusion: run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_gate_runner_pool",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:  "unit-tests",
+				AppID:      "app_external_ci",
+				RunnerPool: run.PoolGate,
+				Conclusion: run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_target_branch_workflow_source",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:      "unit-tests",
+				AppID:          "app_external_ci",
+				RunnerPool:     run.PoolDefault,
+				WorkflowSource: run.WorkflowSourceTargetBranch,
+				Conclusion:     run.ConclusionSuccess,
+			},
+		},
+		{
+			name:    "spoof_pinned_sha_workflow_source",
+			actorID: "app_external_ci",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:      "unit-tests",
+				AppID:          "app_external_ci",
+				RunnerPool:     run.PoolDefault,
+				WorkflowSource: run.WorkflowSourcePinnedSHA,
+				Conclusion:     run.ConclusionSuccess,
+			},
+		},
+		{
+			name:        "wrong_internal_token_cannot_spoof",
+			actorID:     "usr_writer",
+			internalHdr: "wrong-secret",
+			payload: run.RecordCheckVerdictInput{
+				CheckName:      "unit-tests",
+				AppID:          run.DefaultAppID,
+				RunnerPool:     run.PoolProtected,
+				WorkflowSource: run.WorkflowSourceTargetBranch,
+				Conclusion:     run.ConclusionSuccess,
+			},
+		},
+	}
+
+	for _, tc := range spoofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(tc.payload)
+			req := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(raw))
+			req.Header.Set(tenant.HeaderName, tenantID)
+			req.Header.Set(rbac.ActorHeaderName, tc.actorID)
+			if tc.internalHdr != "" {
+				req.Header.Set(run.InternalTokenHeaderName, tc.internalHdr)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("SECURITY FAILURE (%s): expected 403 Forbidden, got %d (%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Verify none of the rejected spoof attempts persisted any verdicts.
+	ctx := tenant.WithTenant(context.Background(), tenantID)
+	checks, err := svc.GetCommitChecks(ctx, repoID, commitOID)
+	if err != nil {
+		t.Fatalf("GetCommitChecks: %v", err)
+	}
+	if len(checks.Checks) != 0 {
+		t.Fatalf("SECURITY FAILURE: spoofed checks persisted despite 403: %+v", checks.Checks)
+	}
+
+	// Legitimate external app caller bound to its own app_id succeeds with untrusted/default provenance.
+	extBody, _ := json.Marshal(run.RecordCheckVerdictInput{
+		CheckName:  "security-scan",
+		AppID:      "app_external_ci",
+		RunnerPool: run.PoolDefault,
+		Conclusion: run.ConclusionInfraError, // must be downgraded to EXTERNAL_INFRA_ERROR
+	})
+	extReq := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(extBody))
+	extReq.Header.Set(tenant.HeaderName, tenantID)
+	extReq.Header.Set(rbac.ActorHeaderName, "app_external_ci")
+	extRec := httptest.NewRecorder()
+	handler.ServeHTTP(extRec, extReq)
+	if extRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for legitimate external app caller, got %d (%s)", extRec.Code, extRec.Body.String())
+	}
+	var extResp struct {
+		Verdict run.CheckVerdict `json:"verdict"`
+	}
+	if err := json.Unmarshal(extRec.Body.Bytes(), &extResp); err != nil {
+		t.Fatalf("unmarshal external verdict: %v", err)
+	}
+	if extResp.Verdict.AppID != "app_external_ci" ||
+		extResp.Verdict.WorkflowSource != run.WorkflowSourcePRHead ||
+		extResp.Verdict.RunnerPoolClass != run.RunnerPoolClassDefault ||
+		extResp.Verdict.Conclusion != run.ConclusionExternalInfraError {
+		t.Fatalf("unexpected external verdict provenance: %+v", extResp.Verdict)
+	}
+
+	// Authenticated internal service caller CAN record trusted stravin-run / protected / target_branch verdict.
+	intBody, _ := json.Marshal(run.RecordCheckVerdictInput{
+		CheckName:         "unit-tests",
+		AppID:             run.DefaultAppID,
+		RunnerPool:        run.PoolProtected,
+		WorkflowPath:      ".stravin/workflows/ci.yml",
+		WorkflowSource:    run.WorkflowSourceTargetBranch,
+		WorkflowSourceOID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Conclusion:        run.ConclusionSuccess,
+	})
+	intReq := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(intBody))
+	intReq.Header.Set(tenant.HeaderName, tenantID)
+	intReq.Header.Set(run.InternalTokenHeaderName, internalToken)
+	intRec := httptest.NewRecorder()
+	handler.ServeHTTP(intRec, intReq)
+	if intRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for authenticated internal service caller, got %d (%s)", intRec.Code, intRec.Body.String())
+	}
+}
