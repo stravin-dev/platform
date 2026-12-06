@@ -127,7 +127,7 @@ func (s *MemoryStore) QueryRuleEvaluations(_ context.Context, filter RuleEvaluat
 	orgSet := toStringSet(filter.OrgIDs)
 	queryLower := strings.ToLower(strings.TrimSpace(filter.Query))
 
-	s.mu.RLock()
+	s.auditMu.RLock()
 	matched := make([]*RuleEvaluationRecord, 0)
 	for _, rows := range s.ruleEvaluations {
 		for _, r := range rows {
@@ -137,7 +137,7 @@ func (s *MemoryStore) QueryRuleEvaluations(_ context.Context, filter RuleEvaluat
 			matched = append(matched, cloneRuleEvaluation(r))
 		}
 	}
-	s.mu.RUnlock()
+	s.auditMu.RUnlock()
 
 	sort.Slice(matched, func(i, j int) bool {
 		if matched[i].OccurredAt.Equal(matched[j].OccurredAt) {
@@ -301,7 +301,7 @@ func (s *MemoryStore) QueryRulesetAuditLog(_ context.Context, filter RulesetAudi
 	scopeSet := toStringSet(filter.ScopeIDs)
 	queryLower := strings.ToLower(strings.TrimSpace(filter.Query))
 
-	s.mu.RLock()
+	s.auditMu.RLock()
 	matched := make([]*RulesetAuditLogRecord, 0)
 	for _, rows := range s.rulesetAuditLogs {
 		for _, r := range rows {
@@ -340,7 +340,7 @@ func (s *MemoryStore) QueryRulesetAuditLog(_ context.Context, filter RulesetAudi
 			matched = append(matched, cloneRulesetAuditLog(r))
 		}
 	}
-	s.mu.RUnlock()
+	s.auditMu.RUnlock()
 
 	sort.Slice(matched, func(i, j int) bool {
 		if matched[i].OccurredAt.Equal(matched[j].OccurredAt) {
@@ -393,8 +393,8 @@ func (s *MemoryStore) GetRulesetAuditSnapshots(_ context.Context, tenantID strin
 		return out, nil
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
 	for _, rows := range s.rulesetAuditLogs {
 		for _, r := range rows {
 			if r == nil || r.TenantID != tenantID || len(r.AfterJSON) == 0 {
