@@ -25,10 +25,11 @@ import (
 const (
 	GoogleOIDCIssuer = "https://accounts.google.com"
 
-	maxOIDCResponseBytes = 1 << 20 // 1 MiB
-	oidcClockSkew        = 30 * time.Second
-	oidcDiscoveryTTL     = 10 * time.Minute
-	oidcJWKSCacheTTL     = 5 * time.Minute
+	maxOIDCResponseBytes  = 1 << 20 // 1 MiB
+	oidcClockSkew         = 30 * time.Second
+	oidcDiscoveryTTL      = 10 * time.Minute
+	oidcJWKSCacheTTL      = 5 * time.Minute
+	minOIDCRSAModulusBits = 2048
 )
 
 // OIDCProviderConfig configures a NativeOIDCProvider (generic OIDC or Google OIDC preset).
@@ -505,11 +506,19 @@ func verifyJWKSignature(alg string, jwk oidcJWK, signingInput, sig []byte) error
 		if err != nil || len(eBytes) == 0 || len(eBytes) > 8 {
 			return fmt.Errorf("%w: invalid RSA exponent", ErrUnauthorized)
 		}
-		eVal := int(new(big.Int).SetBytes(eBytes).Int64())
-		if eVal < 3 {
+		n := new(big.Int).SetBytes(nBytes)
+		if n.BitLen() < minOIDCRSAModulusBits {
+			return fmt.Errorf("%w: RSA key too small (%d bits < %d)", ErrUnauthorized, n.BitLen(), minOIDCRSAModulusBits)
+		}
+		eBig := new(big.Int).SetBytes(eBytes)
+		if !eBig.IsInt64() {
+			return fmt.Errorf("%w: RSA exponent overflow", ErrUnauthorized)
+		}
+		eVal := int(eBig.Int64())
+		if eVal < 3 || eVal%2 == 0 {
 			return fmt.Errorf("%w: invalid RSA exponent value", ErrUnauthorized)
 		}
-		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: eVal}
+		pub := &rsa.PublicKey{N: n, E: eVal}
 		digest := sha256.Sum256(signingInput)
 		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
 			return fmt.Errorf("%w: RS256 signature verification failed", ErrUnauthorized)

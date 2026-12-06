@@ -194,11 +194,12 @@ func (s *Service) CreateEndpoint(ctx context.Context, in CreateEndpointInput) (C
 	if err != nil {
 		return CreateEndpointResult{}, err
 	}
+	endpointID := "whep_" + rawID
 	secret, err := GenerateSigningSecret()
 	if err != nil {
 		return CreateEndpointResult{}, err
 	}
-	ciphertext, err := s.cipher.Encrypt([]byte(secret))
+	ciphertext, err := s.cipher.Encrypt([]byte(secret), EndpointSecretAAD(tenantID, endpointID))
 	if err != nil {
 		return CreateEndpointResult{}, fmt.Errorf("encrypt signing secret: %w", err)
 	}
@@ -218,7 +219,7 @@ func (s *Service) CreateEndpoint(ctx context.Context, in CreateEndpointInput) (C
 
 	now := time.Now().UTC()
 	ep := Endpoint{
-		ID:                      "whep_" + rawID,
+		ID:                      endpointID,
 		TenantID:                tenantID,
 		RepoID:                  repoID,
 		URL:                     strings.TrimSpace(in.URL),
@@ -294,7 +295,7 @@ func (s *Service) UpdateEndpoint(ctx context.Context, in UpdateEndpointInput) (U
 		if err != nil {
 			return UpdateEndpointResult{}, err
 		}
-		ciphertext, encErr := s.cipher.Encrypt([]byte(rotatedSecret))
+		ciphertext, encErr := s.cipher.Encrypt([]byte(rotatedSecret), EndpointSecretAAD(ep.TenantID, ep.ID))
 		if encErr != nil {
 			return UpdateEndpointResult{}, fmt.Errorf("encrypt rotated secret: %w", encErr)
 		}
@@ -485,7 +486,7 @@ func (s *Service) deliverRawPayload(ctx context.Context, ep Endpoint, eventID, e
 		return Delivery{}, err
 	}
 	deliveryID := "whdel_" + rawDelID
-	secretBytes, err := s.cipher.Decrypt(ep.SigningSecretCiphertext)
+	secretBytes, err := s.cipher.Decrypt(ep.SigningSecretCiphertext, EndpointSecretAAD(ep.TenantID, ep.ID))
 	if err != nil {
 		return Delivery{}, fmt.Errorf("decrypt signing secret: %w", err)
 	}
