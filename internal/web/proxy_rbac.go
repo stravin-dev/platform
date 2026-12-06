@@ -278,6 +278,14 @@ func (h *Handler) handleGateRepoProxy(minRole auth.Role) http.HandlerFunc {
 	}
 }
 
+func (h *Handler) handleGateEvaluateProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveBodyRepoProxy(w, r, h.gateProxy, auth.RoleRead, false)
+}
+
+func (h *Handler) handleGateMergeProxy(w http.ResponseWriter, r *http.Request) {
+	h.serveBodyRepoProxy(w, r, h.gateProxy, auth.RoleMaintainer, false)
+}
+
 func (h *Handler) handleGateEnqueueProxy(w http.ResponseWriter, r *http.Request) {
 	if h.gateProxy == nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())

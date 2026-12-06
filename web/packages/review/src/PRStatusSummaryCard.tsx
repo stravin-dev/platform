@@ -3,10 +3,12 @@ import {
   shortenRefName,
   type InlineComment,
   type PullRequest,
+  type RulesetEvaluationOutcome,
   type WorkflowRun,
 } from "@stravin/ui";
 import { buildRepoActionRunPath, formatCheckDuration } from "./prChecks";
 import { resolveDisplayUsername } from "./prTimeline";
+import { PRMergeRequirementsChecklist } from "./PRMergeRequirementsChecklist";
 
 export interface PRStatusSummaryCardProps {
   repoId: string;
@@ -19,6 +21,8 @@ export interface PRStatusSummaryCardProps {
   togglingThread?: boolean;
   deleteSourceBranch?: boolean;
   onDeleteSourceBranchChange?: (checked: boolean) => void;
+  policyEvaluation?: RulesetEvaluationOutcome | null;
+  gateUnavailable?: boolean;
 }
 
 type ExpandedSection = "checks" | "comments" | null;
@@ -162,6 +166,7 @@ export function summarizeCommentThreads(comments: readonly InlineComment[]): {
 function resolveBannerState(
   pr: PullRequest,
   checkCounts: { failed: number; pending: number },
+  gateState: { unavailable: boolean; blocked: boolean },
 ): { kind: BannerKind; title: string; subtitle: string } {
   if (pr.state === "MERGED") {
     return {
@@ -175,6 +180,20 @@ function resolveBannerState(
       kind: "closed",
       title: "Pull request closed",
       subtitle: "This pull request is closed.",
+    };
+  }
+  if (gateState.unavailable) {
+    return {
+      kind: "in_progress",
+      title: "Merging unavailable",
+      subtitle: "Merging is temporarily unavailable.",
+    };
+  }
+  if (gateState.blocked) {
+    return {
+      kind: "failing",
+      title: "Requirements not met",
+      subtitle: "Resolve required ruleset checks and approvals before merging.",
     };
   }
   if (checkCounts.failed > 0) {
@@ -420,6 +439,8 @@ export function PRStatusSummaryCard({
   togglingThread = false,
   deleteSourceBranch = false,
   onDeleteSourceBranchChange,
+  policyEvaluation = null,
+  gateUnavailable = false,
 }: PRStatusSummaryCardProps) {
   const [expandedSection, setExpandedSection] = useState<ExpandedSection>(null);
 
@@ -479,8 +500,48 @@ export function PRStatusSummaryCard({
     [commentSummary],
   );
 
-  const banner = resolveBannerState(pr, checkCounts);
+  const approvalCounts = useMemo(() => {
+    let passed = 0;
+    let failed = 0;
+    for (const rs of policyEvaluation?.rulesets ?? []) {
+      if (rs.enforcement !== "active") continue;
+      for (const rule of rs.rules ?? []) {
+        if (
+          rule.rule_type !== "pull_request_approvals" &&
+          rule.rule_type !== "code_owners_review"
+        ) {
+          continue;
+        }
+        if (rule.result === "PASS") passed++;
+        else failed++;
+      }
+    }
+    return { passed, failed, total: passed + failed };
+  }, [policyEvaluation]);
+
+  const approvalsBarState: BarState =
+    approvalCounts.total === 0
+      ? "empty"
+      : approvalCounts.failed > 0
+        ? "failure"
+        : "success";
+
+  const approvalsSegments = useMemo<ProgressSegment[]>(
+    () => [
+      { id: "approvals-passed", count: approvalCounts.passed, className: "bg-status-success" },
+      { id: "approvals-failed", count: approvalCounts.failed, className: "bg-status-danger" },
+    ],
+    [approvalCounts],
+  );
+
+  const activePolicyBlocked = Boolean(policyEvaluation && !policyEvaluation.mergeable);
+  const banner = resolveBannerState(pr, checkCounts, {
+    unavailable: gateUnavailable,
+    blocked: activePolicyBlocked,
+  });
   const isOpenLike = pr.state === "OPEN" || pr.state === "DRAFT";
+  const mergeDisabled =
+    merging || pr.needs_rebase || gateUnavailable || activePolicyBlocked || pr.state === "DRAFT";
 
   const toggleSection = (section: Exclude<ExpandedSection, null>) => {
     setExpandedSection((prev) => (prev === section ? null : section));
@@ -520,7 +581,7 @@ export function PRStatusSummaryCard({
               )}
             <button
               type="button"
-              disabled={merging || pr.needs_rebase}
+              disabled={mergeDisabled}
               onClick={onMerge}
               className="shrink-0 cursor-pointer rounded-md border border-status-success/25 bg-status-success-emphasis px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-status-success disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -575,11 +636,19 @@ export function PRStatusSummaryCard({
           </div>
           <SegmentedProgressBar
             testId="pr-status-bar-approvals"
-            state="empty"
-            segments={[]}
+            state={approvalsBarState}
+            segments={approvalsSegments}
           />
         </div>
       </div>
+
+      {isOpenLike && (
+        <PRMergeRequirementsChecklist
+          evaluation={policyEvaluation}
+          gateUnavailable={gateUnavailable}
+          workflowRuns={latestRuns}
+        />
+      )}
 
       {expandedSection === "checks" && (
         <div

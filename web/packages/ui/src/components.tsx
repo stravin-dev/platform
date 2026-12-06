@@ -36,6 +36,7 @@ export type BadgeVariant =
   | "run"
   | "index"
   | "gate"
+  | "info"
   | "success"
   | "warning"
   | "danger";
@@ -47,6 +48,7 @@ const BADGE_CLASSES: Record<BadgeVariant, string> = {
   run: "border-accent-run/40 bg-accent-run/15 text-accent-run",
   index: "border-accent-index/40 bg-accent-index/15 text-accent-index",
   gate: "border-accent-gate/40 bg-accent-gate/15 text-accent-gate",
+  info: "border-status-info/40 bg-status-info/15 text-status-info",
   success: "border-strata-teal/40 bg-strata-teal/15 text-link",
   warning: "border-accent-index/50 bg-accent-index/15 text-accent-index",
   danger: "border-danger-fg/50 bg-danger-subtle text-danger-fg",

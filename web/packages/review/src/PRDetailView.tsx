@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AlertBanner,
+  ApiError,
   Avatar,
   Badge,
   Button,
@@ -36,6 +37,7 @@ import {
   type PullRequest,
   type PullRequestDiffOptions,
   type ReviewItem,
+  type RulesetEvaluationOutcome,
   type StackMergeMode,
   type VerifiedCommit,
   type WorkflowJob,
@@ -400,6 +402,54 @@ export function PRDetailView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [policyEvaluation, setPolicyEvaluation] = useState<RulesetEvaluationOutcome | null>(null);
+  const [gateUnavailable, setGateUnavailable] = useState(false);
+
+  const evaluateGateForPR = useCallback(
+    async (targetPr: PullRequest) => {
+      if (targetPr.state !== "OPEN" && targetPr.state !== "DRAFT") {
+        setPolicyEvaluation(null);
+        setGateUnavailable(false);
+        return;
+      }
+      if (typeof client.evaluatePRPolicies !== "function") {
+        setPolicyEvaluation(null);
+        setGateUnavailable(false);
+        return;
+      }
+      const rawTarget = (targetPr.target_branch || "").trim();
+      const targetRef = rawTarget.startsWith("refs/") ? rawTarget : `refs/heads/${rawTarget}`;
+      try {
+        const outcome = await client.evaluatePRPolicies({
+          repo_id: repoId,
+          pr_id: targetPr.id,
+          target_ref: targetRef,
+          base_oid: targetPr.base_commit_oid,
+          head_oid: targetPr.head_commit_oid,
+          review_state_rev: targetPr.review_state_rev ?? 0,
+        });
+        setPolicyEvaluation(outcome);
+        setGateUnavailable(false);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          if (err.status >= 500) {
+            setPolicyEvaluation(null);
+            setGateUnavailable(true);
+            return;
+          }
+          setPolicyEvaluation(null);
+          setGateUnavailable(false);
+          return;
+        }
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+        setPolicyEvaluation(null);
+        setGateUnavailable(true);
+      }
+    },
+    [client, repoId],
+  );
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -457,12 +507,14 @@ export function PRDetailView({
       } else {
         setSignature(null);
       }
+
+      void evaluateGateForPR(detail.pull_request);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load pull request");
     } finally {
       setLoading(false);
     }
-  }, [client, prId, repoId]);
+  }, [client, evaluateGateForPR, prId, repoId]);
 
   useEffect(() => {
     if (activeTab === undefined) {
@@ -925,16 +977,43 @@ export function PRDetailView({
         Boolean(pr.source_branch) &&
         pr.source_branch !== pr.target_branch &&
         deleteSourceBranch;
-      const res = await client.mergePullRequest(repoId, pr.id, {
-        merge_mode: modeOverride ?? mergeMode,
-        actor_id: session.user_id ?? "anonymous",
-        ...(shouldDeleteSource ? { delete_source_branch: true } : {}),
-      });
-      setNotice(
-        `Merged ${res.merged_prs.length} PR(s) via ${res.merge_mode}${
-          res.retargeted_prs?.length ? ` · retargeted ${res.retargeted_prs.length} child PR(s)` : ""
-        }.`,
-      );
+      const isStackedPr = stackMembers.length > 1;
+      const useGateDirectMerge =
+        !isStackedPr &&
+        !shouldDeleteSource &&
+        Boolean(policyEvaluation && (policyEvaluation.rulesets?.length ?? 0) > 0) &&
+        typeof client.executeGateMerge === "function";
+
+      if (useGateDirectMerge && policyEvaluation) {
+        const rawTarget = (pr.target_branch || "").trim();
+        const targetRef = rawTarget.startsWith("refs/") ? rawTarget : `refs/heads/${rawTarget}`;
+        const idemKey = `web-merge-${pr.id}-${pr.head_commit_oid.slice(0, 12)}`;
+        const gateRes = await client.executeGateMerge(
+          {
+            repo_id: repoId,
+            pr_id: pr.id,
+            target_ref: targetRef,
+            head_oid: pr.head_commit_oid,
+            evaluated_policy_digest: policyEvaluation.evaluated_policy_digest,
+            idempotency_key: idemKey,
+          },
+          { idempotencyKey: idemKey },
+        );
+        setNotice(
+          `Merged PR #${pr.number} via Stravin Gate (${gateRes.merged_commit_oid.slice(0, 7)}).`,
+        );
+      } else {
+        const res = await client.mergePullRequest(repoId, pr.id, {
+          merge_mode: modeOverride ?? mergeMode,
+          actor_id: session.user_id ?? "anonymous",
+          ...(shouldDeleteSource ? { delete_source_branch: true } : {}),
+        });
+        setNotice(
+          `Merged ${res.merged_prs.length} PR(s) via ${res.merge_mode}${
+            res.retargeted_prs?.length ? ` · retargeted ${res.retargeted_prs.length} child PR(s)` : ""
+          }.`,
+        );
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to merge pull request");
@@ -1189,6 +1268,8 @@ export function PRDetailView({
                   void handleToggleThread(threadId, resolved)
                 }
                 togglingThread={busy}
+                policyEvaluation={policyEvaluation}
+                gateUnavailable={gateUnavailable}
               />
 
               <div data-testid="pr-description-section">
@@ -2157,7 +2238,13 @@ export function PRDetailView({
           <Button
             size="sm"
             variant="primary"
-            disabled={busy || pr.needs_rebase}
+            disabled={
+              busy ||
+              pr.needs_rebase ||
+              gateUnavailable ||
+              Boolean(policyEvaluation && !policyEvaluation.mergeable) ||
+              pr.state === "DRAFT"
+            }
             onClick={() => handleMerge(mergeMode)}
           >
             {isStacked ? `Merge Stack (${stackMembers.length})` : `Merge #${pr.number}`}

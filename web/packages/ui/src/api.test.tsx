@@ -140,4 +140,99 @@ describe("Wave 5 Profile, Org, and Repo Overview API client methods", () => {
       "/api/v1/repos/stravin-dev/core/archive?ref=main&path=.github%2Fworkflows",
     );
   });
+
+  it("evaluates PR policies on 200 and 422 and throws ApiError on 502", async () => {
+    const requests: Array<{ url: string; method: string; body: unknown; headers: Record<string, string> }> = [];
+    let nextStatus = 422;
+    let nextBody: unknown = {
+      evaluated_policy_digest: "epd_1234567890abcdef",
+      base_oid: "aaa",
+      head_oid: "bbb",
+      mergeable: false,
+      eligible: false,
+      enforced_result: "FAILED",
+      shadow_result: "EVALUATE_FAILED",
+      failing_rule_ids: ["r1"],
+      rulesets: [],
+      requirements: [],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      return new Response(JSON.stringify(nextBody), {
+        status: nextStatus,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({
+      baseUrl: "",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const blocked = await client.evaluatePRPolicies({
+      repo_id: "acme/widgets",
+      pr_id: "pr_1",
+      target_ref: "refs/heads/main",
+      base_oid: "aaa",
+      head_oid: "bbb",
+      review_state_rev: 3,
+    });
+    expect(blocked.mergeable).toBe(false);
+    expect(blocked.evaluated_policy_digest).toBe("epd_1234567890abcdef");
+    expect(requests[0]?.url).toBe("/api/v1/gate/policies/evaluate");
+    expect(requests[0]?.body).toEqual({
+      repo_id: "acme/widgets",
+      pr_id: "pr_1",
+      target_ref: "refs/heads/main",
+      base_oid: "aaa",
+      head_oid: "bbb",
+      review_state_rev: 3,
+    });
+
+    nextStatus = 502;
+    nextBody = { error: "web: upstream unavailable" };
+    await expect(
+      client.evaluatePRPolicies({
+        repo_id: "acme/widgets",
+        pr_id: "pr_1",
+        target_ref: "refs/heads/main",
+        base_oid: "aaa",
+        head_oid: "bbb",
+        review_state_rev: 3,
+      }),
+    ).rejects.toThrow("web: upstream unavailable");
+
+    nextStatus = 200;
+    nextBody = {
+      decision_id: "dec_1",
+      merged_commit_oid: "ccc",
+      result_oid: "ccc",
+      expected_base_oid: "aaa",
+      evaluated_head_oid: "bbb",
+      evaluated_policy_digest: "epd_1234567890abcdef",
+      enforced_result: "PASSED",
+      shadow_result: "NONE",
+      bypassed_rule_ids: [],
+    };
+    const merged = await client.executeGateMerge(
+      {
+        repo_id: "acme/widgets",
+        pr_id: "pr_1",
+        target_ref: "refs/heads/main",
+        head_oid: "bbb",
+        merge_method: "squash",
+        evaluated_policy_digest: "epd_1234567890abcdef",
+      },
+      { idempotencyKey: "merge-pr_1-bbb" },
+    );
+    expect(merged.decision_id).toBe("dec_1");
+    expect(requests[2]?.url).toBe("/api/v1/gate/merges");
+    expect(requests[2]?.headers["Idempotency-Key"]).toBe("merge-pr_1-bbb");
+  });
 });
