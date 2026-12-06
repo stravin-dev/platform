@@ -123,3 +123,30 @@ func TestNonNilStringSlice(t *testing.T) {
 		t.Fatalf("expected isolated copy, got %v", cloned)
 	}
 }
+
+func TestParseTeamSlugRef(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		ref      string
+		wantOrg  string
+		wantSlug string
+		wantOK   bool
+	}{
+		{"@acme/reviewers", "acme", "reviewers", true},
+		{"@Acme/Eng/Core", "acme/eng", "core", true},
+		{"acme/platform", "acme", "platform", true},
+		{"tm_12345", "", "", false},
+		{"@/reviewers", "", "", false},
+		{"@acme/", "", "", false},
+		{"", "", "", false},
+	}
+
+	for _, tc := range cases {
+		orgPath, slug, ok := parseTeamSlugRef(tc.ref)
+		if ok != tc.wantOK || orgPath != tc.wantOrg || slug != tc.wantSlug {
+			t.Fatalf("parseTeamSlugRef(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.ref, orgPath, slug, ok, tc.wantOrg, tc.wantSlug, tc.wantOK)
+		}
+	}
+}

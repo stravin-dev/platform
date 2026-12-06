@@ -857,3 +857,149 @@ func TestRulesetsAuthFoundations_HTTPEndpoints(t *testing.T) {
 		t.Fatalf("unexpected signing keys response: %+v", keysResp)
 	}
 }
+
+func TestRulesetsAuthFoundations_CrossTenantIsolation(t *testing.T) {
+	t.Parallel()
+
+	ctxA := tenant.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenant.WithTenant(context.Background(), "tenant-b")
+
+	svc, err := NewService(ServiceConfig{Hasher: fastHasher()})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	// Provision tenant A: human owner, org, team, repo role binding, GPG+SSH signing keys, claims_epoch > 0.
+	aliceA, err := svc.CreatePrincipal(ctxA, CreatePrincipalRequest{
+		Username:      "alice",
+		Email:         "alice@tenant-a.dev",
+		EmailVerified: true,
+		ActorKind:     ActorKindHuman,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(aliceA): %v", err)
+	}
+	if _, err := svc.CreateOrganization(ctxA, aliceA.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme A",
+	}); err != nil {
+		t.Fatalf("CreateOrganization(tenant-a): %v", err)
+	}
+	teamA, err := svc.CreateOrgTeam(ctxA, aliceA.ID, "acme", CreateOrgTeamRequest{
+		Slug: "reviewers",
+		Name: "Reviewers A",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam(tenant-a): %v", err)
+	}
+	if err := svc.UpsertOrgTeamMember(ctxA, aliceA.ID, "acme", "reviewers", aliceA.Username, "maintainer"); err != nil {
+		t.Fatalf("UpsertOrgTeamMember(tenant-a): %v", err)
+	}
+	if _, err := svc.SetRoleBinding(ctxA, aliceA.ID, "acme/repo", RoleAdmin); err != nil {
+		t.Fatalf("SetRoleBinding(tenant-a): %v", err)
+	}
+	gpgKeyA, err := svc.RegisterGPGKey(ctxA, aliceA.ID, buildTestArmoredGPGKey(t, "Alice A <alice@tenant-a.dev>", 0x77))
+	if err != nil {
+		t.Fatalf("RegisterGPGKey(tenant-a): %v", err)
+	}
+	sshKeyA, err := svc.RegisterSSHKey(ctxA, aliceA.ID, "signing-a", generateTestSSHEd25519(t), true)
+	if err != nil {
+		t.Fatalf("RegisterSSHKey(tenant-a): %v", err)
+	}
+
+	// Provision tenant B: agent principal.
+	agentB, err := svc.CreatePrincipal(ctxB, CreatePrincipalRequest{
+		Username:      "bot-b",
+		Email:         "bot@tenant-b.dev",
+		EmailVerified: true,
+		ActorKind:     ActorKindAgent,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(agentB): %v", err)
+	}
+
+	// 1. ResolvePrincipalsForRepo: tenant B cannot resolve tenant A's orgs, principals, roles, teams, or claims_epoch.
+	resB, err := svc.ResolvePrincipalsForRepo(ctxB, "acme/repo", []string{aliceA.ID})
+	if err != nil {
+		t.Fatalf("ResolvePrincipalsForRepo(tenant-b): %v", err)
+	}
+	if len(resB.OrgAncestorIDs) != 0 {
+		t.Fatalf("tenant-b resolved tenant-a org ancestors: %v", resB.OrgAncestorIDs)
+	}
+	if len(resB.Principals) != 1 {
+		t.Fatalf("len(resB.Principals) = %d, want 1", len(resB.Principals))
+	}
+	gotAFromB := resB.Principals[0]
+	if gotAFromB.RepoRole != RoleNone || len(gotAFromB.OrgRoles) != 0 || len(gotAFromB.TeamIDs) != 0 || len(gotAFromB.AuditViewScopes) != 0 || gotAFromB.ClaimsEpoch != 0 {
+		t.Fatalf("tenant-b leaked tenant-a principal state: %+v", gotAFromB)
+	}
+
+	// 2. ExpandTeamMembers: tenant B cannot expand tenant A's team by ID or @org/team-slug.
+	expB, err := svc.ExpandTeamMembers(ctxB, []string{teamA.ID, "@acme/reviewers"})
+	if err != nil {
+		t.Fatalf("ExpandTeamMembers(tenant-b): %v", err)
+	}
+	if len(expB.Teams) != 0 {
+		t.Fatalf("tenant-b expanded tenant-a teams: %+v", expB.Teams)
+	}
+
+	// 3. ResolveSigningKeys: tenant B cannot resolve tenant A's GPG or SSH signing keys.
+	for _, tc := range []struct {
+		name string
+		req  ResolveSigningKeysRequest
+	}{
+		{"gpg fingerprint", ResolveSigningKeysRequest{Fingerprint: gpgKeyA.Fingerprint}},
+		{"gpg key_id", ResolveSigningKeysRequest{Fingerprint: gpgKeyA.KeyID}},
+		{"ssh fingerprint", ResolveSigningKeysRequest{Fingerprint: sshKeyA.Fingerprint}},
+		{"email", ResolveSigningKeysRequest{Email: "alice@tenant-a.dev"}},
+		{"principal_id", ResolveSigningKeysRequest{PrincipalID: aliceA.ID}},
+	} {
+		keysB, err := svc.ResolveSigningKeys(ctxB, tc.req)
+		if err != nil {
+			t.Fatalf("ResolveSigningKeys(tenant-b, %s): %v", tc.name, err)
+		}
+		if len(keysB.Keys) != 0 {
+			t.Fatalf("tenant-b leaked tenant-a signing keys for %s: %+v", tc.name, keysB.Keys)
+		}
+	}
+
+	// 4. on_behalf_of: tenant B agent cannot reference tenant A's human principal.
+	if _, err := svc.ExchangeToken(ctxB, ExchangeTokenRequest{
+		PrincipalID: agentB.ID,
+		Audience:    "stravin-core",
+		Scopes:      []string{"git:write"},
+		OnBehalfOf:  aliceA.ID,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ExchangeToken(tenant-b on_behalf_of tenant-a human) err = %v, want ErrNotFound", err)
+	}
+
+	// 5. claims_epoch: tenant B cannot read or mutate tenant A's claims_epoch.
+	epochA, err := svc.GetClaimsEpoch(ctxA, aliceA.ID)
+	if err != nil || epochA < 1 {
+		t.Fatalf("GetClaimsEpoch(tenant-a, aliceA) = (%d, %v), want >= 1", epochA, err)
+	}
+	epochAFromB, err := svc.GetClaimsEpoch(ctxB, aliceA.ID)
+	if err != nil || epochAFromB != 0 {
+		t.Fatalf("GetClaimsEpoch(tenant-b, aliceA) = (%d, %v), want (0, nil)", epochAFromB, err)
+	}
+	// Mutating tenant B's role binding for aliceA's ID must not alter tenant A's epoch.
+	if _, err := svc.SetRoleBinding(ctxB, aliceA.ID, "beta/repo", RoleRead); err != nil && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetRoleBinding(tenant-b, aliceA): %v", err)
+	}
+	epochAAfter, err := svc.GetClaimsEpoch(ctxA, aliceA.ID)
+	if err != nil || epochAAfter != epochA {
+		t.Fatalf("tenant-a claims_epoch mutated by tenant-b: got %d, want %d (err=%v)", epochAAfter, epochA, err)
+	}
+	// Revoking agentB in tenant B must not affect tenant A's claims_epoch.
+	if _, err := svc.RevokePrincipal(ctxB, agentB.ID, "rotate", false, nil); err != nil {
+		t.Fatalf("RevokePrincipal(tenant-b, agentB): %v", err)
+	}
+	epochB, err := svc.GetClaimsEpoch(ctxB, agentB.ID)
+	if err != nil || epochB != 1 {
+		t.Fatalf("GetClaimsEpoch(tenant-b, agentB) = (%d, %v), want (1, nil)", epochB, err)
+	}
+	epochBFromA, err := svc.GetClaimsEpoch(ctxA, agentB.ID)
+	if err != nil || epochBFromA != 0 {
+		t.Fatalf("GetClaimsEpoch(tenant-a, agentB) = (%d, %v), want (0, nil)", epochBFromA, err)
+	}
+}

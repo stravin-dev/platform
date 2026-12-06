@@ -40,6 +40,44 @@ func TestSecurity_PublicSignupForcesEmailVerifiedFalse(t *testing.T) {
 	}
 }
 
+func TestSecurity_PublicSignupForcesActorKindHuman(t *testing.T) {
+	t.Parallel()
+
+	svc, err := NewService(ServiceConfig{
+		Store:  NewMemoryStore(),
+		Hasher: fastHasher(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPHandler(svc, true)
+
+	for i, requestedKind := range []string{"service", "app", "agent", "SERVICE"} {
+		t.Run(requestedKind, func(t *testing.T) {
+			uname := "attacker_" + string(rune('a'+i))
+			rec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/principals", "acme", map[string]any{
+				"username":   uname,
+				"email":      uname + "@acme.dev",
+				"actor_kind": requestedKind,
+				"password":   "strong-passphrase-123",
+			})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("signup status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var p Principal
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.ActorKind != ActorKindHuman {
+				t.Fatalf("public signup with actor_kind=%q must force human, got %q", requestedKind, p.ActorKind)
+			}
+			if len(p.ID) < 4 || p.ID[:4] != "usr_" {
+				t.Fatalf("public signup with actor_kind=%q must mint usr_ ID, got %q", requestedKind, p.ID)
+			}
+		})
+	}
+}
+
 func TestSecurity_UnprivilegedUserBlockedFromAdminAndIDOREndpoints(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	jwksMgr, err := NewJWKSManager("https://auth.stravin.internal", 3, func() time.Time { return now })

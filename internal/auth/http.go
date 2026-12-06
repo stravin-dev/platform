@@ -192,8 +192,9 @@ func (h *HTTPHandler) handleCreatePrincipal(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	// Never trust self-asserted email verification on public HTTP self-registration.
+	// Never trust self-asserted email verification or non-human actor kinds on public HTTP self-registration.
 	req.EmailVerified = false
+	req.ActorKind = ActorKindHuman
 	p, err := h.svc.CreatePrincipal(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
