@@ -705,8 +705,8 @@ func compileCoreRules(rs *Ruleset) ([]CorePolicyRule, []CorePolicyBypassActor, *
 
 	var (
 		out           = make([]CorePolicyRule, 0, len(sortedRules))
-		defaultBypass []CorePolicyBypassActor
-		reqReason     *bool
+		defaultBypass = bypassActorsToCore(rs.DefaultBypassActors)
+		reqReason     = rs.RequireBypassReason
 	)
 	for _, r := range sortedRules {
 		if !isCoreEnforceableRuleType(r.RuleType) {
@@ -736,11 +736,19 @@ func compileCoreRules(rs *Ruleset) ([]CorePolicyRule, []CorePolicyBypassActor, *
 		if meta.RequireBypassReason != nil && reqReason == nil {
 			reqReason = meta.RequireBypassReason
 		}
+		bypassPolicy := strings.TrimSpace(string(r.BypassPolicy))
+		if bypassPolicy == "" {
+			bypassPolicy = strings.TrimSpace(meta.BypassPolicy)
+		}
+		bypassActors := bypassActorsToCore(r.BypassActors)
+		if len(bypassActors) == 0 && len(meta.BypassActors) > 0 {
+			bypassActors = meta.BypassActors
+		}
 		out = append(out, CorePolicyRule{
 			RuleID:       r.ID,
 			Type:         string(r.RuleType),
-			BypassPolicy: strings.TrimSpace(meta.BypassPolicy),
-			BypassActors: meta.BypassActors,
+			BypassPolicy: bypassPolicy,
+			BypassActors: bypassActors,
 			Params: CorePolicyRuleParams{
 				Pattern:                   meta.Pattern,
 				Operator:                  meta.Operator,
@@ -755,6 +763,22 @@ func compileCoreRules(rs *Ruleset) ([]CorePolicyRule, []CorePolicyBypassActor, *
 		})
 	}
 	return out, defaultBypass, reqReason
+}
+
+func bypassActorsToCore(in []BypassActor) []CorePolicyBypassActor {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]CorePolicyBypassActor, 0, len(in))
+	for _, a := range in {
+		out = append(out, CorePolicyBypassActor{
+			ActorType:    string(a.ActorType),
+			ActorRef:     a.ActorRef,
+			BypassMode:   string(a.BypassMode),
+			ExemptReason: a.ExemptReason,
+		})
+	}
+	return out
 }
 
 func isCoreEnforceableRuleType(rt RuleType) bool {

@@ -41,12 +41,26 @@ func cloneRuleset(rs *Ruleset) *Ruleset {
 	if rs.RefSelector.Exclude != nil {
 		cp.RefSelector.Exclude = append([]string(nil), rs.RefSelector.Exclude...)
 	}
+	if rs.DefaultBypassActors != nil {
+		cp.DefaultBypassActors = cloneBypassActors(rs.DefaultBypassActors)
+	}
+	if rs.RequireBypassReason != nil {
+		v := *rs.RequireBypassReason
+		cp.RequireBypassReason = &v
+	}
 	if rs.Rules != nil {
 		cp.Rules = make([]RulesetRule, len(rs.Rules))
 		for i, r := range rs.Rules {
 			rc := r
 			if r.Params != nil {
 				rc.Params = append(json.RawMessage(nil), r.Params...)
+			}
+			if r.BypassActors != nil {
+				rc.BypassActors = cloneBypassActors(r.BypassActors)
+			}
+			if r.BypassDisallowedForAuthor != nil {
+				v := *r.BypassDisallowedForAuthor
+				rc.BypassDisallowedForAuthor = &v
 			}
 			cp.Rules[i] = rc
 		}

@@ -82,6 +82,12 @@ func cloneEntry(e *MergeQueueEntry) *MergeQueueEntry {
 		return nil
 	}
 	cp := *e
+	if e.BypassRuleIDs != nil {
+		cp.BypassRuleIDs = append([]string(nil), e.BypassRuleIDs...)
+	}
+	if e.AcknowledgedRuleIDs != nil {
+		cp.AcknowledgedRuleIDs = append([]string(nil), e.AcknowledgedRuleIDs...)
+	}
 	if e.StackItems != nil {
 		cp.StackItems = make([]StackItem, len(e.StackItems))
 		for i, item := range e.StackItems {

@@ -17,31 +17,35 @@ const repoScopeDepth = 1000
 
 // CreateRulesetInput carries fields for POST /v1/{scope}/rulesets.
 type CreateRulesetInput struct {
-	ScopeType      RulesetScopeType   `json:"-"`
-	ScopeID        string             `json:"-"`
-	ScopePath      string             `json:"scope_path,omitempty"`
-	Name           string             `json:"name"`
-	TargetCategory RulesetCategory    `json:"target_category,omitempty"`
-	Enforcement    RulesetEnforcement `json:"enforcement,omitempty"`
-	RepoSelector   RepoSelector       `json:"repo_selector,omitempty"`
-	RefSelector    RefSelector        `json:"ref_selector,omitempty"`
-	Rules          []RulesetRule      `json:"rules"`
-	ActorID        string             `json:"-"`
+	ScopeType           RulesetScopeType   `json:"-"`
+	ScopeID             string             `json:"-"`
+	ScopePath           string             `json:"scope_path,omitempty"`
+	Name                string             `json:"name"`
+	TargetCategory      RulesetCategory    `json:"target_category,omitempty"`
+	Enforcement         RulesetEnforcement `json:"enforcement,omitempty"`
+	RepoSelector        RepoSelector       `json:"repo_selector,omitempty"`
+	RefSelector         RefSelector        `json:"ref_selector,omitempty"`
+	DefaultBypassActors []BypassActor      `json:"default_bypass_actors,omitempty"`
+	RequireBypassReason *bool              `json:"require_bypass_reason,omitempty"`
+	Rules               []RulesetRule      `json:"rules"`
+	ActorID             string             `json:"-"`
 }
 
 // UpdateRulesetInput carries partial/full update fields for PATCH /v1/{scope}/rulesets/{ruleset_id}.
 type UpdateRulesetInput struct {
-	ScopeType       RulesetScopeType    `json:"-"`
-	ScopeID         string              `json:"-"`
-	RulesetID       string              `json:"-"`
-	ExpectedVersion int64               `json:"-"`
-	ScopePath       *string             `json:"scope_path,omitempty"`
-	Name            *string             `json:"name,omitempty"`
-	Enforcement     *RulesetEnforcement `json:"enforcement,omitempty"`
-	RepoSelector    *RepoSelector       `json:"repo_selector,omitempty"`
-	RefSelector     *RefSelector        `json:"ref_selector,omitempty"`
-	Rules           *[]RulesetRule      `json:"rules,omitempty"`
-	ActorID         string              `json:"-"`
+	ScopeType           RulesetScopeType    `json:"-"`
+	ScopeID             string              `json:"-"`
+	RulesetID           string              `json:"-"`
+	ExpectedVersion     int64               `json:"-"`
+	ScopePath           *string             `json:"scope_path,omitempty"`
+	Name                *string             `json:"name,omitempty"`
+	Enforcement         *RulesetEnforcement `json:"enforcement,omitempty"`
+	RepoSelector        *RepoSelector       `json:"repo_selector,omitempty"`
+	RefSelector         *RefSelector        `json:"ref_selector,omitempty"`
+	DefaultBypassActors *[]BypassActor      `json:"default_bypass_actors,omitempty"`
+	RequireBypassReason *bool               `json:"require_bypass_reason,omitempty"`
+	Rules               *[]RulesetRule      `json:"rules,omitempty"`
+	ActorID             string              `json:"-"`
 }
 
 // RulesetMutationResult wraps the saved Ruleset, optional published bundle_sha256, and any non-blocking save-time warnings.
@@ -75,33 +79,38 @@ func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*Ru
 			rid = "rr_" + gen
 		}
 		rules[i] = RulesetRule{
-			ID:        rid,
-			TenantID:  tenantID,
-			RulesetID: rsID,
-			RuleType:  r.RuleType,
-			Params:    r.Params,
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID:                        rid,
+			TenantID:                  tenantID,
+			RulesetID:                 rsID,
+			RuleType:                  r.RuleType,
+			Params:                    r.Params,
+			BypassPolicy:              r.BypassPolicy,
+			BypassActors:              cloneBypassActors(r.BypassActors),
+			BypassDisallowedForAuthor: r.BypassDisallowedForAuthor,
+			CreatedAt:                 now,
+			UpdatedAt:                 now,
 		}
 	}
 
 	rs := &Ruleset{
-		ID:             rsID,
-		TenantID:       tenantID,
-		ScopeType:      in.ScopeType,
-		ScopeID:        in.ScopeID,
-		ScopePath:      in.ScopePath,
-		Name:           in.Name,
-		TargetCategory: in.TargetCategory,
-		Enforcement:    in.Enforcement,
-		PolicyVersion:  1,
-		RepoSelector:   in.RepoSelector,
-		RefSelector:    in.RefSelector,
-		Rules:          rules,
-		CreatedBy:      strings.TrimSpace(in.ActorID),
-		UpdatedBy:      strings.TrimSpace(in.ActorID),
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                  rsID,
+		TenantID:            tenantID,
+		ScopeType:           in.ScopeType,
+		ScopeID:             in.ScopeID,
+		ScopePath:           in.ScopePath,
+		Name:                in.Name,
+		TargetCategory:      in.TargetCategory,
+		Enforcement:         in.Enforcement,
+		PolicyVersion:       1,
+		RepoSelector:        in.RepoSelector,
+		RefSelector:         in.RefSelector,
+		DefaultBypassActors: cloneBypassActors(in.DefaultBypassActors),
+		RequireBypassReason: in.RequireBypassReason,
+		Rules:               rules,
+		CreatedBy:           strings.TrimSpace(in.ActorID),
+		UpdatedBy:           strings.TrimSpace(in.ActorID),
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 	if rs.ScopePath == "" && rs.ScopeType == RulesetScopeOrg && s.repoDir != nil {
 		if ancs, ancErr := s.repoDir.GetOrgAncestors(ctx, tenantID, rs.ScopeID); ancErr == nil && len(ancs) > 0 {
@@ -109,6 +118,9 @@ func (s *Service) CreateRuleset(ctx context.Context, in CreateRulesetInput) (*Ru
 		}
 	}
 	if err := NormalizeAndValidateRuleset(rs); err != nil {
+		return nil, err
+	}
+	if err := s.validateRulesetBypassScope(ctx, tenantID, rs); err != nil {
 		return nil, err
 	}
 
@@ -193,6 +205,13 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 	if in.RefSelector != nil {
 		updated.RefSelector = *in.RefSelector
 	}
+	if in.DefaultBypassActors != nil {
+		updated.DefaultBypassActors = cloneBypassActors(*in.DefaultBypassActors)
+	}
+	if in.RequireBypassReason != nil {
+		v := *in.RequireBypassReason
+		updated.RequireBypassReason = &v
+	}
 	if in.Rules != nil {
 		newRules := make([]RulesetRule, len(*in.Rules))
 		for i, r := range *in.Rules {
@@ -205,13 +224,16 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 				rid = "rr_" + gen
 			}
 			newRules[i] = RulesetRule{
-				ID:        rid,
-				TenantID:  tenantID,
-				RulesetID: updated.ID,
-				RuleType:  r.RuleType,
-				Params:    r.Params,
-				CreatedAt: now,
-				UpdatedAt: now,
+				ID:                        rid,
+				TenantID:                  tenantID,
+				RulesetID:                 updated.ID,
+				RuleType:                  r.RuleType,
+				Params:                    r.Params,
+				BypassPolicy:              r.BypassPolicy,
+				BypassActors:              cloneBypassActors(r.BypassActors),
+				BypassDisallowedForAuthor: r.BypassDisallowedForAuthor,
+				CreatedAt:                 now,
+				UpdatedAt:                 now,
 			}
 		}
 		updated.Rules = newRules
@@ -220,6 +242,9 @@ func (s *Service) UpdateRuleset(ctx context.Context, in UpdateRulesetInput) (*Ru
 	updated.UpdatedAt = now
 
 	if err := NormalizeAndValidateRuleset(updated); err != nil {
+		return nil, err
+	}
+	if err := s.validateRulesetBypassScope(ctx, tenantID, updated); err != nil {
 		return nil, err
 	}
 	warnings, err := s.validateRulesetSaveComposition(ctx, tenantID, updated)
@@ -342,6 +367,68 @@ func (s *Service) RecordPolicyConfigMutation(
 		DedupID:    strings.TrimSpace(dedupID),
 		OccurredAt: s.now().UTC().Truncate(time.Microsecond),
 	})
+	return nil
+}
+
+func (s *Service) validateRulesetBypassScope(ctx context.Context, tenantID string, rs *Ruleset) error {
+	if rs == nil || s.teamDir == nil {
+		return nil
+	}
+	var allActors []BypassActor
+	allActors = append(allActors, rs.DefaultBypassActors...)
+	for _, r := range rs.Rules {
+		allActors = append(allActors, r.BypassActors...)
+	}
+	var teamRefs []string
+	for _, a := range allActors {
+		if a.ActorType == BypassActorTeam {
+			teamRefs = append(teamRefs, a.ActorRef)
+		}
+	}
+	if len(teamRefs) == 0 {
+		return nil
+	}
+
+	allowedOrgs := make(map[string]struct{})
+	if rs.ScopeType == RulesetScopeOrg {
+		allowedOrgs[rs.ScopeID] = struct{}{}
+		if s.repoDir != nil {
+			if ancs, err := s.repoDir.GetOrgAncestors(ctx, tenantID, rs.ScopeID); err == nil {
+				for _, anc := range ancs {
+					allowedOrgs[anc.OrgID] = struct{}{}
+				}
+			}
+		}
+	} else if s.repoDir != nil {
+		if meta, err := s.repoDir.GetRepoMetadata(ctx, tenantID, rs.ScopeID); err == nil && meta != nil {
+			if meta.OrgID != "" {
+				allowedOrgs[meta.OrgID] = struct{}{}
+			}
+			for _, anc := range meta.OrgAncestors {
+				allowedOrgs[anc.OrgID] = struct{}{}
+			}
+		}
+	}
+
+	for _, teamID := range dedupeTrimStrings(teamRefs) {
+		ownerOrg, err := s.teamDir.GetTeamOwnerOrgID(ctx, tenantID, teamID)
+		if err != nil {
+			return &RulesetConflictError{
+				Code:    "INVALID_ACTOR_SCOPE",
+				Message: fmt.Sprintf("team %q cannot be resolved or is not owned at or above ruleset scope", teamID),
+				Err:     ErrInvalidActorScope,
+			}
+		}
+		if len(allowedOrgs) > 0 {
+			if _, ok := allowedOrgs[strings.TrimSpace(ownerOrg)]; !ok {
+				return &RulesetConflictError{
+					Code:    "INVALID_ACTOR_SCOPE",
+					Message: fmt.Sprintf("team %q (owned by org %q) is not owned at or above ruleset scope %s:%s", teamID, ownerOrg, rs.ScopeType, rs.ScopeID),
+					Err:     ErrInvalidActorScope,
+				}
+			}
+		}
+	}
 	return nil
 }
 

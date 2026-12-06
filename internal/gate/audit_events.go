@@ -255,7 +255,22 @@ func extractRulesetBypassSets(rs *Ruleset) (all map[string]struct{}, exempt map[
 	if rs == nil {
 		return all, exempt
 	}
+	addModelActors := func(list []BypassActor) {
+		for _, a := range list {
+			mode := strings.ToLower(strings.TrimSpace(string(a.BypassMode)))
+			key := strings.ToLower(strings.TrimSpace(string(a.ActorType))) + ":" + strings.TrimSpace(a.ActorRef) + ":" + mode
+			if key == "::" {
+				continue
+			}
+			all[key] = struct{}{}
+			if mode == "exempt" {
+				exempt[key] = struct{}{}
+			}
+		}
+	}
+	addModelActors(rs.DefaultBypassActors)
 	for _, r := range rs.Rules {
+		addModelActors(r.BypassActors)
 		if len(r.Params) == 0 {
 			continue
 		}

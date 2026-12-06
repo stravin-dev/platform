@@ -16,17 +16,24 @@ import (
 
 // EnqueuePRInput enqueues a single PR or stacked PR group into a branch merge queue.
 type EnqueuePRInput struct {
-	RepoID         string              `json:"repo_id"`
-	TargetBranch   string              `json:"target_branch"`
-	PullRequestID  string              `json:"pull_request_id"`
-	HeadCommitOID  string              `json:"head_commit_oid"`
-	TreeOID        string              `json:"tree_oid,omitempty"`
-	StackID        string              `json:"stack_id,omitempty"`
-	StackMergeMode StackMergeMode      `json:"stack_merge_mode,omitempty"`
-	StackItems     []StackItem         `json:"stack_items,omitempty"`
-	Priority       QueuePriority       `json:"priority,omitempty"`
-	EnqueuedBy     string              `json:"enqueued_by"`
-	Eligibility    EligibilitySnapshot `json:"eligibility"`
+	RepoID                string              `json:"repo_id"`
+	TargetBranch          string              `json:"target_branch"`
+	TargetRef             string              `json:"target_ref,omitempty"`
+	PullRequestID         string              `json:"pull_request_id"`
+	HeadCommitOID         string              `json:"head_commit_oid"`
+	TreeOID               string              `json:"tree_oid,omitempty"`
+	StackID               string              `json:"stack_id,omitempty"`
+	StackMergeMode        StackMergeMode      `json:"stack_merge_mode,omitempty"`
+	StackItems            []StackItem         `json:"stack_items,omitempty"`
+	Priority              QueuePriority       `json:"priority,omitempty"`
+	EnqueuedBy            string              `json:"enqueued_by"`
+	ActorID               string              `json:"actor_id,omitempty"`
+	Eligibility           EligibilitySnapshot `json:"eligibility"`
+	BypassRuleIDs         []string            `json:"bypass_rule_ids,omitempty"`
+	BypassAllFailing      bool                `json:"bypass_all_failing,omitempty"`
+	AcknowledgedRuleIDs   []string            `json:"acknowledged_rule_ids,omitempty"`
+	BypassReason          string              `json:"bypass_reason,omitempty"`
+	EvaluatedPolicyDigest string              `json:"evaluated_policy_digest,omitempty"`
 }
 
 // EvictEntryInput removes a queued or testing entry and triggers downstream speculative rebuilds.
@@ -194,6 +201,16 @@ func WithCutoverOrchestrator(c *CutoverOrchestrator) ServiceOption {
 	return func(s *Service) { s.cutover = c }
 }
 
+// WithBypassEnabled controls the rulesets.bypass_enabled feature flag (default disabled per ADR-0007 / roadmap Phase 5).
+func WithBypassEnabled(enabled bool) ServiceOption {
+	return func(s *Service) { s.bypassEnabled = enabled }
+}
+
+// WithTeamDirectory injects a TeamDirectory for team ownership validation on bypass actors (ADR-0007 §3.1).
+func WithTeamDirectory(d TeamDirectory) ServiceOption {
+	return func(s *Service) { s.teamDir = d }
+}
+
 type queuePauseState struct {
 	paused bool
 	reason string
@@ -225,10 +242,17 @@ type Service struct {
 	auditVerifier    *AuditVerifier
 	policyPublisher  *PolicyPublisher
 	cutover          *CutoverOrchestrator
+	teamDir          TeamDirectory
+	bypassEnabled    bool
 	now              func() time.Time
 
 	mu     sync.Mutex
 	paused map[string]queuePauseState // key: tenant|repo|branch
+}
+
+// BypassEnabled reports whether the rulesets.bypass_enabled feature flag is active.
+func (s *Service) BypassEnabled() bool {
+	return s != nil && s.bypassEnabled
 }
 
 // JWKS returns the service's Gate Merge Token JWKSManager.
@@ -395,9 +419,19 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 	}
 
 	repoID := strings.TrimSpace(in.RepoID)
-	targetBranch := NormalizeBranchName(in.TargetBranch)
+	rawTarget := strings.TrimSpace(in.TargetBranch)
+	if rawTarget == "" {
+		rawTarget = strings.TrimSpace(in.TargetRef)
+	}
+	targetBranch := NormalizeBranchName(rawTarget)
 	if repoID == "" || targetBranch == "" {
 		return nil, fmt.Errorf("%w: repo_id and target_branch are required", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(in.EnqueuedBy) == "" {
+		in.EnqueuedBy = strings.TrimSpace(in.ActorID)
+	}
+	if strings.TrimSpace(in.EnqueuedBy) == "" {
+		in.EnqueuedBy = actorIDFromContext(ctx)
 	}
 
 	priority := QueuePriority(strings.ToLower(strings.TrimSpace(string(in.Priority))))
@@ -406,6 +440,17 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 	}
 	if priority.Rank() == 0 {
 		return nil, fmt.Errorf("%w: invalid priority %q", ErrInvalidArgument, in.Priority)
+	}
+
+	// Bypass & Enqueue (ADR-0007 §3.5): validate scoped per-rule bypass against live facts & digest
+	// while keeping speculative CI running on the merge queue's gate pool.
+	var enqueueBypass *BypassEvalOutcome
+	if len(in.BypassRuleIDs) > 0 || in.BypassAllFailing {
+		var bErr error
+		enqueueBypass, bErr = s.validateBypassAndEnqueue(ctx, tenantID, repoID, targetBranch, in)
+		if bErr != nil {
+			return nil, bErr
+		}
 	}
 
 	if s.eligibility != nil {
@@ -437,8 +482,8 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 		return nil, fmt.Errorf("%w: invalid stack_merge_mode %q", ErrInvalidArgument, mode)
 	}
 
-	// Validate single PR or stacked items and policy eligibility.
-	prID, headOID, treeOID, stackItems, err := s.validateEnqueueItems(policy, tenantID, targetBranch, mode, in)
+	// Validate single PR or stacked items and policy eligibility (waiving pre-enqueue rules authorized via Bypass & Enqueue).
+	prID, headOID, treeOID, stackItems, err := s.validateEnqueueItems(policy, tenantID, targetBranch, mode, in, enqueueBypass != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +523,13 @@ func (s *Service) EnqueuePR(ctx context.Context, in EnqueuePRInput) (*MergeQueue
 		EnqueuedBy:     strings.TrimSpace(in.EnqueuedBy),
 		EnqueuedAt:     now,
 		UpdatedAt:      now,
+	}
+	if enqueueBypass != nil {
+		entry.BypassRuleIDs = append([]string(nil), enqueueBypass.BypassedRuleIDs...)
+		entry.BypassAllFailing = in.BypassAllFailing
+		entry.AcknowledgedRuleIDs = append([]string(nil), in.AcknowledgedRuleIDs...)
+		entry.BypassReason = strings.TrimSpace(in.BypassReason)
+		entry.BypassEvaluatedPolicyDigest = strings.TrimSpace(in.EvaluatedPolicyDigest)
 	}
 
 	// Insert into priority/FIFO order and renumber positions.
@@ -575,20 +627,158 @@ func (s *Service) populateAuthoritativeEligibility(
 	return nil
 }
 
+func (s *Service) validateBypassAndEnqueue(
+	ctx context.Context,
+	tenantID, repoID, targetBranch string,
+	in EnqueuePRInput,
+) (*BypassEvalOutcome, error) {
+	if !s.bypassEnabled {
+		return nil, &MergeAPIError{
+			HTTPStatus: 422,
+			Code:       "BYPASS_NOT_AUTHORIZED",
+			ErrorMsg:   "rule bypass is not enabled (rulesets.bypass_enabled is false)",
+			Err:        ErrBypassNotAuthorized,
+		}
+	}
+	targetRef := normalizeFullBranchRef(targetBranch)
+	var items []BatchEligibilityRequestItem
+	if len(in.StackItems) > 0 {
+		items = make([]BatchEligibilityRequestItem, 0, len(in.StackItems))
+		for _, si := range in.StackItems {
+			items = append(items, BatchEligibilityRequestItem{
+				PullRequestID: strings.TrimSpace(si.PullRequestID),
+				HeadOID:       strings.TrimSpace(si.HeadCommitOID),
+			})
+		}
+	} else {
+		items = []BatchEligibilityRequestItem{{
+			PullRequestID: strings.TrimSpace(in.PullRequestID),
+			HeadOID:       strings.TrimSpace(in.HeadCommitOID),
+		}}
+	}
+	if len(items) == 0 || items[0].PullRequestID == "" {
+		return nil, fmt.Errorf("%w: pull_request_id is required", ErrInvalidArgument)
+	}
+
+	var prFacts []*PREvaluationFacts
+	if s.liveEligibility != nil || s.eligibility != nil {
+		fetched, err := s.fetchLiveEligibilityItems(ctx, tenantID, repoID, items, in.EnqueuedBy)
+		if err != nil {
+			return nil, err
+		}
+		prFacts = fetched
+	} else {
+		prFacts = []*PREvaluationFacts{legacySnapshotToPREvaluationFacts(repoID, items[0].PullRequestID, items[0].HeadOID, &in.Eligibility)}
+	}
+
+	expectedBase, _, err := s.core.GetBranchHead(ctx, tenantID, repoID, targetBranch)
+	if err != nil {
+		return nil, err
+	}
+	matchedRules, _, err := s.loadMatchedBranchRulesets(ctx, tenantID, repoID, targetRef)
+	if err != nil {
+		return nil, err
+	}
+
+	actorID := strings.TrimSpace(in.EnqueuedBy)
+	principalIDs := collectCandidatePrincipals(prFacts)
+	if actorID != "" {
+		principalIDs = append(principalIDs, actorID)
+	}
+	principals, err := s.resolvePrincipals(ctx, tenantID, repoID, principalIDs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: resolve live principal facts: %w", ErrGateUnavailable, err)
+	}
+
+	var allFailing []string
+	var allUnmet []UnmetRequirement
+	failingByPR := make(map[string][]*PREvaluationFacts)
+	headOID := strings.TrimSpace(in.HeadCommitOID)
+	for _, pf := range prFacts {
+		if pf.IsDraft {
+			return nil, &MergeAPIError{
+				HTTPStatus: 422,
+				Code:       "RULES_NOT_MET",
+				ErrorMsg:   "draft pull request cannot be enqueued",
+				Err:        ErrPolicyIneligible,
+			}
+		}
+		if headOID == "" {
+			headOID = pf.HeadCommitOID
+		}
+		evalOut := EvaluateRulesets(RulesetEvalRequest{
+			TenantID:                   tenantID,
+			RepoID:                     repoID,
+			TargetRef:                  targetRef,
+			ExpectedBaseOID:            expectedBase,
+			HeadOID:                    pf.HeadCommitOID,
+			IsQueueLand:                true,
+			SkipStatusChecksForEnqueue: true,
+			Rulesets:                   matchedRules,
+			PR:                         *pf,
+			Principals:                 principals,
+		})
+		if !evalOut.Mergeable {
+			allFailing = append(allFailing, evalOut.FailingRuleIDs...)
+			for _, rid := range evalOut.FailingRuleIDs {
+				failingByPR[rid] = append(failingByPR[rid], pf)
+			}
+			allUnmet = append(allUnmet, evalOut.UnmetRequirements...)
+		}
+	}
+	allFailing = dedupeTrimStrings(allFailing)
+	digest := ComputeEvaluatedPolicyDigest(matchedRules, expectedBase, headOID, allFailing)
+
+	var actorFact *PrincipalFact
+	if actorID != "" {
+		if pf, ok := principals[actorID]; ok {
+			actorFact = &pf
+		} else {
+			actorFact = &PrincipalFact{PrincipalID: actorID, ActorKind: "human", RepoRole: "read"}
+		}
+	}
+	var repoMeta *RepoMetadata
+	if meta, ok := s.resolveRepoMetadata(ctx, tenantID, repoID); ok {
+		repoMeta = &meta
+	}
+
+	return EvaluateBypassRequest(ctx, BypassEvalRequest{
+		TenantID:              tenantID,
+		BypassEnabled:         s.bypassEnabled,
+		Rulesets:              matchedRules,
+		PRFacts:               prFacts,
+		FailingRulesByPR:      failingByPR,
+		FailingRuleIDs:        allFailing,
+		UnmetRequirements:     allUnmet,
+		EvaluatedPolicyDigest: digest,
+		Actor:                 actorFact,
+		RepoMeta:              repoMeta,
+		TeamDir:               s.teamDir,
+		BypassRuleIDs:         in.BypassRuleIDs,
+		BypassAllFailing:      in.BypassAllFailing,
+		AcknowledgedRuleIDs:   in.AcknowledgedRuleIDs,
+		BypassReason:          in.BypassReason,
+		SubmittedDigest:       in.EvaluatedPolicyDigest,
+	})
+}
+
 func (s *Service) validateEnqueueItems(
 	policy *BranchPolicy,
 	tenantID, targetBranch string,
 	mode StackMergeMode,
 	in EnqueuePRInput,
+	bypassWaived bool,
 ) (prID, headOID, treeOID string, items []StackItem, err error) {
 	if len(in.StackItems) > 0 {
 		if err := validateStackContiguity(targetBranch, mode, in.StackItems); err != nil {
 			return "", "", "", nil, err
 		}
-		for _, item := range in.StackItems {
-			eval := s.evaluator.Evaluate(policy, tenantID, item.HeadCommitOID, item.TreeOID, item.Eligibility, nil, false)
-			if !eval.Eligible {
-				return "", "", "", nil, fmt.Errorf("%w: PR %s: %s", ErrPolicyIneligible, item.PullRequestID, eval.UnmetRequirements[0].Message)
+		if !bypassWaived {
+			for _, item := range in.StackItems {
+				eval := s.evaluator.Evaluate(policy, tenantID, item.HeadCommitOID, item.TreeOID, item.Eligibility, nil, false)
+				if !eval.Eligible {
+					return "", "", "", nil, fmt.Errorf("%w: PR %s: %s", ErrPolicyIneligible, item.PullRequestID, eval.UnmetRequirements[0].Message)
+				}
 			}
 		}
 		if mode == StackMergeModeFullStackAtomic {
@@ -613,9 +803,11 @@ func (s *Service) validateEnqueueItems(
 	if prID == "" || headOID == "" {
 		return "", "", "", nil, fmt.Errorf("%w: pull_request_id and head_commit_oid are required", ErrInvalidArgument)
 	}
-	eval := s.evaluator.Evaluate(policy, tenantID, headOID, in.TreeOID, in.Eligibility, nil, false)
-	if !eval.Eligible {
-		return "", "", "", nil, fmt.Errorf("%w: %s", ErrPolicyIneligible, eval.UnmetRequirements[0].Message)
+	if !bypassWaived {
+		eval := s.evaluator.Evaluate(policy, tenantID, headOID, in.TreeOID, in.Eligibility, nil, false)
+		if !eval.Eligible {
+			return "", "", "", nil, fmt.Errorf("%w: %s", ErrPolicyIneligible, eval.UnmetRequirements[0].Message)
+		}
 	}
 	return prID, headOID, strings.TrimSpace(in.TreeOID), nil, nil
 }
@@ -1322,18 +1514,24 @@ func (s *Service) tryAdvanceReadyHeadLocked(
 				}
 			}
 			landRes, landErr := s.DecideAndLand(ctx, DecideAndLandInput{
-				TenantID:             tenantID,
-				RepoID:               repoID,
-				PullRequestID:        head.PullRequestID,
-				StackItems:           stackItems,
-				QueueEntryID:         head.ID,
-				TargetRef:            normalizeFullBranchRef(targetBranch),
-				HeadOID:              head.HeadCommitOID,
-				ActorID:              head.EnqueuedBy,
-				IdempotencyKey:       fmt.Sprintf("%s:%s:%s:merge", tenantID, repoID, head.ID),
-				IsQueueLand:          true,
-				SpeculativeBaseOID:   batch.BaseCommitOID,
-				SpeculativeCommitOID: batch.SpeculativeCommitOID,
+				TenantID:              tenantID,
+				RepoID:                repoID,
+				PullRequestID:         head.PullRequestID,
+				StackItems:            stackItems,
+				QueueEntryID:          head.ID,
+				TargetRef:             normalizeFullBranchRef(targetBranch),
+				HeadOID:               head.HeadCommitOID,
+				ActorID:               head.EnqueuedBy,
+				IdempotencyKey:        fmt.Sprintf("%s:%s:%s:merge", tenantID, repoID, head.ID),
+				IsQueueLand:           true,
+				SpeculativeBaseOID:    batch.BaseCommitOID,
+				SpeculativeCommitOID:  batch.SpeculativeCommitOID,
+				BypassRuleIDs:         head.BypassRuleIDs,
+				BypassAllFailing:      head.BypassAllFailing,
+				AcknowledgedRuleIDs:   head.AcknowledgedRuleIDs,
+				BypassReason:          head.BypassReason,
+				EvaluatedPolicyDigest: head.BypassEvaluatedPolicyDigest,
+				BypassValidatedAtEnq:  len(head.BypassRuleIDs) > 0 || head.BypassAllFailing,
 			})
 			if landErr != nil {
 				mErr = landErr

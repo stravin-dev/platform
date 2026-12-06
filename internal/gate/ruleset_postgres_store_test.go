@@ -31,8 +31,8 @@ func TestPostgresStore_BatchParamBuilders(t *testing.T) {
 		},
 	}
 
-	ids, types, params, created, updated := buildRulesBatchParams(rs)
-	if len(ids) != 2 || len(types) != 2 || len(params) != 2 || len(created) != 2 || len(updated) != 2 {
+	ids, types, params, bypassPols, bypassActors, disallowAuth, created, updated := buildRulesBatchParams(rs)
+	if len(ids) != 2 || len(types) != 2 || len(params) != 2 || len(bypassPols) != 2 || len(bypassActors) != 2 || len(disallowAuth) != 2 || len(created) != 2 || len(updated) != 2 {
 		t.Fatalf("batch array length mismatch")
 	}
 	if params[0] != "{}" || params[1] != `{"min_approvals":2}` {

@@ -22,7 +22,8 @@ type pgTxRunner interface {
 const rulesetSelectCols = `
 	tenant_id, id, scope_type, scope_id, scope_path, name,
 	target_category, enforcement, policy_version,
-	repo_selector_json, ref_selector_json, source_branch_policy_id,
+	repo_selector_json, ref_selector_json, default_bypass_actors_json,
+	require_bypass_reason, source_branch_policy_id,
 	created_by, updated_by, created_at, updated_at`
 
 func mapRulesetPGError(err error) error {
@@ -41,12 +42,14 @@ func mapRulesetPGError(err error) error {
 func scanRuleset(row pgx.Row) (*Ruleset, error) {
 	var rs Ruleset
 	var scopeType, category, enforcement string
-	var repoSelRaw, refSelRaw []byte
+	var repoSelRaw, refSelRaw, defaultBypassRaw []byte
+	var reqBypassReason bool
 	var sourceBPID sql.NullString
 	err := row.Scan(
 		&rs.TenantID, &rs.ID, &scopeType, &rs.ScopeID, &rs.ScopePath, &rs.Name,
 		&category, &enforcement, &rs.PolicyVersion,
-		&repoSelRaw, &refSelRaw, &sourceBPID,
+		&repoSelRaw, &refSelRaw, &defaultBypassRaw,
+		&reqBypassReason, &sourceBPID,
 		&rs.CreatedBy, &rs.UpdatedBy, &rs.CreatedAt, &rs.UpdatedAt,
 	)
 	if err != nil {
@@ -58,6 +61,7 @@ func scanRuleset(row pgx.Row) (*Ruleset, error) {
 	rs.ScopeType = RulesetScopeType(scopeType)
 	rs.TargetCategory = RulesetCategory(category)
 	rs.Enforcement = RulesetEnforcement(enforcement)
+	rs.RequireBypassReason = &reqBypassReason
 	if sourceBPID.Valid {
 		rs.SourceBranchPolicyID = sourceBPID.String
 	}
@@ -67,16 +71,22 @@ func scanRuleset(row pgx.Row) (*Ruleset, error) {
 	if len(refSelRaw) > 0 {
 		_ = json.Unmarshal(refSelRaw, &rs.RefSelector)
 	}
+	if len(defaultBypassRaw) > 0 {
+		_ = json.Unmarshal(defaultBypassRaw, &rs.DefaultBypassActors)
+	}
 	rs.Rules = []RulesetRule{}
 	return &rs, nil
 }
 
 // buildRulesBatchParams extracts parallel column arrays for batched UNNEST inserts into gate.ruleset_rules.
-func buildRulesBatchParams(rs *Ruleset) (ids, ruleTypes, paramsJSON []string, createdAts, updatedAts []time.Time) {
+func buildRulesBatchParams(rs *Ruleset) (ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON []string, disallowAuthors []*bool, createdAts, updatedAts []time.Time) {
 	n := len(rs.Rules)
 	ids = make([]string, n)
 	ruleTypes = make([]string, n)
 	paramsJSON = make([]string, n)
+	bypassPolicies = make([]string, n)
+	bypassActorsJSON = make([]string, n)
+	disallowAuthors = make([]*bool, n)
 	createdAts = make([]time.Time, n)
 	updatedAts = make([]time.Time, n)
 	for i, r := range rs.Rules {
@@ -87,6 +97,19 @@ func buildRulesBatchParams(rs *Ruleset) (ids, ruleTypes, paramsJSON []string, cr
 		} else {
 			paramsJSON[i] = string(r.Params)
 		}
+		bp := r.BypassPolicy
+		if bp == "" {
+			bp = BypassPolicyInherit
+		}
+		bypassPolicies[i] = string(bp)
+		if len(r.BypassActors) == 0 {
+			bypassActorsJSON[i] = "[]"
+		} else if raw, err := json.Marshal(r.BypassActors); err == nil {
+			bypassActorsJSON[i] = string(raw)
+		} else {
+			bypassActorsJSON[i] = "[]"
+		}
+		disallowAuthors[i] = r.BypassDisallowedForAuthor
 		ca := r.CreatedAt
 		if ca.IsZero() {
 			ca = rs.CreatedAt
@@ -98,7 +121,7 @@ func buildRulesBatchParams(rs *Ruleset) (ids, ruleTypes, paramsJSON []string, cr
 		createdAts[i] = ca
 		updatedAts[i] = ua
 	}
-	return ids, ruleTypes, paramsJSON, createdAts, updatedAts
+	return ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON, disallowAuthors, createdAts, updatedAts
 }
 
 // buildMatchedRulesetsBatchParams extracts parallel column arrays for batched UNNEST inserts into gate.repo_matched_rulesets.
@@ -148,6 +171,14 @@ func (s *PostgresStore) CreateRuleset(ctx context.Context, rs *Ruleset) error {
 		return fmt.Errorf("marshal ref_selector: %w", err)
 	}
 
+	defaultBypassJSON := []byte("[]")
+	if len(rs.DefaultBypassActors) > 0 {
+		if raw, mErr := json.Marshal(rs.DefaultBypassActors); mErr == nil {
+			defaultBypassJSON = raw
+		}
+	}
+	reqBypassReason := EffectiveRequireBypassReason(rs)
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin create ruleset tx: %w", err)
@@ -158,17 +189,20 @@ func (s *PostgresStore) CreateRuleset(ctx context.Context, rs *Ruleset) error {
 		INSERT INTO gate.rulesets (
 			tenant_id, id, scope_type, scope_id, scope_path, name,
 			target_category, enforcement, policy_version,
-			repo_selector_json, ref_selector_json, source_branch_policy_id,
+			repo_selector_json, ref_selector_json, default_bypass_actors_json,
+			require_bypass_reason, source_branch_policy_id,
 			created_by, updated_by, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, $9,
-			$10::jsonb, $11::jsonb, $12,
-			$13, $14, $15, $16
+			$10::jsonb, $11::jsonb, $12::jsonb,
+			$13, $14,
+			$15, $16, $17, $18
 		)`,
 		rs.TenantID, rs.ID, string(rs.ScopeType), rs.ScopeID, rs.ScopePath, rs.Name,
 		string(rs.TargetCategory), string(rs.Enforcement), rs.PolicyVersion,
-		string(repoSelJSON), string(refSelJSON), nullableText(rs.SourceBranchPolicyID),
+		string(repoSelJSON), string(refSelJSON), string(defaultBypassJSON),
+		reqBypassReason, nullableText(rs.SourceBranchPolicyID),
 		rs.CreatedBy, rs.UpdatedBy, rs.CreatedAt, rs.UpdatedAt,
 	)
 	if err != nil {
@@ -176,13 +210,19 @@ func (s *PostgresStore) CreateRuleset(ctx context.Context, rs *Ruleset) error {
 	}
 
 	if len(rs.Rules) > 0 {
-		ids, ruleTypes, paramsJSON, createdAts, updatedAts := buildRulesBatchParams(rs)
+		ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON, disallowAuthors, createdAts, updatedAts := buildRulesBatchParams(rs)
 		_, err = tx.Exec(ctx, `
-			INSERT INTO gate.ruleset_rules (tenant_id, id, ruleset_id, rule_type, params_json, created_at, updated_at)
-			SELECT $1, u.id, $2, u.rule_type, u.params_json::jsonb, u.created_at, u.updated_at
-			FROM UNNEST($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
-				AS u(id, rule_type, params_json, created_at, updated_at)`,
-			rs.TenantID, rs.ID, ids, ruleTypes, paramsJSON, createdAts, updatedAts,
+			INSERT INTO gate.ruleset_rules (
+				tenant_id, id, ruleset_id, rule_type, params_json,
+				bypass_policy, bypass_actors_json, bypass_disallowed_for_author,
+				created_at, updated_at
+			)
+			SELECT $1, u.id, $2, u.rule_type, u.params_json::jsonb,
+			       u.bypass_policy, u.bypass_actors_json::jsonb, u.bypass_disallowed_for_author,
+			       u.created_at, u.updated_at
+			FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::timestamptz[], $10::timestamptz[])
+				AS u(id, rule_type, params_json, bypass_policy, bypass_actors_json, bypass_disallowed_for_author, created_at, updated_at)`,
+			rs.TenantID, rs.ID, ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON, disallowAuthors, createdAts, updatedAts,
 		)
 		if err != nil {
 			return fmt.Errorf("batch insert ruleset rules: %w", err)
@@ -205,6 +245,14 @@ func (s *PostgresStore) UpdateRuleset(ctx context.Context, rs *Ruleset, expected
 		return fmt.Errorf("marshal ref_selector: %w", err)
 	}
 
+	defaultBypassJSON := []byte("[]")
+	if len(rs.DefaultBypassActors) > 0 {
+		if raw, mErr := json.Marshal(rs.DefaultBypassActors); mErr == nil {
+			defaultBypassJSON = raw
+		}
+	}
+	reqBypassReason := EffectiveRequireBypassReason(rs)
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin update ruleset tx: %w", err)
@@ -219,18 +267,21 @@ func (s *PostgresStore) UpdateRuleset(ctx context.Context, rs *Ruleset, expected
 		    enforcement = $7,
 		    repo_selector_json = $8::jsonb,
 		    ref_selector_json = $9::jsonb,
-		    updated_by = $10,
-		    updated_at = $11,
+		    default_bypass_actors_json = $10::jsonb,
+		    require_bypass_reason = $11,
+		    updated_by = $12,
+		    updated_at = $13,
 		    policy_version = policy_version + 1
 		WHERE tenant_id = $1
 		  AND scope_type = $2
 		  AND scope_id = $3
 		  AND id = $4
-		  AND policy_version = $12
+		  AND policy_version = $14
 		RETURNING policy_version`,
 		rs.TenantID, string(rs.ScopeType), rs.ScopeID, rs.ID,
 		rs.Name, rs.ScopePath, string(rs.Enforcement),
 		string(repoSelJSON), string(refSelJSON),
+		string(defaultBypassJSON), reqBypassReason,
 		rs.UpdatedBy, rs.UpdatedAt, expectedVersion,
 	).Scan(&newVersion)
 	if err != nil {
@@ -262,13 +313,19 @@ func (s *PostgresStore) UpdateRuleset(ctx context.Context, rs *Ruleset, expected
 	}
 
 	if len(rs.Rules) > 0 {
-		ids, ruleTypes, paramsJSON, createdAts, updatedAts := buildRulesBatchParams(rs)
+		ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON, disallowAuthors, createdAts, updatedAts := buildRulesBatchParams(rs)
 		_, err = tx.Exec(ctx, `
-			INSERT INTO gate.ruleset_rules (tenant_id, id, ruleset_id, rule_type, params_json, created_at, updated_at)
-			SELECT $1, u.id, $2, u.rule_type, u.params_json::jsonb, u.created_at, u.updated_at
-			FROM UNNEST($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
-				AS u(id, rule_type, params_json, created_at, updated_at)`,
-			rs.TenantID, rs.ID, ids, ruleTypes, paramsJSON, createdAts, updatedAts,
+			INSERT INTO gate.ruleset_rules (
+				tenant_id, id, ruleset_id, rule_type, params_json,
+				bypass_policy, bypass_actors_json, bypass_disallowed_for_author,
+				created_at, updated_at
+			)
+			SELECT $1, u.id, $2, u.rule_type, u.params_json::jsonb,
+			       u.bypass_policy, u.bypass_actors_json::jsonb, u.bypass_disallowed_for_author,
+			       u.created_at, u.updated_at
+			FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::timestamptz[], $10::timestamptz[])
+				AS u(id, rule_type, params_json, bypass_policy, bypass_actors_json, bypass_disallowed_for_author, created_at, updated_at)`,
+			rs.TenantID, rs.ID, ids, ruleTypes, paramsJSON, bypassPolicies, bypassActorsJSON, disallowAuthors, createdAts, updatedAts,
 		)
 		if err != nil {
 			return fmt.Errorf("batch insert updated ruleset rules: %w", err)
@@ -439,7 +496,9 @@ func (s *PostgresStore) hydrateRulesBatch(ctx context.Context, tenantID string, 
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT tenant_id, id, ruleset_id, rule_type, params_json, created_at, updated_at
+		SELECT tenant_id, id, ruleset_id, rule_type, params_json,
+		       bypass_policy, bypass_actors_json, bypass_disallowed_for_author,
+		       created_at, updated_at
 		FROM gate.ruleset_rules
 		WHERE tenant_id = $1 AND ruleset_id = ANY($2)
 		ORDER BY ruleset_id ASC, created_at ASC, id ASC`,
@@ -452,13 +511,26 @@ func (s *PostgresStore) hydrateRulesBatch(ctx context.Context, tenantID string, 
 
 	for rows.Next() {
 		var r RulesetRule
-		var ruleType string
-		var paramsRaw []byte
-		if err := rows.Scan(&r.TenantID, &r.ID, &r.RulesetID, &ruleType, &paramsRaw, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		var ruleType, bypassPolicy string
+		var paramsRaw, bypassActorsRaw []byte
+		var disallowAuthor sql.NullBool
+		if err := rows.Scan(
+			&r.TenantID, &r.ID, &r.RulesetID, &ruleType, &paramsRaw,
+			&bypassPolicy, &bypassActorsRaw, &disallowAuthor,
+			&r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
 			return err
 		}
 		r.RuleType = RuleType(ruleType)
 		r.Params = json.RawMessage(paramsRaw)
+		r.BypassPolicy = BypassPolicy(bypassPolicy)
+		if len(bypassActorsRaw) > 0 {
+			_ = json.Unmarshal(bypassActorsRaw, &r.BypassActors)
+		}
+		if disallowAuthor.Valid {
+			v := disallowAuthor.Bool
+			r.BypassDisallowedForAuthor = &v
+		}
 		if parent, ok := byID[r.RulesetID]; ok {
 			parent.Rules = append(parent.Rules, r)
 		}

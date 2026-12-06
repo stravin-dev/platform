@@ -271,6 +271,7 @@ func MergeDecisionToRuleEvaluation(decision *MergeDecision, outcome *RulesetEval
 		Rulesets:     []AuditRulesetRef{},
 		RuleOutcomes: []AuditRuleOutcome{},
 	}
+	var outcomeBypassUsed, outcomeExemptUsed bool
 	if outcome != nil {
 		for _, rs := range outcome.Rulesets {
 			results.Rulesets = append(results.Rulesets, AuditRulesetRef{
@@ -291,6 +292,12 @@ func MergeDecisionToRuleEvaluation(decision *MergeDecision, outcome *RulesetEval
 						RoleAtEvaluation: a.RoleAtEvaluation,
 					})
 				}
+				if r.Result == RuleResultBypassed {
+					outcomeBypassUsed = true
+				}
+				if r.Result == RuleResultExempt {
+					outcomeExemptUsed = true
+				}
 				results.RuleOutcomes = append(results.RuleOutcomes, AuditRuleOutcome{
 					RuleID:            r.RuleID,
 					RulesetID:         rs.RulesetID,
@@ -298,6 +305,10 @@ func MergeDecisionToRuleEvaluation(decision *MergeDecision, outcome *RulesetEval
 					Result:            string(r.Result),
 					Approvers:         approvers,
 					UnmetRequirements: unmet,
+					BypassActorID:     r.BypassActorID,
+					BypassActorType:   r.BypassActorType,
+					BypassMode:        r.BypassMode,
+					BypassReason:      r.BypassReason,
 				})
 			}
 		}
@@ -316,9 +327,13 @@ func MergeDecisionToRuleEvaluation(decision *MergeDecision, outcome *RulesetEval
 		occurredAt = time.Now().UTC().Truncate(time.Microsecond)
 	}
 
+	bypassUsed := decision.BypassUsed || outcomeBypassUsed || enforced == AuditEnforcedBypassed
+	exemptUsed := decision.ExemptUsed || outcomeExemptUsed || enforced == AuditEnforcedExempt
+
 	return &RuleEvaluationRecord{
 		TenantID:              decision.TenantID,
 		ID:                    eventID,
+		OrgID:                 decision.OrgID,
 		RepoID:                decision.RepoID,
 		TargetCategory:        RulesetCategoryBranch,
 		TargetRef:             decision.TargetRef,
@@ -330,11 +345,14 @@ func MergeDecisionToRuleEvaluation(decision *MergeDecision, outcome *RulesetEval
 		HeadCommitOID:         decision.EvaluatedHeadOID,
 		MergedCommitOID:       decision.MergedCommitOID,
 		ActorID:               decision.ActorID,
-		ActorKind:             AuditActorHuman,
+		ActorKind:             NormalizeActorKind(decision.ActorKind),
+		PRAuthorID:            decision.PRAuthorID,
+		PRInitiatorID:         decision.PRInitiatorID,
+		LastPusherID:          decision.LastPusherID,
 		EnforcedResult:        enforced,
 		ShadowResult:          shadow,
-		BypassUsed:            enforced == AuditEnforcedBypassed,
-		ExemptUsed:            enforced == AuditEnforcedExempt,
+		BypassUsed:            bypassUsed,
+		ExemptUsed:            exemptUsed,
 		EvaluatedPolicyDigest: decision.EvaluatedPolicyDigest,
 		RulesetResultsJSON:    json.RawMessage(rawResults),
 		ChainPartition:        ChainPartitionForEventID(eventID),
