@@ -134,6 +134,7 @@ var (
 	ErrForbidden             = errors.New("review: forbidden")
 	ErrConflict              = errors.New("review: resource already exists")
 	ErrPolicyBlocked         = errors.New("review: blocked by branch protection policy")
+	ErrPolicyScopeRequired   = errors.New("review: policy scope admin permission required")
 	ErrSelfApprovalForbidden = errors.New("review: pull request author or initiator cannot approve their own pull request")
 	ErrHeadOIDMismatch       = errors.New("review: pull request head_commit_oid does not match requested head_oid")
 )

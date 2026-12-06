@@ -47,7 +47,25 @@ ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS dismissed_at TIMESTAMPTZ;
 ALTER TABLE review.reviews ADD COLUMN IF NOT EXISTS dismissal_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS last_pusher_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS initiator_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS review_state_rev BIGINT NOT NULL DEFAULT 1;`
+ALTER TABLE review.pull_requests ADD COLUMN IF NOT EXISTS review_state_rev BIGINT NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS review.org_property_definitions (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    org_path TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    allowed_values TEXT[] NOT NULL DEFAULT '{}',
+    required BOOLEAN NOT NULL DEFAULT FALSE,
+    editor_min_role TEXT NOT NULL DEFAULT 'admin',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_org_property_definitions_tenant_org_name
+    ON review.org_property_definitions (tenant_id, org_id, name);
+CREATE INDEX IF NOT EXISTS idx_org_property_definitions_tenant_org
+    ON review.org_property_definitions (tenant_id, org_id);
+ALTER TABLE review.repositories ADD COLUMN IF NOT EXISTS custom_properties_json JSONB NOT NULL DEFAULT '{}'::jsonb;`
 	if _, err := s.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure review schema: %w", err)
 	}
@@ -901,19 +919,20 @@ func (s *PostgresStore) GetCommitSignaturesByCommits(ctx context.Context, tenant
 
 const repoSelectColumns = `
 	tenant_id, id, owner_type, owner_slug, name, core_tenant_id, core_repo_id, description, topics,
-	license_spdx, homepage_url, visibility, default_branch, languages_json, COALESCE(settings_json, '{}'::jsonb),
+	license_spdx, homepage_url, visibility, default_branch, languages_json,
+	COALESCE(settings_json, '{}'::jsonb), COALESCE(custom_properties_json, '{}'::jsonb),
 	latest_release_tag, latest_release_published_at, release_count,
 	star_count, watch_count, open_pr_count, ci_status, updated_at, created_at`
 
 func scanRepository(row pgx.Row) (*Repository, error) {
 	var r Repository
 	var ownerType, visibility, ciStatus string
-	var langsRaw, settingsRaw []byte
+	var langsRaw, settingsRaw, propsRaw []byte
 	var relPublishedAt sql.NullTime
 
 	err := row.Scan(
 		&r.TenantID, &r.ID, &ownerType, &r.OwnerSlug, &r.Name, &r.CoreTenantID, &r.CoreRepoID, &r.Description, &r.Topics,
-		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw, &settingsRaw,
+		&r.LicenseSPDX, &r.HomepageURL, &visibility, &r.DefaultBranch, &langsRaw, &settingsRaw, &propsRaw,
 		&r.LatestReleaseTag, &relPublishedAt, &r.ReleaseCount,
 		&r.StarCount, &r.WatchCount, &r.OpenPRCount, &ciStatus, &r.UpdatedAt, &r.CreatedAt,
 	)
@@ -944,7 +963,20 @@ func scanRepository(row pgx.Row) (*Repository, error) {
 			r.Settings = parsed
 		}
 	}
+	if len(propsRaw) > 0 {
+		var parsed map[string]string
+		if err := json.Unmarshal(propsRaw, &parsed); err == nil && len(parsed) > 0 {
+			r.CustomProperties = parsed
+		}
+	}
 	return &r, nil
+}
+
+func marshalStringMapJSON(m map[string]string) ([]byte, error) {
+	if len(m) == 0 {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(m)
 }
 
 func nonNilStringSlice(in []string) []string {
@@ -1064,17 +1096,20 @@ func (s *PostgresStore) UpdateRepository(ctx context.Context, tenantID, oldOwner
 	topics := nonNilStringSlice(r.Topics)
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE review.repositories
-		SET name = $4,
-		    description = $5,
-		    topics = $6,
-		    homepage_url = $7,
-		    visibility = $8,
-		    default_branch = $9,
-		    settings_json = $10::jsonb,
-		    updated_at = $11
+		SET owner_type = $4,
+		    owner_slug = $5,
+		    name = $6,
+		    description = $7,
+		    topics = $8,
+		    homepage_url = $9,
+		    visibility = $10,
+		    default_branch = $11,
+		    settings_json = $12::jsonb,
+		    updated_at = $13
 		WHERE tenant_id = $1 AND owner_slug = $2 AND name = $3`,
 		tenantID, strings.ToLower(oldOwnerSlug), strings.ToLower(oldName),
-		strings.ToLower(r.Name), r.Description, topics, r.HomepageURL,
+		string(r.OwnerType), strings.ToLower(r.OwnerSlug), strings.ToLower(r.Name),
+		r.Description, topics, r.HomepageURL,
 		string(r.Visibility), r.DefaultBranch, string(settingsRaw), r.UpdatedAt,
 	)
 	if err != nil {
@@ -1276,6 +1311,144 @@ func (s *PostgresStore) UpdateRepositoryLanguages(ctx context.Context, tenantID,
 	)
 	if err != nil {
 		return fmt.Errorf("update repository languages: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+const orgPropDefSelectColumns = `
+	tenant_id, id, org_id, org_path, name, allowed_values, required, editor_min_role, created_at, updated_at`
+
+func scanOrgPropertyDefinition(row pgx.Row) (*OrgPropertyDefinition, error) {
+	var d OrgPropertyDefinition
+	err := row.Scan(
+		&d.TenantID, &d.ID, &d.OrgID, &d.OrgPath, &d.Name,
+		&d.AllowedValues, &d.Required, &d.EditorMinRole, &d.CreatedAt, &d.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if d.AllowedValues == nil {
+		d.AllowedValues = []string{}
+	}
+	return &d, nil
+}
+
+func (s *PostgresStore) CreateOrgPropertyDefinition(ctx context.Context, def *OrgPropertyDefinition) error {
+	allowed := nonNilStringSlice(def.AllowedValues)
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO review.org_property_definitions (
+			tenant_id, id, org_id, org_path, name, allowed_values, required, editor_min_role, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+		)
+		ON CONFLICT (tenant_id, org_id, name) DO NOTHING`,
+		def.TenantID, def.ID, def.OrgID, def.OrgPath, strings.ToLower(def.Name),
+		allowed, def.Required, def.EditorMinRole, def.CreatedAt, def.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create org property definition: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: property %q already exists on org %q", ErrConflict, strings.ToLower(def.Name), def.OrgID)
+	}
+	return nil
+}
+
+func (s *PostgresStore) GetOrgPropertyDefinition(ctx context.Context, tenantID, orgID, name string) (*OrgPropertyDefinition, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+orgPropDefSelectColumns+`
+		FROM review.org_property_definitions
+		WHERE tenant_id = $1 AND org_id = $2 AND name = $3`,
+		tenantID, orgID, strings.ToLower(strings.TrimSpace(name)),
+	)
+	return scanOrgPropertyDefinition(row)
+}
+
+func (s *PostgresStore) ListOrgPropertyDefinitions(ctx context.Context, tenantID string, orgIDs []string) ([]*OrgPropertyDefinition, error) {
+	if len(orgIDs) == 0 {
+		return []*OrgPropertyDefinition{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+orgPropDefSelectColumns+`
+		FROM review.org_property_definitions
+		WHERE tenant_id = $1 AND org_id = ANY($2)
+		ORDER BY org_id ASC, name ASC`,
+		tenantID, nonNilStringSlice(orgIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list org property definitions: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]*OrgPropertyDefinition, 0)
+	for rows.Next() {
+		d, scanErr := scanOrgPropertyDefinition(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) UpdateOrgPropertyDefinition(ctx context.Context, def *OrgPropertyDefinition) error {
+	allowed := nonNilStringSlice(def.AllowedValues)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE review.org_property_definitions
+		SET allowed_values = $4,
+		    required = $5,
+		    editor_min_role = $6,
+		    updated_at = $7
+		WHERE tenant_id = $1 AND org_id = $2 AND name = $3`,
+		def.TenantID, def.OrgID, strings.ToLower(def.Name),
+		allowed, def.Required, def.EditorMinRole, def.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("update org property definition: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) DeleteOrgPropertyDefinition(ctx context.Context, tenantID, orgID, name string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM review.org_property_definitions
+		WHERE tenant_id = $1 AND org_id = $2 AND name = $3`,
+		tenantID, orgID, strings.ToLower(strings.TrimSpace(name)),
+	)
+	if err != nil {
+		return fmt.Errorf("delete org property definition: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpdateRepositoryCustomProperties(ctx context.Context, tenantID, ownerSlug, name string, props map[string]string, updatedAt time.Time) error {
+	raw, err := marshalStringMapJSON(props)
+	if err != nil {
+		return fmt.Errorf("marshal custom_properties_json: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE review.repositories
+		SET custom_properties_json = $4::jsonb,
+		    updated_at = $5
+		WHERE tenant_id = $1 AND owner_slug = $2 AND name = $3`,
+		tenantID, strings.ToLower(ownerSlug), strings.ToLower(name),
+		string(raw), updatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("update repository custom properties: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
