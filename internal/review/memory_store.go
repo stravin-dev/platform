@@ -323,6 +323,26 @@ func (m *MemoryStore) ListByStack(_ context.Context, tenantID, stackID string) (
 	return out, nil
 }
 
+func (m *MemoryStore) GetPullRequestsByIDs(_ context.Context, tenantID string, prIDs []string) ([]*PullRequest, error) {
+	if len(prIDs) == 0 {
+		return []*PullRequest{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	seen := make(map[string]struct{}, len(prIDs))
+	out := make([]*PullRequest, 0, len(prIDs))
+	for _, id := range prIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if pr, ok := m.prs[tenantKey{tenantID: tenantID, id: id}]; ok {
+			out = append(out, clonePR(pr))
+		}
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) UpdatePullRequest(_ context.Context, pr *PullRequest) error {
 	if pr == nil || pr.TenantID == "" || pr.ID == "" {
 		return fmt.Errorf("%w: tenant_id and id are required", ErrInvalidArgument)
@@ -330,11 +350,35 @@ func (m *MemoryStore) UpdatePullRequest(_ context.Context, pr *PullRequest) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := tenantKey{tenantID: pr.TenantID, id: pr.ID}
-	if _, ok := m.prs[k]; !ok {
+	existing, ok := m.prs[k]
+	if !ok {
 		return ErrNotFound
 	}
-	m.prs[k] = clonePR(pr)
+	updated := clonePR(pr)
+	updated.ReviewStateRev = existing.ReviewStateRev
+	m.prs[k] = updated
 	return nil
+}
+
+func (m *MemoryStore) IncrementReviewStateRev(_ context.Context, tenantID, prID string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	pr, ok := m.prs[k]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	pr.ReviewStateRev++
+	return pr.ReviewStateRev, nil
+}
+
+func cloneReview(r *Review) *Review {
+	cp := *r
+	if r.DismissedAt != nil {
+		t := *r.DismissedAt
+		cp.DismissedAt = &t
+	}
+	return &cp
 }
 
 func (m *MemoryStore) CreateReview(_ context.Context, rev *Review) error {
@@ -347,9 +391,20 @@ func (m *MemoryStore) CreateReview(_ context.Context, rev *Review) error {
 	if _, ok := m.prs[k]; !ok {
 		return ErrNotFound
 	}
-	cp := *rev
-	m.reviews[k] = append(m.reviews[k], &cp)
+	m.reviews[k] = append(m.reviews[k], cloneReview(rev))
 	return nil
+}
+
+func (m *MemoryStore) GetReview(_ context.Context, tenantID, prID, reviewID string) (*Review, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	for _, r := range m.reviews[k] {
+		if r.ID == reviewID {
+			return cloneReview(r), nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*Review, error) {
@@ -359,10 +414,46 @@ func (m *MemoryStore) ListReviews(_ context.Context, tenantID, prID string) ([]*
 	list := m.reviews[k]
 	out := make([]*Review, len(list))
 	for i, r := range list {
-		cp := *r
-		out[i] = &cp
+		out[i] = cloneReview(r)
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) ListReviewsByPRIDs(_ context.Context, tenantID string, prIDs []string) (map[string][]*Review, error) {
+	out := make(map[string][]*Review, len(prIDs))
+	if len(prIDs) == 0 {
+		return out, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, prID := range prIDs {
+		if _, seen := out[prID]; seen {
+			continue
+		}
+		list := m.reviews[tenantKey{tenantID: tenantID, id: prID}]
+		cloned := make([]*Review, len(list))
+		for i, r := range list {
+			cloned[i] = cloneReview(r)
+		}
+		out[prID] = cloned
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) DismissReview(_ context.Context, tenantID, prID, reviewID, dismissedBy, reason string, dismissedAt time.Time) (*Review, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenantKey{tenantID: tenantID, id: prID}
+	for _, r := range m.reviews[k] {
+		if r.ID == reviewID {
+			t := dismissedAt
+			r.DismissedBy = dismissedBy
+			r.DismissedAt = &t
+			r.DismissalReason = reason
+			return cloneReview(r), nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 func cloneInlineComment(c *InlineComment) *InlineComment {
@@ -457,6 +548,27 @@ func (m *MemoryStore) ListInlineComments(_ context.Context, tenantID, prID strin
 	return out, nil
 }
 
+func (m *MemoryStore) ListInlineCommentsByPRIDs(_ context.Context, tenantID string, prIDs []string) (map[string][]*InlineComment, error) {
+	out := make(map[string][]*InlineComment, len(prIDs))
+	if len(prIDs) == 0 {
+		return out, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, prID := range prIDs {
+		if _, seen := out[prID]; seen {
+			continue
+		}
+		list := m.comments[tenantKey{tenantID: tenantID, id: prID}]
+		cloned := make([]*InlineComment, len(list))
+		for i, c := range list {
+			cloned[i] = cloneInlineComment(c)
+		}
+		out[prID] = cloned
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) SetThreadResolved(_ context.Context, tenantID, prID, threadID string, resolved bool, resolvedBy string, resolvedAt *time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -523,6 +635,22 @@ func (m *MemoryStore) GetCommitSignature(_ context.Context, tenantID, repoID, co
 	}
 	cp := *sig
 	return &cp, nil
+}
+
+func (m *MemoryStore) GetCommitSignaturesByCommits(_ context.Context, tenantID string, keys []CommitSignatureKey) (map[CommitSignatureKey]*CommitSignature, error) {
+	out := make(map[CommitSignatureKey]*CommitSignature, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, k := range keys {
+		if sig, ok := m.signatures[sigKey{tenantID: tenantID, repoID: k.RepoID, commitOID: k.CommitOID}]; ok {
+			cp := *sig
+			out[k] = &cp
+		}
+	}
+	return out, nil
 }
 
 func (m *MemoryStore) UpsertRepository(_ context.Context, repo *Repository) error {

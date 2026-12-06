@@ -73,6 +73,31 @@ const (
 	ReviewerKindTeam ReviewerKind = "team"
 )
 
+// ActorKind identifies the principal type performing a PR or review action (ADR-0007).
+type ActorKind string
+
+const (
+	ActorKindHuman   ActorKind = "human"
+	ActorKindAgent   ActorKind = "agent"
+	ActorKindApp     ActorKind = "app"
+	ActorKindService ActorKind = "service"
+)
+
+// NormalizeActorKind validates and canonicalizes an ActorKind value.
+// Empty input defaults to ActorKindHuman.
+func NormalizeActorKind(raw string) (ActorKind, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ActorKindHuman, true
+	}
+	switch ActorKind(trimmed) {
+	case ActorKindHuman, ActorKindAgent, ActorKindApp, ActorKindService:
+		return ActorKind(trimmed), true
+	default:
+		return "", false
+	}
+}
+
 // PRReviewer represents a requested reviewer (user or team) on a pull request.
 type PRReviewer struct {
 	Kind        ReviewerKind `json:"kind"`
@@ -99,16 +124,18 @@ type RepoLabel struct {
 
 // Sentinel domain errors.
 var (
-	ErrNotFound         = errors.New("review: resource not found")
-	ErrInvalidArgument  = errors.New("review: invalid argument")
-	ErrInvalidState     = errors.New("review: invalid state transition")
-	ErrStackCycle       = errors.New("review: cyclic stacked pull request branch dependency")
-	ErrStackNeedsRebase = errors.New("review: stacked pull request needs rebase before merge")
-	ErrTenantMismatch   = errors.New("review: tenant mismatch")
-	ErrUnauthorized     = errors.New("review: unauthorized")
-	ErrForbidden        = errors.New("review: forbidden")
-	ErrConflict         = errors.New("review: resource already exists")
-	ErrPolicyBlocked    = errors.New("review: blocked by branch protection policy")
+	ErrNotFound              = errors.New("review: resource not found")
+	ErrInvalidArgument       = errors.New("review: invalid argument")
+	ErrInvalidState          = errors.New("review: invalid state transition")
+	ErrStackCycle            = errors.New("review: cyclic stacked pull request branch dependency")
+	ErrStackNeedsRebase      = errors.New("review: stacked pull request needs rebase before merge")
+	ErrTenantMismatch        = errors.New("review: tenant mismatch")
+	ErrUnauthorized          = errors.New("review: unauthorized")
+	ErrForbidden             = errors.New("review: forbidden")
+	ErrConflict              = errors.New("review: resource already exists")
+	ErrPolicyBlocked         = errors.New("review: blocked by branch protection policy")
+	ErrSelfApprovalForbidden = errors.New("review: pull request author or initiator cannot approve their own pull request")
+	ErrHeadOIDMismatch       = errors.New("review: pull request head_commit_oid does not match requested head_oid")
 )
 
 // PullRequest is the core domain entity for a Stravin pull request.
@@ -121,6 +148,9 @@ type PullRequest struct {
 	Description         string          `json:"description"`
 	AuthorID            string          `json:"author_id"`
 	AuthorUsername      string          `json:"author_username,omitempty"`
+	InitiatorID         string          `json:"initiator_id,omitempty"`
+	LastPusherID        string          `json:"last_pusher_id,omitempty"`
+	ReviewStateRev      int64           `json:"review_state_rev"`
 	SourceBranch        string          `json:"source_branch"`
 	TargetBranch        string          `json:"target_branch"`
 	HeadCommitOID       string          `json:"head_commit_oid"`
@@ -160,7 +190,18 @@ type Review struct {
 	ReviewerUsername string         `json:"reviewer_username,omitempty"`
 	Decision         ReviewDecision `json:"decision"`
 	Summary          string         `json:"summary"`
+	CommitOID        string         `json:"commit_oid,omitempty"`
+	TreeOID          string         `json:"tree_oid,omitempty"`
+	ActorKind        ActorKind      `json:"actor_kind,omitempty"`
+	DismissedBy      string         `json:"dismissed_by,omitempty"`
+	DismissedAt      *time.Time     `json:"dismissed_at,omitempty"`
+	DismissalReason  string         `json:"dismissal_reason,omitempty"`
 	CreatedAt        time.Time      `json:"created_at"`
+}
+
+// IsDismissed reports whether the review has been manually dismissed.
+func (r *Review) IsDismissed() bool {
+	return r != nil && (r.DismissedAt != nil || strings.TrimSpace(r.DismissedBy) != "")
 }
 
 // InlineComment represents a PR comment: either an inline diff thread comment
