@@ -2609,18 +2609,18 @@ export function RepoOverviewPage({
                     />
                   ))}
                 </div>
-                <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                <ul className="space-y-1.5 text-xs">
                   {languages.map((lang) => (
-                    <li key={lang.name} className="flex items-center justify-between gap-1.5">
-                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-text-primary">
+                    <li key={lang.name} className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-text-primary">
                         <span
                           aria-hidden="true"
-                          className="h-2 w-2 shrink-0 rounded-full"
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: languageColor(lang.name) }}
                         />
-                        <span className="truncate">{lang.name}</span>
+                        {lang.name}
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] text-text-muted">
+                      <span className="shrink-0 font-mono text-text-muted">
                         {lang.percentage.toFixed(1)}%
                       </span>
                     </li>

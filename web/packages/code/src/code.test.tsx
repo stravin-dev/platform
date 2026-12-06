@@ -3168,6 +3168,42 @@ describe("File viewer Outline/Symbols panel & blob rail removal (#229)", () => {
     expect(screen.getByTestId("repo-overview-layout").className).not.toContain("260px");
   });
 
+  it("renders Languages card as a single-column justify-between list without truncation (#410)", async () => {
+    const markdownOverview = {
+      ...SAMPLE_OVERVIEW,
+      languages: [
+        { name: "Markdown", bytes: 12000, percentage: 100.0 },
+        { name: "TypeScript", bytes: 0, percentage: 0.0 },
+      ],
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/overview")) return jsonResponse(markdownOverview);
+      if (url.includes("/readme")) return jsonResponse(SAMPLE_README);
+      return jsonResponse({});
+    });
+    const client = new StravinApiClient({ fetchImpl });
+
+    render(
+      <RepoOverviewPage org="stravin-dev" repo="core" initialMode="tree" client={client} />,
+    );
+
+    const heading = await screen.findByRole("heading", { name: "Languages" });
+    const card = heading.closest("section");
+    expect(card).not.toBeNull();
+
+    const list = within(card!).getByRole("list");
+    expect(list.className).toContain("space-y-1.5");
+    expect(list.className).not.toContain("grid-cols-2");
+
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]!.className).toContain("justify-between");
+    expect(within(items[0]!).getByText("Markdown")).toBeInTheDocument();
+    expect(within(items[0]!).getByText("100.0%")).toBeInTheDocument();
+    expect(items[0]!.querySelector(".truncate")).toBeNull();
+  });
+
   it("renders Outline toggle and indented Outline panel for Markdown files and navigates on heading click", async () => {
     const mdBlob: RepoBlobResponse = {
       ...BASE_TEST_BLOB,

@@ -79,7 +79,7 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
     label: "Access",
     items: [
       { id: "emails", label: "Emails" },
-      { id: "password-auth", label: "Password and authentication" },
+      { id: "password-auth", label: "Password & security" },
       { id: "sessions", label: "Sessions" },
       { id: "ssh-gpg", label: "SSH and GPG keys" },
       { id: "credentials", label: "Credentials" },
