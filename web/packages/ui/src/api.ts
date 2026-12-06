@@ -721,6 +721,172 @@ export interface GateMergeResult {
   reused_speculative?: boolean;
 }
 
+// --- Rule Insights Compliance Audit Types (ADR-0007 §4, UI §4) ---
+
+export type AuditEventKind =
+  | "pr_merge"
+  | "queue_land"
+  | "direct_push"
+  | "tag_push"
+  | "ref_delete"
+  | "web_commit"
+  | "push_rejected";
+
+export type AuditActorKind = "human" | "agent" | "app" | "service";
+
+export type AuditEnforcedResult = "PASSED" | "FAILED" | "BYPASSED" | "EXEMPT" | "DEFERRED";
+
+export interface EnrichedAuditRulesetRef {
+  ruleset_id: string;
+  policy_version: number;
+  enforcement: RulesetEnforcement;
+  name?: string;
+  scope_type?: RulesetScopeType;
+  scope_id?: string;
+  snapshot?: Record<string, unknown>;
+}
+
+export interface AuditApprover {
+  actor_id: string;
+  actor_kind: AuditActorKind;
+  role_at_evaluation: string;
+}
+
+export interface AuditCheckOutcome {
+  check_name: string;
+  app_id?: string;
+  conclusion: string;
+  workflow_path?: string;
+  workflow_source?: string;
+  runner_pool_class?: string;
+}
+
+export interface AuditRuleOutcome {
+  rule_id: string;
+  ruleset_id?: string;
+  rule_type?: string;
+  result: string;
+  approvers?: AuditApprover[];
+  checks?: AuditCheckOutcome[];
+  unmet_requirements?: string[];
+  bypass_actor_id?: string;
+  bypass_actor_type?: string;
+  bypass_mode?: string;
+  bypass_reason?: string;
+}
+
+export interface RuleInsightEntry {
+  id: string;
+  tenant_id: string;
+  org_id: string;
+  repo_id: string;
+  target_category: RulesetCategory;
+  target_ref: string;
+  event_kind: AuditEventKind;
+  decision_id: string;
+  source: "gate" | "core";
+  pull_request_id?: string;
+  pr_number?: number;
+  base_commit_oid?: string;
+  head_commit_oid?: string;
+  merged_commit_oid?: string;
+  actor_id: string;
+  actor_kind: AuditActorKind;
+  pr_author_id?: string;
+  pr_initiator_id?: string;
+  last_pusher_id?: string;
+  enforced_result: AuditEnforcedResult;
+  shadow_result: ShadowResult;
+  bypass_used: boolean;
+  exempt_used: boolean;
+  evaluated_policy_digest?: string;
+  policy_digest_short?: string;
+  rulesets: EnrichedAuditRulesetRef[];
+  rule_outcomes: AuditRuleOutcome[];
+  bundle_sha256?: string[];
+  deferred_rule_ids?: string[];
+  coalesced_count?: number;
+  codeowners_file_changed?: boolean;
+  chain_partition: number;
+  chain_seq: number;
+  prev_event_hash: string;
+  event_hash: string;
+  trace_id?: string;
+  occurred_at: string;
+}
+
+export interface RulesetAuditLogEntry {
+  tenant_id: string;
+  id: string;
+  action: string;
+  actor_id: string;
+  actor_kind: AuditActorKind;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  ruleset_id: string;
+  before_json?: Record<string, unknown>;
+  after_json?: Record<string, unknown>;
+  policy_version: number;
+  bundle_sha256?: string;
+  chain_seq: number;
+  prev_event_hash: string;
+  event_hash: string;
+  trace_id?: string;
+  occurred_at: string;
+}
+
+export interface ChainVerificationStatus {
+  status: "verified" | "failed" | "unverified";
+  verified: boolean;
+  last_verified_at?: string;
+  checkpoint_id?: string;
+  merkle_root?: string;
+  chains_total: number;
+  chains_verified: number;
+  failure_reason?: string;
+}
+
+export interface RuleInsightsResponse {
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  view: "evaluations" | "config_changes";
+  entries: RuleInsightEntry[];
+  config_changes?: RulesetAuditLogEntry[];
+  next_cursor?: string;
+  verification: ChainVerificationStatus;
+  generated_at: string;
+}
+
+export interface RuleInsightsFilter {
+  view?: "evaluations" | "config_changes";
+  category?: RulesetCategory | "";
+  ref?: string;
+  event_kind?: AuditEventKind | "";
+  enforced_result?: AuditEnforcedResult | "";
+  shadow_result?: ShadowResult | "";
+  ruleset_id?: string;
+  bypass_used?: boolean;
+  exempt_used?: boolean;
+  actor?: string;
+  actor_kind?: AuditActorKind | "";
+  q?: string;
+  since?: string;
+  until?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export type RuleInsightsExportFormat = "csv" | "json";
+
+export interface RuleInsightsExportResult {
+  content: string;
+  contentType: string;
+  filename: string;
+  verificationStatus: string;
+  checkpointId: string;
+  verifiedAt: string;
+}
+
 // --- Webhooks & DLQ Types ---
 
 export interface WebhookEndpoint {
@@ -2197,6 +2363,82 @@ export class StravinApiClient {
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       signal: options?.signal,
     });
+  }
+
+  private buildRuleInsightsQuery(filter?: RuleInsightsFilter): string {
+    if (!filter) return "";
+    const params = new URLSearchParams();
+    if (filter.view) params.set("view", filter.view);
+    if (filter.category) params.set("category", filter.category);
+    if (filter.ref) params.set("ref", filter.ref);
+    if (filter.event_kind) params.set("event_kind", filter.event_kind);
+    if (filter.enforced_result) params.set("enforced_result", filter.enforced_result);
+    if (filter.shadow_result) params.set("shadow_result", filter.shadow_result);
+    if (filter.ruleset_id) params.set("ruleset_id", filter.ruleset_id);
+    if (filter.bypass_used !== undefined) params.set("bypass_used", String(filter.bypass_used));
+    if (filter.exempt_used !== undefined) params.set("exempt_used", String(filter.exempt_used));
+    if (filter.actor) params.set("actor", filter.actor);
+    if (filter.actor_kind) params.set("actor_kind", filter.actor_kind);
+    if (filter.q) params.set("q", filter.q);
+    if (filter.since) params.set("since", filter.since);
+    if (filter.until) params.set("until", filter.until);
+    if (filter.cursor) params.set("cursor", filter.cursor);
+    if (filter.limit !== undefined) params.set("limit", String(filter.limit));
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  }
+
+  getRuleInsights(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    filter?: RuleInsightsFilter,
+    signal?: AbortSignal,
+  ): Promise<RuleInsightsResponse> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    const qs = this.buildRuleInsightsQuery(filter);
+    return this.request<RuleInsightsResponse>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rule-insights${qs}`,
+      { signal },
+    );
+  }
+
+  async exportRuleInsights(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    format: RuleInsightsExportFormat,
+    filter?: RuleInsightsFilter,
+    signal?: AbortSignal,
+  ): Promise<RuleInsightsExportResult> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    const params = new URLSearchParams(this.buildRuleInsightsQuery(filter).replace(/^\?/, ""));
+    params.set("format", format);
+    const url = `${this.baseUrl}/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rule-insights/export?${params.toString()}`;
+    const res = await this.fetchImpl(url, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: format === "csv" ? "text/csv" : "application/json" },
+      signal,
+    });
+    const content = await res.text();
+    if (!res.ok) {
+      let errMsg = `Export failed with status ${res.status}`;
+      try {
+        const parsed = JSON.parse(content) as { error?: string };
+        if (parsed.error) errMsg = parsed.error;
+      } catch {
+        if (content.trim()) errMsg = content.trim();
+      }
+      throw new ApiError(res.status, errMsg);
+    }
+    const safeScope = scopeId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    return {
+      content,
+      contentType: res.headers.get("content-type") ?? (format === "csv" ? "text/csv" : "application/json"),
+      filename: `rule-insights-${safeScope}.${format}`,
+      verificationStatus: res.headers.get("x-stravin-audit-verification-status") ?? "",
+      checkpointId: res.headers.get("x-stravin-audit-checkpoint-id") ?? "",
+      verifiedAt: res.headers.get("x-stravin-audit-verified-at") ?? "",
+    };
   }
 
   // --- Webhooks & DLQ ---

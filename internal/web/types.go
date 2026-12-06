@@ -97,6 +97,12 @@ type AuthClient interface {
 	CheckPermission(ctx context.Context, tenantID, principalID, repoID string, minimumRole auth.Role) (bool, error)
 }
 
+// AuditViewChecker optionally checks server-side audit:view authorization (ADR-0007 §4, platform-auth.md §4.10)
+// so auditors with audit:view team bindings can access Rule Insights without Settings/admin write access.
+type AuditViewChecker interface {
+	CheckAuditView(ctx context.Context, tenantID, principalID, scopeType, scopeID string) (bool, error)
+}
+
 // BlobFetcher abstracts bounded Git blob retrieval from Stravin Core GitData.GetBlob.
 type BlobFetcher interface {
 	GetBlob(ctx context.Context, tenantID, repoID, blobOID string, maxBytes uint64) ([]byte, error)

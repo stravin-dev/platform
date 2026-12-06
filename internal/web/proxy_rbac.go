@@ -286,6 +286,47 @@ func (h *Handler) handleGateMergeProxy(w http.ResponseWriter, r *http.Request) {
 	h.serveBodyRepoProxy(w, r, h.gateProxy, auth.RoleMaintainer, false)
 }
 
+func (h *Handler) canViewAudit(ctx context.Context, tenantID string, sess *VerifiedSession, scopeType, scopeID string) bool {
+	scopeID = strings.TrimSpace(scopeID)
+	if scopeID == "" || sess == nil || h.authClient == nil {
+		return false
+	}
+	if checker, ok := h.authClient.(AuditViewChecker); ok {
+		allowed, err := checker.CheckAuditView(ctx, tenantID, sess.UserID, scopeType, scopeID)
+		if err == nil {
+			return allowed
+		}
+		return false
+	}
+	allowed, err := h.authClient.CheckPermission(ctx, tenantID, sess.UserID, scopeID, auth.RoleAdmin)
+	return err == nil && allowed
+}
+
+func (h *Handler) handleGateRuleInsightsProxy(scopeType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.gateProxy == nil {
+			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+			return
+		}
+		sess, err := h.authenticateRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+			return
+		}
+		var scopeID string
+		if scopeType == "org" {
+			scopeID = strings.TrimSpace(r.PathValue("org_id"))
+		} else {
+			scopeID = strings.TrimSpace(r.PathValue("repo_id"))
+		}
+		if scopeID == "" || !h.canViewAudit(r.Context(), sess.TenantID, sess, scopeType, scopeID) {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		h.gateProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+	}
+}
+
 func (h *Handler) handleGateEnqueueProxy(w http.ResponseWriter, r *http.Request) {
 	if h.gateProxy == nil {
 		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())

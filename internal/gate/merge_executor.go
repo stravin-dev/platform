@@ -148,11 +148,12 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 		Role  string `json:"role"`
 	}
 	type wirePrincipalFact struct {
-		PrincipalID string             `json:"principal_id"`
-		ActorKind   string             `json:"actor_kind"`
-		RepoRole    string             `json:"repo_role"`
-		TeamIDs     []string           `json:"team_ids"`
-		OrgRoles    []wireOrgScopeRole `json:"org_roles"`
+		PrincipalID     string             `json:"principal_id"`
+		ActorKind       string             `json:"actor_kind"`
+		RepoRole        string             `json:"repo_role"`
+		TeamIDs         []string           `json:"team_ids"`
+		OrgRoles        []wireOrgScopeRole `json:"org_roles"`
+		AuditViewScopes []string           `json:"audit_view_scopes"`
 	}
 	var body struct {
 		Principals []wirePrincipalFact `json:"principals"`
@@ -172,11 +173,12 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 			}
 		}
 		out[pid] = PrincipalFact{
-			PrincipalID: pid,
-			ActorKind:   wp.ActorKind,
-			RepoRole:    wp.RepoRole,
-			TeamIDs:     wp.TeamIDs,
-			OrgRoles:    orgRoles,
+			PrincipalID:     pid,
+			ActorKind:       wp.ActorKind,
+			RepoRole:        wp.RepoRole,
+			TeamIDs:         wp.TeamIDs,
+			OrgRoles:        orgRoles,
+			AuditViewScopes: wp.AuditViewScopes,
 		}
 	}
 	return out, nil

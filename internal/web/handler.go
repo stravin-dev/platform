@@ -375,6 +375,10 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("PUT /api/v1/gate/repos/{repo_id}/policies", h.handleGateRepoProxy(auth.RoleAdmin))
 	mux.HandleFunc("POST /api/v1/gate/policies/evaluate", h.handleGateEvaluateProxy)
 	mux.HandleFunc("POST /api/v1/gate/merges", h.handleGateMergeProxy)
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rule-insights", h.handleGateRuleInsightsProxy("repo"))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rule-insights/export", h.handleGateRuleInsightsProxy("repo"))
+	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rule-insights", h.handleGateRuleInsightsProxy("org"))
+	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rule-insights/export", h.handleGateRuleInsightsProxy("org"))
 	mux.HandleFunc("/api/v1/gate/", h.handleBlockedProxyRoute)
 
 	// Explicit allowlisted stravin-webhooks browser routes with repository admin RBAC

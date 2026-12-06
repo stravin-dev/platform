@@ -30,6 +30,7 @@ type Handler struct {
 	svc        *Service
 	rbac       rbac.Checker
 	scopeAuth  ScopeAuthorizer
+	auditAuth  AuditViewAuthorizer
 	reqCounter metric.Int64Counter
 }
 
@@ -67,6 +68,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	api.HandleFunc("POST /v1/verdicts", h.handleRecordVerdict)
 
 	h.registerRulesetRoutes(api)
+	h.registerRuleInsightsRoutes(api)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

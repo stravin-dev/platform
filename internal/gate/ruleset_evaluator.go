@@ -39,11 +39,12 @@ const (
 // PrincipalFact carries server-resolved principal attributes from stravin-auth.
 // Never populated from untrusted client request fields.
 type PrincipalFact struct {
-	PrincipalID string            `json:"principal_id"`
-	ActorKind   string            `json:"actor_kind"` // human | agent | app | service
-	RepoRole    string            `json:"repo_role"`  // read | write | maintainer | admin | owner
-	TeamIDs     []string          `json:"team_ids,omitempty"`
-	OrgRoles    map[string]string `json:"org_roles,omitempty"`
+	PrincipalID     string            `json:"principal_id"`
+	ActorKind       string            `json:"actor_kind"` // human | agent | app | service
+	RepoRole        string            `json:"repo_role"`  // read | write | maintainer | admin | owner
+	TeamIDs         []string          `json:"team_ids,omitempty"`
+	OrgRoles        map[string]string `json:"org_roles,omitempty"`
+	AuditViewScopes []string          `json:"audit_view_scopes,omitempty"`
 }
 
 // ApprovalFact captures an active (non-dismissed) approval record with logical staleness metadata.

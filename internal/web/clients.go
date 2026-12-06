@@ -291,6 +291,72 @@ func (c *HTTPAuthClient) CheckPermission(ctx context.Context, tenantID, principa
 	return out.Allowed, nil
 }
 
+// CheckAuditView checks server-side audit:view access via stravin-auth POST /v1/auth/principals/resolve-for-repo
+// (checking audit_view_scopes and admin/owner roles) with CheckPermission(RoleAdmin) fallback.
+func (c *HTTPAuthClient) CheckAuditView(ctx context.Context, tenantID, principalID, scopeType, scopeID string) (bool, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	principalID = strings.TrimSpace(principalID)
+	scopeID = strings.TrimSpace(scopeID)
+	if tenantID == "" || principalID == "" || scopeID == "" {
+		return false, nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"repo_id":       scopeID,
+		"principal_ids": []string{principalID},
+	})
+	if err == nil {
+		if req, reqErr := c.newPOSTJSONRequest(ctx, "/v1/auth/principals/resolve-for-repo", tenantID, payload); reqErr == nil {
+			if resp, doErr := c.client.Do(req); doErr == nil { //nolint:gosec // operator-configured stravin-auth URL
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode == http.StatusOK {
+					var resolved struct {
+						OrgAncestorIDs []string `json:"org_ancestor_ids"`
+						Principals     []struct {
+							PrincipalID     string   `json:"principal_id"`
+							RepoRole        string   `json:"repo_role"`
+							AuditViewScopes []string `json:"audit_view_scopes"`
+							OrgRoles        []struct {
+								OrgID string `json:"org_id"`
+								Role  string `json:"role"`
+							} `json:"org_roles"`
+						} `json:"principals"`
+					}
+					if json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamJSONBytes)).Decode(&resolved) == nil {
+						allowedScopes := map[string]struct{}{scopeID: {}}
+						for _, anc := range resolved.OrgAncestorIDs {
+							if a := strings.TrimSpace(anc); a != "" {
+								allowedScopes[a] = struct{}{}
+							}
+						}
+						for _, p := range resolved.Principals {
+							if strings.TrimSpace(p.PrincipalID) != principalID {
+								continue
+							}
+							for _, s := range p.AuditViewScopes {
+								if _, ok := allowedScopes[strings.TrimSpace(s)]; ok {
+									return true, nil
+								}
+							}
+							if scopeType == "repo" && auth.Role(strings.ToLower(strings.TrimSpace(p.RepoRole))).Satisfies(auth.RoleAdmin) {
+								return true, nil
+							}
+							for _, or := range p.OrgRoles {
+								if _, ok := allowedScopes[strings.TrimSpace(or.OrgID)]; ok &&
+									auth.Role(strings.ToLower(strings.TrimSpace(or.Role))).Satisfies(auth.RoleAdmin) {
+									return true, nil
+								}
+							}
+						}
+					}
+				} else {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxUpstreamJSONBytes))
+				}
+			}
+		}
+	}
+	return c.CheckPermission(ctx, tenantID, principalID, scopeID, auth.RoleAdmin)
+}
+
 func (c *HTTPAuthClient) newPOSTJSONRequest(ctx context.Context, path, tenantID string, body []byte) (*http.Request, error) {
 	u := *c.baseURL
 	u.Path = strings.TrimRight(c.baseURL.Path, "/") + path

@@ -177,6 +177,7 @@ func run() error {
 			Events: gateEvents,
 			Logger: tp.Logger,
 		})
+		opts = append(opts, gate.WithAuditVerifier(auditVerifier))
 	}
 
 	svc := gate.NewService(store, opts...)

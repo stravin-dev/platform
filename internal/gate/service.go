@@ -179,6 +179,11 @@ func WithScopeAuthorizer(a ScopeAuthorizer) ServiceOption {
 	return func(s *Service) { s.scopeAuth = a }
 }
 
+// WithAuditVerifier injects an AuditVerifier for full-genesis verification on compliance exports (ADR-0007 §4.3).
+func WithAuditVerifier(v *AuditVerifier) ServiceOption {
+	return func(s *Service) { s.auditVerifier = v }
+}
+
 type queuePauseState struct {
 	paused bool
 	reason string
@@ -207,6 +212,7 @@ type Service struct {
 	evaluator        PolicyEvaluator
 	repoDir          RepoDirectory
 	scopeAuth        ScopeAuthorizer
+	auditVerifier    *AuditVerifier
 	now              func() time.Time
 
 	mu     sync.Mutex

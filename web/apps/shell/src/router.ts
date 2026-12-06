@@ -39,6 +39,8 @@ export type ParsedRoute =
   | { kind: "settings" }
   | { kind: "user"; username: string; initialTab?: UserTabKind }
   | { kind: "org"; org: string; initialTab?: OrgTabKind }
+  | { kind: "org-rule-insights"; org: string }
+  | { kind: "repo-rule-insights"; org: string; repo: string }
   | { kind: "resolve"; path: string; tab?: string }
   | { kind: "new-repo"; defaultOwner?: string; returnTo?: string }
   | { kind: "new-org"; parentPath?: string }
@@ -225,6 +227,17 @@ export function buildTeamSettingsPath(org: string, team: string): string {
   return `/${encodePathSegments(org)}/-/teams/${encodeURIComponent(team)}/settings`;
 }
 
+export function buildOrgRuleInsightsPath(org: string): string {
+  const orgUrl = encodePathSegments(org);
+  return org.includes("/")
+    ? `/${orgUrl}/-/org/insights/rules`
+    : `/${orgUrl}/-/insights/rules`;
+}
+
+export function buildRepoRuleInsightsPath(org: string, repo: string): string {
+  return `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/-/insights/rules`;
+}
+
 export function parseRoute(pathname: string, search = ""): ParsedRoute {
   const qIdx = pathname.indexOf("?");
   const rawPath = qIdx >= 0 ? pathname.slice(0, qIdx) : pathname;
@@ -322,8 +335,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     const rest = segments.slice(dashIdx + 1);
     const action = rest[0] ?? "";
 
-    // Explicit org sub-route: /{org_path}/-/org or /{org_path}/-/org/settings
+    // Explicit org sub-route: /{org_path}/-/org, /{org_path}/-/org/settings, /{org_path}/-/org/insights/rules
     if (action === "org" && prefix.length <= MAX_ORG_SEGMENTS) {
+      if (rest[1] === "insights" && rest[2] === "rules") {
+        return { kind: "org-rule-insights", org: prefix.join("/") };
+      }
       const orgTab = parseOrgTab(rest[1]);
       if (orgTab) {
         return { kind: "org", org: prefix.join("/"), initialTab: orgTab };
@@ -334,6 +350,11 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
     // Single-segment org settings: /{org}/-/settings
     if (prefix.length === 1 && action === "settings") {
       return { kind: "org", org: prefix[0] ?? "", initialTab: "settings" };
+    }
+
+    // Single-segment org Rule Insights: /{org}/-/insights/rules (ADR-0007 / UI §4)
+    if (prefix.length === 1 && action === "insights" && rest[1] === "rules") {
+      return { kind: "org-rule-insights", org: prefix[0] ?? "" };
     }
 
     // Team settings sub-route: /{org_path (1..4)}/-/teams/{team}/settings
@@ -363,6 +384,9 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
         const params = new URLSearchParams(rawSearch);
         const query = params.get("q")?.trim() || undefined;
         return { kind: "repo-search-redirect", org, repo, ...(query ? { query } : {}) };
+      }
+      if (action === "insights" && rest[1] === "rules") {
+        return { kind: "repo-rule-insights", org, repo };
       }
       if (isRepoTab(action)) {
         if (action === "pulls" && rest[1]) {
@@ -688,6 +712,10 @@ export function getRouteDocumentTitle(
       }
       return formatDocumentTitle(route.org, "Organization");
     }
+    case "org-rule-insights":
+      return formatDocumentTitle(route.org, "Rule Insights");
+    case "repo-rule-insights":
+      return formatDocumentTitle(`${route.org}/${route.repo}`, "Rule Insights");
     case "resolve":
       return formatDocumentTitle(route.path);
     case "code": {
