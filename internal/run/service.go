@@ -26,6 +26,7 @@ type Service struct {
 	orchestrator              Orchestrator
 	workflowCallResolver      *WorkflowCallResolver
 	repoResolver              RepoResolver
+	gitFetcher                GitWorkflowFetcher
 	events                    *RunEventPublisher
 	baseURL                   string
 	cacheQuota                int64
@@ -76,6 +77,11 @@ func WithWorkflowCallResolver(r *WorkflowCallResolver) ServiceOption {
 // WithRepoResolver wires a catalog repository resolver for Core storage key resolution.
 func WithRepoResolver(r RepoResolver) ServiceOption {
 	return func(s *Service) { s.repoResolver = r }
+}
+
+// WithGitWorkflowFetcher wires a Core GitData workflow fetcher for PR target-branch resolution.
+func WithGitWorkflowFetcher(g GitWorkflowFetcher) ServiceOption {
+	return func(s *Service) { s.gitFetcher = g }
 }
 
 // WithEventPublisher enables STRAVIN_RUN JetStream event emission.
@@ -198,23 +204,28 @@ func (s *Service) ResolvePlacement(tenantID, repoID, runnerPool string, labels [
 
 // CreateRunInput holds parameters to launch a new workflow run.
 type CreateRunInput struct {
-	RepoID         string              `json:"repo_id"`
-	CoreTenantID   string              `json:"core_tenant_id,omitempty"`
-	CoreRepoID     string              `json:"core_repo_id,omitempty"`
-	WorkflowPath   string              `json:"workflow_path"`
-	TriggerEvent   string              `json:"trigger_event"`
-	RefName        string              `json:"ref_name"`
-	BaseRefName    string              `json:"base_ref_name,omitempty"`
-	DefaultRefName string              `json:"default_ref_name,omitempty"`
-	CommitOID      string              `json:"commit_oid"`
-	TreeOID        string              `json:"tree_oid"`
-	AppID          string              `json:"app_id,omitempty"`
-	PolicyVersion  string              `json:"policy_version,omitempty"`
-	ActorID        string              `json:"actor_id,omitempty"`
-	RunNumber      int                 `json:"run_number,omitempty"`
-	CommitTitle    string              `json:"commit_title,omitempty"`
-	ActorName      string              `json:"actor_name,omitempty"`
-	Spec           workflow.WorkflowIR `json:"spec"`
+	RepoID            string              `json:"repo_id"`
+	CoreTenantID      string              `json:"core_tenant_id,omitempty"`
+	CoreRepoID        string              `json:"core_repo_id,omitempty"`
+	WorkflowPath      string              `json:"workflow_path"`
+	WorkflowSource    WorkflowSourceKind  `json:"workflow_source,omitempty"`
+	WorkflowSourceOID string              `json:"workflow_source_oid,omitempty"`
+	TriggerEvent      string              `json:"trigger_event"`
+	RefName           string              `json:"ref_name"`
+	BaseRefName       string              `json:"base_ref_name,omitempty"`
+	DefaultRefName    string              `json:"default_ref_name,omitempty"`
+	CommitOID         string              `json:"commit_oid"`
+	TreeOID           string              `json:"tree_oid"`
+	AppID             string              `json:"app_id,omitempty"`
+	PolicyVersion     string              `json:"policy_version,omitempty"`
+	IsForkPR          bool                `json:"is_fork_pr,omitempty"`
+	ApprovedBy        string              `json:"approved_by,omitempty"`
+	ApprovedAt        *time.Time          `json:"approved_at,omitempty"`
+	ActorID           string              `json:"actor_id,omitempty"`
+	RunNumber         int                 `json:"run_number,omitempty"`
+	CommitTitle       string              `json:"commit_title,omitempty"`
+	ActorName         string              `json:"actor_name,omitempty"`
+	Spec              workflow.WorkflowIR `json:"spec"`
 }
 
 // CreateWorkflowRun expands the WorkflowIR DAG, checks partitioned tree_oid verdict reuse,
@@ -269,30 +280,36 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 		return WorkflowRun{}, nil, err
 	}
 	now := time.Now().UTC()
+	wfSource := NormalizeWorkflowSource(in.WorkflowSource, in.TriggerEvent)
 	wfRun := WorkflowRun{
-		ID:             "run_" + runUUID,
-		TenantID:       tenantID,
-		RepoID:         in.RepoID,
-		CoreTenantID:   in.CoreTenantID,
-		CoreRepoID:     in.CoreRepoID,
-		WorkflowPath:   in.WorkflowPath,
-		WorkflowName:   in.Spec.Name,
-		TriggerEvent:   in.TriggerEvent,
-		RefName:        in.RefName,
-		BaseRefName:    in.BaseRefName,
-		DefaultRefName: in.DefaultRefName,
-		CommitOID:      in.CommitOID,
-		TreeOID:        in.TreeOID,
-		AppID:          in.AppID,
-		PolicyVersion:  in.PolicyVersion,
-		Status:         RunStatusQueued,
-		ActorID:        in.ActorID,
-		RunNumber:      in.RunNumber,
-		CommitTitle:    in.CommitTitle,
-		ActorName:      in.ActorName,
-		Spec:           &in.Spec,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                "run_" + runUUID,
+		TenantID:          tenantID,
+		RepoID:            in.RepoID,
+		CoreTenantID:      in.CoreTenantID,
+		CoreRepoID:        in.CoreRepoID,
+		WorkflowPath:      in.WorkflowPath,
+		WorkflowName:      in.Spec.Name,
+		WorkflowSource:    wfSource,
+		WorkflowSourceOID: in.WorkflowSourceOID,
+		TriggerEvent:      in.TriggerEvent,
+		RefName:           in.RefName,
+		BaseRefName:       in.BaseRefName,
+		DefaultRefName:    in.DefaultRefName,
+		CommitOID:         in.CommitOID,
+		TreeOID:           in.TreeOID,
+		AppID:             in.AppID,
+		PolicyVersion:     in.PolicyVersion,
+		IsForkPR:          in.IsForkPR,
+		ApprovedBy:        in.ApprovedBy,
+		ApprovedAt:        in.ApprovedAt,
+		Status:            RunStatusQueued,
+		ActorID:           in.ActorID,
+		RunNumber:         in.RunNumber,
+		CommitTitle:       in.CommitTitle,
+		ActorName:         in.ActorName,
+		Spec:              &in.Spec,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 
 	jobs := make([]WorkflowJob, 0, len(nodes))
@@ -326,16 +343,27 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 			UpdatedAt:  now,
 		}
 
-		// Partitioned tree_oid verdict reuse (ADR-0002 invariant 3).
+		// Partitioned tree_oid verdict reuse bound by check_binding_digest + workflow_source_oid
+		// (ADR-0002 invariant 3 / ADR-0007 §7.3).
 		if in.TreeOID != "" {
+			poolClass := ClassifyRunnerPool(n.RunnerPool)
+			bindingDigest := ComputeCheckBindingDigest(CheckBinding{
+				AppID:           in.AppID,
+				CheckName:       n.JobKey,
+				RunnerPoolClass: poolClass,
+				WorkflowPath:    in.WorkflowPath,
+				WorkflowSource:  wfSource,
+			})
 			reuseKey := TreeOIDReuseKey{
-				TenantID:      tenantID,
-				RepoID:        in.RepoID,
-				TreeOID:       in.TreeOID,
-				CheckName:     n.JobKey,
-				AppID:         in.AppID,
-				RunnerPool:    n.RunnerPool,
-				PolicyVersion: in.PolicyVersion,
+				TenantID:           tenantID,
+				RepoID:             in.RepoID,
+				TreeOID:            in.TreeOID,
+				CheckName:          n.JobKey,
+				AppID:              in.AppID,
+				RunnerPool:         n.RunnerPool,
+				CheckBindingDigest: bindingDigest,
+				WorkflowSourceOID:  in.WorkflowSourceOID,
+				PolicyVersion:      in.PolicyVersion,
 			}
 			if _, ok, rErr := s.store.FindReusableVerdict(ctx, reuseKey); rErr == nil && ok {
 				job.Status = JobStatusCompleted
@@ -357,11 +385,13 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 	}
 
 	// Record reused verdicts and emit run.job.queued for non-reused jobs (zero embedded Git tokens).
+	queuedNonReused := 0
 	for _, j := range jobs {
 		if j.Status == JobStatusCompleted && j.Conclusion == ConclusionSuccess {
 			_ = s.recordAndEmitVerdict(ctx, wfRun, j, ConclusionSuccess, true)
 			continue
 		}
+		queuedNonReused++
 		evtID, _ := id.NewID()
 		_ = s.events.Publish(ctx, EventJobQueued, "evt_"+evtID, tenantID, in.RepoID, in.ActorID, JobQueuedPayload{
 			RunID:      wfRun.ID,
@@ -371,6 +401,9 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 			Labels:     j.Labels,
 			Region:     j.Region,
 		})
+	}
+	if queuedNonReused > 0 {
+		s.bumpAndEmitChecksState(ctx, wfRun.TenantID, wfRun.RepoID, wfRun.CommitOID, wfRun.ActorID, wfRun.ID, "", ConclusionQueued, "", wfRun.WorkflowSource, "")
 	}
 
 	if reusedCount == len(jobs) {
@@ -391,15 +424,18 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, in CreateRunInput) (Wor
 
 	if s.orchestrator != nil {
 		wfID, tRunID, err := s.orchestrator.StartWorkflow(ctx, WorkflowExecutionInput{
-			TenantID:       tenantID,
-			RepoID:         in.RepoID,
-			RunID:          wfRun.ID,
-			CommitOID:      in.CommitOID,
-			TreeOID:        in.TreeOID,
-			AppID:          in.AppID,
-			PolicyVersion:  in.PolicyVersion,
-			Spec:           in.Spec,
-			OutputMappings: outputMappings,
+			TenantID:          tenantID,
+			RepoID:            in.RepoID,
+			RunID:             wfRun.ID,
+			CommitOID:         in.CommitOID,
+			TreeOID:           in.TreeOID,
+			AppID:             in.AppID,
+			PolicyVersion:     in.PolicyVersion,
+			WorkflowPath:      wfRun.WorkflowPath,
+			WorkflowSource:    wfRun.WorkflowSource,
+			WorkflowSourceOID: wfRun.WorkflowSourceOID,
+			Spec:              in.Spec,
+			OutputMappings:    outputMappings,
 		})
 		if err != nil {
 			return WorkflowRun{}, nil, err
@@ -537,28 +573,33 @@ func (s *Service) RerunWorkflowRun(ctx context.Context, runID string, in RerunRu
 		specCopy = &sc
 	}
 	newRun := WorkflowRun{
-		ID:             "run_" + runUUID,
-		TenantID:       tenantID,
-		RepoID:         srcRun.RepoID,
-		CoreTenantID:   srcRun.CoreTenantID,
-		CoreRepoID:     srcRun.CoreRepoID,
-		WorkflowPath:   srcRun.WorkflowPath,
-		WorkflowName:   srcRun.WorkflowName,
-		TriggerEvent:   srcRun.TriggerEvent,
-		RefName:        srcRun.RefName,
-		BaseRefName:    srcRun.BaseRefName,
-		DefaultRefName: srcRun.DefaultRefName,
-		CommitOID:      srcRun.CommitOID,
-		TreeOID:        srcRun.TreeOID,
-		AppID:          srcRun.AppID,
-		PolicyVersion:  srcRun.PolicyVersion,
-		Status:         RunStatusQueued,
-		ActorID:        actorID,
-		CommitTitle:    srcRun.CommitTitle,
-		ActorName:      actorName,
-		Spec:           specCopy,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                "run_" + runUUID,
+		TenantID:          tenantID,
+		RepoID:            srcRun.RepoID,
+		CoreTenantID:      srcRun.CoreTenantID,
+		CoreRepoID:        srcRun.CoreRepoID,
+		WorkflowPath:      srcRun.WorkflowPath,
+		WorkflowName:      srcRun.WorkflowName,
+		WorkflowSource:    srcRun.WorkflowSource,
+		WorkflowSourceOID: srcRun.WorkflowSourceOID,
+		TriggerEvent:      srcRun.TriggerEvent,
+		RefName:           srcRun.RefName,
+		BaseRefName:       srcRun.BaseRefName,
+		DefaultRefName:    srcRun.DefaultRefName,
+		CommitOID:         srcRun.CommitOID,
+		TreeOID:           srcRun.TreeOID,
+		AppID:             srcRun.AppID,
+		PolicyVersion:     srcRun.PolicyVersion,
+		IsForkPR:          srcRun.IsForkPR,
+		ApprovedBy:        srcRun.ApprovedBy,
+		ApprovedAt:        srcRun.ApprovedAt,
+		Status:            RunStatusQueued,
+		ActorID:           actorID,
+		CommitTitle:       srcRun.CommitTitle,
+		ActorName:         actorName,
+		Spec:              specCopy,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 
 	newJobs := make([]WorkflowJob, 0, len(srcJobs))
@@ -705,6 +746,7 @@ func (s *Service) CancelWorkflowRun(ctx context.Context, runID, reason string) (
 	}
 
 	if transitioned {
+		s.bumpAndEmitChecksState(ctx, updated.TenantID, updated.RepoID, updated.CommitOID, updated.ActorID, updated.ID, "", ConclusionCancelled, "", updated.WorkflowSource, "")
 		s.publishRunCompleted(ctx, updated)
 	}
 	return updated, nil
@@ -906,6 +948,16 @@ func (s *Service) ClaimJobLease(ctx context.Context, in ClaimLeaseInput) (ClaimL
 	if err := s.store.UpdateJob(ctx, job); err != nil {
 		return ClaimLeaseResult{}, err
 	}
+	wfSource := NormalizeWorkflowSource(wfRun.WorkflowSource, wfRun.TriggerEvent)
+	poolClass := ClassifyRunnerPool(job.RunnerPool)
+	bindingDigest := ComputeCheckBindingDigest(CheckBinding{
+		AppID:           wfRun.AppID,
+		CheckName:       job.JobKey,
+		RunnerPoolClass: poolClass,
+		WorkflowPath:    wfRun.WorkflowPath,
+		WorkflowSource:  wfSource,
+	})
+	s.bumpAndEmitChecksState(ctx, tenantID, job.RepoID, wfRun.CommitOID, wfRun.ActorID, job.RunID, job.JobKey, ConclusionInProgress, bindingDigest, wfSource, poolClass)
 
 	coreTenantID := wfRun.CoreTenantID
 	coreRepoID := wfRun.CoreRepoID
@@ -1073,9 +1125,16 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 		return job, nil // idempotent replay
 	}
 
+	wfRun, runErr := s.store.GetRun(ctx, tenantID, job.RunID)
+	appID := DefaultAppID
+	if runErr == nil && wfRun.AppID != "" {
+		appID = wfRun.AppID
+	}
+	normConc := NormalizeConclusion(appID, in.Conclusion)
+
 	now := time.Now().UTC()
 	job.Status = JobStatusCompleted
-	job.Conclusion = in.Conclusion
+	job.Conclusion = normConc
 	job.Outputs = in.Outputs
 	job.CompletedAt = &now
 	if key := s.archiveJobLogs(ctx, tenantID, job); key != "" {
@@ -1091,9 +1150,8 @@ func (s *Service) ReportJobResult(ctx context.Context, in ReportResultInput) (Wo
 	_ = s.logs.Complete(ctx, tenantID, job.ID)
 	s.notifyJobUpdate(tenantID, job.ID)
 
-	wfRun, err := s.store.GetRun(ctx, tenantID, job.RunID)
-	if err == nil {
-		_ = s.recordAndEmitVerdict(ctx, wfRun, job, in.Conclusion, false)
+	if runErr == nil {
+		_ = s.recordAndEmitVerdict(ctx, wfRun, job, normConc, false)
 		s.maybeCompleteRun(ctx, wfRun)
 	}
 	return job, nil
@@ -1142,37 +1200,219 @@ func (s *Service) recordAndEmitVerdict(ctx context.Context, wfRun WorkflowRun, j
 	if err != nil {
 		return err
 	}
+	appID := wfRun.AppID
+	if appID == "" {
+		appID = DefaultAppID
+	}
+	normConc := NormalizeConclusion(appID, conc)
+	poolClass := ClassifyRunnerPool(job.RunnerPool)
+	wfSource := NormalizeWorkflowSource(wfRun.WorkflowSource, wfRun.TriggerEvent)
+	bindingDigest := ComputeCheckBindingDigest(CheckBinding{
+		AppID:           appID,
+		CheckName:       job.JobKey,
+		RunnerPoolClass: poolClass,
+		WorkflowPath:    wfRun.WorkflowPath,
+		WorkflowSource:  wfSource,
+	})
 	v := CheckVerdict{
-		ID:                "vrd_" + vUUID,
-		TenantID:          wfRun.TenantID,
-		RepoID:            wfRun.RepoID,
-		RunID:             wfRun.ID,
-		CommitOID:         wfRun.CommitOID,
-		TreeOID:           wfRun.TreeOID,
-		CheckName:         job.JobKey,
-		AppID:             wfRun.AppID,
-		RunnerPool:        job.RunnerPool,
-		PolicyVersion:     wfRun.PolicyVersion,
-		Conclusion:        conc,
-		ReusedFromTreeOID: reused,
-		CreatedAt:         time.Now().UTC(),
+		ID:                 "vrd_" + vUUID,
+		TenantID:           wfRun.TenantID,
+		RepoID:             wfRun.RepoID,
+		RunID:              wfRun.ID,
+		CommitOID:          wfRun.CommitOID,
+		TreeOID:            wfRun.TreeOID,
+		CheckName:          job.JobKey,
+		AppID:              appID,
+		RunnerPool:         job.RunnerPool,
+		RunnerPoolClass:    poolClass,
+		WorkflowPath:       wfRun.WorkflowPath,
+		WorkflowSource:     wfSource,
+		WorkflowSourceOID:  wfRun.WorkflowSourceOID,
+		TriggerEvent:       wfRun.TriggerEvent,
+		CheckBindingDigest: bindingDigest,
+		PolicyVersion:      wfRun.PolicyVersion,
+		Conclusion:         normConc,
+		ReusedFromTreeOID:  reused,
+		CreatedAt:          time.Now().UTC(),
 	}
 	if err := s.store.RecordVerdict(ctx, v); err != nil {
 		return err
 	}
+	rev := s.bumpAndEmitChecksState(ctx, v.TenantID, v.RepoID, v.CommitOID, wfRun.ActorID, v.RunID, v.CheckName, v.Conclusion, v.CheckBindingDigest, v.WorkflowSource, v.RunnerPoolClass)
+
 	evtID, _ := id.NewID()
 	return s.events.Publish(ctx, EventVerdictRecorded, "evt_"+evtID, wfRun.TenantID, wfRun.RepoID, wfRun.ActorID, VerdictRecordedPayload{
-		VerdictID:         v.ID,
-		RunID:             v.RunID,
-		CommitOID:         v.CommitOID,
-		TreeOID:           v.TreeOID,
-		CheckName:         v.CheckName,
-		AppID:             v.AppID,
-		RunnerPool:        v.RunnerPool,
-		PolicyVersion:     v.PolicyVersion,
-		Conclusion:        v.Conclusion,
-		ReusedFromTreeOID: v.ReusedFromTreeOID,
+		VerdictID:          v.ID,
+		RunID:              v.RunID,
+		CommitOID:          v.CommitOID,
+		TreeOID:            v.TreeOID,
+		CheckName:          v.CheckName,
+		AppID:              v.AppID,
+		RunnerPool:         v.RunnerPool,
+		RunnerPoolClass:    v.RunnerPoolClass,
+		WorkflowPath:       v.WorkflowPath,
+		WorkflowSource:     v.WorkflowSource,
+		WorkflowSourceOID:  v.WorkflowSourceOID,
+		TriggerEvent:       v.TriggerEvent,
+		CheckBindingDigest: v.CheckBindingDigest,
+		PolicyVersion:      v.PolicyVersion,
+		Conclusion:         v.Conclusion,
+		ReusedFromTreeOID:  v.ReusedFromTreeOID,
+		ChecksStateRev:     rev,
 	})
+}
+
+func (s *Service) bumpAndEmitChecksState(
+	ctx context.Context,
+	tenantID, repoID, commitOID, actorID, runID, checkName string,
+	conc Conclusion,
+	bindingDigest string,
+	wfSource WorkflowSourceKind,
+	poolClass RunnerPoolClass,
+) int64 {
+	if tenantID == "" || repoID == "" || commitOID == "" {
+		return 0
+	}
+	rev, err := s.store.BumpCommitChecksStateRev(ctx, tenantID, repoID, commitOID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to bump commit checks_state_rev", "repo_id", repoID, "commit_oid", commitOID, "err", err)
+		return 0
+	}
+	evtID, _ := id.NewID()
+	_ = s.events.Publish(ctx, EventChecksStateUpdated, "evt_"+evtID, tenantID, repoID, actorID, ChecksStateUpdatedPayload{
+		CommitOID:          commitOID,
+		ChecksStateRev:     rev,
+		RunID:              runID,
+		CheckName:          checkName,
+		Conclusion:         conc,
+		CheckBindingDigest: bindingDigest,
+		WorkflowSource:     wfSource,
+		RunnerPoolClass:    poolClass,
+	})
+	return rev
+}
+
+// GetCommitChecks returns the latest check conclusions with provenance and monotonic checks_state_rev
+// for (tenant_id, repo_id, commit_oid).
+func (s *Service) GetCommitChecks(ctx context.Context, repoID, commitOID string) (CommitChecksResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return CommitChecksResult{}, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	repoID = strings.TrimSpace(repoID)
+	commitOID = strings.TrimSpace(commitOID)
+	if repoID == "" || commitOID == "" {
+		return CommitChecksResult{}, fmt.Errorf("%w: repo_id and commit_oid are required", ErrInvalidArgument)
+	}
+	return s.store.ListCommitChecks(ctx, tenantID, repoID, commitOID)
+}
+
+// RecordCheckVerdictInput records a check verdict directly (e.g. external Checks API or Gate/Run verdict ingestion).
+type RecordCheckVerdictInput struct {
+	RepoID            string             `json:"repo_id"`
+	RunID             string             `json:"run_id,omitempty"`
+	BatchRunID        string             `json:"batch_run_id,omitempty"`
+	QueueEntryID      string             `json:"queue_entry_id,omitempty"`
+	CommitOID         string             `json:"commit_oid"`
+	TreeOID           string             `json:"tree_oid,omitempty"`
+	CheckName         string             `json:"check_name"`
+	AppID             string             `json:"app_id"`
+	RunnerPool        string             `json:"runner_pool"`
+	WorkflowPath      string             `json:"workflow_path,omitempty"`
+	WorkflowSource    WorkflowSourceKind `json:"workflow_source,omitempty"`
+	WorkflowSourceOID string             `json:"workflow_source_oid,omitempty"`
+	TriggerEvent      string             `json:"trigger_event,omitempty"`
+	PolicyVersion     string             `json:"policy_version,omitempty"`
+	Conclusion        Conclusion         `json:"conclusion"`
+	ActorID           string             `json:"actor_id,omitempty"`
+}
+
+// RecordCheckVerdict validates, normalizes Run-only INFRA_ERROR, persists provenance + check_binding_digest,
+// bumps checks_state_rev, and emits STRAVIN_RUN verdict and state-rev events.
+func (s *Service) RecordCheckVerdict(ctx context.Context, in RecordCheckVerdictInput) (CheckVerdict, int64, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return CheckVerdict{}, 0, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+	}
+	if strings.TrimSpace(in.RepoID) == "" || strings.TrimSpace(in.CommitOID) == "" || strings.TrimSpace(in.CheckName) == "" {
+		return CheckVerdict{}, 0, fmt.Errorf("%w: repo_id, commit_oid, and check_name are required", ErrInvalidArgument)
+	}
+	appID := strings.TrimSpace(in.AppID)
+	if appID == "" {
+		appID = DefaultAppID
+	}
+	pool := strings.TrimSpace(in.RunnerPool)
+	if pool == "" {
+		pool = PoolDefault
+	}
+	policyVer := strings.TrimSpace(in.PolicyVersion)
+	if policyVer == "" {
+		policyVer = DefaultPolicyVersion
+	}
+	normConc := NormalizeConclusion(appID, in.Conclusion)
+	poolClass := ClassifyRunnerPool(pool)
+	wfSource := NormalizeWorkflowSource(in.WorkflowSource, in.TriggerEvent)
+	bindingDigest := ComputeCheckBindingDigest(CheckBinding{
+		AppID:           appID,
+		CheckName:       in.CheckName,
+		RunnerPoolClass: poolClass,
+		WorkflowPath:    in.WorkflowPath,
+		WorkflowSource:  wfSource,
+	})
+
+	vUUID, err := id.NewID()
+	if err != nil {
+		return CheckVerdict{}, 0, err
+	}
+	v := CheckVerdict{
+		ID:                 "vrd_" + vUUID,
+		TenantID:           tenantID,
+		RepoID:             strings.TrimSpace(in.RepoID),
+		RunID:              strings.TrimSpace(in.RunID),
+		BatchRunID:         strings.TrimSpace(in.BatchRunID),
+		QueueEntryID:       strings.TrimSpace(in.QueueEntryID),
+		CommitOID:          strings.TrimSpace(in.CommitOID),
+		TreeOID:            strings.TrimSpace(in.TreeOID),
+		CheckName:          strings.TrimSpace(in.CheckName),
+		AppID:              appID,
+		RunnerPool:         pool,
+		RunnerPoolClass:    poolClass,
+		WorkflowPath:       strings.TrimSpace(in.WorkflowPath),
+		WorkflowSource:     wfSource,
+		WorkflowSourceOID:  strings.TrimSpace(in.WorkflowSourceOID),
+		TriggerEvent:       strings.TrimSpace(in.TriggerEvent),
+		CheckBindingDigest: bindingDigest,
+		PolicyVersion:      policyVer,
+		Conclusion:         normConc,
+		CreatedAt:          time.Now().UTC(),
+	}
+	if err := s.store.RecordVerdict(ctx, v); err != nil {
+		return CheckVerdict{}, 0, err
+	}
+	rev := s.bumpAndEmitChecksState(ctx, v.TenantID, v.RepoID, v.CommitOID, in.ActorID, v.RunID, v.CheckName, v.Conclusion, v.CheckBindingDigest, v.WorkflowSource, v.RunnerPoolClass)
+
+	evtID, _ := id.NewID()
+	_ = s.events.Publish(ctx, EventVerdictRecorded, "evt_"+evtID, v.TenantID, v.RepoID, in.ActorID, VerdictRecordedPayload{
+		VerdictID:          v.ID,
+		RunID:              v.RunID,
+		BatchRunID:         v.BatchRunID,
+		QueueEntryID:       v.QueueEntryID,
+		CommitOID:          v.CommitOID,
+		TreeOID:            v.TreeOID,
+		CheckName:          v.CheckName,
+		AppID:              v.AppID,
+		RunnerPool:         v.RunnerPool,
+		RunnerPoolClass:    v.RunnerPoolClass,
+		WorkflowPath:       v.WorkflowPath,
+		WorkflowSource:     v.WorkflowSource,
+		WorkflowSourceOID:  v.WorkflowSourceOID,
+		TriggerEvent:       v.TriggerEvent,
+		CheckBindingDigest: v.CheckBindingDigest,
+		PolicyVersion:      v.PolicyVersion,
+		Conclusion:         v.Conclusion,
+		ChecksStateRev:     rev,
+	})
+	return v, rev, nil
 }
 
 func (s *Service) maybeCompleteRun(ctx context.Context, wfRun WorkflowRun) {
@@ -1185,7 +1425,7 @@ func (s *Service) maybeCompleteRun(ctx context.Context, wfRun WorkflowRun) {
 		if j.Status != JobStatusCompleted && j.Status != JobStatusCancelled {
 			return
 		}
-		if j.Conclusion != ConclusionSuccess && j.Conclusion != ConclusionSkipped && overall == ConclusionSuccess {
+		if j.Conclusion != ConclusionSuccess && j.Conclusion != ConclusionSkipped && j.Conclusion != ConclusionNeutral && overall == ConclusionSuccess {
 			overall = j.Conclusion
 		}
 	}

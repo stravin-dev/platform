@@ -33,6 +33,12 @@ enum CheckConclusion {
   CHECK_CONCLUSION_SKIPPED = 5;
   CHECK_CONCLUSION_INFRA_ERROR = 6;
   CHECK_CONCLUSION_EXTERNAL_INFRA_ERROR = 7;
+  CHECK_CONCLUSION_NEUTRAL = 8;
+  CHECK_CONCLUSION_ACTION_REQUIRED = 9;
+  CHECK_CONCLUSION_STALE = 10;
+  CHECK_CONCLUSION_QUEUED = 11;
+  CHECK_CONCLUSION_IN_PROGRESS = 12;
+  CHECK_CONCLUSION_PENDING = 13;
 }
 
 enum StepRuntime {
@@ -276,6 +282,12 @@ message CheckVerdict {
   CheckConclusion conclusion = 13;
   bool reused_from_tree_oid = 14;
   google.protobuf.Timestamp created_at = 15;
+  string workflow_path = 16;
+  string workflow_source = 17;
+  string workflow_source_oid = 18;
+  string runner_pool_class = 19;
+  string check_binding_digest = 20;
+  string trigger_event = 21;
 }
 
 // ---- RPC Requests & Responses ----
@@ -540,6 +552,39 @@ message GetGateBuildResponse {
   repeated CheckVerdict checks = 3;
 }
 
+message CommitCheckStatus {
+  string check_name = 1;
+  string status = 2;
+  CheckConclusion conclusion = 3;
+  string run_id = 4;
+  string job_id = 5;
+  string verdict_id = 6;
+  string app_id = 7;
+  string workflow_path = 8;
+  string workflow_source = 9;
+  string workflow_source_oid = 10;
+  string runner_pool = 11;
+  string runner_pool_class = 12;
+  string trigger_event = 13;
+  string check_binding_digest = 14;
+  bool reused_from_tree_oid = 15;
+  google.protobuf.Timestamp updated_at = 16;
+}
+
+message ListCommitChecksRequest {
+  stravin.common.v1.TenantContext context = 1;
+  string repo_id = 2;
+  string commit_oid = 3;
+}
+
+message ListCommitChecksResponse {
+  string tenant_id = 1;
+  string repo_id = 2;
+  string commit_oid = 3;
+  int64 checks_state_rev = 4;
+  repeated CommitCheckStatus checks = 5;
+}
+
 // RunService orchestrates CI workflow runs, runner job leases, logs, artifacts, cache, and Gate builds.
 service RunService {
   rpc CreateWorkflowRun(CreateWorkflowRunRequest) returns (CreateWorkflowRunResponse);
@@ -564,4 +609,5 @@ service RunService {
   rpc TriggerGateBuild(TriggerGateBuildRequest) returns (TriggerGateBuildResponse);
   rpc CancelGateBuild(CancelGateBuildRequest) returns (CancelGateBuildResponse);
   rpc GetGateBuild(GetGateBuildRequest) returns (GetGateBuildResponse);
+  rpc ListCommitChecks(ListCommitChecksRequest) returns (ListCommitChecksResponse);
 }

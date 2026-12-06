@@ -20,6 +20,7 @@ type MemoryStore struct {
 	verdicts  map[string]CheckVerdict
 	artifacts map[string]Artifact
 	caches    map[string]CacheEntry
+	checkRevs map[string]int64
 }
 
 // NewMemoryStore creates an initialized MemoryStore.
@@ -31,6 +32,7 @@ func NewMemoryStore() *MemoryStore {
 		verdicts:  make(map[string]CheckVerdict),
 		artifacts: make(map[string]Artifact),
 		caches:    make(map[string]CacheEntry),
+		checkRevs: make(map[string]int64),
 	}
 }
 
@@ -282,6 +284,7 @@ func (s *MemoryStore) ListActiveLeasesByRun(_ context.Context, tenantID, runID s
 }
 
 func (s *MemoryStore) RecordVerdict(_ context.Context, v CheckVerdict) error {
+	v = normalizeVerdictProvenance(v)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.verdicts[memKey(v.TenantID, v.ID)] = v
@@ -299,8 +302,14 @@ func (s *MemoryStore) FindReusableVerdict(_ context.Context, key TreeOIDReuseKey
 			v.TreeOID != key.TreeOID ||
 			v.CheckName != key.CheckName ||
 			v.AppID != key.AppID ||
-			v.RunnerPool != key.RunnerPool ||
-			v.PolicyVersion != key.PolicyVersion {
+			v.RunnerPool != key.RunnerPool {
+			continue
+		}
+		if key.CheckBindingDigest != "" {
+			if v.CheckBindingDigest != key.CheckBindingDigest || v.WorkflowSourceOID != key.WorkflowSourceOID {
+				continue
+			}
+		} else if v.PolicyVersion != key.PolicyVersion {
 			continue
 		}
 		if v.Conclusion != ConclusionSuccess {
@@ -325,6 +334,142 @@ func (s *MemoryStore) ListVerdictsByRun(_ context.Context, tenantID, runID strin
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
+}
+
+func commitRevKey(tenantID, repoID, commitOID string) string {
+	return tenantID + "\x00" + repoID + "\x00" + commitOID
+}
+
+func (s *MemoryStore) BumpCommitChecksStateRev(_ context.Context, tenantID, repoID, commitOID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := commitRevKey(tenantID, repoID, commitOID)
+	s.checkRevs[k]++
+	return s.checkRevs[k], nil
+}
+
+func (s *MemoryStore) ListCommitChecks(_ context.Context, tenantID, repoID, commitOID string) (CommitChecksResult, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rev := s.checkRevs[commitRevKey(tenantID, repoID, commitOID)]
+	latest := make(map[string]CommitCheckStatus)
+
+	for _, v := range s.verdicts {
+		if v.TenantID != tenantID || v.RepoID != repoID || v.CommitOID != commitOID {
+			continue
+		}
+		poolClass := v.RunnerPoolClass
+		if poolClass == "" {
+			poolClass = ClassifyRunnerPool(v.RunnerPool)
+		}
+		digest := v.CheckBindingDigest
+		if digest == "" {
+			digest = ComputeCheckBindingDigest(CheckBinding{
+				AppID:           v.AppID,
+				CheckName:       v.CheckName,
+				RunnerPoolClass: poolClass,
+				WorkflowPath:    v.WorkflowPath,
+				WorkflowSource:  v.WorkflowSource,
+			})
+		}
+		k := v.CheckName + "\x00" + digest
+		status := verdictStatus(v.Conclusion)
+		cand := CommitCheckStatus{
+			CheckName:          v.CheckName,
+			Status:             status,
+			Conclusion:         v.Conclusion,
+			RunID:              v.RunID,
+			VerdictID:          v.ID,
+			AppID:              v.AppID,
+			WorkflowPath:       v.WorkflowPath,
+			WorkflowSource:     v.WorkflowSource,
+			WorkflowSourceOID:  v.WorkflowSourceOID,
+			RunnerPool:         v.RunnerPool,
+			RunnerPoolClass:    poolClass,
+			TriggerEvent:       v.TriggerEvent,
+			CheckBindingDigest: digest,
+			ReusedFromTreeOID:  v.ReusedFromTreeOID,
+			UpdatedAt:          v.CreatedAt,
+		}
+		prev, ok := latest[k]
+		if !ok || cand.UpdatedAt.After(prev.UpdatedAt) || (cand.UpdatedAt.Equal(prev.UpdatedAt) && cand.VerdictID > prev.VerdictID) {
+			latest[k] = cand
+		}
+	}
+
+	// Include active non-terminal jobs (QUEUED / LEASED / IN_PROGRESS) for this commit.
+	for _, j := range s.jobs {
+		if j.TenantID != tenantID || j.RepoID != repoID {
+			continue
+		}
+		if j.Status != JobStatusQueued && j.Status != JobStatusLeased && j.Status != JobStatusInProgress {
+			continue
+		}
+		wfRun, ok := s.runs[memKey(tenantID, j.RunID)]
+		if !ok || wfRun.CommitOID != commitOID {
+			continue
+		}
+		appID := wfRun.AppID
+		if appID == "" {
+			appID = DefaultAppID
+		}
+		wfSource := NormalizeWorkflowSource(wfRun.WorkflowSource, wfRun.TriggerEvent)
+		poolClass := ClassifyRunnerPool(j.RunnerPool)
+		digest := ComputeCheckBindingDigest(CheckBinding{
+			AppID:           appID,
+			CheckName:       j.JobKey,
+			RunnerPoolClass: poolClass,
+			WorkflowPath:    wfRun.WorkflowPath,
+			WorkflowSource:  wfSource,
+		})
+		conc := ConclusionQueued
+		status := string(JobStatusQueued)
+		if j.Status == JobStatusLeased || j.Status == JobStatusInProgress {
+			conc = ConclusionInProgress
+			status = string(JobStatusInProgress)
+		}
+		k := j.JobKey + "\x00" + digest
+		cand := CommitCheckStatus{
+			CheckName:          j.JobKey,
+			Status:             status,
+			Conclusion:         conc,
+			RunID:              j.RunID,
+			JobID:              j.ID,
+			AppID:              appID,
+			WorkflowPath:       wfRun.WorkflowPath,
+			WorkflowSource:     wfSource,
+			WorkflowSourceOID:  wfRun.WorkflowSourceOID,
+			RunnerPool:         j.RunnerPool,
+			RunnerPoolClass:    poolClass,
+			TriggerEvent:       wfRun.TriggerEvent,
+			CheckBindingDigest: digest,
+			UpdatedAt:          j.UpdatedAt,
+		}
+		prev, exists := latest[k]
+		if !exists || cand.UpdatedAt.After(prev.UpdatedAt) {
+			latest[k] = cand
+		}
+	}
+
+	checks := make([]CommitCheckStatus, 0, len(latest))
+	for _, c := range latest {
+		checks = append(checks, c)
+	}
+	sort.Slice(checks, func(i, j int) bool {
+		if checks[i].CheckName != checks[j].CheckName {
+			return checks[i].CheckName < checks[j].CheckName
+		}
+		return checks[i].CheckBindingDigest < checks[j].CheckBindingDigest
+	})
+
+	return CommitChecksResult{
+		TenantID:       tenantID,
+		RepoID:         repoID,
+		CommitOID:      commitOID,
+		ChecksStateRev: rev,
+		Checks:         checks,
+	}, nil
 }
 
 func (s *MemoryStore) CreateArtifact(_ context.Context, art Artifact, overwrite bool) error {

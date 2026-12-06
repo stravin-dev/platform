@@ -381,19 +381,21 @@ func (c *CoreRefConsumer) HandleMessage(ctx context.Context, subject string, raw
 		}
 
 		_, _, createErr := c.svc.CreateWorkflowRun(runCtx, CreateRunInput{
-			RepoID:         meta.FullName,
-			CoreTenantID:   meta.CoreTenantID,
-			CoreRepoID:     meta.CoreRepoID,
-			WorkflowPath:   wfPath,
-			TriggerEvent:   "push",
-			RefName:        env.Data.Ref,
-			DefaultRefName: "refs/heads/" + meta.DefaultBranch,
-			CommitOID:      env.Data.OID,
-			TreeOID:        treeOID,
-			ActorID:        env.Data.ActorID,
-			CommitTitle:    commitTitle,
-			ActorName:      actorName,
-			Spec:           *ir,
+			RepoID:            meta.FullName,
+			CoreTenantID:      meta.CoreTenantID,
+			CoreRepoID:        meta.CoreRepoID,
+			WorkflowPath:      wfPath,
+			WorkflowSource:    WorkflowSourceTargetBranch,
+			WorkflowSourceOID: env.Data.OID,
+			TriggerEvent:      "push",
+			RefName:           env.Data.Ref,
+			DefaultRefName:    "refs/heads/" + meta.DefaultBranch,
+			CommitOID:         env.Data.OID,
+			TreeOID:           treeOID,
+			ActorID:           env.Data.ActorID,
+			CommitTitle:       commitTitle,
+			ActorName:         actorName,
+			Spec:              *ir,
 		})
 		if createErr != nil {
 			return fmt.Errorf("create workflow run for %s: %w", wfPath, createErr)

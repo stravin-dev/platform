@@ -21,15 +21,18 @@ const TaskQueueRunDAG = "stravin-run-dag"
 
 // WorkflowExecutionInput is the serializable input to Temporal ExecuteDAGWorkflow.
 type WorkflowExecutionInput struct {
-	TenantID       string                      `json:"tenant_id"`
-	RepoID         string                      `json:"repo_id"`
-	RunID          string                      `json:"run_id"`
-	CommitOID      string                      `json:"commit_oid"`
-	TreeOID        string                      `json:"tree_oid"`
-	AppID          string                      `json:"app_id"`
-	PolicyVersion  string                      `json:"policy_version"`
-	Spec           workflow.WorkflowIR         `json:"spec"`
-	OutputMappings []WorkflowCallOutputMapping `json:"output_mappings,omitempty"`
+	TenantID          string                      `json:"tenant_id"`
+	RepoID            string                      `json:"repo_id"`
+	RunID             string                      `json:"run_id"`
+	CommitOID         string                      `json:"commit_oid"`
+	TreeOID           string                      `json:"tree_oid"`
+	AppID             string                      `json:"app_id"`
+	PolicyVersion     string                      `json:"policy_version"`
+	WorkflowPath      string                      `json:"workflow_path,omitempty"`
+	WorkflowSource    WorkflowSourceKind          `json:"workflow_source,omitempty"`
+	WorkflowSourceOID string                      `json:"workflow_source_oid,omitempty"`
+	Spec              workflow.WorkflowIR         `json:"spec"`
+	OutputMappings    []WorkflowCallOutputMapping `json:"output_mappings,omitempty"`
 }
 
 // WorkflowExecutionResult summarizes the terminal outcome of a DAG workflow.
@@ -446,14 +449,24 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 			}
 			temporalworkflow.Go(ctx, func(gCtx temporalworkflow.Context) {
 				gActCtx := temporalworkflow.WithActivityOptions(gCtx, actOpts)
+				wfSource := NormalizeWorkflowSource(input.WorkflowSource, "")
+				bindingDigest := ComputeCheckBindingDigest(CheckBinding{
+					AppID:           input.AppID,
+					CheckName:       n.JobKey,
+					RunnerPoolClass: ClassifyRunnerPool(n.RunnerPool),
+					WorkflowPath:    input.WorkflowPath,
+					WorkflowSource:  wfSource,
+				})
 				reuseKey := TreeOIDReuseKey{
-					TenantID:      input.TenantID,
-					RepoID:        input.RepoID,
-					TreeOID:       input.TreeOID,
-					CheckName:     n.JobKey,
-					AppID:         input.AppID,
-					RunnerPool:    n.RunnerPool,
-					PolicyVersion: input.PolicyVersion,
+					TenantID:           input.TenantID,
+					RepoID:             input.RepoID,
+					TreeOID:            input.TreeOID,
+					CheckName:          n.JobKey,
+					AppID:              input.AppID,
+					RunnerPool:         n.RunnerPool,
+					CheckBindingDigest: bindingDigest,
+					WorkflowSourceOID:  input.WorkflowSourceOID,
+					PolicyVersion:      input.PolicyVersion,
 				}
 				var reused bool
 				if input.TreeOID != "" {
@@ -548,7 +561,7 @@ func ExecuteDAGWorkflow(ctx temporalworkflow.Context, input WorkflowExecutionInp
 			res.ReusedJobKeys = append(res.ReusedJobKeys, nr.node.JobKey)
 		}
 		baseDone[nr.node.BaseJobID]++
-		if conc != ConclusionSuccess && conc != ConclusionSkipped {
+		if conc != ConclusionSuccess && conc != ConclusionSkipped && conc != ConclusionNeutral {
 			baseFailed[nr.node.BaseJobID] = true
 			if res.Conclusion == ConclusionSuccess {
 				res.Conclusion = conc

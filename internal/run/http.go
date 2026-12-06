@@ -69,6 +69,12 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	tenanted.HandleFunc("POST /v1/runs/{run_id}/cancel", h.handleCancelRun)
 	tenanted.HandleFunc("POST /v1/runs/{run_id}/rerun", h.handleRerunRun)
 
+	// Commit check conclusions, provenance, PR target-branch triggers & fork trusted approval (ADR-0007).
+	tenanted.HandleFunc("GET /v1/repos/{repo_id}/commits/{commit_oid}/checks", h.handleGetCommitChecks)
+	tenanted.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/checks", h.handleRecordCommitCheck)
+	tenanted.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/approve-trusted-checks", h.handleApproveTrustedPRChecks)
+	tenanted.HandleFunc("POST /v1/repos/{repo_id}/pulls/workflows/trigger", h.handleTriggerPRWorkflows)
+
 	// Phase 1 Pull Job-Lease API (ADR-0002 / ADR-0005).
 	tenanted.HandleFunc("POST /v1/runner/leases", h.handleClaimLease)
 	tenanted.HandleFunc("POST /v1/runner/leases/{lease_id}/heartbeat", h.handleHeartbeatLease)
@@ -255,6 +261,98 @@ func (h *Handler) handleRerunRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"run": wfRun, "jobs": jobs})
+}
+
+func (h *Handler) handleGetCommitChecks(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	commitOID := strings.TrimSpace(r.PathValue("commit_oid"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	res, err := h.svc.GetCommitChecks(r.Context(), repoID, commitOID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleRecordCommitCheck(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	commitOID := strings.TrimSpace(r.PathValue("commit_oid"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	var in RecordCheckVerdictInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.RepoID = repoID
+	in.CommitOID = commitOID
+	if hdrActor := strings.TrimSpace(r.Header.Get(rbac.ActorHeaderName)); hdrActor != "" || h.rbac != nil {
+		in.ActorID = hdrActor
+	}
+	verdict, rev, err := h.svc.RecordCheckVerdict(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"verdict":          verdict,
+		"checks_state_rev": rev,
+	})
+}
+
+func (h *Handler) handleTriggerPRWorkflows(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleWrite); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	var in TriggerPRWorkflowsInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.RepoID = repoID
+	if hdrActor := strings.TrimSpace(r.Header.Get(rbac.ActorHeaderName)); hdrActor != "" || h.rbac != nil {
+		in.ActorID = hdrActor
+	}
+	res, err := h.svc.TriggerPRWorkflows(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) handleApproveTrustedPRChecks(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	commitOID := strings.TrimSpace(r.PathValue("commit_oid"))
+	// Server-side RBAC: only maintainers (or higher) may approve fork PRs for the protected pool.
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleMaintainer); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	var in ApproveTrustedPRChecksInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	in.RepoID = repoID
+	in.HeadCommitOID = commitOID
+	if hdrActor := strings.TrimSpace(r.Header.Get(rbac.ActorHeaderName)); hdrActor != "" || h.rbac != nil {
+		in.ActorID = hdrActor
+	}
+	res, err := h.svc.ApproveTrustedPRChecks(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
 }
 
 func (h *Handler) handleClaimLease(w http.ResponseWriter, r *http.Request) {

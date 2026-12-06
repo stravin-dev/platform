@@ -118,6 +118,7 @@ func runServer() error {
 				review.WithInternalGRPCToken(os.Getenv(review.EnvInternalGRPCToken)),
 			),
 		}
+		opts = append(opts, run.WithGitWorkflowFetcher(gitFetcher))
 		tp.Logger.Info("configured Core GitData gRPC client", "addr", coreAddr)
 	}
 
