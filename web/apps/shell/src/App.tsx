@@ -254,6 +254,9 @@ function ShellLayout() {
   );
 
   useEffect(() => {
+    if (effectiveRoute.kind === "resolve") {
+      return;
+    }
     if (!isRepoSurface || !activeOrg) {
       setOwnerReposState(null);
       return;
@@ -277,7 +280,7 @@ function ShellLayout() {
     return () => {
       active = false;
     };
-  }, [activeOrg, client, isRepoSurface]);
+  }, [activeOrg, client, effectiveRoute.kind, isRepoSurface]);
 
   const activeRepoKey = isRepoSurface && activeOrg && activeRepo ? `${activeOrg}/${activeRepo}` : null;
   const matchedOwnerRepo = useMemo(

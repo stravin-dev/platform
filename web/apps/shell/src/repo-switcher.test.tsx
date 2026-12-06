@@ -237,6 +237,9 @@ describe("Custom Switch repository dropdown", () => {
     });
     fireEvent.click(trigger2);
     const menu2 = within(header).getByRole("menu", { name: "Switch repository" });
+    await waitFor(() => {
+      expect(within(menu2).getAllByRole("menuitemradio")).toHaveLength(3);
+    });
     const searchInput = within(menu2).getByRole("searchbox", {
       name: "Search repositories",
     });
@@ -254,6 +257,9 @@ describe("Custom Switch repository dropdown", () => {
     });
     fireEvent.click(trigger3);
     const menu3 = within(header).getByRole("menu", { name: "Switch repository" });
+    await waitFor(() => {
+      expect(within(menu3).getAllByRole("menuitemradio")).toHaveLength(3);
+    });
     const searchInput3 = within(menu3).getByRole("searchbox", {
       name: "Search repositories",
     });
@@ -395,5 +401,67 @@ describe("Custom Switch repository dropdown", () => {
     expect(widgetsItem).not.toHaveClass("border-link");
     expect(secretsItem).toHaveClass("rounded-md", "border-l-transparent");
     expect(secretsItem).not.toHaveClass("border-transparent");
+  });
+
+  it("syncs highlighted index to activeRepo when ownerRepos finishes loading while menu is open", async () => {
+    window.history.pushState(null, "", "/acme/secrets");
+
+    let resolveRepos: ((repos: RepositoryItem[]) => void) | undefined;
+    const reposPromise = new Promise<RepositoryItem[]>((resolve) => {
+      resolveRepos = resolve;
+    });
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/resolve?")) {
+        return new Response(
+          JSON.stringify({ kind: "repo", org: "acme", repo: "secrets" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/orgs/acme/repos")) {
+        const repositories = await reposPromise;
+        return new Response(JSON.stringify({ repositories }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl });
+    render(<App client={client} initialSession={ALICE_SESSION} />);
+
+    const header = screen.getByRole("banner");
+    const trigger = await within(header).findByRole("button", {
+      name: "Switch repository",
+    });
+    fireEvent.click(trigger);
+
+    const menu = within(header).getByRole("menu", { name: "Switch repository" });
+    expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(1);
+
+    resolveRepos?.(
+      mockRepos("acme", [
+        { name: "widgets", visibility: "public" },
+        { name: "gadgets", visibility: "public" },
+        { name: "secrets", visibility: "private" },
+      ]),
+    );
+
+    await waitFor(() => {
+      expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
+    });
+
+    const searchInput = within(menu).getByRole("searchbox", {
+      name: "Search repositories",
+    });
+    // Highlight should have synced to active "secrets" (index 2), so ArrowDown wraps to index 0 ("widgets").
+    fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(window.location.pathname).toBe("/acme/widgets");
   });
 });

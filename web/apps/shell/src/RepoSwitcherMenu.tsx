@@ -96,6 +96,7 @@ export function RepoSwitcherMenu({
   onNavigate,
 }: RepoSwitcherMenuProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hasUserNavigatedRef = useRef(false);
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
@@ -113,15 +114,21 @@ export function RepoSwitcherMenu({
   useEffect(() => {
     if (!open) {
       setQuery("");
+      hasUserNavigatedRef.current = false;
       return;
     }
 
+    hasUserNavigatedRef.current = false;
+    searchInputRef.current?.focus();
+  }, [open, activeRepo]);
+
+  useEffect(() => {
+    if (!open || hasUserNavigatedRef.current || query.trim().length > 0) {
+      return;
+    }
     const activeIdx = entries.findIndex((entry) => entry.name === activeRepo);
     setHighlightedIndex(activeIdx >= 0 ? activeIdx : 0);
-    searchInputRef.current?.focus();
-    // Only reset search/focus when open state or activeRepo changes, not on callback identity changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, activeRepo]);
+  }, [open, activeRepo, entries, query]);
 
   useEffect(() => {
     if (query.trim().length > 0) {
@@ -147,9 +154,11 @@ export function RepoSwitcherMenu({
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      hasUserNavigatedRef.current = true;
       setHighlightedIndex((prev) => (prev + 1) % filteredEntries.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
+      hasUserNavigatedRef.current = true;
       setHighlightedIndex(
         (prev) => (prev - 1 + filteredEntries.length) % filteredEntries.length,
       );
@@ -229,7 +238,10 @@ export function RepoSwitcherMenu({
                     type="button"
                     role="menuitemradio"
                     aria-checked={isActive}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onMouseEnter={() => {
+                      hasUserNavigatedRef.current = true;
+                      setHighlightedIndex(idx);
+                    }}
                     onClick={() => selectRepo(entry.name)}
                     className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-l-2 px-2 py-2 text-left text-xs transition-colors hover:bg-surface-elevated ${
                       isHighlighted
