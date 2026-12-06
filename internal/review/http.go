@@ -584,6 +584,17 @@ func (h *Handler) handleGetRepoPREligibility(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func (h *Handler) enforceRepoRead(w http.ResponseWriter, r *http.Request, repoID string) bool {
+	if h.rbac == nil || h.isPublicRepo(r, repoID) {
+		return true
+	}
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return false
+	}
+	return true
+}
+
 func (h *Handler) handleGetPREligibility(w http.ResponseWriter, r *http.Request) {
 	prID := strings.TrimSpace(r.PathValue("pr_id"))
 	snap, err := h.svc.GetPREligibility(r.Context(), prID, r.URL.Query().Get("head_oid"))
@@ -591,11 +602,8 @@ func (h *Handler) handleGetPREligibility(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
-	if h.rbac != nil && !h.isPublicRepo(r, snap.RepoID) {
-		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, snap.RepoID, rbac.RoleRead); !ok {
-			writeJSON(w, status, map[string]string{"error": msg})
-			return
-		}
+	if !h.enforceRepoRead(w, r, snap.RepoID) {
+		return
 	}
 	writeJSON(w, http.StatusOK, snap)
 }
@@ -606,16 +614,33 @@ func (h *Handler) handleBatchPREligibility(w http.ResponseWriter, r *http.Reques
 		writeError(w, err)
 		return
 	}
-	if h.rbac != nil && strings.TrimSpace(req.RepoID) != "" && !h.isPublicRepo(r, strings.TrimSpace(req.RepoID)) {
-		if status, msg, ok := rbac.EnforceRequest(r, h.rbac, strings.TrimSpace(req.RepoID), rbac.RoleRead); !ok {
-			writeJSON(w, status, map[string]string{"error": msg})
-			return
-		}
+	reqRepo := strings.TrimSpace(req.RepoID)
+	if reqRepo != "" && !h.enforceRepoRead(w, r, reqRepo) {
+		return
 	}
 	resp, err := h.svc.GetPREligibilityBatch(r.Context(), req)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if h.rbac != nil {
+		checkedRepos := make(map[string]struct{})
+		if reqRepo != "" {
+			checkedRepos[reqRepo] = struct{}{}
+		}
+		for _, snap := range resp.Snapshots {
+			if snap == nil {
+				continue
+			}
+			repoID := strings.TrimSpace(snap.RepoID)
+			if _, seen := checkedRepos[repoID]; seen {
+				continue
+			}
+			checkedRepos[repoID] = struct{}{}
+			if !h.enforceRepoRead(w, r, repoID) {
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

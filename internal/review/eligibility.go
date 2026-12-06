@@ -2,27 +2,115 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
 
 	"stravin.dev/platform/pkg/rbac"
+	"stravin.dev/platform/pkg/telemetry"
 	"stravin.dev/platform/pkg/tenant"
 )
+
+// ActorTeamResolver resolves the verified team IDs that actorID holds on repoID within tenantID.
+// Implementations MUST query a trusted server-side authority and fail closed on any error.
+type ActorTeamResolver interface {
+	ListActorTeamIDs(ctx context.Context, tenantID, actorID, repoID string) ([]string, error)
+}
+
+// HTTPActorTeamResolver queries stravin-auth GET /v1/auth/rbac/provenance to derive verified team IDs.
+type HTTPActorTeamResolver struct {
+	baseURL string
+	client  *http.Client
+}
+
+// NewHTTPActorTeamResolver constructs an HTTPActorTeamResolver targeting baseURL.
+func NewHTTPActorTeamResolver(baseURL string, client *http.Client) *HTTPActorTeamResolver {
+	if client == nil {
+		client = telemetry.NewHTTPClient(5 * time.Second)
+	}
+	return &HTTPActorTeamResolver{
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		client:  client,
+	}
+}
+
+// ListActorTeamIDs queries stravin-auth provenance and returns deduplicated team IDs for actorID on repoID.
+func (r *HTTPActorTeamResolver) ListActorTeamIDs(ctx context.Context, tenantID, actorID, repoID string) ([]string, error) {
+	if r == nil || r.baseURL == "" {
+		return nil, fmt.Errorf("actor team resolver baseURL is not configured")
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	actorID = strings.TrimSpace(actorID)
+	repoID = strings.TrimSpace(repoID)
+	if tenantID == "" || actorID == "" || repoID == "" {
+		return nil, fmt.Errorf("tenant_id, actor_id, and repo_id are required")
+	}
+
+	q := url.Values{}
+	q.Set("principal_id", actorID)
+	q.Set("target", repoID)
+	endpoint := r.baseURL + "/v1/auth/rbac/provenance?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil) //nolint:gosec // G704: baseURL is operator-configured stravin-auth URL
+	if err != nil {
+		return nil, fmt.Errorf("build provenance request: %w", err)
+	}
+	req.Header.Set(tenant.HeaderName, tenantID)
+	req.Header.Set(rbac.ActorHeaderName, actorID)
+	telemetry.InjectHTTP(ctx, req)
+
+	resp, err := r.client.Do(req) //nolint:gosec // operator-configured stravin-auth endpoint
+	if err != nil {
+		return nil, fmt.Errorf("call stravin-auth provenance: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("stravin-auth provenance returned HTTP %d", resp.StatusCode)
+	}
+
+	var out struct {
+		Entries []struct {
+			TeamID string `json:"team_id"`
+		} `json:"entries"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode provenance response: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(out.Entries))
+	teams := make([]string, 0, len(out.Entries))
+	for _, entry := range out.Entries {
+		tid := strings.TrimSpace(entry.TeamID)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		teams = append(teams, tid)
+	}
+	return teams, nil
+}
 
 // MaxBatchEligibilityItems is the maximum number of PRs accepted in a single
 // POST /v1/prs/eligibility:batch call (docs/interfaces/review-gate.md §4.5).
 const MaxBatchEligibilityItems = 50
 
 // DismissReviewInput requests manual dismissal of an existing PR review.
+// Effective roles and team memberships are always resolved server-side from the authenticated actor,
+// never accepted from the client request body.
 type DismissReviewInput struct {
-	PullRequestID string   `json:"-"`
-	ReviewID      string   `json:"-"`
-	ActorID       string   `json:"actor_id,omitempty"`
-	ActorRole     string   `json:"actor_role,omitempty"`
-	ActorTeamIDs  []string `json:"actor_team_ids,omitempty"`
-	Reason        string   `json:"reason"`
+	PullRequestID string `json:"-"`
+	ReviewID      string `json:"-"`
+	ActorID       string `json:"actor_id,omitempty"`
+	Reason        string `json:"reason"`
 }
 
 // EligibilityApproval captures an active (non-dismissed) approval record with logical staleness metadata.
@@ -119,7 +207,7 @@ func (s *Service) DismissReview(ctx context.Context, in DismissReviewInput) (*Re
 		return nil, fmt.Errorf("%w: only APPROVED or CHANGES_REQUESTED reviews can be dismissed", ErrInvalidState)
 	}
 
-	if err := s.authorizeReviewDismissal(ctx, tenantID, pr, actorID, in.ActorRole, in.ActorTeamIDs); err != nil {
+	if err := s.authorizeReviewDismissal(ctx, tenantID, pr, actorID); err != nil {
 		return nil, err
 	}
 
@@ -142,8 +230,6 @@ func (s *Service) authorizeReviewDismissal(
 	tenantID string,
 	pr *PullRequest,
 	actorID string,
-	actorRole string,
-	actorTeamIDs []string,
 ) error {
 	if s.gatePolicy == nil {
 		return nil
@@ -162,51 +248,33 @@ func (s *Service) authorizeReviewDismissal(
 			return nil
 		}
 	}
-	if len(restriction.AllowedTeamIDs) > 0 && len(actorTeamIDs) > 0 {
-		teamSet := make(map[string]struct{}, len(actorTeamIDs))
-		for _, tid := range actorTeamIDs {
-			if trimmed := strings.TrimSpace(tid); trimmed != "" {
-				teamSet[trimmed] = struct{}{}
+	if len(restriction.AllowedTeamIDs) > 0 && s.teamResolver != nil {
+		if actorTeamIDs, teamErr := s.teamResolver.ListActorTeamIDs(ctx, tenantID, actorID, pr.RepoID); teamErr == nil && len(actorTeamIDs) > 0 {
+			teamSet := make(map[string]struct{}, len(actorTeamIDs))
+			for _, tid := range actorTeamIDs {
+				if trimmed := strings.TrimSpace(tid); trimmed != "" {
+					teamSet[trimmed] = struct{}{}
+				}
 			}
-		}
-		for _, allowedTeam := range restriction.AllowedTeamIDs {
-			if _, ok := teamSet[strings.TrimSpace(allowedTeam)]; ok {
-				return nil
+			for _, allowedTeam := range restriction.AllowedTeamIDs {
+				if _, ok := teamSet[strings.TrimSpace(allowedTeam)]; ok {
+					return nil
+				}
 			}
 		}
 	}
-	for _, allowedRole := range restriction.AllowedRoles {
-		role := strings.ToLower(strings.TrimSpace(allowedRole))
-		if role == "" {
-			continue
-		}
-		if actorRole != "" && rbacRoleRank(actorRole) >= rbacRoleRank(role) {
-			return nil
-		}
-		if s.rbac != nil {
+	if s.rbac != nil {
+		for _, allowedRole := range restriction.AllowedRoles {
+			role := strings.ToLower(strings.TrimSpace(allowedRole))
+			if role == "" {
+				continue
+			}
 			if ok, checkErr := s.rbac.CheckPermission(ctx, tenantID, actorID, pr.RepoID, role); checkErr == nil && ok {
 				return nil
 			}
 		}
 	}
 	return fmt.Errorf("%w: actor %s is not permitted by restrict_review_dismissals on %q", ErrForbidden, actorID, pr.TargetBranch)
-}
-
-func rbacRoleRank(role string) int {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case rbac.RoleRead:
-		return 1
-	case rbac.RoleWrite:
-		return 2
-	case rbac.RoleMaintainer:
-		return 3
-	case rbac.RoleAdmin:
-		return 4
-	case rbac.RoleOwner:
-		return 5
-	default:
-		return 0
-	}
 }
 
 // GetPREligibility builds the authoritative eligibility snapshot for a single pull request.
@@ -228,7 +296,7 @@ func (s *Service) GetPREligibility(ctx context.Context, prID, expectedHeadOID st
 }
 
 // GetPREligibilityBatch builds consistent eligibility snapshots for a batch of pull requests
-// (e.g. a FULL_STACK_ATOMIC group) in one call.
+// (e.g. a FULL_STACK_ATOMIC group) using O(1) batched store queries.
 func (s *Service) GetPREligibilityBatch(ctx context.Context, req BatchEligibilityRequest) (*BatchEligibilityResponse, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -244,25 +312,88 @@ func (s *Service) GetPREligibilityBatch(ctx context.Context, req BatchEligibilit
 		return nil, fmt.Errorf("%w: batch size %d exceeds maximum %d", ErrInvalidArgument, len(req.Items), MaxBatchEligibilityItems)
 	}
 
-	repoFilter := strings.TrimSpace(req.RepoID)
-	snapshots := make([]*PREligibilitySnapshot, 0, len(req.Items))
+	uniquePRIDs := make([]string, 0, len(req.Items))
+	seenPRIDs := make(map[string]struct{}, len(req.Items))
 	for _, item := range req.Items {
 		prID := strings.TrimSpace(item.PullRequestID)
 		if prID == "" {
 			return nil, fmt.Errorf("%w: each batch item requires pr_id", ErrInvalidArgument)
 		}
-		pr, prErr := s.store.GetPullRequest(ctx, tenantID, prID)
-		if prErr != nil {
-			return nil, prErr
+		if _, seen := seenPRIDs[prID]; !seen {
+			seenPRIDs[prID] = struct{}{}
+			uniquePRIDs = append(uniquePRIDs, prID)
+		}
+	}
+
+	prs, err := s.store.GetPullRequestsByIDs(ctx, tenantID, uniquePRIDs)
+	if err != nil {
+		return nil, err
+	}
+	prsByID := make(map[string]*PullRequest, len(prs))
+	for _, pr := range prs {
+		if pr != nil {
+			prsByID[pr.ID] = pr
+		}
+	}
+
+	repoFilter := strings.TrimSpace(req.RepoID)
+	sigKeys := make([]CommitSignatureKey, 0, len(uniquePRIDs))
+	seenSigKeys := make(map[CommitSignatureKey]struct{}, len(uniquePRIDs))
+	for _, item := range req.Items {
+		prID := strings.TrimSpace(item.PullRequestID)
+		pr, ok := prsByID[prID]
+		if !ok {
+			return nil, fmt.Errorf("%w: pull request %s", ErrNotFound, prID)
 		}
 		if repoFilter != "" && pr.RepoID != repoFilter {
 			return nil, fmt.Errorf("%w: pull request %s does not belong to repo %q", ErrNotFound, pr.ID, repoFilter)
 		}
-		snap, snapErr := s.buildPREligibilitySnapshot(ctx, tenantID, pr, strings.TrimSpace(item.HeadOID))
-		if snapErr != nil {
-			return nil, snapErr
+		expectedHead := strings.TrimSpace(item.HeadOID)
+		if expectedHead != "" && pr.HeadCommitOID != "" && pr.HeadCommitOID != expectedHead {
+			return nil, fmt.Errorf("%w: PR %s head_commit_oid is %s, requested %s", ErrHeadOIDMismatch, pr.ID, pr.HeadCommitOID, expectedHead)
 		}
-		snapshots = append(snapshots, snap)
+		if pr.HeadSignatureStatus != SignatureStatusVerified && strings.TrimSpace(pr.HeadCommitOID) != "" {
+			k := CommitSignatureKey{RepoID: pr.RepoID, CommitOID: pr.HeadCommitOID}
+			if _, seen := seenSigKeys[k]; !seen {
+				seenSigKeys[k] = struct{}{}
+				sigKeys = append(sigKeys, k)
+			}
+		}
+	}
+
+	reviewsByPR, err := s.store.ListReviewsByPRIDs(ctx, tenantID, uniquePRIDs)
+	if err != nil {
+		return nil, err
+	}
+	commentsByPR, err := s.store.ListInlineCommentsByPRIDs(ctx, tenantID, uniquePRIDs)
+	if err != nil {
+		return nil, err
+	}
+	var sigsByKey map[CommitSignatureKey]*CommitSignature
+	if len(sigKeys) > 0 {
+		sigsByKey, err = s.store.GetCommitSignaturesByCommits(ctx, tenantID, sigKeys)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	evaluatedAt := s.now()
+	snapshots := make([]*PREligibilitySnapshot, 0, len(req.Items))
+	for _, item := range req.Items {
+		pr := prsByID[strings.TrimSpace(item.PullRequestID)]
+		sigVerified := pr.HeadSignatureStatus == SignatureStatusVerified
+		if !sigVerified && strings.TrimSpace(pr.HeadCommitOID) != "" {
+			if sig := sigsByKey[CommitSignatureKey{RepoID: pr.RepoID, CommitOID: pr.HeadCommitOID}]; sig != nil && sig.Status == SignatureStatusVerified {
+				sigVerified = true
+			}
+		}
+		snapshots = append(snapshots, assemblePREligibilitySnapshot(
+			pr,
+			reviewsByPR[pr.ID],
+			commentsByPR[pr.ID],
+			sigVerified,
+			evaluatedAt,
+		))
 	}
 	return &BatchEligibilityResponse{Snapshots: snapshots}, nil
 }
@@ -281,7 +412,21 @@ func (s *Service) buildPREligibilitySnapshot(
 	if err != nil {
 		return nil, err
 	}
+	comments, err := s.store.ListInlineComments(ctx, tenantID, pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	sigVerified := s.isPRHeadSignatureVerified(ctx, tenantID, pr)
+	return assemblePREligibilitySnapshot(pr, reviews, comments, sigVerified, s.now()), nil
+}
 
+func assemblePREligibilitySnapshot(
+	pr *PullRequest,
+	reviews []*Review,
+	comments []*InlineComment,
+	sigVerified bool,
+	evaluatedAt time.Time,
+) *PREligibilitySnapshot {
 	// Keep each reviewer's latest non-dismissed decisive review (APPROVED or CHANGES_REQUESTED).
 	// Logical staleness is evaluated by Gate using commit_oid/tree_oid vs. head_commit_oid.
 	latestByReviewer := make(map[string]*Review)
@@ -338,10 +483,6 @@ func (s *Service) buildPREligibilitySnapshot(
 		return changesRequested[i].ReviewID < changesRequested[j].ReviewID
 	})
 
-	comments, err := s.store.ListInlineComments(ctx, tenantID, pr.ID)
-	if err != nil {
-		return nil, err
-	}
 	unresolvedThreads := make(map[string]struct{})
 	for _, c := range comments {
 		if c != nil && !c.IsConversation() && !c.Resolved && !c.Outdated {
@@ -370,9 +511,9 @@ func (s *Service) buildPREligibilitySnapshot(
 		Approvals:             approvals,
 		ChangesRequestedBy:    changesRequestedBy,
 		ChangesRequested:      changesRequested,
-		SignatureVerified:     s.isPRHeadSignatureVerified(ctx, tenantID, pr),
-		EvaluatedAt:           s.now(),
-	}, nil
+		SignatureVerified:     sigVerified,
+		EvaluatedAt:           evaluatedAt,
+	}
 }
 
 func (s *Service) resolveCommitTreeOID(ctx context.Context, tenantID, repoID, commitOID string) string {

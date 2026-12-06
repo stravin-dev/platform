@@ -327,6 +327,18 @@ func TestPushUpdatesLastPusherAndPreservesLogicalStaleness(t *testing.T) {
 	}
 }
 
+type actorTeamStub struct {
+	teams map[string][]string // principalID -> teamIDs
+	err   error
+}
+
+func (s *actorTeamStub) ListActorTeamIDs(_ context.Context, _, actorID, _ string) ([]string, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.teams[actorID], nil
+}
+
 func TestManualDismissReview_RestrictReviewDismissals(t *testing.T) {
 	t.Parallel()
 
@@ -352,11 +364,17 @@ func TestManualDismissReview_RestrictReviewDismissals(t *testing.T) {
 			"usr_maintainer": rbac.RoleMaintainer,
 		},
 	}
+	teamStub := &actorTeamStub{
+		teams: map[string][]string{
+			"usr_team_mem": {"team_sec"},
+		},
+	}
 
 	store := review.NewMemoryStore()
 	svc := review.NewService(store,
 		review.WithGatePolicyClient(gateStub),
 		review.WithServiceRBACChecker(rbacStub),
+		review.WithActorTeamResolver(teamStub),
 	)
 	handler := review.NewHandler(svc, review.WithRBACChecker(rbacStub))
 	ctx := tenant.WithTenant(context.Background(), "acme")
@@ -409,6 +427,26 @@ func TestManualDismissReview_RestrictReviewDismissals(t *testing.T) {
 		t.Fatalf("unauthorized dismissal status = %d (%s), want 403", rec.Code, rec.Body.String())
 	}
 
+	// 1b. Security: write-role user spoofing actor_role in JSON body MUST be rejected -> 403.
+	for _, spoofRole := range []string{"admin", "owner", "maintainer"} {
+		rec = doJSONReq(t, handler, http.MethodPost, "/v1/repos/repo-dismiss/pulls/"+pr.ID+"/reviews/"+rev1.ID+"/dismiss", "acme",
+			map[string]string{rbac.ActorHeaderName: "usr_alice"},
+			map[string]any{"reason": "spoofing role", "actor_role": spoofRole},
+		)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("spoofed actor_role=%q status = %d (%s), want 403", spoofRole, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1c. Security: write-role user spoofing actor_team_ids in JSON body MUST be rejected -> 403.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/repos/repo-dismiss/pulls/"+pr.ID+"/reviews/"+rev1.ID+"/dismiss", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_alice"},
+		map[string]any{"reason": "spoofing team", "actor_team_ids": []string{"team_sec"}},
+	)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("spoofed actor_team_ids status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
 	// 2. Empty reason rejected -> 400.
 	rec = doJSONReq(t, handler, http.MethodPost, "/v1/repos/repo-dismiss/pulls/"+pr.ID+"/reviews/"+rev1.ID+"/dismiss", "acme",
 		map[string]string{rbac.ActorHeaderName: "usr_release"},
@@ -452,10 +490,10 @@ func TestManualDismissReview_RestrictReviewDismissals(t *testing.T) {
 		t.Fatalf("already-dismissed status = %d (%s), want 409", rec.Code, rec.Body.String())
 	}
 
-	// 6. Allowed team member dismisses CHANGES_REQUESTED -> 200.
+	// 6. Allowed team member (verified server-side via ActorTeamResolver, NOT request body) dismisses CHANGES_REQUESTED -> 200.
 	rec = doJSONReq(t, handler, http.MethodPost, "/v1/repos/repo-dismiss/pulls/"+pr.ID+"/reviews/"+rev2.ID+"/dismiss", "acme",
 		map[string]string{rbac.ActorHeaderName: "usr_team_mem"},
-		map[string]any{"reason": "Reviewer OOO", "actor_team_ids": []string{"team_sec"}},
+		map[string]any{"reason": "Reviewer OOO"},
 	)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("allowed team dismissal status = %d (%s), want 200", rec.Code, rec.Body.String())
@@ -712,5 +750,366 @@ func TestReviewStateRevMonotonicAndBatchEligibility(t *testing.T) {
 	})
 	if overRec.Code != http.StatusBadRequest {
 		t.Fatalf(">50 items batch status = %d (%s), want 400", overRec.Code, overRec.Body.String())
+	}
+}
+
+type repoScopedRBACStub struct {
+	grants map[string]map[string]string // principalID -> repoID -> role
+}
+
+func (s *repoScopedRBACStub) CheckPermission(_ context.Context, _, principalID, repoID, minimumRole string) (bool, error) {
+	repos, ok := s.grants[principalID]
+	if !ok {
+		return false, nil
+	}
+	role, ok := repos[repoID]
+	if !ok {
+		return false, nil
+	}
+	return roleRankForTest(role) >= roleRankForTest(minimumRole), nil
+}
+
+func TestBatchPREligibility_RBACAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	rbacStub := &repoScopedRBACStub{
+		grants: map[string]map[string]string{
+			"usr_reader_a": {"repo-a": rbac.RoleRead},
+			"usr_both":     {"repo-a": rbac.RoleRead, "repo-b": rbac.RoleRead},
+		},
+	}
+
+	store := review.NewMemoryStore()
+	svc := review.NewService(store, review.WithServiceRBACChecker(rbacStub))
+	handler := review.NewHandler(svc, review.WithRBACChecker(rbacStub))
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	prA, err := svc.OpenPR(ctx, review.OpenPRInput{
+		RepoID:        "repo-a",
+		Title:         "Private repo A PR",
+		AuthorID:      "usr_author",
+		SourceBranch:  "feat/a",
+		TargetBranch:  "main",
+		HeadCommitOID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		BaseCommitOID: "0000000000000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR prA: %v", err)
+	}
+	prB, err := svc.OpenPR(ctx, review.OpenPRInput{
+		RepoID:        "repo-b",
+		Title:         "Private repo B PR",
+		AuthorID:      "usr_author",
+		SourceBranch:  "feat/b",
+		TargetBranch:  "main",
+		HeadCommitOID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		BaseCommitOID: "0000000000000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR prB: %v", err)
+	}
+
+	// 1. Omitting repo_id without authentication MUST fail closed -> 401.
+	rec := doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme", nil, map[string]any{
+		"items": []map[string]string{{"pr_id": prA.ID}},
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated batch without repo_id status = %d (%s), want 401", rec.Code, rec.Body.String())
+	}
+
+	// 2. Omitting repo_id as unauthorized user MUST fail closed -> 403.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_outsider"},
+		map[string]any{"items": []map[string]string{{"pr_id": prA.ID}}},
+	)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized batch without repo_id status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 3. Omitting repo_id with partial access (repo-a ok, repo-b denied) MUST fail closed -> 403.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_reader_a"},
+		map[string]any{"items": []map[string]string{{"pr_id": prA.ID}, {"pr_id": prB.ID}}},
+	)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("partial-access batch without repo_id status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+
+	// 4. Authorized caller with empty repo_id across both repos succeeds -> 200 in input order.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_both"},
+		map[string]any{"items": []map[string]string{{"pr_id": prB.ID}, {"pr_id": prA.ID}}},
+	)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authorized multi-repo batch status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var resp review.BatchEligibilityResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode batch response: %v", err)
+	}
+	if len(resp.Snapshots) != 2 || resp.Snapshots[0].PullRequestID != prB.ID || resp.Snapshots[1].PullRequestID != prA.ID {
+		t.Fatalf("unexpected batch snapshots order: %+v", resp.Snapshots)
+	}
+
+	// 5. Missing PR ID in batch -> 404.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_both"},
+		map[string]any{
+			"repo_id": "repo-a",
+			"items":   []map[string]string{{"pr_id": prA.ID}, {"pr_id": "pr_missing"}},
+		},
+	)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing PR in batch status = %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+
+	// 6. Repo mismatch when repo_id is specified -> 404.
+	rec = doJSONReq(t, handler, http.MethodPost, "/v1/prs/eligibility:batch", "acme",
+		map[string]string{rbac.ActorHeaderName: "usr_both"},
+		map[string]any{
+			"repo_id": "repo-a",
+			"items":   []map[string]string{{"pr_id": prB.ID}},
+		},
+	)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("repo mismatch in batch status = %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+}
+
+type countingStore struct {
+	review.Store
+	getPRCalls        int
+	getPRsBatchCalls  int
+	listRevCalls      int
+	listRevBatchCalls int
+	listCmtCalls      int
+	listCmtBatchCalls int
+	getSigCalls       int
+	getSigsBatchCalls int
+}
+
+func (c *countingStore) GetPullRequest(ctx context.Context, tenantID, prID string) (*review.PullRequest, error) {
+	c.getPRCalls++
+	return c.Store.GetPullRequest(ctx, tenantID, prID)
+}
+
+func (c *countingStore) GetPullRequestsByIDs(ctx context.Context, tenantID string, prIDs []string) ([]*review.PullRequest, error) {
+	c.getPRsBatchCalls++
+	return c.Store.GetPullRequestsByIDs(ctx, tenantID, prIDs)
+}
+
+func (c *countingStore) ListReviews(ctx context.Context, tenantID, prID string) ([]*review.Review, error) {
+	c.listRevCalls++
+	return c.Store.ListReviews(ctx, tenantID, prID)
+}
+
+func (c *countingStore) ListReviewsByPRIDs(ctx context.Context, tenantID string, prIDs []string) (map[string][]*review.Review, error) {
+	c.listRevBatchCalls++
+	return c.Store.ListReviewsByPRIDs(ctx, tenantID, prIDs)
+}
+
+func (c *countingStore) ListInlineComments(ctx context.Context, tenantID, prID string) ([]*review.InlineComment, error) {
+	c.listCmtCalls++
+	return c.Store.ListInlineComments(ctx, tenantID, prID)
+}
+
+func (c *countingStore) ListInlineCommentsByPRIDs(ctx context.Context, tenantID string, prIDs []string) (map[string][]*review.InlineComment, error) {
+	c.listCmtBatchCalls++
+	return c.Store.ListInlineCommentsByPRIDs(ctx, tenantID, prIDs)
+}
+
+func (c *countingStore) GetCommitSignature(ctx context.Context, tenantID, repoID, commitOID string) (*review.CommitSignature, error) {
+	c.getSigCalls++
+	return c.Store.GetCommitSignature(ctx, tenantID, repoID, commitOID)
+}
+
+func (c *countingStore) GetCommitSignaturesByCommits(ctx context.Context, tenantID string, keys []review.CommitSignatureKey) (map[review.CommitSignatureKey]*review.CommitSignature, error) {
+	c.getSigsBatchCalls++
+	return c.Store.GetCommitSignaturesByCommits(ctx, tenantID, keys)
+}
+
+func TestGetPREligibilityBatch_ConstantStoreRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	base := review.NewMemoryStore()
+	spy := &countingStore{Store: base}
+	svc := review.NewService(spy)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	const batchN = 10
+	items := make([]review.BatchEligibilityItem, 0, batchN+1)
+	prIDs := make([]string, 0, batchN)
+	for i := range batchN {
+		headOID := strings.Repeat(string(rune('a'+i)), 40)
+		pr, err := svc.OpenPR(ctx, review.OpenPRInput{
+			RepoID:        "repo-batch",
+			Title:         "Batch PR",
+			AuthorID:      "usr_author",
+			SourceBranch:  "feat/batch-" + string(rune('a'+i)),
+			TargetBranch:  "main",
+			HeadCommitOID: headOID,
+			BaseCommitOID: "0000000000000000000000000000000000000000",
+		})
+		if err != nil {
+			t.Fatalf("OpenPR %d: %v", i, err)
+		}
+		if _, err := svc.SubmitReview(ctx, review.SubmitReviewInput{
+			PullRequestID: pr.ID,
+			ReviewerID:    "usr_reviewer",
+			Decision:      review.ReviewDecisionApproved,
+			CommitOID:     headOID,
+		}); err != nil {
+			t.Fatalf("SubmitReview %d: %v", i, err)
+		}
+		if i%2 == 0 {
+			if err := base.UpsertCommitSignature(ctx, &review.CommitSignature{
+				TenantID:  "acme",
+				ID:        "sig_" + pr.ID,
+				RepoID:    "repo-batch",
+				CommitOID: headOID,
+				Status:    review.SignatureStatusVerified,
+			}); err != nil {
+				t.Fatalf("UpsertCommitSignature %d: %v", i, err)
+			}
+		}
+		prIDs = append(prIDs, pr.ID)
+		items = append(items, review.BatchEligibilityItem{PullRequestID: pr.ID, HeadOID: headOID})
+	}
+	// Include a duplicate item to verify input ordering and deduplication.
+	items = append(items, items[0])
+
+	// Reset counters after setup.
+	spy.getPRCalls, spy.getPRsBatchCalls = 0, 0
+	spy.listRevCalls, spy.listRevBatchCalls = 0, 0
+	spy.listCmtCalls, spy.listCmtBatchCalls = 0, 0
+	spy.getSigCalls, spy.getSigsBatchCalls = 0, 0
+
+	resp, err := svc.GetPREligibilityBatch(ctx, review.BatchEligibilityRequest{
+		TenantID: "acme",
+		RepoID:   "repo-batch",
+		Items:    items,
+	})
+	if err != nil {
+		t.Fatalf("GetPREligibilityBatch: %v", err)
+	}
+	if len(resp.Snapshots) != len(items) {
+		t.Fatalf("snapshots len = %d, want %d", len(resp.Snapshots), len(items))
+	}
+	for i, id := range prIDs {
+		snap := resp.Snapshots[i]
+		if snap.PullRequestID != id {
+			t.Fatalf("snapshot[%d].PullRequestID = %s, want %s", i, snap.PullRequestID, id)
+		}
+		if len(snap.Approvals) != 1 {
+			t.Fatalf("snapshot[%d].Approvals = %d, want 1", i, len(snap.Approvals))
+		}
+		wantSig := i%2 == 0
+		if snap.SignatureVerified != wantSig {
+			t.Fatalf("snapshot[%d].SignatureVerified = %v, want %v", i, snap.SignatureVerified, wantSig)
+		}
+	}
+	if resp.Snapshots[batchN].PullRequestID != prIDs[0] {
+		t.Fatalf("duplicate trailing item mismatch: got %s, want %s", resp.Snapshots[batchN].PullRequestID, prIDs[0])
+	}
+
+	// Verify O(1) batched queries (zero per-PR N+1 calls).
+	if spy.getPRCalls != 0 || spy.listRevCalls != 0 || spy.listCmtCalls != 0 || spy.getSigCalls != 0 {
+		t.Fatalf("N+1 per-PR calls detected: getPR=%d listRev=%d listCmt=%d getSig=%d",
+			spy.getPRCalls, spy.listRevCalls, spy.listCmtCalls, spy.getSigCalls)
+	}
+	if spy.getPRsBatchCalls != 1 || spy.listRevBatchCalls != 1 || spy.listCmtBatchCalls != 1 || spy.getSigsBatchCalls != 1 {
+		t.Fatalf("expected 1 batched call each, got prs=%d rev=%d cmt=%d sig=%d",
+			spy.getPRsBatchCalls, spy.listRevBatchCalls, spy.listCmtBatchCalls, spy.getSigsBatchCalls)
+	}
+}
+
+func TestHTTPActorTeamResolver(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/auth/rbac/provenance" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get(tenant.HeaderName) != "acme" || r.Header.Get(rbac.ActorHeaderName) != "usr_team_mem" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Query().Get("principal_id") != "usr_team_mem" || r.URL.Query().Get("target") != "repo-dismiss" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"entries":[{"source":"direct_repo","role":"write"},{"source":"team_overlay","team_id":"team_sec"},{"source":"team_overlay","team_id":"team_sec"},{"source":"team_overlay","team_id":"team_ops"}]}`))
+	}))
+	defer srv.Close()
+
+	resolver := review.NewHTTPActorTeamResolver(srv.URL, srv.Client())
+	teams, err := resolver.ListActorTeamIDs(context.Background(), "acme", "usr_team_mem", "repo-dismiss")
+	if err != nil {
+		t.Fatalf("ListActorTeamIDs: %v", err)
+	}
+	if len(teams) != 2 || teams[0] != "team_sec" || teams[1] != "team_ops" {
+		t.Fatalf("teams = %v, want [team_sec team_ops]", teams)
+	}
+
+	// Non-200 fails closed with error.
+	if _, err := resolver.ListActorTeamIDs(context.Background(), "acme", "usr_other", "repo-dismiss"); err == nil {
+		t.Fatalf("expected error on 401 provenance response")
+	}
+}
+
+func TestUpdatePullRequest_PreservesConcurrentReviewStateRev(t *testing.T) {
+	t.Parallel()
+
+	store := review.NewMemoryStore()
+	svc := review.NewService(store)
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	pr, err := svc.OpenPR(ctx, review.OpenPRInput{
+		RepoID:        "repo-rev",
+		Title:         "Initial",
+		AuthorID:      "usr_alice",
+		SourceBranch:  "feat/rev",
+		TargetBranch:  "main",
+		HeadCommitOID: "1111111111111111111111111111111111111111",
+		BaseCommitOID: "0000000000000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+
+	// Simulate a stale PR copy while a concurrent IncrementReviewStateRev advances the stored rev.
+	staleCopy := *pr
+	rev2, err := store.IncrementReviewStateRev(ctx, "acme", pr.ID)
+	if err != nil || rev2 != 2 {
+		t.Fatalf("IncrementReviewStateRev = (%d, %v), want (2, nil)", rev2, err)
+	}
+	staleCopy.Title = "Updated Title"
+	if err := store.UpdatePullRequest(ctx, &staleCopy); err != nil {
+		t.Fatalf("UpdatePullRequest: %v", err)
+	}
+	got, err := store.GetPullRequest(ctx, "acme", pr.ID)
+	if err != nil {
+		t.Fatalf("GetPullRequest: %v", err)
+	}
+	if got.ReviewStateRev != 2 {
+		t.Fatalf("UpdatePullRequest clobbered ReviewStateRev: got %d, want 2", got.ReviewStateRev)
+	}
+
+	// ClosePR and ReopenPR must each atomically advance ReviewStateRev.
+	closed, err := svc.ClosePR(ctx, pr.ID, "usr_alice")
+	if err != nil {
+		t.Fatalf("ClosePR: %v", err)
+	}
+	if closed.ReviewStateRev != 3 {
+		t.Fatalf("ClosePR ReviewStateRev = %d, want 3", closed.ReviewStateRev)
+	}
+	reopened, err := svc.ReopenPR(ctx, pr.ID, "usr_alice")
+	if err != nil {
+		t.Fatalf("ReopenPR: %v", err)
+	}
+	if reopened.ReviewStateRev != 4 {
+		t.Fatalf("ReopenPR ReviewStateRev = %d, want 4", reopened.ReviewStateRev)
 	}
 }

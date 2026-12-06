@@ -34,6 +34,7 @@ type Service struct {
 	usernameCache      *usernameCache
 	gatePolicy         GatePolicyClient
 	rbac               rbac.Checker
+	teamResolver       ActorTeamResolver
 	routeMap           RouteMapPublisher
 	httpsCloneBase     string
 	sshCloneBase       string
@@ -76,6 +77,11 @@ func WithGatePolicyClient(c GatePolicyClient) ServiceOption {
 // WithServiceRBACChecker attaches an RBAC checker used by service-layer guards such as restrict_review_dismissals.
 func WithServiceRBACChecker(c rbac.Checker) ServiceOption {
 	return func(s *Service) { s.rbac = c }
+}
+
+// WithActorTeamResolver attaches a trusted server-side team membership resolver for restrict_review_dismissals.
+func WithActorTeamResolver(r ActorTeamResolver) ServiceOption {
+	return func(s *Service) { s.teamResolver = r }
 }
 
 // WithRouteMapPublisher attaches a Valkey/in-memory route map publisher consumed by stravin-edge.
@@ -489,12 +495,16 @@ func (s *Service) UpdatePR(ctx context.Context, prID string, in UpdatePRInput) (
 		}
 	}
 
-	if reviewStateChanged || recompute {
-		pr.ReviewStateRev++
-	}
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
+	}
+	if reviewStateChanged || recompute {
+		rev, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID)
+		if revErr != nil {
+			return nil, revErr
+		}
+		pr.ReviewStateRev = rev
 	}
 	if recompute {
 		if err := s.recomputeRepoStacks(ctx, tenantID, pr.RepoID); err != nil {
@@ -526,11 +536,15 @@ func (s *Service) ClosePR(ctx context.Context, prID, actorID string) (*PullReque
 		return nil, fmt.Errorf("%w: cannot close PR in state %s", ErrInvalidState, pr.State)
 	}
 	pr.State = PRStateClosed
-	pr.ReviewStateRev++
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
 	}
+	rev, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID)
+	if revErr != nil {
+		return nil, revErr
+	}
+	pr.ReviewStateRev = rev
 	if err := s.recomputeRepoStacks(ctx, tenantID, pr.RepoID); err != nil {
 		return nil, err
 	}
@@ -562,11 +576,15 @@ func (s *Service) ReopenPR(ctx context.Context, prID, actorID string) (*PullRequ
 	}
 
 	pr.State = PRStateOpen
-	pr.ReviewStateRev++
 	pr.UpdatedAt = s.now()
 	if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 		return nil, err
 	}
+	rev, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID)
+	if revErr != nil {
+		return nil, revErr
+	}
+	pr.ReviewStateRev = rev
 	if err := s.recomputeRepoStacks(ctx, tenantID, pr.RepoID); err != nil {
 		return nil, err
 	}
@@ -1808,10 +1826,12 @@ func (s *Service) HandleCoreRefUpdated(ctx context.Context, env CoreRefUpdatedEn
 			_, _ = s.store.MarkCommentsOutdated(ctx, tenantID, pr.ID, env.Data.OID)
 		}
 
-		pr.ReviewStateRev++
 		pr.UpdatedAt = now
 		if err := s.store.UpdatePullRequest(ctx, pr); err != nil {
 			return err
+		}
+		if _, revErr := s.store.IncrementReviewStateRev(ctx, tenantID, pr.ID); revErr != nil {
+			return revErr
 		}
 		updatedHeadPRIDs = append(updatedHeadPRIDs, pr.ID)
 	}
