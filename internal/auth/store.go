@@ -59,6 +59,7 @@ type Store interface {
 	GetEffectiveRolesBatch(ctx context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error)
 	GetPermissionProvenance(ctx context.Context, tenantID, principalID, target string) (PermissionProvenance, error)
 	ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error)
+	ResolvePrincipalsForOrg(ctx context.Context, tenantID, orgID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error)
 	ExpandTeamMembers(ctx context.Context, tenantID string, teamIDs []string) ([]ExpandedTeam, error)
 	ResolveSigningKeys(ctx context.Context, tenantID string, req ResolveSigningKeysRequest) ([]ResolvedSigningKey, error)
 

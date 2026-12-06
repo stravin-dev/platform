@@ -44,6 +44,7 @@ type PrincipalFact struct {
 	RepoRole        string            `json:"repo_role"`  // read | write | maintainer | admin | owner
 	TeamIDs         []string          `json:"team_ids,omitempty"`
 	OrgRoles        map[string]string `json:"org_roles,omitempty"`
+	OrgAncestorIDs  []string          `json:"org_ancestor_ids,omitempty"`
 	AuditViewScopes []string          `json:"audit_view_scopes,omitempty"`
 }
 

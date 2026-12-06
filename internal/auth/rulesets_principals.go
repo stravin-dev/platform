@@ -37,22 +37,64 @@ func (s *Service) ResolvePrincipalsForRepo(ctx context.Context, repoID string, p
 	if err != nil {
 		return ResolvePrincipalsForRepoResponse{}, err
 	}
-
-	for i := range principals {
-		if principals[i].PrincipalID == "" {
-			continue
-		}
-		epoch, err := s.revocations.GetClaimsEpoch(ctx, tenantID, principals[i].PrincipalID)
-		if err != nil {
-			return ResolvePrincipalsForRepoResponse{}, fmt.Errorf("read claims_epoch for %s: %w", principals[i].PrincipalID, err)
-		}
-		principals[i].ClaimsEpoch = epoch
+	if err := s.populateClaimsEpochs(ctx, tenantID, principals); err != nil {
+		return ResolvePrincipalsForRepoResponse{}, err
 	}
 
 	return ResolvePrincipalsForRepoResponse{
 		OrgAncestorIDs: ancestors,
 		Principals:     principals,
 	}, nil
+}
+
+// ResolvePrincipalsForOrg resolves per-scope effective_org_role, bounded ancestor-owned
+// team_ids, actor_kind, audit_view_scopes, and live claims_epoch directly for an
+// organization (by ID, slug, or full_path) without requiring a repository.
+func (s *Service) ResolvePrincipalsForOrg(ctx context.Context, orgID string, principalIDs []string) (ResolvePrincipalsForRepoResponse, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return ResolvePrincipalsForRepoResponse{}, err
+	}
+	trimmedOrg := strings.TrimSpace(orgID)
+	ctx, span := s.tracer.Start(ctx, "auth.ResolvePrincipalsForOrg", trace.WithAttributes(
+		attribute.String("tenant_id", tenantID),
+		attribute.String("org_id", trimmedOrg),
+	))
+	defer span.End()
+
+	if trimmedOrg == "" {
+		return ResolvePrincipalsForRepoResponse{}, fmt.Errorf("%w: org_id is required", ErrInvalidInput)
+	}
+	if len(principalIDs) == 0 {
+		return ResolvePrincipalsForRepoResponse{}, fmt.Errorf("%w: principal_ids is required", ErrInvalidInput)
+	}
+
+	ancestors, principals, err := s.store.ResolvePrincipalsForOrg(ctx, tenantID, trimmedOrg, principalIDs)
+	if err != nil {
+		return ResolvePrincipalsForRepoResponse{}, err
+	}
+	if err := s.populateClaimsEpochs(ctx, tenantID, principals); err != nil {
+		return ResolvePrincipalsForRepoResponse{}, err
+	}
+
+	return ResolvePrincipalsForRepoResponse{
+		OrgAncestorIDs: ancestors,
+		Principals:     principals,
+	}, nil
+}
+
+func (s *Service) populateClaimsEpochs(ctx context.Context, tenantID string, principals []ResolvedPrincipalForRepo) error {
+	for i := range principals {
+		if principals[i].PrincipalID == "" {
+			continue
+		}
+		epoch, err := s.revocations.GetClaimsEpoch(ctx, tenantID, principals[i].PrincipalID)
+		if err != nil {
+			return fmt.Errorf("read claims_epoch for %s: %w", principals[i].PrincipalID, err)
+		}
+		principals[i].ClaimsEpoch = epoch
+	}
+	return nil
 }
 
 // ExpandTeamMembers resolves team IDs (or "@org/team-slug" references) to their current

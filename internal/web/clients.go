@@ -291,7 +291,8 @@ func (c *HTTPAuthClient) CheckPermission(ctx context.Context, tenantID, principa
 	return out.Allowed, nil
 }
 
-// CheckAuditView checks server-side audit:view access via stravin-auth POST /v1/auth/principals/resolve-for-repo
+// CheckAuditView checks server-side audit:view access via stravin-auth
+// POST /v1/auth/principals/resolve-for-org (org scope) or /v1/auth/principals/resolve-for-repo (repo scope)
 // (checking audit_view_scopes and admin/owner roles) with CheckPermission(RoleAdmin) fallback.
 func (c *HTTPAuthClient) CheckAuditView(ctx context.Context, tenantID, principalID, scopeType, scopeID string) (bool, error) {
 	tenantID = strings.TrimSpace(tenantID)
@@ -300,12 +301,21 @@ func (c *HTTPAuthClient) CheckAuditView(ctx context.Context, tenantID, principal
 	if tenantID == "" || principalID == "" || scopeID == "" {
 		return false, nil
 	}
-	payload, err := json.Marshal(map[string]any{
+	endpoint := "/v1/auth/principals/resolve-for-repo"
+	reqBody := map[string]any{
 		"repo_id":       scopeID,
 		"principal_ids": []string{principalID},
-	})
+	}
+	if strings.EqualFold(strings.TrimSpace(scopeType), "org") {
+		endpoint = "/v1/auth/principals/resolve-for-org"
+		reqBody = map[string]any{
+			"org_id":        scopeID,
+			"principal_ids": []string{principalID},
+		}
+	}
+	payload, err := json.Marshal(reqBody)
 	if err == nil {
-		if req, reqErr := c.newPOSTJSONRequest(ctx, "/v1/auth/principals/resolve-for-repo", tenantID, payload); reqErr == nil {
+		if req, reqErr := c.newPOSTJSONRequest(ctx, endpoint, tenantID, payload); reqErr == nil {
 			if resp, doErr := c.client.Do(req); doErr == nil { //nolint:gosec // operator-configured stravin-auth URL
 				defer func() { _ = resp.Body.Close() }()
 				if resp.StatusCode == http.StatusOK {

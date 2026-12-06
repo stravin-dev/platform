@@ -85,6 +85,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("GET /v1/auth/rbac/provenance", h.handleGetPermissionProvenance)
 	api.HandleFunc("GET /v1/rbac/provenance", h.handleGetPermissionProvenance)
 	api.HandleFunc("POST /v1/auth/principals/resolve-for-repo", h.handleResolvePrincipalsForRepo)
+	api.HandleFunc("POST /v1/auth/principals/resolve-for-org", h.handleResolvePrincipalsForOrg)
 	api.HandleFunc("POST /v1/auth/teams/expand-members", h.handleExpandTeamMembers)
 
 	// Enterprise SSO (OIDC, Google OIDC Preset, optional WorkOS SSO)
@@ -811,6 +812,23 @@ func (h *HTTPHandler) handleResolvePrincipalsForRepo(w http.ResponseWriter, r *h
 		return
 	}
 	res, err := h.svc.ResolvePrincipalsForRepo(r.Context(), req.RepoID, req.PrincipalIDs)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleResolvePrincipalsForOrg(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OrgID        string   `json:"org_id"`
+		PrincipalIDs []string `json:"principal_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := h.svc.ResolvePrincipalsForOrg(r.Context(), req.OrgID, req.PrincipalIDs)
 	if err != nil {
 		writeError(w, err)
 		return

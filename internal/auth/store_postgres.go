@@ -2560,26 +2560,68 @@ func (s *PostgresStore) ListContributionsDaily(ctx context.Context, tenantID, pr
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) resolveOrgByIDOrFullPathPG(ctx context.Context, tenantID, ref string) (Organization, bool, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" || trimmed == OrgWildcardRepo {
+		return Organization{}, false, nil
+	}
+	org, err := scanOrganization(s.pool.QueryRow(ctx, `
+		SELECT `+orgSelectColumns+`
+		FROM auth.organizations
+		WHERE tenant_id = $1 AND (id = $2 OR LOWER(full_path) = LOWER($2))
+		LIMIT 1`,
+		tenantID, trimmed,
+	))
+	if errors.Is(err, ErrNotFound) {
+		return Organization{}, false, nil
+	}
+	if err != nil {
+		return Organization{}, false, err
+	}
+	return org, true, nil
+}
+
 // ResolvePrincipalsForRepo computes per-scope effective_org_role (for each ancestor org only),
 // repo_role, bounded ancestor-owned team_ids (capped at MaxClaimTeamIDs), actor_kind, and
 // audit_view_scopes per ADR-0007 / platform-auth.md §4.10.
 func (s *PostgresStore) ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
 	trimmedRepo := strings.TrimSpace(repoID)
 	orgAncestorIDs := []string{}
-	ancestorSet := make(map[string]struct{})
 	if orgPrefix, ok := extractRepoOrgPath(trimmedRepo); ok {
-		directOrg, err := s.GetOrganizationByFullPath(ctx, tenantID, orgPrefix)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		directOrg, found, err := s.resolveOrgByIDOrFullPathPG(ctx, tenantID, orgPrefix)
+		if err != nil {
 			return nil, nil, err
 		}
-		if err == nil {
+		if found {
 			orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
 			orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
 			orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
-			for _, id := range orgAncestorIDs {
-				ancestorSet[id] = struct{}{}
-			}
 		}
+	}
+	return s.resolvePrincipalsForScopePG(ctx, tenantID, trimmedRepo, orgAncestorIDs, principalIDs)
+}
+
+// ResolvePrincipalsForOrg resolves per-scope effective_org_role, ancestor-owned team_ids,
+// actor_kind, and audit_view_scopes directly for an organization (by ID, slug, or full_path)
+// without requiring a repository under that organization.
+func (s *PostgresStore) ResolvePrincipalsForOrg(ctx context.Context, tenantID, orgID string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
+	orgAncestorIDs := []string{}
+	directOrg, found, err := s.resolveOrgByIDOrFullPathPG(ctx, tenantID, orgID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found {
+		orgAncestorIDs = make([]string, 0, len(directOrg.AncestorIDs)+1)
+		orgAncestorIDs = append(orgAncestorIDs, directOrg.AncestorIDs...)
+		orgAncestorIDs = append(orgAncestorIDs, directOrg.ID)
+	}
+	return s.resolvePrincipalsForScopePG(ctx, tenantID, "", orgAncestorIDs, principalIDs)
+}
+
+func (s *PostgresStore) resolvePrincipalsForScopePG(ctx context.Context, tenantID, trimmedRepo string, orgAncestorIDs []string, principalIDs []string) ([]string, []ResolvedPrincipalForRepo, error) {
+	ancestorSet := make(map[string]struct{}, len(orgAncestorIDs))
+	for _, id := range orgAncestorIDs {
+		ancestorSet[id] = struct{}{}
 	}
 
 	if len(principalIDs) == 0 {
@@ -2619,9 +2661,11 @@ func (s *PostgresStore) ResolvePrincipalsForRepo(ctx context.Context, tenantID, 
 	memberTeamsByPrincipal := make(map[string]map[string]OrgTeam, len(activePIDs))
 
 	if len(activePIDs) > 0 {
-		repoRoles, err = s.GetEffectiveRolesBatch(ctx, tenantID, activePIDs, trimmedRepo)
-		if err != nil {
-			return nil, nil, err
+		if trimmedRepo != "" {
+			repoRoles, err = s.GetEffectiveRolesBatch(ctx, tenantID, activePIDs, trimmedRepo)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		if len(orgAncestorIDs) > 0 {
 			orgRolesByPrincipal, err = s.resolveOrgScopeRolesBatchPG(ctx, tenantID, activePIDs, orgAncestorIDs)

@@ -1003,3 +1003,211 @@ func TestRulesetsAuthFoundations_CrossTenantIsolation(t *testing.T) {
 		t.Fatalf("GetClaimsEpoch(tenant-a, agentB) = (%d, %v), want (0, nil)", epochBFromA, err)
 	}
 }
+
+func TestResolvePrincipalsForOrg_TopLevelNestedAndTenantIsolation(t *testing.T) {
+	t.Parallel()
+
+	ctxA := tenant.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenant.WithTenant(context.Background(), "tenant-b")
+
+	store := NewMemoryStore()
+	svc, err := NewService(ServiceConfig{Store: store})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	admin, err := svc.CreatePrincipal(ctxA, CreatePrincipalRequest{
+		Username:      "orgadmin",
+		Email:         "orgadmin@acme.dev",
+		EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(admin): %v", err)
+	}
+	rootAuditor, err := svc.CreatePrincipal(ctxA, CreatePrincipalRequest{
+		Username:      "root-auditor",
+		Email:         "root-auditor@acme.dev",
+		EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(rootAuditor): %v", err)
+	}
+	engAuditor, err := svc.CreatePrincipal(ctxA, CreatePrincipalRequest{
+		Username:      "eng-auditor",
+		Email:         "eng-auditor@acme.dev",
+		EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(engAuditor): %v", err)
+	}
+	member, err := svc.CreatePrincipal(ctxA, CreatePrincipalRequest{
+		Username:      "member",
+		Email:         "member@acme.dev",
+		EmailVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("CreatePrincipal(member): %v", err)
+	}
+
+	rootOrg, err := svc.CreateOrganization(ctxA, admin.ID, CreateOrganizationRequest{
+		Slug:        "acme",
+		DisplayName: "Acme",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme): %v", err)
+	}
+	engOrg, err := svc.CreateOrganization(ctxA, admin.ID, CreateOrganizationRequest{
+		ParentID:    rootOrg.ID,
+		Slug:        "eng",
+		DisplayName: "Engineering",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme/eng): %v", err)
+	}
+	salesOrg, err := svc.CreateOrganization(ctxA, admin.ID, CreateOrganizationRequest{
+		ParentID:    rootOrg.ID,
+		Slug:        "sales",
+		DisplayName: "Sales",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrganization(acme/sales): %v", err)
+	}
+
+	// Non-admin root auditor: read-only org member + audit_view team on acme.
+	if err := store.UpsertOrgMembership(ctxA, OrgMembership{
+		TenantID: "tenant-a", OrgID: rootOrg.ID, PrincipalID: rootAuditor.ID, Role: RoleRead,
+	}); err != nil {
+		t.Fatalf("UpsertOrgMembership(rootAuditor): %v", err)
+	}
+	rootTeam, err := svc.CreateOrgTeam(ctxA, admin.ID, rootOrg.FullPath, CreateOrgTeamRequest{
+		Slug: "sec-audit", Name: "Sec Audit",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam(root): %v", err)
+	}
+	if _, err := svc.UpdateOrgTeam(ctxA, admin.ID, rootOrg.FullPath, rootTeam.Slug, UpdateOrgTeamRequest{
+		Settings: map[string]any{"audit_view": true},
+	}); err != nil {
+		t.Fatalf("UpdateOrgTeam(root): %v", err)
+	}
+	if err := svc.AddOrgTeamMember(ctxA, admin.ID, rootOrg.FullPath, rootTeam.Slug, rootAuditor.Username); err != nil {
+		t.Fatalf("AddOrgTeamMember(root): %v", err)
+	}
+
+	// Non-admin nested org auditor: read-only org member + audit_view team on acme/eng.
+	if err := store.UpsertOrgMembership(ctxA, OrgMembership{
+		TenantID: "tenant-a", OrgID: engOrg.ID, PrincipalID: engAuditor.ID, Role: RoleRead,
+	}); err != nil {
+		t.Fatalf("UpsertOrgMembership(engAuditor): %v", err)
+	}
+	engTeam, err := svc.CreateOrgTeam(ctxA, admin.ID, engOrg.FullPath, CreateOrgTeamRequest{
+		Slug: "eng-audit", Name: "Eng Audit",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrgTeam(eng): %v", err)
+	}
+	if _, err := svc.UpdateOrgTeam(ctxA, admin.ID, engOrg.FullPath, engTeam.Slug, UpdateOrgTeamRequest{
+		Settings: map[string]any{"audit_view": true},
+	}); err != nil {
+		t.Fatalf("UpdateOrgTeam(eng): %v", err)
+	}
+	if err := svc.AddOrgTeamMember(ctxA, admin.ID, engOrg.FullPath, engTeam.Slug, engAuditor.Username); err != nil {
+		t.Fatalf("AddOrgTeamMember(eng): %v", err)
+	}
+
+	// Regular member: write on acme/eng, no audit_view.
+	if err := store.UpsertOrgMembership(ctxA, OrgMembership{
+		TenantID: "tenant-a", OrgID: engOrg.ID, PrincipalID: member.ID, Role: RoleWrite,
+	}); err != nil {
+		t.Fatalf("UpsertOrgMembership(member): %v", err)
+	}
+
+	hasScope := func(scopes []string, want string) bool {
+		for _, s := range scopes {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Top-level org by ID and slug.
+	for _, ref := range []string{rootOrg.ID, rootOrg.FullPath} {
+		res, err := svc.ResolvePrincipalsForOrg(ctxA, ref, []string{rootAuditor.ID, engAuditor.ID, member.ID})
+		if err != nil {
+			t.Fatalf("ResolvePrincipalsForOrg(%q): %v", ref, err)
+		}
+		if len(res.OrgAncestorIDs) != 1 || res.OrgAncestorIDs[0] != rootOrg.ID {
+			t.Fatalf("ResolvePrincipalsForOrg(%q) ancestors = %v, want [%s]", ref, res.OrgAncestorIDs, rootOrg.ID)
+		}
+		if !hasScope(res.Principals[0].AuditViewScopes, rootOrg.ID) {
+			t.Fatalf("rootAuditor missing %s in audit_view_scopes for %q: %v", rootOrg.ID, ref, res.Principals[0].AuditViewScopes)
+		}
+		if len(res.Principals[1].AuditViewScopes) != 0 {
+			t.Fatalf("engAuditor must not escalate to parent org %q: %v", ref, res.Principals[1].AuditViewScopes)
+		}
+		if len(res.Principals[2].AuditViewScopes) != 0 {
+			t.Fatalf("member must have no audit_view_scopes on %q: %v", ref, res.Principals[2].AuditViewScopes)
+		}
+	}
+
+	// 2. Nested org by ID and full_path: both rootAuditor (inherited) and engAuditor (direct) succeed.
+	for _, ref := range []string{engOrg.ID, engOrg.FullPath} {
+		res, err := svc.ResolvePrincipalsForOrg(ctxA, ref, []string{rootAuditor.ID, engAuditor.ID, member.ID})
+		if err != nil {
+			t.Fatalf("ResolvePrincipalsForOrg(%q): %v", ref, err)
+		}
+		if len(res.OrgAncestorIDs) != 2 || res.OrgAncestorIDs[0] != rootOrg.ID || res.OrgAncestorIDs[1] != engOrg.ID {
+			t.Fatalf("ResolvePrincipalsForOrg(%q) ancestors = %v, want [%s %s]", ref, res.OrgAncestorIDs, rootOrg.ID, engOrg.ID)
+		}
+		if !hasScope(res.Principals[0].AuditViewScopes, rootOrg.ID) {
+			t.Fatalf("rootAuditor missing ancestor scope %s on %q: %v", rootOrg.ID, ref, res.Principals[0].AuditViewScopes)
+		}
+		if !hasScope(res.Principals[1].AuditViewScopes, engOrg.ID) {
+			t.Fatalf("engAuditor missing direct scope %s on %q: %v", engOrg.ID, ref, res.Principals[1].AuditViewScopes)
+		}
+		if len(res.Principals[2].AuditViewScopes) != 0 {
+			t.Fatalf("member must have no audit_view_scopes on %q: %v", ref, res.Principals[2].AuditViewScopes)
+		}
+	}
+
+	// 3. Sibling org: engAuditor must NOT see salesOrg.
+	salesRes, err := svc.ResolvePrincipalsForOrg(ctxA, salesOrg.FullPath, []string{engAuditor.ID})
+	if err != nil {
+		t.Fatalf("ResolvePrincipalsForOrg(sales): %v", err)
+	}
+	if len(salesRes.Principals[0].AuditViewScopes) != 0 {
+		t.Fatalf("engAuditor leaked into sibling org sales: %v", salesRes.Principals[0].AuditViewScopes)
+	}
+
+	// 4. Cross-tenant isolation: tenant-b cannot resolve tenant-a org or auditor.
+	crossRes, err := svc.ResolvePrincipalsForOrg(ctxB, rootOrg.ID, []string{rootAuditor.ID})
+	if err != nil {
+		t.Fatalf("ResolvePrincipalsForOrg(tenant-b): %v", err)
+	}
+	if len(crossRes.OrgAncestorIDs) != 0 || len(crossRes.Principals[0].AuditViewScopes) != 0 {
+		t.Fatalf("tenant-b leaked tenant-a org state: %+v", crossRes)
+	}
+
+	// 5. HTTP contract: POST /v1/auth/principals/resolve-for-org.
+	h := NewHTTPHandler(svc, false)
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"org_id":        engOrg.ID,
+		"principal_ids": []string{engAuditor.ID},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/principals/resolve-for-org", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(tenant.HeaderName, "tenant-a")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/auth/principals/resolve-for-org status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var wire ResolvePrincipalsForRepoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil {
+		t.Fatalf("decode resolve-for-org response: %v", err)
+	}
+	if len(wire.OrgAncestorIDs) != 2 || len(wire.Principals) != 1 || !hasScope(wire.Principals[0].AuditViewScopes, engOrg.ID) {
+		t.Fatalf("unexpected HTTP resolve-for-org response: %+v", wire)
+	}
+}

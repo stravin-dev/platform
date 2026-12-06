@@ -61,35 +61,63 @@ func (a *PrincipalFactAuditAuthorizer) CheckAuditView(ctx context.Context, tenan
 	// 1. Check live PrincipalFactProvider (audit_view_scopes covers auditor team bindings
 	//    AND admin/owner roles without requiring Settings write access).
 	if a.principals != nil {
-		probeRepoID := scopeID
 		allowedScopes := map[string]struct{}{scopeID: {}}
-		if scopeType == RulesetScopeRepo && a.repoDir != nil {
-			if meta, err := a.repoDir.GetRepoMetadata(ctx, tenantID, scopeID); err == nil && meta != nil {
-				if meta.OrgID != "" {
-					allowedScopes[meta.OrgID] = struct{}{}
-				}
-				for _, anc := range meta.OrgAncestors {
-					if anc.OrgID != "" {
-						allowedScopes[anc.OrgID] = struct{}{}
+		var (
+			facts map[string]PrincipalFact
+			err   error
+		)
+		if scopeType == RulesetScopeOrg {
+			if a.repoDir != nil {
+				if ancestors, ancErr := a.repoDir.GetOrgAncestors(ctx, tenantID, scopeID); ancErr == nil {
+					for _, anc := range ancestors {
+						if anc.OrgID != "" {
+							allowedScopes[anc.OrgID] = struct{}{}
+						}
 					}
 				}
 			}
-		} else if scopeType == RulesetScopeOrg && a.repoDir != nil {
-			if ancestors, err := a.repoDir.GetOrgAncestors(ctx, tenantID, scopeID); err == nil {
-				for _, anc := range ancestors {
-					if anc.OrgID != "" {
-						allowedScopes[anc.OrgID] = struct{}{}
+			if orgProvider, ok := a.principals.(OrgPrincipalFactProvider); ok {
+				var orgAncestors []string
+				orgAncestors, facts, err = orgProvider.ResolvePrincipalsForOrg(ctx, tenantID, scopeID, []string{principalID})
+				if err == nil {
+					for _, ancID := range orgAncestors {
+						if trimmed := strings.TrimSpace(ancID); trimmed != "" {
+							allowedScopes[trimmed] = struct{}{}
+						}
+					}
+				}
+			} else {
+				probeRepoID := scopeID
+				if a.repoDir != nil {
+					if repos, repoErr := a.repoDir.ListReposInOrgSubtree(ctx, tenantID, scopeID); repoErr == nil && len(repos) > 0 {
+						probeRepoID = repos[0].RepoID
+					}
+				}
+				facts, err = a.principals.ResolvePrincipalsForRepo(ctx, tenantID, probeRepoID, []string{principalID})
+			}
+		} else {
+			if a.repoDir != nil {
+				if meta, metaErr := a.repoDir.GetRepoMetadata(ctx, tenantID, scopeID); metaErr == nil && meta != nil {
+					if meta.OrgID != "" {
+						allowedScopes[meta.OrgID] = struct{}{}
+					}
+					for _, anc := range meta.OrgAncestors {
+						if anc.OrgID != "" {
+							allowedScopes[anc.OrgID] = struct{}{}
+						}
 					}
 				}
 			}
-			if repos, err := a.repoDir.ListReposInOrgSubtree(ctx, tenantID, scopeID); err == nil && len(repos) > 0 {
-				probeRepoID = repos[0].RepoID
-			}
+			facts, err = a.principals.ResolvePrincipalsForRepo(ctx, tenantID, scopeID, []string{principalID})
 		}
 
-		facts, err := a.principals.ResolvePrincipalsForRepo(ctx, tenantID, probeRepoID, []string{principalID})
 		if err == nil {
 			if fact, ok := facts[principalID]; ok {
+				for _, ancID := range fact.OrgAncestorIDs {
+					if trimmed := strings.TrimSpace(ancID); trimmed != "" {
+						allowedScopes[trimmed] = struct{}{}
+					}
+				}
 				for _, s := range fact.AuditViewScopes {
 					if _, match := allowedScopes[strings.TrimSpace(s)]; match {
 						return true, nil

@@ -88,12 +88,19 @@ type PrincipalFactProvider interface {
 	ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) (map[string]PrincipalFact, error)
 }
 
+// OrgPrincipalFactProvider resolves live org-scope principal facts and ancestor org IDs
+// directly from stravin-auth without requiring a repository under that org.
+type OrgPrincipalFactProvider interface {
+	ResolvePrincipalsForOrg(ctx context.Context, tenantID, orgID string, principalIDs []string) ([]string, map[string]PrincipalFact, error)
+}
+
 // TerminalAuditSink receives terminal LANDED merge decisions asynchronously (never called for ABORTED merges).
 type TerminalAuditSink interface {
 	RecordLandedMerge(ctx context.Context, decision *MergeDecision, outcome *RulesetEvaluationOutcome)
 }
 
-// HTTPPrincipalFactProvider resolves live principal facts from stravin-auth POST /v1/auth/principals/resolve-for-repo.
+// HTTPPrincipalFactProvider resolves live principal facts from stravin-auth
+// POST /v1/auth/principals/resolve-for-repo and POST /v1/auth/principals/resolve-for-org.
 type HTTPPrincipalFactProvider struct {
 	BaseURL string
 	Client  *http.Client
@@ -111,24 +118,33 @@ func NewHTTPPrincipalFactProvider(baseURL string, client *http.Client) *HTTPPrin
 }
 
 func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) (map[string]PrincipalFact, error) {
+	_, facts, err := p.resolvePrincipalsHTTP(ctx, tenantID, "/v1/auth/principals/resolve-for-repo", "repo_id", repoID, principalIDs)
+	return facts, err
+}
+
+func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForOrg(ctx context.Context, tenantID, orgID string, principalIDs []string) ([]string, map[string]PrincipalFact, error) {
+	return p.resolvePrincipalsHTTP(ctx, tenantID, "/v1/auth/principals/resolve-for-org", "org_id", orgID, principalIDs)
+}
+
+func (p *HTTPPrincipalFactProvider) resolvePrincipalsHTTP(ctx context.Context, tenantID, endpoint, scopeField, scopeID string, principalIDs []string) ([]string, map[string]PrincipalFact, error) {
 	ids := dedupeTrimStrings(principalIDs)
 	out := make(map[string]PrincipalFact, len(ids))
 	if len(ids) == 0 {
-		return out, nil
+		return nil, out, nil
 	}
 	if p == nil || p.BaseURL == "" {
-		return out, nil
+		return nil, out, nil
 	}
 	payload, err := json.Marshal(map[string]any{
-		"repo_id":       repoID,
+		scopeField:      scopeID,
 		"principal_ids": ids,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/v1/auth/principals/resolve-for-repo", bytes.NewReader(payload)) //nolint:gosec // operator-configured stravin-auth URL
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+endpoint, bytes.NewReader(payload)) //nolint:gosec // operator-configured stravin-auth URL
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(tenant.HeaderName, tenantID)
@@ -136,12 +152,12 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 
 	resp, err := p.Client.Do(req) //nolint:gosec // operator-configured stravin-auth endpoint
 	if err != nil {
-		return nil, fmt.Errorf("resolve principals from stravin-auth: %w", err)
+		return nil, nil, fmt.Errorf("resolve principals from stravin-auth: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("stravin-auth resolve-for-repo returned HTTP %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("stravin-auth %s returned HTTP %d", endpoint, resp.StatusCode)
 	}
 	type wireOrgScopeRole struct {
 		OrgID string `json:"org_id"`
@@ -156,10 +172,11 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 		AuditViewScopes []string           `json:"audit_view_scopes"`
 	}
 	var body struct {
-		Principals []wirePrincipalFact `json:"principals"`
+		OrgAncestorIDs []string            `json:"org_ancestor_ids"`
+		Principals     []wirePrincipalFact `json:"principals"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, wp := range body.Principals {
 		pid := strings.TrimSpace(wp.PrincipalID)
@@ -178,10 +195,11 @@ func (p *HTTPPrincipalFactProvider) ResolvePrincipalsForRepo(ctx context.Context
 			RepoRole:        wp.RepoRole,
 			TeamIDs:         wp.TeamIDs,
 			OrgRoles:        orgRoles,
+			OrgAncestorIDs:  body.OrgAncestorIDs,
 			AuditViewScopes: wp.AuditViewScopes,
 		}
 	}
-	return out, nil
+	return body.OrgAncestorIDs, out, nil
 }
 
 // EvaluatePRPoliciesInput is the ADR-0007 §4.7 / review-gate.md §4.3 dry-run evaluation request.
