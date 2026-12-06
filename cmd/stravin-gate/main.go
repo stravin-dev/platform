@@ -180,6 +180,26 @@ func run() error {
 		opts = append(opts, gate.WithAuditVerifier(auditVerifier))
 	}
 
+	jwksMgr, jwksErr := gate.NewJWKSManager(gate.MergeTokenIssuer, 3, nil)
+	if jwksErr != nil {
+		return jwksErr
+	}
+	opts = append(opts, gate.WithJWKSManager(jwksMgr))
+
+	if coreAdminURL := strings.TrimSpace(os.Getenv("STRAVIN_CORE_ADMIN_URL")); coreAdminURL != "" {
+		coreAdminClient := gate.NewHTTPCoreAdminClient(coreAdminURL, os.Getenv("STRAVIN_CORE_ADMIN_TOKEN"))
+		policyPublisher := gate.NewPolicyPublisher(store, nil, jwksMgr, coreAdminClient)
+		cutoverOrch := gate.NewCutoverOrchestrator(gate.CutoverOrchestratorConfig{
+			Publisher: policyPublisher,
+			AuditSink: auditAppender,
+		})
+		opts = append(opts,
+			gate.WithPolicyPublisher(policyPublisher),
+			gate.WithCutoverOrchestrator(cutoverOrch),
+		)
+		tp.Logger.Info("configured Core Admin API PolicyData publisher", "url", coreAdminURL)
+	}
+
 	svc := gate.NewService(store, opts...)
 
 	if temporalClient != nil {

@@ -29,17 +29,17 @@ func (p *stubPrincipalFactProvider) ResolvePrincipalsForRepo(_ context.Context, 
 	return out, nil
 }
 
-type stubScopeAuthorizer struct {
+type insightsStubScopeAuthorizer struct {
 	orgRoles  map[string]string // tenant|principal|org -> role
 	repoRoles map[string]string // tenant|principal|repo -> role
 }
 
-func (a *stubScopeAuthorizer) CheckOrgRole(_ context.Context, tenantID, principalID, orgID, minRole string) (bool, error) {
+func (a *insightsStubScopeAuthorizer) CheckOrgRole(_ context.Context, tenantID, principalID, orgID, minRole string) (bool, error) {
 	role := a.orgRoles[tenantID+"|"+principalID+"|"+orgID]
 	return roleRankForTest(role) >= roleRankForTest(minRole), nil
 }
 
-func (a *stubScopeAuthorizer) CheckRepoRole(_ context.Context, tenantID, principalID, repoID, minRole string) (bool, error) {
+func (a *insightsStubScopeAuthorizer) CheckRepoRole(_ context.Context, tenantID, principalID, repoID, minRole string) (bool, error) {
 	role := a.repoRoles[tenantID+"|"+principalID+"|"+repoID]
 	return roleRankForTest(role) >= roleRankForTest(minRole), nil
 }
@@ -337,7 +337,7 @@ func TestRuleInsightsHTTP_RBAC_AuditorWithoutSettingsAccessAndTenantIsolation(t 
 			},
 		},
 	}
-	scopeAuth := &stubScopeAuthorizer{
+	scopeAuth := &insightsStubScopeAuthorizer{
 		orgRoles: map[string]string{
 			"acme|usr_admin|org_root":  rbac.RoleAdmin,
 			"acme|usr_admin|org_eng":   rbac.RoleAdmin,

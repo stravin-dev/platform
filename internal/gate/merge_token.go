@@ -211,6 +211,31 @@ func (m *JWKSManager) Document() GateJWKSDocument {
 	return GateJWKSDocument{Keys: keys}
 }
 
+// ActiveKey returns the current active agile signing key (used for merge tokens and PolicyData envelopes).
+func (m *JWKSManager) ActiveKey() (MergeSigningKey, error) {
+	if m == nil {
+		return nil, errors.New("gate JWKS manager is not configured")
+	}
+	m.mu.RLock()
+	key := m.active
+	m.mu.RUnlock()
+	if key == nil {
+		return nil, errors.New("no active gate signing key")
+	}
+	return key, nil
+}
+
+// KeyByID returns a retained signing key matching kid, if present.
+func (m *JWKSManager) KeyByID(kid string) (MergeSigningKey, bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.RLock()
+	key, ok := m.byKID[strings.TrimSpace(kid)]
+	m.mu.RUnlock()
+	return key, ok
+}
+
 // MintMergeToken signs a short-lived (<= 60s), single-use Gate Merge Token (ADR-0007 §0.2).
 func (m *JWKSManager) MintMergeToken(req MintMergeTokenRequest) (MintedMergeToken, error) {
 	if m == nil {

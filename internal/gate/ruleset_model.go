@@ -56,7 +56,9 @@ const (
 type RuleType string
 
 const (
-	// MVP Branch Ruleset rules (P2.1).
+	// MVP Branch Ruleset rules (P2.1) & Branch A1 ref lifecycle rules (ADR-0007 §2.1).
+	RuleCreation                    RuleType = "creation"
+	RuleUpdate                      RuleType = "update"
 	RulePullRequestApprovals        RuleType = "pull_request_approvals"
 	RuleCodeOwnersReview            RuleType = "code_owners_review"
 	RuleRequiredStatusChecks        RuleType = "required_status_checks"
@@ -511,7 +513,14 @@ func normalizeRulesetRules(rs *Ruleset) error {
 				return err
 			}
 			r.Params = norm
-		case RuleRequireConversationResolved, RuleDeletion, RuleNonFastForward,
+		case RuleCreation, RuleUpdate, RuleDeletion:
+			if rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryTag {
+				return fmt.Errorf("%w: %s is only valid in branch or tag rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			if len(r.Params) == 0 {
+				r.Params = json.RawMessage(`{}`)
+			}
+		case RuleRequireConversationResolved, RuleNonFastForward,
 			RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff:
 			if rs.TargetCategory != RulesetCategoryBranch {
 				return fmt.Errorf("%w: %s is only valid in branch rulesets", ErrInvalidArgument, r.RuleType)
