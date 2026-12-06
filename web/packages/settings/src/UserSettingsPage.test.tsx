@@ -220,7 +220,7 @@ describe("UserSettingsPage", () => {
       "Accessibility",
       "Notifications",
       "Emails",
-      "Password and authentication",
+      "Password & security",
       "Sessions",
       "SSH and GPG keys",
       "Credentials",
@@ -232,6 +232,11 @@ describe("UserSettingsPage", () => {
     for (const label of expectedItems) {
       expect(within(nav).getByRole("button", { name: label })).toBeInTheDocument();
     }
+    expect(within(nav).queryByRole("button", { name: "Password and authentication" })).toBeNull();
+
+    // Selecting shortened "Password & security" nav item still opens password-auth panel (#410)
+    fireEvent.click(within(nav).getByRole("button", { name: "Password & security" }));
+    expect(await screen.findByText("Passkeys (WebAuthn)")).toBeInTheDocument();
 
     // Repo-only and org-only sections must NOT appear
     expect(screen.queryByText("Branches & Gate")).not.toBeInTheDocument();
