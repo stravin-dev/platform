@@ -883,4 +883,64 @@ describe("@stravin/run", () => {
     expect(screen.getByTestId("workflow-run-row-run-icon-1")).toBeInTheDocument();
     expect(screen.queryByTestId("workflow-run-row-run-icon-2")).not.toBeInTheDocument();
   });
+
+  it("shows workflow onboarding copy and primary action when no workflows are configured (#408)", async () => {
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue([]);
+    vi.spyOn(client, "getRepoTree").mockRejectedValue(new Error("not found"));
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("No workflows configured")).toBeInTheDocument();
+    expect(screen.getByText(/\.stravin\/workflows\/\*\.yml/)).toBeInTheDocument();
+    expect(screen.queryByText(/trigger a manual workflow_dispatch run/i)).not.toBeInTheDocument();
+
+    const setupLink = screen.getByRole("link", { name: "Set up a workflow" });
+    expect(setupLink).toHaveAttribute("href", "/acme/demo");
+    fireEvent.click(setupLink);
+    expect(onNavigate).toHaveBeenCalledWith("/acme/demo");
+  });
+
+  it("distinguishes configured workflows with zero runs from zero workflows and offers Run workflow action (#408)", async () => {
+    const client = new StravinApiClient();
+    vi.spyOn(client, "listWorkflowRuns").mockResolvedValue([]);
+    vi.spyOn(client, "getRepoTree").mockResolvedValue({
+      ref: "main",
+      path: ".stravin/workflows",
+      entries: [
+        {
+          name: "ci.yml",
+          path: ".stravin/workflows/ci.yml",
+          mode: "100644",
+          type: "blob",
+          oid: "1111111111111111111111111111111111111111",
+          size_bytes: 256,
+        },
+      ],
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <ActionsPage repoId="acme/demo" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("No workflow runs yet")).toBeInTheDocument();
+    expect(screen.getByText(/Push commits or trigger a manual workflow_dispatch run/i)).toBeInTheDocument();
+    expect(screen.queryByText("No workflows configured")).not.toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", { name: "Workflow navigation" });
+    expect(within(sidebar).getByRole("button", { name: /ci/i })).toBeInTheDocument();
+    expect(within(sidebar).queryByText("No workflows yet")).not.toBeInTheDocument();
+
+    const runsSection = screen.getByRole("region", { name: "Workflow runs" });
+    const runAction = within(runsSection).getByRole("button", { name: "Run workflow" });
+    fireEvent.click(runAction);
+    expect(screen.getByText("Manual workflow_dispatch")).toBeInTheDocument();
+  });
 });
