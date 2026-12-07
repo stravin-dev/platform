@@ -13,6 +13,7 @@
     "react": "^19.0.0"
   },
   "dependencies": {
+    "@stravin/gate": "workspace:*",
     "@stravin/ui": "workspace:*"
   },
   "devDependencies": {

@@ -223,6 +223,12 @@ func WithTeamDirectory(d TeamDirectory) ServiceOption {
 	return func(s *Service) { s.teamDir = d }
 }
 
+// WithCodeOwnersHealthChecker injects an optional checker for CODEOWNERS_GROUP_UNSATISFIABLE warnings
+// on GET /v1/repos/{repo_id}/rulesets/effective.
+func WithCodeOwnersHealthChecker(c CodeOwnersHealthChecker) ServiceOption {
+	return func(s *Service) { s.codeOwnersHealth = c }
+}
+
 type queuePauseState struct {
 	paused bool
 	reason string
@@ -256,6 +262,7 @@ type Service struct {
 	policyPublisher  *PolicyPublisher
 	cutover          *CutoverOrchestrator
 	teamDir          TeamDirectory
+	codeOwnersHealth CodeOwnersHealthChecker
 	bypassEnabled    bool
 	now              func() time.Time
 

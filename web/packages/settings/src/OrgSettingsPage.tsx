@@ -27,6 +27,7 @@ import {
   type SettingsNavSection,
   type StravinApiClient,
 } from "@stravin/ui";
+import { RulesetsManager } from "@stravin/gate";
 import {
   EnterpriseSSOSettingsPanel,
   WebhooksSettingsPanel,
@@ -35,6 +36,7 @@ import {
 export type OrgSettingsSection =
   | "general"
   | "policies"
+  | "rulesets"
   | "org-roles"
   | "repo-roles"
   | "member-privileges"
@@ -87,6 +89,12 @@ const ICONS: Record<OrgSettingsSection, ReactNode> = {
     <SvgIcon>
       <path d="M8 2.25v11.5M4.5 13.75h7M3 5.25h10" />
       <path d="M3 5.25 1.75 8.5a1.75 1.75 0 0 0 2.5 0L3 5.25ZM13 5.25 11.75 8.5a1.75 1.75 0 0 0 2.5 0L13 5.25Z" />
+    </SvgIcon>
+  ),
+  rulesets: (
+    <SvgIcon>
+      <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+      <path d="M5.5 6h5M5.5 8.5h3.5M5.5 11h2" />
     </SvgIcon>
   ),
   "org-roles": (
@@ -169,6 +177,12 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "repo-roles", label: "Repository roles", icon: ICONS["repo-roles"] },
       { id: "member-privileges", label: "Member privileges", icon: ICONS["member-privileges"] },
       { id: "members", label: "Members & invitations", icon: ICONS.members },
+    ],
+  },
+  {
+    label: "Rules & Gate",
+    items: [
+      { id: "rulesets", label: "Rulesets", icon: ICONS.rulesets },
     ],
   },
   {
@@ -355,6 +369,7 @@ export interface OrgSettingsPageProps {
 export function OrgSettingsPage({
   org,
   initialSection = "general",
+  onNavigate,
   client: clientProp,
 }: OrgSettingsPageProps) {
   const { session, client: authClient, openAuthModal } = useAuth();
@@ -1003,6 +1018,22 @@ export function OrgSettingsPage({
                     </div>
                   </form>
                 </div>
+              )}
+
+              {/* Rules & Gate -> Rulesets */}
+              {section === "rulesets" && (
+                <RulesetsManager
+                  api={client}
+                  scopeType="org"
+                  scopeId={profile?.id || org}
+                  scopePath={profile?.full_path || org}
+                  ruleInsightsHref={
+                    (profile?.full_path || org).includes("/")
+                      ? `/${encodePathSegments(profile?.full_path || org)}/-/org/insights/rules`
+                      : `/${encodePathSegments(profile?.full_path || org)}/-/insights/rules`
+                  }
+                  onNavigate={onNavigate}
+                />
               )}
 
               {/* Policies */}

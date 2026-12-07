@@ -278,6 +278,32 @@ func (h *Handler) handleGateRepoProxy(minRole auth.Role) http.HandlerFunc {
 	}
 }
 
+func (h *Handler) handleGateOrgProxy(minRole auth.Role) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.gateProxy == nil {
+			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+			return
+		}
+		sess, err := h.authenticateRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+			return
+		}
+		orgID := strings.TrimSpace(r.PathValue("org_id"))
+		if orgID == "" || h.authClient == nil {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		allowed, checkErr := h.authClient.CheckPermission(r.Context(), sess.TenantID, sess.UserID, orgID, minRole)
+		if checkErr != nil || !allowed {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+		h.gateProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+	}
+}
+
 func (h *Handler) handleGateEvaluateProxy(w http.ResponseWriter, r *http.Request) {
 	h.serveBodyRepoProxy(w, r, h.gateProxy, auth.RoleRead, false)
 }

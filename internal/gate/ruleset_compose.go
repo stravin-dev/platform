@@ -405,6 +405,22 @@ func ComposeEffectiveRules(repoID, targetRef, rulesetSetVersion string, layered 
 	if len(methods) == 0 {
 		out.MergeMethodConflict = true
 		out.MergeMethodConflictCode = "MERGE_METHOD_CONFLICT"
+		seen := make(map[string]struct{}, len(out.AllowedMergeMethodsSources))
+		affected := make([]string, 0, len(out.AllowedMergeMethodsSources))
+		for _, src := range out.AllowedMergeMethodsSources {
+			if src.RulesetID == "" {
+				continue
+			}
+			if _, ok := seen[src.RulesetID]; !ok {
+				seen[src.RulesetID] = struct{}{}
+				affected = append(affected, src.RulesetID)
+			}
+		}
+		out.Warnings = append(out.Warnings, RulesetWarning{
+			Code:               "MERGE_METHOD_CONFLICT",
+			Message:            "No allowed merge methods remain after intersecting active rulesets.",
+			AffectedRulesetIDs: affected,
+		})
 	}
 
 	// Finalize sorted required_status_checks and detect conflicting provenance bindings.

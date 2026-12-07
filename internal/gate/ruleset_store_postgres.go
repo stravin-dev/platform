@@ -455,8 +455,8 @@ func (s *PostgresStore) ListRulesetsByScopes(ctx context.Context, tenantID strin
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+rulesetSelectCols+`
 		FROM gate.rulesets r
-		JOIN UNNEST($2::text[], $3::text[]) AS sc(scope_type, scope_id)
-		  ON r.scope_type = sc.scope_type AND r.scope_id = sc.scope_id
+		JOIN UNNEST($2::text[], $3::text[]) AS sc(sc_type, sc_id)
+		  ON r.scope_type = sc.sc_type AND r.scope_id = sc.sc_id
 		WHERE r.tenant_id = $1
 		ORDER BY r.scope_type ASC, r.scope_id ASC, r.name ASC, r.id ASC`,
 		tenantID, scopeTypes, scopeIDs,
