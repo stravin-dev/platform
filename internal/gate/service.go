@@ -98,6 +98,9 @@ func WithReviewClient(c ReviewClient) ServiceOption {
 		if lp, ok := c.(LiveEligibilityProvider); ok && s.liveEligibility == nil {
 			s.liveEligibility = lp
 		}
+		if cp, ok := c.(PRContentProvider); ok && s.prContent == nil {
+			s.prContent = cp
+		}
 	}
 }
 
@@ -108,12 +111,21 @@ func WithEligibilityProvider(p EligibilityProvider) ServiceOption {
 		if lp, ok := p.(LiveEligibilityProvider); ok && s.liveEligibility == nil {
 			s.liveEligibility = lp
 		}
+		if cp, ok := p.(PRContentProvider); ok && s.prContent == nil {
+			s.prContent = cp
+		}
 	}
 }
 
 // WithLiveEligibilityProvider injects an authoritative ADR-0007 single+batch PR eligibility provider.
 func WithLiveEligibilityProvider(p LiveEligibilityProvider) ServiceOption {
 	return func(s *Service) { s.liveEligibility = p }
+}
+
+// WithPRContentProvider injects a provider fetching PR effective new objects and commits
+// for Push content and A4 metadata/signature rule evaluation (ADR-0007 §2.1 A4, §2.3).
+func WithPRContentProvider(p PRContentProvider) ServiceOption {
+	return func(s *Service) { s.prContent = p }
 }
 
 // WithCommitChecksProvider injects a Run check provenance provider (GET /v1/repos/{repo}/commits/{oid}/checks).
@@ -225,6 +237,7 @@ type Service struct {
 	review           ReviewClient
 	eligibility      EligibilityProvider
 	liveEligibility  LiveEligibilityProvider
+	prContent        PRContentProvider
 	commitChecks     CommitChecksProvider
 	principalFacts   PrincipalFactProvider
 	evalCache        EvalCacheStore
@@ -702,6 +715,7 @@ func (s *Service) validateBypassAndEnqueue(
 	if err != nil {
 		return nil, nil, err
 	}
+	s.enrichPRFactsWithContent(ctx, tenantID, repoID, expectedBase, actorID, matchedRules, prFacts)
 
 	var allFailing []string
 	var mergeBoxFailing []string

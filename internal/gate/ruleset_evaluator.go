@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // RuleResult classifies the evaluation outcome of a single rule.
@@ -110,27 +112,56 @@ type CommitCheckFact struct {
 	ReusedFromTreeOID  bool   `json:"reused_from_tree_oid,omitempty"`
 }
 
+// PRFileFact describes an effective new or modified object introduced by a PR for Push content evaluation.
+type PRFileFact struct {
+	Path       string `json:"path"`
+	OldPath    string `json:"old_path,omitempty"`
+	ChangeKind string `json:"change_kind,omitempty"` // add | modify | rename | delete
+	BlobOID    string `json:"blob_oid,omitempty"`
+	SizeBytes  int64  `json:"size_bytes,omitempty"`
+}
+
+// PRCommitFact describes one commit in a PR's effective commit range for A4 metadata and signature evaluation.
+type PRCommitFact struct {
+	OID               string   `json:"oid"`
+	ParentOIDs        []string `json:"parent_oids,omitempty"`
+	Message           string   `json:"message"`
+	AuthorEmail       string   `json:"author_email,omitempty"`
+	CommitterEmail    string   `json:"committer_email,omitempty"`
+	SignatureVerified bool     `json:"signature_verified,omitempty"`
+	SignatureStatus   string   `json:"signature_status,omitempty"`
+}
+
+// PRContentFacts carries the PR's effective new objects and commits evaluated by Gate without the push time budget.
+type PRContentFacts struct {
+	Files   []PRFileFact   `json:"files,omitempty"`
+	Commits []PRCommitFact `json:"commits,omitempty"`
+}
+
 // PREvaluationFacts carries authoritative live facts for evaluating one PR against rulesets.
 type PREvaluationFacts struct {
-	PullRequestID         string                    `json:"pr_id"`
-	PRNumber              int64                     `json:"pr_number,omitempty"`
-	RepoID                string                    `json:"repo_id"`
-	TargetRef             string                    `json:"target_ref"`
-	BaseCommitOID         string                    `json:"base_commit_oid"`
-	HeadCommitOID         string                    `json:"head_commit_oid"`
-	HeadTreeOID           string                    `json:"head_tree_oid,omitempty"`
-	IsDraft               bool                      `json:"is_draft"`
-	AuthorID              string                    `json:"author_id"`
-	InitiatorID           string                    `json:"initiator_id,omitempty"`
-	LastPusherID          string                    `json:"last_pusher_id,omitempty"`
-	CommitAuthorIDs       []string                  `json:"commit_author_ids,omitempty"`
-	ReviewStateRev        int64                     `json:"review_state_rev,omitempty"`
-	UnresolvedThreadCount int                       `json:"unresolved_thread_count"`
-	Approvals             []ApprovalFact            `json:"approvals,omitempty"`
-	ChangesRequested      []ChangesRequestedFact    `json:"changes_requested,omitempty"`
-	Codeowners            *CodeownersEvaluationFact `json:"codeowners,omitempty"`
-	SignatureVerified     bool                      `json:"signature_verified,omitempty"`
-	IsLinearHistory       bool                      `json:"is_linear_history,omitempty"`
+	PullRequestID            string                    `json:"pr_id"`
+	PRNumber                 int64                     `json:"pr_number,omitempty"`
+	RepoID                   string                    `json:"repo_id"`
+	TargetRef                string                    `json:"target_ref"`
+	BaseCommitOID            string                    `json:"base_commit_oid"`
+	HeadCommitOID            string                    `json:"head_commit_oid"`
+	HeadTreeOID              string                    `json:"head_tree_oid,omitempty"`
+	IsDraft                  bool                      `json:"is_draft"`
+	AuthorID                 string                    `json:"author_id"`
+	InitiatorID              string                    `json:"initiator_id,omitempty"`
+	LastPusherID             string                    `json:"last_pusher_id,omitempty"`
+	CommitAuthorIDs          []string                  `json:"commit_author_ids,omitempty"`
+	ReviewStateRev           int64                     `json:"review_state_rev,omitempty"`
+	UnresolvedThreadCount    int                       `json:"unresolved_thread_count"`
+	Approvals                []ApprovalFact            `json:"approvals,omitempty"`
+	ChangesRequested         []ChangesRequestedFact    `json:"changes_requested,omitempty"`
+	Codeowners               *CodeownersEvaluationFact `json:"codeowners,omitempty"`
+	SignatureVerified        bool                      `json:"signature_verified,omitempty"`
+	IsLinearHistory          bool                      `json:"is_linear_history,omitempty"`
+	Content                  *PRContentFacts           `json:"content,omitempty"`
+	ContentUnavailable       bool                      `json:"content_unavailable,omitempty"`
+	ContentUnavailableReason string                    `json:"content_unavailable_reason,omitempty"`
 }
 
 // RulesetEvalRequest supplies all live inputs to EvaluateRulesets.
@@ -419,6 +450,18 @@ func EvaluateRulesets(req RulesetEvalRequest) *RulesetEvaluationOutcome {
 				rr = evaluateLinearHistoryRule(rule, req.PR, req.MergeMethod)
 			case RuleRequiredSignatures:
 				rr = evaluateSignaturesRule(rule, req.PR)
+			case RuleRequiredSignoff:
+				rr = evaluateSignoffRule(rule, req.PR)
+			case RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern:
+				rr = evaluateCommitPatternRule(rule, req.PR)
+			case RuleFilePathRestriction:
+				rr = evaluateFilePathRestrictionRule(rule, req.PR)
+			case RuleMaxFilePathLength:
+				rr = evaluateMaxFilePathLengthRule(rule, req.PR)
+			case RuleFileExtensionRestriction:
+				rr = evaluateFileExtensionRestrictionRule(rule, req.PR)
+			case RuleMaxFileSize:
+				rr = evaluateMaxFileSizeRule(rule, req.PR)
 			default:
 				rr = EvaluatedRuleResult{
 					RuleID:   rule.ID,
@@ -1063,8 +1106,33 @@ func evaluateLinearHistoryRule(rule RulesetRule, pr PREvaluationFacts, mergeMeth
 		RuleType: rule.RuleType,
 		Result:   RuleResultPass,
 	}
-	switch strings.ToLower(strings.TrimSpace(mergeMethod)) {
-	case "squash", "rebase", "fast_forward":
+	method := strings.ToLower(strings.TrimSpace(mergeMethod))
+	if method == "merge" {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "LINEAR_HISTORY_REQUIRED",
+			Detail: "merge method creates a merge commit; branch requires linear commit history (use squash, rebase, or fast_forward)",
+		})
+		return out
+	}
+	if method == "squash" {
+		return out
+	}
+	if pr.Content != nil && len(pr.Content.Commits) > 0 {
+		for _, c := range pr.Content.Commits {
+			if len(c.ParentOIDs) > 1 {
+				out.Result = RuleResultFail
+				out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+					Code:   "LINEAR_HISTORY_REQUIRED",
+					Detail: fmt.Sprintf("commit %s is a merge commit; branch requires linear commit history", c.OID),
+				})
+				return out
+			}
+		}
+		return out
+	}
+	switch method {
+	case "rebase", "fast_forward":
 		return out
 	}
 	if !pr.IsLinearHistory {
@@ -1083,6 +1151,30 @@ func evaluateSignaturesRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRul
 		RuleType: rule.RuleType,
 		Result:   RuleResultPass,
 	}
+	if pr.ContentUnavailable {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "SIGNED_COMMITS_REQUIRED",
+			Detail: contentUnavailableDetail("required_signatures", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	if pr.Content != nil && len(pr.Content.Commits) > 0 {
+		for _, c := range pr.Content.Commits {
+			if !c.SignatureVerified && !strings.EqualFold(strings.TrimSpace(c.SignatureStatus), "VERIFIED") {
+				status := strings.TrimSpace(c.SignatureStatus)
+				if status == "" {
+					status = "UNVERIFIED"
+				}
+				out.Result = RuleResultFail
+				out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+					Code:   "SIGNED_COMMITS_REQUIRED",
+					Detail: fmt.Sprintf("commit %s signature status is %s (VERIFIED required)", c.OID, status),
+				})
+			}
+		}
+		return out
+	}
 	if !pr.SignatureVerified {
 		out.Result = RuleResultFail
 		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
@@ -1091,6 +1183,305 @@ func evaluateSignaturesRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRul
 		})
 	}
 	return out
+}
+
+func evaluateSignoffRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail("required_signoff", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	for _, c := range pr.Content.Commits {
+		if !hasSignedOffByTrailer(c.Message) {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "COMMIT_SIGNOFF_REQUIRED",
+				Detail: fmt.Sprintf("commit %s is missing a Signed-off-by: trailer", c.OID),
+			})
+		}
+	}
+	return out
+}
+
+func evaluateCommitPatternRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail(string(rule.RuleType), pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	var p MetadataPatternRuleParams
+	if err := json.Unmarshal(rule.Params, &p); err != nil || strings.TrimSpace(p.Pattern) == "" {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "INVALID_RULE_PARAMS",
+			Detail: fmt.Sprintf("%s has invalid pattern configuration", rule.RuleType),
+		})
+		return out
+	}
+	var re *regexp.Regexp
+	op := strings.ToLower(strings.TrimSpace(p.Operator))
+	if op == "" || op == "regex" {
+		compiled, err := regexp.Compile(p.Pattern)
+		if err != nil {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "INVALID_RULE_PARAMS",
+				Detail: fmt.Sprintf("%s invalid regex %q: %v", rule.RuleType, p.Pattern, err),
+			})
+			return out
+		}
+		re = compiled
+	}
+	for _, c := range pr.Content.Commits {
+		var value, code, detail string
+		switch rule.RuleType {
+		case RuleCommitMessagePattern:
+			value = c.Message
+			code = "COMMIT_MESSAGE_PATTERN_VIOLATION"
+			detail = fmt.Sprintf("commit %s message violates pattern %q", c.OID, p.Pattern)
+		case RuleCommitAuthorEmailPattern:
+			value = c.AuthorEmail
+			code = "COMMIT_AUTHOR_EMAIL_PATTERN_VIOLATION"
+			detail = fmt.Sprintf("commit %s author email %q violates pattern %q", c.OID, c.AuthorEmail, p.Pattern)
+		case RuleCommitterEmailPattern:
+			value = c.CommitterEmail
+			code = "COMMITTER_EMAIL_PATTERN_VIOLATION"
+			detail = fmt.Sprintf("commit %s committer email %q violates pattern %q", c.OID, c.CommitterEmail, p.Pattern)
+		}
+		if !matchMetadataPattern(p, re, value) {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   code,
+				Detail: detail,
+			})
+		}
+	}
+	return out
+}
+
+func evaluateFilePathRestrictionRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail("file_path_restriction", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	var p FilePathRestrictionParams
+	if err := json.Unmarshal(rule.Params, &p); err != nil {
+		return out
+	}
+	for _, f := range pr.Content.Files {
+		if strings.EqualFold(strings.TrimSpace(f.ChangeKind), "delete") {
+			continue
+		}
+		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "/")
+		if path == "" {
+			continue
+		}
+		if matchesAnyWildmatch(p.Patterns, path) && !matchesAnyWildmatch(p.Exceptions, path) {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "FILE_PATH_RESTRICTED",
+				Detail: fmt.Sprintf("file path %q is restricted by push ruleset", path),
+			})
+		}
+	}
+	return out
+}
+
+func evaluateMaxFilePathLengthRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail("max_file_path_length", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	var p MaxFilePathLengthParams
+	if err := json.Unmarshal(rule.Params, &p); err != nil || p.MaxPathLength <= 0 {
+		return out
+	}
+	for _, f := range pr.Content.Files {
+		if strings.EqualFold(strings.TrimSpace(f.ChangeKind), "delete") {
+			continue
+		}
+		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "/")
+		if n := utf8.RuneCountInString(path); n > p.MaxPathLength {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "MAX_FILE_PATH_LENGTH_EXCEEDED",
+				Detail: fmt.Sprintf("path %q length %d exceeds limit of %d characters", path, n, p.MaxPathLength),
+			})
+		}
+	}
+	return out
+}
+
+func evaluateFileExtensionRestrictionRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail("file_extension_restriction", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	var p FileExtensionRestrictionParams
+	if err := json.Unmarshal(rule.Params, &p); err != nil || len(p.Extensions) == 0 {
+		return out
+	}
+	extSet := make(map[string]struct{}, len(p.Extensions))
+	for _, raw := range p.Extensions {
+		if norm := normalizePushFileExtension(raw); norm != "" {
+			extSet[norm] = struct{}{}
+		}
+	}
+	for _, f := range pr.Content.Files {
+		if strings.EqualFold(strings.TrimSpace(f.ChangeKind), "delete") {
+			continue
+		}
+		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "/")
+		ext := extractLowerFileExt(path)
+		if ext == "" {
+			continue
+		}
+		if _, restricted := extSet[ext]; restricted && !matchesAnyWildmatch(p.Exceptions, path) {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "FILE_EXTENSION_RESTRICTED",
+				Detail: fmt.Sprintf("file %q has restricted extension %q", path, ext),
+			})
+		}
+	}
+	return out
+}
+
+func evaluateMaxFileSizeRule(rule RulesetRule, pr PREvaluationFacts) EvaluatedRuleResult {
+	out := EvaluatedRuleResult{
+		RuleID:   rule.ID,
+		RuleType: rule.RuleType,
+		Result:   RuleResultPass,
+	}
+	if pr.ContentUnavailable || pr.Content == nil {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "CONTENT_EVALUATION_UNAVAILABLE",
+			Detail: contentUnavailableDetail("max_file_size", pr.ContentUnavailableReason),
+		})
+		return out
+	}
+	var p MaxFileSizeParams
+	if err := json.Unmarshal(rule.Params, &p); err != nil || p.MaxFileSizeBytes <= 0 {
+		return out
+	}
+	for _, f := range pr.Content.Files {
+		if strings.EqualFold(strings.TrimSpace(f.ChangeKind), "delete") {
+			continue
+		}
+		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "/")
+		if f.SizeBytes > p.MaxFileSizeBytes {
+			out.Result = RuleResultFail
+			out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+				Code:   "MAX_FILE_SIZE_EXCEEDED",
+				Detail: fmt.Sprintf("file %q size %d bytes exceeds limit of %d bytes", path, f.SizeBytes, p.MaxFileSizeBytes),
+			})
+		}
+	}
+	return out
+}
+
+func contentUnavailableDetail(ruleName, reason string) string {
+	if strings.TrimSpace(reason) != "" {
+		return fmt.Sprintf("%s could not be evaluated (fail closed): %s", ruleName, strings.TrimSpace(reason))
+	}
+	return fmt.Sprintf("%s could not be evaluated: PR content/commits unavailable (fail closed)", ruleName)
+}
+
+func hasSignedOffByTrailer(msg string) bool {
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Signed-off-by:") {
+			return true
+		}
+	}
+	return false
+}
+
+func matchMetadataPattern(p MetadataPatternRuleParams, re *regexp.Regexp, value string) bool {
+	var matched bool
+	switch strings.ToLower(strings.TrimSpace(p.Operator)) {
+	case "starts_with":
+		matched = strings.HasPrefix(value, p.Pattern)
+	case "ends_with":
+		matched = strings.HasSuffix(value, p.Pattern)
+	case "contains":
+		matched = strings.Contains(value, p.Pattern)
+	default: // "regex"
+		if re != nil {
+			matched = re.MatchString(value)
+		} else {
+			matched = true
+		}
+	}
+	if p.Negate {
+		return !matched
+	}
+	return matched
+}
+
+func matchesAnyWildmatch(patterns []string, path string) bool {
+	for _, pat := range patterns {
+		p := strings.TrimPrefix(strings.TrimSpace(pat), "/")
+		if p != "" && Wildmatch(p, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractLowerFileExt(path string) string {
+	base := path
+	if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+		base = base[slash+1:]
+	}
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return ""
+	}
+	return strings.ToLower(base[dot:])
 }
 
 func checkUniversalSoD(actorID string, pr PREvaluationFacts) string {

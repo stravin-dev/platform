@@ -133,6 +133,16 @@ func ValidateCorePolicyData(p CorePolicyData) error {
 		if strings.TrimSpace(rs.RulesetID) == "" {
 			return fmt.Errorf("%w: ruleset_id is required", ErrInvalidArgument)
 		}
+		switch RulesetCategory(rs.TargetCategory) {
+		case RulesetCategoryBranch, RulesetCategoryTag, RulesetCategoryPush:
+		default:
+			return fmt.Errorf("%w: ruleset %q invalid target_category %q", ErrInvalidArgument, rs.RulesetID, rs.TargetCategory)
+		}
+		switch RulesetEnforcement(rs.Enforcement) {
+		case EnforcementActive, EnforcementEvaluate, EnforcementDisabled:
+		default:
+			return fmt.Errorf("%w: ruleset %q invalid enforcement %q", ErrInvalidArgument, rs.RulesetID, rs.Enforcement)
+		}
 		for _, a := range rs.DefaultBypassActors {
 			if err := validateCoreBypassActor(p.ScopeType, a); err != nil {
 				return err
@@ -785,7 +795,10 @@ func isCoreEnforceableRuleType(rt RuleType) bool {
 	switch rt {
 	case RuleCreation, RuleUpdate, RuleDeletion, RuleNonFastForward,
 		RulePullRequestApprovals, RuleCodeOwnersReview, RuleRequiredStatusChecks, RuleMergeQueue,
-		RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff:
+		RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff,
+		RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern,
+		RuleBranchNamePattern, RuleTagNamePattern,
+		RuleFilePathRestriction, RuleMaxFilePathLength, RuleFileExtensionRestriction, RuleMaxFileSize:
 		return true
 	default:
 		return false

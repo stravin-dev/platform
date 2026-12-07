@@ -604,6 +604,8 @@ export type EnforcedResult = "PASSED" | "FAILED";
 export type ShadowResult = "NONE" | "EVALUATE_PASSED" | "EVALUATE_FAILED";
 
 export type GateRuleType =
+  | "creation"
+  | "update"
   | "pull_request_approvals"
   | "code_owners_review"
   | "required_status_checks"
@@ -615,6 +617,15 @@ export type GateRuleType =
   | "required_linear_history"
   | "required_signatures"
   | "required_signoff"
+  | "commit_message_pattern"
+  | "commit_author_email_pattern"
+  | "committer_email_pattern"
+  | "branch_name_pattern"
+  | "tag_name_pattern"
+  | "file_path_restriction"
+  | "max_file_path_length"
+  | "file_extension_restriction"
+  | "max_file_size"
   | "required_deployments"
   | "code_scanning"
   | (string & {});

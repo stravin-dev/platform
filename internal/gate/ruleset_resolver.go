@@ -29,6 +29,7 @@ type RepoMetadata struct {
 	OrgPath       string            `json:"org_path"`
 	OrgAncestors  []OrgAncestor     `json:"org_ancestors"` // ordered root -> parent -> direct org
 	CustomProps   map[string]string `json:"custom_properties,omitempty"`
+	ForkOfRepoID  string            `json:"fork_of_repo_id,omitempty"` // informational only; forks NEVER inherit upstream rulesets
 }
 
 // RepoDirectory supplies repository ancestry, paths, default branches, and custom properties.
@@ -194,11 +195,20 @@ func repoBelongsToOrg(repo RepoMetadata, orgID string) bool {
 	return false
 }
 
-// MatchesRepoSelector evaluates whether an org-scoped ruleset targets repo (ADR-0007 §1.1, §1.3, §1.4).
+// MatchesRepoSelector evaluates whether an org-scoped ruleset targets repo (ADR-0007 §1.1, §1.3, §1.4, §2.3).
 // owningOrgPath is the ruleset's owning org full path (e.g., "acme" or "acme/eng").
+// Fork repositories are evaluated strictly on their own repo/org identity and NEVER inherit
+// target org path globs or upstream repo selectors.
 func MatchesRepoSelector(sel RepoSelector, repo RepoMetadata, owningOrgID, owningOrgPath string) bool {
 	// Org rulesets are strictly bounded to repositories inside owningOrgID and its descendant sub-orgs.
 	if owningOrgID != "" && !repoBelongsToOrg(repo, owningOrgID) {
+		return false
+	}
+
+	relPath, hasRel := RelativeRepoPath(owningOrgPath, repo.FullPath)
+	// When only owningOrgPath is provided (no owningOrgID), enforce path containment so forks
+	// in other orgs or personal namespaces cannot match via match_all or properties.
+	if owningOrgID == "" && strings.Trim(strings.TrimSpace(owningOrgPath), "/") != "" && !hasRel {
 		return false
 	}
 
@@ -209,7 +219,6 @@ func MatchesRepoSelector(sel RepoSelector, repo RepoMetadata, owningOrgID, ownin
 		}
 	}
 
-	relPath, hasRel := RelativeRepoPath(owningOrgPath, repo.FullPath)
 	if len(sel.ExcludePaths) > 0 && hasRel {
 		for _, pat := range sel.ExcludePaths {
 			if Wildmatch(pat, relPath) {

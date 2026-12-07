@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -68,10 +69,21 @@ const (
 	RuleDeletion                    RuleType = "deletion"
 	RuleNonFastForward              RuleType = "non_fast_forward"
 
-	// Branch A4 rules supported for legacy branch_policies parity.
-	RuleRequiredLinearHistory RuleType = "required_linear_history"
-	RuleRequiredSignatures    RuleType = "required_signatures"
-	RuleRequiredSignoff       RuleType = "required_signoff"
+	// Branch A4 & Tag B commit history, integrity, and metadata rules (ADR-0007 §2.1 A4, §2.2).
+	RuleRequiredLinearHistory    RuleType = "required_linear_history"
+	RuleRequiredSignatures       RuleType = "required_signatures"
+	RuleRequiredSignoff          RuleType = "required_signoff"
+	RuleCommitMessagePattern     RuleType = "commit_message_pattern"
+	RuleCommitAuthorEmailPattern RuleType = "commit_author_email_pattern"
+	RuleCommitterEmailPattern    RuleType = "committer_email_pattern"
+	RuleBranchNamePattern        RuleType = "branch_name_pattern"
+	RuleTagNamePattern           RuleType = "tag_name_pattern"
+
+	// Push C content rules (ADR-0007 §2.3).
+	RuleFilePathRestriction      RuleType = "file_path_restriction"
+	RuleMaxFilePathLength        RuleType = "max_file_path_length"
+	RuleFileExtensionRestriction RuleType = "file_extension_restriction"
+	RuleMaxFileSize              RuleType = "max_file_size"
 
 	// Schema-reserved rules (rejected as active until owning services exist; ADR-0007 §2.1 A3).
 	RuleRequiredDeployments RuleType = "required_deployments"
@@ -262,6 +274,42 @@ type MergeQueueRuleParams struct {
 	AllowTreeOIDReuse     *bool          `json:"allow_tree_oid_reuse,omitempty"`
 	TimeoutSeconds        int            `json:"timeout_seconds,omitempty"`
 	MaxInfraRetries       int            `json:"max_infra_retries,omitempty"`
+}
+
+// UpdateRuleParams configures an update ref lifecycle rule (ADR-0007 §2.1 A1, §2.2).
+type UpdateRuleParams struct {
+	UpdateAllowsFetchAndMerge bool `json:"update_allows_fetch_and_merge,omitempty"`
+}
+
+// MetadataPatternRuleParams configures A4 metadata and ref-name pattern rules
+// (commit_message_pattern, commit_author_email_pattern, committer_email_pattern,
+// branch_name_pattern, tag_name_pattern) matching Core PolicyData RuleParams 1:1.
+type MetadataPatternRuleParams struct {
+	Pattern  string `json:"pattern"`
+	Operator string `json:"operator,omitempty"` // "regex" (default) | "starts_with" | "ends_with" | "contains"
+	Negate   bool   `json:"negate,omitempty"`
+}
+
+// FilePathRestrictionParams configures a Push file_path_restriction rule (ADR-0007 §2.3).
+type FilePathRestrictionParams struct {
+	Patterns   []string `json:"patterns"`
+	Exceptions []string `json:"exceptions,omitempty"`
+}
+
+// MaxFilePathLengthParams configures a Push max_file_path_length rule (ADR-0007 §2.3).
+type MaxFilePathLengthParams struct {
+	MaxPathLength int `json:"max_path_length"`
+}
+
+// FileExtensionRestrictionParams configures a Push file_extension_restriction rule (ADR-0007 §2.3).
+type FileExtensionRestrictionParams struct {
+	Extensions []string `json:"extensions"`
+	Exceptions []string `json:"exceptions,omitempty"`
+}
+
+// MaxFileSizeParams configures a Push max_file_size rule (ADR-0007 §2.3).
+type MaxFileSizeParams struct {
+	MaxFileSizeBytes int64 `json:"max_file_size_bytes"`
 }
 
 // RulesetConflictError carries structured HTTP 422 composition conflict details.
@@ -571,7 +619,23 @@ func normalizeRulesetRules(rs *Ruleset) error {
 				return err
 			}
 			r.Params = norm
-		case RuleCreation, RuleUpdate, RuleDeletion:
+		case RuleCreation, RuleDeletion:
+			if rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryTag {
+				return fmt.Errorf("%w: %s is only valid in branch or tag rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			if len(r.Params) == 0 {
+				r.Params = json.RawMessage(`{}`)
+			}
+		case RuleUpdate:
+			if rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryTag {
+				return fmt.Errorf("%w: %s is only valid in branch or tag rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeUpdateRuleParams(rs.TargetCategory, r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleRequiredSignatures:
 			if rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryTag {
 				return fmt.Errorf("%w: %s is only valid in branch or tag rulesets", ErrInvalidArgument, r.RuleType)
 			}
@@ -579,13 +643,68 @@ func normalizeRulesetRules(rs *Ruleset) error {
 				r.Params = json.RawMessage(`{}`)
 			}
 		case RuleRequireConversationResolved, RuleNonFastForward,
-			RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff:
+			RuleRequiredLinearHistory, RuleRequiredSignoff:
 			if rs.TargetCategory != RulesetCategoryBranch {
 				return fmt.Errorf("%w: %s is only valid in branch rulesets", ErrInvalidArgument, r.RuleType)
 			}
 			if len(r.Params) == 0 {
 				r.Params = json.RawMessage(`{}`)
 			}
+		case RuleCommitMessagePattern, RuleCommitAuthorEmailPattern,
+			RuleCommitterEmailPattern, RuleBranchNamePattern:
+			if rs.TargetCategory != RulesetCategoryBranch {
+				return fmt.Errorf("%w: %s is only valid in branch rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeMetadataPatternParams(r.RuleType, r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleTagNamePattern:
+			if rs.TargetCategory != RulesetCategoryTag {
+				return fmt.Errorf("%w: %s is only valid in tag rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeMetadataPatternParams(r.RuleType, r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleFilePathRestriction:
+			if rs.TargetCategory != RulesetCategoryPush {
+				return fmt.Errorf("%w: %s is only valid in push rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeFilePathRestrictionParams(r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleMaxFilePathLength:
+			if rs.TargetCategory != RulesetCategoryPush {
+				return fmt.Errorf("%w: %s is only valid in push rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeMaxFilePathLengthParams(r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleFileExtensionRestriction:
+			if rs.TargetCategory != RulesetCategoryPush {
+				return fmt.Errorf("%w: %s is only valid in push rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeFileExtensionRestrictionParams(r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
+		case RuleMaxFileSize:
+			if rs.TargetCategory != RulesetCategoryPush {
+				return fmt.Errorf("%w: %s is only valid in push rulesets", ErrInvalidArgument, r.RuleType)
+			}
+			norm, err := normalizeMaxFileSizeParams(r.Params)
+			if err != nil {
+				return err
+			}
+			r.Params = norm
 		default:
 			return fmt.Errorf("%w: unsupported rule_type %q", ErrUnsupportedRuleType, r.RuleType)
 		}
@@ -750,6 +869,163 @@ func normalizeMergeQueueParams(raw json.RawMessage) (json.RawMessage, error) {
 		p.AllowTreeOIDReuse = &t
 	}
 	return json.Marshal(p)
+}
+
+func normalizeUpdateRuleParams(category RulesetCategory, raw json.RawMessage) (json.RawMessage, error) {
+	var p UpdateRuleParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid update params: %w", ErrInvalidArgument, err)
+		}
+	}
+	if category == RulesetCategoryTag {
+		p.UpdateAllowsFetchAndMerge = false
+	}
+	return json.Marshal(p)
+}
+
+func normalizeMetadataPatternParams(rt RuleType, raw json.RawMessage) (json.RawMessage, error) {
+	var p MetadataPatternRuleParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid %s params: %w", ErrInvalidArgument, rt, err)
+		}
+	}
+	p.Pattern = strings.TrimSpace(p.Pattern)
+	if p.Pattern == "" {
+		return nil, fmt.Errorf("%w: %s requires a non-empty pattern", ErrInvalidArgument, rt)
+	}
+	op := strings.ToLower(strings.TrimSpace(p.Operator))
+	switch op {
+	case "", "regex":
+		op = "regex"
+		if _, err := regexp.Compile(p.Pattern); err != nil {
+			return nil, fmt.Errorf("%w: %s invalid regex %q: %w", ErrInvalidArgument, rt, p.Pattern, err)
+		}
+	case "starts_with", "ends_with", "contains":
+	default:
+		return nil, fmt.Errorf("%w: %s invalid operator %q", ErrInvalidArgument, rt, p.Operator)
+	}
+	p.Operator = op
+	return json.Marshal(p)
+}
+
+func normalizeFilePathRestrictionParams(raw json.RawMessage) (json.RawMessage, error) {
+	var p FilePathRestrictionParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid file_path_restriction params: %w", ErrInvalidArgument, err)
+		}
+	}
+	patterns, err := normalizePushPathPatterns(p.Patterns)
+	if err != nil {
+		return nil, fmt.Errorf("invalid file_path_restriction patterns: %w", err)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("%w: file_path_restriction requires at least one pattern", ErrInvalidArgument)
+	}
+	exceptions, err := normalizePushPathPatterns(p.Exceptions)
+	if err != nil {
+		return nil, fmt.Errorf("invalid file_path_restriction exceptions: %w", err)
+	}
+	p.Patterns = patterns
+	p.Exceptions = exceptions
+	return json.Marshal(p)
+}
+
+func normalizeMaxFilePathLengthParams(raw json.RawMessage) (json.RawMessage, error) {
+	var p MaxFilePathLengthParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid max_file_path_length params: %w", ErrInvalidArgument, err)
+		}
+	}
+	if p.MaxPathLength <= 0 {
+		return nil, fmt.Errorf("%w: max_path_length must be > 0", ErrInvalidArgument)
+	}
+	return json.Marshal(p)
+}
+
+func normalizeFileExtensionRestrictionParams(raw json.RawMessage) (json.RawMessage, error) {
+	var p FileExtensionRestrictionParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid file_extension_restriction params: %w", ErrInvalidArgument, err)
+		}
+	}
+	seen := make(map[string]struct{}, len(p.Extensions))
+	exts := make([]string, 0, len(p.Extensions))
+	for _, rawExt := range p.Extensions {
+		ext := normalizePushFileExtension(rawExt)
+		if ext == "" {
+			continue
+		}
+		if _, dup := seen[ext]; dup {
+			continue
+		}
+		seen[ext] = struct{}{}
+		exts = append(exts, ext)
+	}
+	if len(exts) == 0 {
+		return nil, fmt.Errorf("%w: file_extension_restriction requires at least one extension", ErrInvalidArgument)
+	}
+	sort.Strings(exts)
+	exceptions, err := normalizePushPathPatterns(p.Exceptions)
+	if err != nil {
+		return nil, fmt.Errorf("invalid file_extension_restriction exceptions: %w", err)
+	}
+	p.Extensions = exts
+	p.Exceptions = exceptions
+	return json.Marshal(p)
+}
+
+func normalizeMaxFileSizeParams(raw json.RawMessage) (json.RawMessage, error) {
+	var p MaxFileSizeParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid max_file_size params: %w", ErrInvalidArgument, err)
+		}
+	}
+	if p.MaxFileSizeBytes <= 0 {
+		return nil, fmt.Errorf("%w: max_file_size_bytes must be > 0", ErrInvalidArgument)
+	}
+	return json.Marshal(p)
+}
+
+func normalizePushPathPatterns(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		p := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+		if p == "" {
+			continue
+		}
+		if err := ValidateWildmatchPattern(p); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func normalizePushFileExtension(raw string) string {
+	ext := strings.ToLower(strings.TrimSpace(raw))
+	ext = strings.TrimPrefix(ext, "*")
+	if ext == "" || ext == "." {
+		return ""
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	return ext
 }
 
 func normalizeApprovalMinRole(raw string) (string, error) {

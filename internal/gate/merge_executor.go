@@ -83,6 +83,13 @@ type CommitChecksProvider interface {
 	GetCommitChecks(ctx context.Context, tenantID, repoID, commitOID string) ([]CommitCheckFact, int64, error)
 }
 
+// PRContentProvider fetches a PR's effective new objects and commits (without the push time budget)
+// for Push content and Branch A4 metadata/signature rule evaluation inside Gate's merge executor
+// (ADR-0007 §2.1 A4, §2.3, §5.4).
+type PRContentProvider interface {
+	GetPRContent(ctx context.Context, tenantID, repoID, prID, baseOID, headOID, actorID string) (*PRContentFacts, error)
+}
+
 // PrincipalFactProvider resolves live repo roles, actor_kind, and team memberships server-side from stravin-auth.
 type PrincipalFactProvider interface {
 	ResolvePrincipalsForRepo(ctx context.Context, tenantID, repoID string, principalIDs []string) (map[string]PrincipalFact, error)
@@ -537,6 +544,9 @@ func (s *Service) DecideAndLand(ctx context.Context, in DecideAndLandInput) (*De
 		return nil, fmt.Errorf("%w: resolve live principal facts: %w", ErrGateUnavailable, err)
 	}
 
+	// Enrich PR facts with effective new objects and commits when Push or A4 commit rules match.
+	s.enrichPRFactsWithContent(ctx, tenantID, repoID, expectedBase, actorID, matchedRules, prFacts)
+
 	// Step 2: Evaluate every PR independently (enforcing per-PR approvals & CODEOWNERS in FULL_STACK_ATOMIC).
 	var combinedOutcome *RulesetEvaluationOutcome
 	var allFailing []string
@@ -989,7 +999,85 @@ func (s *Service) fetchEvalFactsParallel(
 	if err != nil {
 		return nil, nil, "", nil, 0, "", nil, err
 	}
+	effBase := baseOID
+	if effBase == "" {
+		effBase = expectedBase
+	}
+	s.enrichPRFactsWithContent(ctx, tenantID, repoID, effBase, actorID, rulesets, []*PREvaluationFacts{prFact})
 	return prFact, rulesets, rulesetSetVer, checks, checksRev, expectedBase, principals, nil
+}
+
+func rulesetsNeedPRContent(rulesets []*Ruleset) bool {
+	for _, rs := range rulesets {
+		if rs == nil || rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		for _, r := range rs.Rules {
+			switch r.RuleType {
+			case RuleFilePathRestriction, RuleMaxFilePathLength, RuleFileExtensionRestriction, RuleMaxFileSize,
+				RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff,
+				RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rulesetsRequireStrictPRContent(rulesets []*Ruleset) bool {
+	for _, rs := range rulesets {
+		if rs == nil || rs.Enforcement == EnforcementDisabled {
+			continue
+		}
+		for _, r := range rs.Rules {
+			switch r.RuleType {
+			case RuleFilePathRestriction, RuleMaxFilePathLength, RuleFileExtensionRestriction, RuleMaxFileSize,
+				RuleRequiredSignoff, RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) enrichPRFactsWithContent(
+	ctx context.Context,
+	tenantID, repoID, expectedBase, actorID string,
+	rulesets []*Ruleset,
+	prFacts []*PREvaluationFacts,
+) {
+	if !rulesetsNeedPRContent(rulesets) {
+		return
+	}
+	strict := rulesetsRequireStrictPRContent(rulesets)
+	for _, pf := range prFacts {
+		if pf == nil || pf.Content != nil {
+			continue
+		}
+		if s.prContent == nil {
+			if strict {
+				pf.ContentUnavailable = true
+				pf.ContentUnavailableReason = "PR content provider is not configured"
+			}
+			continue
+		}
+		effBase := strings.TrimSpace(pf.BaseCommitOID)
+		if effBase == "" {
+			effBase = strings.TrimSpace(expectedBase)
+		}
+		content, err := s.prContent.GetPRContent(ctx, tenantID, repoID, pf.PullRequestID, effBase, pf.HeadCommitOID, actorID)
+		if err != nil {
+			if strict {
+				pf.ContentUnavailable = true
+				pf.ContentUnavailableReason = err.Error()
+			}
+			continue
+		}
+		if content == nil {
+			content = &PRContentFacts{}
+		}
+		pf.Content = content
+	}
 }
 
 func (s *Service) fetchLiveEligibilityItems(
@@ -1115,7 +1203,7 @@ func (s *Service) loadMatchedBranchRulesetsWithVersion(ctx context.Context, tena
 	rulesets := make([]*Ruleset, 0, len(matches))
 	wantedIDs := make([]string, 0, len(matches))
 	for _, m := range matches {
-		if m.TargetCategory != RulesetCategoryBranch || m.Enforcement == EnforcementDisabled {
+		if (m.TargetCategory != RulesetCategoryBranch && m.TargetCategory != RulesetCategoryPush) || m.Enforcement == EnforcementDisabled {
 			continue
 		}
 		wantedIDs = append(wantedIDs, m.RulesetID)
@@ -1127,6 +1215,9 @@ func (s *Service) loadMatchedBranchRulesetsWithVersion(ctx context.Context, tena
 		}
 		for _, rs := range loaded {
 			if rs == nil || rs.Enforcement == EnforcementDisabled {
+				continue
+			}
+			if rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryPush {
 				continue
 			}
 			if !MatchesRefSelector(rs.TargetCategory, rs.RefSelector, targetRef, defaultBranch) {
@@ -1142,7 +1233,7 @@ func (s *Service) loadMatchedBranchRulesetsWithVersion(ctx context.Context, tena
 		repoRS, lErr := s.store.ListRulesetsByScope(ctx, tenantID, RulesetScopeRepo, repoID)
 		if lErr == nil {
 			for _, rs := range repoRS {
-				if rs == nil || rs.TargetCategory != RulesetCategoryBranch || rs.Enforcement == EnforcementDisabled {
+				if rs == nil || (rs.TargetCategory != RulesetCategoryBranch && rs.TargetCategory != RulesetCategoryPush) || rs.Enforcement == EnforcementDisabled {
 					continue
 				}
 				if !MatchesRefSelector(rs.TargetCategory, rs.RefSelector, targetRef, defaultBranch) {

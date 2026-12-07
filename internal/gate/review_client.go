@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"stravin.dev/platform/pkg/rbac"
 	"stravin.dev/platform/pkg/telemetry"
@@ -224,6 +227,119 @@ func (c *HTTPReviewClient) fetchSignatureVerified(
 		return false, fmt.Errorf("fetch commit signature %s from stravin-review: %w", commitOID, err)
 	}
 	return strings.EqualFold(strings.TrimSpace(sigResp.Status), "VERIFIED"), nil
+}
+
+// GetPRContent fetches the PR's effective new objects and commits from stravin-review without
+// the push-time evaluation budget so Gate evaluates Push content rules and Branch A4 rules
+// before landing (ADR-0007 §2.1 A4, §2.3, §5.4).
+func (c *HTTPReviewClient) GetPRContent(
+	ctx context.Context,
+	tenantID, repoID, prID, baseOID, headOID, actorID string,
+) (*PRContentFacts, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	repoID = strings.TrimSpace(repoID)
+	prID = strings.TrimSpace(prID)
+	if tenantID == "" || repoID == "" || prID == "" {
+		return nil, fmt.Errorf("%w: tenant_id, repo_id, and pr_id are required", ErrInvalidArgument)
+	}
+
+	var (
+		commits []PRCommitFact
+		files   []PRFileFact
+		mu      sync.Mutex
+	)
+	g, gCtx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		var resp struct {
+			Commits []struct {
+				OID                string   `json:"oid"`
+				ParentOIDs         []string `json:"parent_oids"`
+				AuthorEmail        string   `json:"author_email"`
+				CommitterEmail     string   `json:"committer_email"`
+				Subject            string   `json:"subject"`
+				Body               string   `json:"body"`
+				Verified           bool     `json:"verified"`
+				VerificationStatus string   `json:"verification_status"`
+			} `json:"commits"`
+		}
+		commitsPath := fmt.Sprintf("/v1/repos/%s/pulls/%s/commits?limit=1000", url.PathEscape(repoID), url.PathEscape(prID))
+		if _, err := c.getJSON(gCtx, tenantID, actorID, commitsPath, &resp); err != nil {
+			return fmt.Errorf("fetch PR %s commits from stravin-review: %w", prID, err)
+		}
+		parsed := make([]PRCommitFact, 0, len(resp.Commits))
+		for _, cm := range resp.Commits {
+			msg := cm.Subject
+			if body := strings.TrimSpace(cm.Body); body != "" {
+				if msg != "" {
+					msg += "\n\n" + body
+				} else {
+					msg = body
+				}
+			}
+			parsed = append(parsed, PRCommitFact{
+				OID:               cm.OID,
+				ParentOIDs:        cm.ParentOIDs,
+				Message:           msg,
+				AuthorEmail:       cm.AuthorEmail,
+				CommitterEmail:    cm.CommitterEmail,
+				SignatureVerified: cm.Verified || strings.EqualFold(strings.TrimSpace(cm.VerificationStatus), "VERIFIED"),
+				SignatureStatus:   cm.VerificationStatus,
+			})
+		}
+		mu.Lock()
+		commits = parsed
+		mu.Unlock()
+		return nil
+	})
+
+	g.Go(func() error {
+		var resp struct {
+			Files []struct {
+				Path         string `json:"path"`
+				OldPath      string `json:"old_path"`
+				ChangeKind   string `json:"change_kind"`
+				NewBlobOID   string `json:"new_blob_oid"`
+				NewSizeBytes uint64 `json:"new_size_bytes"`
+			} `json:"files"`
+		}
+		q := url.Values{}
+		if b := strings.TrimSpace(baseOID); b != "" {
+			q.Set("base_oid", b)
+		}
+		if h := strings.TrimSpace(headOID); h != "" {
+			q.Set("head_oid", h)
+		}
+		diffPath := fmt.Sprintf("/v1/repos/%s/pulls/%s/diff", url.PathEscape(repoID), url.PathEscape(prID))
+		if encoded := q.Encode(); encoded != "" {
+			diffPath += "?" + encoded
+		}
+		if _, err := c.getJSON(gCtx, tenantID, actorID, diffPath, &resp); err != nil {
+			return fmt.Errorf("fetch PR %s diff from stravin-review: %w", prID, err)
+		}
+		parsed := make([]PRFileFact, 0, len(resp.Files))
+		for _, f := range resp.Files {
+			parsed = append(parsed, PRFileFact{
+				Path:       f.Path,
+				OldPath:    f.OldPath,
+				ChangeKind: f.ChangeKind,
+				BlobOID:    f.NewBlobOID,
+				SizeBytes:  int64(f.NewSizeBytes), //nolint:gosec // git blob sizes are bounded well below math.MaxInt64
+			})
+		}
+		mu.Lock()
+		files = parsed
+		mu.Unlock()
+		return nil
+	})
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return &PRContentFacts{
+		Files:   files,
+		Commits: commits,
+	}, nil
 }
 
 func (c *HTTPReviewClient) getJSON(ctx context.Context, tenantID, actorID, path string, dst any) (int, error) {
