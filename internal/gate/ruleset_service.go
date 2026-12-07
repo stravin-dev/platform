@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -168,6 +169,74 @@ func (s *Service) ListRulesets(ctx context.Context, scopeType RulesetScopeType, 
 		return nil, err
 	}
 	return s.store.ListRulesetsByScope(ctx, tenantID, scopeType, strings.TrimSpace(scopeID))
+}
+
+// ListInheritedRulesets returns ancestor-org rulesets that apply to the given scope (ordered root -> parent).
+// For repo scopes, only org rulesets matching the repository's selectors are returned.
+// For org scopes, rulesets owned by strict ancestor orgs are returned.
+func (s *Service) ListInheritedRulesets(ctx context.Context, scopeType RulesetScopeType, scopeID string) ([]*Ruleset, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scopeID = strings.TrimSpace(scopeID)
+	if scopeID == "" {
+		return []*Ruleset{}, nil
+	}
+	if scopeType == RulesetScopeRepo {
+		meta, _ := s.resolveRepoMetadata(ctx, tenantID, scopeID)
+		layered, _, err := s.resolveLayeredRulesetsForRepo(ctx, tenantID, meta)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*Ruleset, 0, len(layered))
+		for _, item := range layered {
+			if item.Ruleset == nil || item.Ruleset.ScopeType == RulesetScopeRepo {
+				continue
+			}
+			out = append(out, item.Ruleset)
+		}
+		return out, nil
+	}
+	if s.repoDir == nil {
+		return []*Ruleset{}, nil
+	}
+	ancestors, err := s.repoDir.GetOrgAncestors(ctx, tenantID, scopeID)
+	if err != nil || len(ancestors) == 0 {
+		return []*Ruleset{}, nil
+	}
+	scopes := make([]RulesetScopeRef, 0, len(ancestors))
+	depthByOrg := make(map[string]int, len(ancestors))
+	for _, anc := range ancestors {
+		if anc.OrgID == "" || anc.OrgID == scopeID {
+			continue
+		}
+		scopes = append(scopes, RulesetScopeRef{ScopeType: RulesetScopeOrg, ScopeID: anc.OrgID})
+		depthByOrg[anc.OrgID] = anc.Depth
+	}
+	if len(scopes) == 0 {
+		return []*Ruleset{}, nil
+	}
+	byScope, err := s.fetchRulesetsByScope(ctx, tenantID, scopes)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Ruleset
+	for _, ref := range scopes {
+		out = append(out, byScope[ref]...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		di := depthByOrg[out[i].ScopeID]
+		dj := depthByOrg[out[j].ScopeID]
+		if di != dj {
+			return di < dj
+		}
+		return out[i].Name < out[j].Name
+	})
+	if out == nil {
+		out = []*Ruleset{}
+	}
+	return out, nil
 }
 
 // UpdateRuleset enforces If-Match optimistic concurrency, validates composition, updates, and refreshes materialized matches.
@@ -637,7 +706,207 @@ func (s *Service) GetEffectiveRules(ctx context.Context, repoID, targetRef strin
 			matchedForRef = append(matchedForRef, item)
 		}
 	}
-	return ComposeEffectiveRules(repoID, normRef, setVersion, matchedForRef), nil
+	res := ComposeEffectiveRules(repoID, normRef, setVersion, matchedForRef)
+	if len(res.CodeOwnersRules) > 0 {
+		s.appendCodeOwnersUnsatisfiableWarnings(ctx, tenantID, repoID, normRef, res)
+	}
+	return res, nil
+}
+
+func (s *Service) appendCodeOwnersUnsatisfiableWarnings(
+	ctx context.Context,
+	tenantID, repoID, targetRef string,
+	res *EffectiveRulesResult,
+) {
+	var groups []string
+	if s.codeOwnersHealth != nil {
+		if found, err := s.codeOwnersHealth.FindUnsatisfiableCodeOwnersGroups(ctx, tenantID, repoID, targetRef, res.CodeOwnersRules); err == nil {
+			groups = append(groups, found...)
+		}
+	}
+	if len(groups) == 0 {
+		if qs, ok := s.store.(AuditQueryStore); ok {
+			if rows, _, err := qs.QueryRuleEvaluations(ctx, RuleEvaluationQueryFilter{
+				TenantID:  tenantID,
+				RepoIDs:   []string{repoID},
+				TargetRef: targetRef,
+				Limit:     20,
+			}); err == nil {
+				seen := make(map[string]struct{})
+				for _, row := range rows {
+					if len(row.RulesetResultsJSON) == 0 {
+						continue
+					}
+					var parsed NormalizedRulesetResults
+					if err := json.Unmarshal(row.RulesetResultsJSON, &parsed); err != nil {
+						continue
+					}
+					for _, ro := range parsed.RuleOutcomes {
+						if ro.RuleType != string(RuleCodeOwnersReview) {
+							continue
+						}
+						for _, req := range ro.UnmetRequirements {
+							if strings.Contains(req, "CODEOWNERS_GROUP_UNSATISFIABLE") {
+								if _, dup := seen[req]; !dup {
+									seen[req] = struct{}{}
+									groups = append(groups, req)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(groups) == 0 {
+		return
+	}
+	sort.Strings(groups)
+	affected := make([]string, 0, len(res.CodeOwnersRules))
+	seenRS := make(map[string]struct{}, len(res.CodeOwnersRules))
+	for _, r := range res.CodeOwnersRules {
+		if _, dup := seenRS[r.Provenance.RulesetID]; !dup {
+			seenRS[r.Provenance.RulesetID] = struct{}{}
+			affected = append(affected, r.Provenance.RulesetID)
+		}
+	}
+	res.Warnings = append(res.Warnings, RulesetWarning{
+		Code:                "CODEOWNERS_GROUP_UNSATISFIABLE",
+		Message:             fmt.Sprintf("CODEOWNERS has unsatisfiable owner group(s) with no eligible approvers: %s", strings.Join(groups, ", ")),
+		AffectedRulesetIDs:  affected,
+		UnsatisfiableGroups: groups,
+	})
+}
+
+// GetRulesetShadowImpact computes how many of the last N terminal decisions in scope
+// an evaluate-mode ruleset would have blocked if switched to active (ADR-0007 §7.1).
+func (s *Service) GetRulesetShadowImpact(
+	ctx context.Context,
+	scopeType RulesetScopeType,
+	scopeID, rulesetID string,
+	last int,
+) (*ShadowImpactResult, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if last <= 0 {
+		last = DefaultRuleInsightsLimit
+	}
+	if last > MaxRuleInsightsLimit {
+		last = MaxRuleInsightsLimit
+	}
+	rs, err := s.GetRuleset(ctx, scopeType, scopeID, rulesetID)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &ShadowImpactResult{
+		RulesetID:        rs.ID,
+		RulesetName:      rs.Name,
+		ScopeType:        rs.ScopeType,
+		ScopeID:          rs.ScopeID,
+		Enforcement:      rs.Enforcement,
+		WindowSize:       last,
+		BlockedDecisions: []ShadowImpactDecision{},
+	}
+
+	qs, ok := s.store.(AuditQueryStore)
+	if !ok {
+		return out, nil
+	}
+
+	filter := RuleEvaluationQueryFilter{
+		TenantID: tenantID,
+		Limit:    last,
+	}
+	if scopeType == RulesetScopeRepo {
+		filter.RepoIDs = []string{strings.TrimSpace(scopeID)}
+	} else {
+		var repoIDs []string
+		if s.repoDir != nil {
+			if repos, rErr := s.repoDir.ListReposInOrgSubtree(ctx, tenantID, strings.TrimSpace(scopeID)); rErr == nil {
+				for _, r := range repos {
+					if r.RepoID != "" {
+						repoIDs = append(repoIDs, r.RepoID)
+					}
+				}
+			}
+		}
+		if len(repoIDs) > 0 {
+			filter.RepoIDs = repoIDs
+		} else {
+			filter.OrgIDs = []string{strings.TrimSpace(scopeID)}
+		}
+	}
+
+	rows, _, err := qs.QueryRuleEvaluations(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	out.TotalEvaluated = len(rows)
+
+	for _, row := range rows {
+		failingTypes := shadowFailingRuleTypesForRuleset(row, rs.ID)
+		if len(failingTypes) == 0 {
+			continue
+		}
+		out.WouldHaveBlocked++
+		out.BlockedDecisions = append(out.BlockedDecisions, ShadowImpactDecision{
+			EvaluationID:     row.ID,
+			DecisionID:       row.DecisionID,
+			RepoID:           row.RepoID,
+			TargetRef:        row.TargetRef,
+			EventKind:        row.EventKind,
+			PullRequestID:    row.PullRequestID,
+			PRNumber:         row.PRNumber,
+			HeadCommitOID:    row.HeadCommitOID,
+			ActorID:          row.ActorID,
+			FailingRuleTypes: failingTypes,
+			OccurredAt:       row.OccurredAt,
+		})
+	}
+	return out, nil
+}
+
+func shadowFailingRuleTypesForRuleset(row *RuleEvaluationRecord, rulesetID string) []string {
+	if row == nil || len(row.RulesetResultsJSON) == 0 {
+		return nil
+	}
+	var parsed NormalizedRulesetResults
+	if err := json.Unmarshal(row.RulesetResultsJSON, &parsed); err != nil {
+		return nil
+	}
+	matched := false
+	for _, ref := range parsed.Rulesets {
+		if ref.RulesetID == rulesetID {
+			matched = true
+			break
+		}
+	}
+	var failing []string
+	seen := make(map[string]struct{})
+	for _, ro := range parsed.RuleOutcomes {
+		if ro.RulesetID != rulesetID {
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(ro.Result))
+		if upper == "FAILED" || upper == "EVALUATE_FAILED" || upper == "FAIL" {
+			rt := ro.RuleType
+			if rt == "" {
+				rt = ro.RuleID
+			}
+			if _, dup := seen[rt]; !dup {
+				seen[rt] = struct{}{}
+				failing = append(failing, rt)
+			}
+		}
+	}
+	if len(failing) == 0 && matched && row.ShadowResult == ShadowResultEvaluateFailed {
+		failing = append(failing, "evaluate_failed")
+	}
+	sort.Strings(failing)
+	return failing
 }
 
 // RecomputeRepoMatches recomputes and persists gate.repo_matched_rulesets for repo and returns the new ruleset_set_version.

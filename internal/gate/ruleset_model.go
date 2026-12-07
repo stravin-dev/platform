@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -334,13 +335,49 @@ func (e *RulesetConflictError) Unwrap() error {
 	return ErrRulesetConflict
 }
 
-// RulesetWarning describes a non-blocking warning produced on ruleset save (e.g., parent save causing empty child merge methods or conflicting check bindings).
+// RulesetWarning describes a non-blocking warning produced on ruleset save or effective-rules resolution
+// (e.g., MERGE_METHOD_CONFLICT, CODEOWNERS_GROUP_UNSATISFIABLE, or conflicting check bindings).
 type RulesetWarning struct {
 	Code                  string   `json:"code"`
 	Message               string   `json:"message"`
 	AffectedRulesetIDs    []string `json:"affected_ruleset_ids,omitempty"`
 	AffectedRepoIDs       []string `json:"affected_repo_ids,omitempty"`
 	ConflictingCheckNames []string `json:"conflicting_check_names,omitempty"`
+	UnsatisfiableGroups   []string `json:"unsatisfiable_groups,omitempty"`
+}
+
+// ShadowImpactDecision identifies a recent terminal decision that an evaluate-mode ruleset would have blocked.
+type ShadowImpactDecision struct {
+	EvaluationID     string         `json:"evaluation_id"`
+	DecisionID       string         `json:"decision_id"`
+	RepoID           string         `json:"repo_id"`
+	TargetRef        string         `json:"target_ref"`
+	EventKind        AuditEventKind `json:"event_kind"`
+	PullRequestID    string         `json:"pull_request_id,omitempty"`
+	PRNumber         int64          `json:"pr_number,omitempty"`
+	HeadCommitOID    string         `json:"head_commit_oid,omitempty"`
+	ActorID          string         `json:"actor_id,omitempty"`
+	FailingRuleTypes []string       `json:"failing_rule_types,omitempty"`
+	OccurredAt       time.Time      `json:"occurred_at"`
+}
+
+// ShadowImpactResult is returned by GET /v1/{scope}/rulesets/{ruleset_id}/shadow-impact?last=50 (ADR-0007 §7.1).
+type ShadowImpactResult struct {
+	RulesetID        string                 `json:"ruleset_id"`
+	RulesetName      string                 `json:"ruleset_name"`
+	ScopeType        RulesetScopeType       `json:"scope_type"`
+	ScopeID          string                 `json:"scope_id"`
+	Enforcement      RulesetEnforcement     `json:"enforcement"`
+	WindowSize       int                    `json:"window_size"`
+	TotalEvaluated   int                    `json:"total_evaluated"`
+	WouldHaveBlocked int                    `json:"would_have_blocked"`
+	BlockedDecisions []ShadowImpactDecision `json:"blocked_decisions"`
+}
+
+// CodeOwnersHealthChecker optionally checks whether a repository's CODEOWNERS file has unsatisfiable
+// owner groups for a given ref and effective code_owners_review rules.
+type CodeOwnersHealthChecker interface {
+	FindUnsatisfiableCodeOwnersGroups(ctx context.Context, tenantID, repoID, targetRef string, rules []EffectiveCodeOwnersRule) ([]string, error)
 }
 
 // ComputeRulesetSetVersion computes SHA-256(JCS(sorted [(ruleset_id, policy_version)])) per ADR-0007 §7.3.

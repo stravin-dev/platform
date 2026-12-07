@@ -28,6 +28,7 @@ import {
   type StackMergeMode,
   type UpdateRepositoryInput,
 } from "@stravin/ui";
+import { RulesetsManager } from "@stravin/gate";
 import { WebhooksSettingsPanel } from "./Wave4SettingsPanels";
 
 export function normalizeBranchName(name: string): string {
@@ -53,14 +54,6 @@ const COLLAB_ROLE_OPTIONS: readonly SelectMenuOption<
   { value: "write", label: "Write" },
   { value: "maintain", label: "Maintain" },
   { value: "admin", label: "Admin" },
-];
-
-const RULESET_ENFORCEMENT_OPTIONS: readonly SelectMenuOption<
-  "active" | "evaluate" | "disabled"
->[] = [
-  { value: "active", label: "Active" },
-  { value: "evaluate", label: "Evaluate" },
-  { value: "disabled", label: "Disabled" },
 ];
 
 const STACK_MERGE_MODE_OPTIONS: readonly SelectMenuOption<StackMergeMode>[] = [
@@ -221,19 +214,19 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    id: "automation",
-    label: "Code, planning, and automation",
+    id: "rules-and-gate",
+    label: "Rules & Gate",
     items: [
       {
         id: "rulesets",
         label: "Rulesets",
-        description: "Reusable ref targeting rules for branches and tags.",
+        description: "Composable Branch, Tag, and Push rulesets with org inheritance, per-rule bypasses, and Effective rules.",
         icon: <IconRuleset />,
       },
       {
         id: "branches",
         label: "Branches",
-        description: "Branch protection rules, required checks, and Stravin Gate Merge Queue.",
+        description: "Legacy branch protection compatibility view (migrated to Rules & Gate → Rulesets).",
         icon: <IconBranch />,
       },
       {
@@ -242,6 +235,12 @@ const NAV_GROUPS: NavGroup[] = [
         description: "Repository tags and tag protection rules.",
         icon: <IconTag />,
       },
+    ],
+  },
+  {
+    id: "automation",
+    label: "Code, planning, and automation",
+    items: [
       {
         id: "actions",
         label: "Actions",
@@ -313,15 +312,6 @@ interface CollaboratorEntry {
   handle: string;
   kind: "user" | "team";
   role: "read" | "triage" | "write" | "maintain" | "admin";
-}
-
-interface RulesetEntry {
-  id: string;
-  name: string;
-  enforcement: "active" | "evaluate" | "disabled";
-  targetPattern: string;
-  blockForcePush: boolean;
-  requirePullRequest: boolean;
 }
 
 interface TagRuleEntry {
@@ -497,14 +487,6 @@ export function RepoSettingsPage({
   const [newCollabKind, setNewCollabKind] = useState<"user" | "team">("user");
   const [newCollabRole, setNewCollabRole] = useState<CollaboratorEntry["role"]>("write");
 
-  // Rulesets
-  const [rulesets, setRulesets] = useState<RulesetEntry[]>([]);
-  const [rulesetName, setRulesetName] = useState("");
-  const [rulesetEnforcement, setRulesetEnforcement] = useState<RulesetEntry["enforcement"]>("active");
-  const [rulesetPattern, setRulesetPattern] = useState("refs/heads/main");
-  const [rulesetBlockForcePush, setRulesetBlockForcePush] = useState(true);
-  const [rulesetRequirePR, setRulesetRequirePR] = useState(true);
-
   // Branches (Branch protection & Stravin Gate)
   const [savedBranchPolicy, setSavedBranchPolicy] = useState<BranchPolicyDraft>(DEFAULT_BRANCH_POLICY);
   const [branchPolicy, setBranchPolicy] = useState<BranchPolicyDraft>(DEFAULT_BRANCH_POLICY);
@@ -614,9 +596,6 @@ export function RepoSettingsPage({
           if (Array.isArray(s.collaborators)) {
             setCollaborators(s.collaborators as CollaboratorEntry[]);
           }
-          if (Array.isArray(s.rulesets)) {
-            setRulesets(s.rulesets as RulesetEntry[]);
-          }
           if (Array.isArray(s.tag_rules)) {
             setTagRules(s.tag_rules as TagRuleEntry[]);
           }
@@ -656,7 +635,7 @@ export function RepoSettingsPage({
   // Load section-specific backend data
   const loadSectionData = useCallback(async () => {
     if (!session.authenticated) return;
-    if (section === "branches" || section === "rulesets") {
+    if (section === "branches") {
       if (!repoId || typeof client.listBranchPolicies !== "function") return;
       try {
         const policies = await client.listBranchPolicies(repoId);
@@ -732,8 +711,6 @@ export function RepoSettingsPage({
     actionsConfig.policy !== savedActionsConfig.policy ||
     actionsConfig.workflowPermissions !== savedActionsConfig.workflowPermissions ||
     actionsConfig.retentionDays !== savedActionsConfig.retentionDays;
-  const isRulesetDirty =
-    rulesetName.trim().length > 0 && rulesetPattern.trim().length > 0;
   const isTagRuleDirty = newTagPattern.trim().length > 0;
   const isEnvDirty = newEnvName.trim().length > 0;
   const isDeployKeyDirty =
@@ -950,43 +927,6 @@ export function RepoSettingsPage({
       setStatusMsg("Removed collaborator access.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove collaborator");
-    }
-  };
-
-  const handleSaveRuleset = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!isRulesetDirty) return;
-    setError(null);
-    setStatusMsg(null);
-    const created: RulesetEntry = {
-      id: `rs-${Date.now()}`,
-      name: rulesetName.trim(),
-      enforcement: rulesetEnforcement,
-      targetPattern: rulesetPattern.trim(),
-      blockForcePush: rulesetBlockForcePush,
-      requirePullRequest: rulesetRequirePR,
-    };
-    const nextList = [created, ...rulesets];
-    try {
-      await persistRepoPatch({ settings: { rulesets: nextList } });
-      setRulesets(nextList);
-      setRulesetName("");
-      setStatusMsg(`Saved ruleset "${created.name}" (${created.enforcement}).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save ruleset");
-    }
-  };
-
-  const handleDeleteRuleset = async (id: string) => {
-    setError(null);
-    setStatusMsg(null);
-    const nextList = rulesets.filter((r) => r.id !== id);
-    try {
-      await persistRepoPatch({ settings: { rulesets: nextList } });
-      setRulesets(nextList);
-      setStatusMsg("Deleted ruleset.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete ruleset");
     }
   };
 
@@ -1787,113 +1727,39 @@ export function RepoSettingsPage({
           )}
 
           {section === "rulesets" && (
-            <div className="space-y-4">
-              <Panel
-                title="Create repository ruleset"
-                description="Target branches or tags with reusable enforcement policies."
-              >
-                <form onSubmit={handleSaveRuleset} className="space-y-3 text-xs">
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label htmlFor="ruleset-name" className="block font-medium text-text-muted">
-                        Ruleset name
-                      </label>
-                      <input
-                        id="ruleset-name"
-                        value={rulesetName}
-                        onChange={(e) => setRulesetName(e.target.value)}
-                        placeholder="Protect release branches"
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 text-sm text-text-primary outline-none focus:border-glacier-mint"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="ruleset-pattern" className="block font-medium text-text-muted">
-                        Target ref pattern
-                      </label>
-                      <input
-                        id="ruleset-pattern"
-                        value={rulesetPattern}
-                        onChange={(e) => setRulesetPattern(e.target.value)}
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="ruleset-enforcement" className="block font-medium text-text-muted">
-                        Enforcement status
-                      </label>
-                      <SelectMenu
-                        id="ruleset-enforcement"
-                        value={rulesetEnforcement}
-                        options={RULESET_ENFORCEMENT_OPTIONS}
-                        onChange={setRulesetEnforcement}
-                        ariaLabel="Enforcement status"
-                        fullWidth
-                        className="mt-1"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-4 pt-1">
-                    <label className="flex cursor-pointer items-center gap-2 text-text-primary">
-                      <input
-                        type="checkbox"
-                        checked={rulesetBlockForcePush}
-                        onChange={(e) => setRulesetBlockForcePush(e.target.checked)}
-                        className="accent-strata-teal"
-                      />
-                      Block force pushes
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-text-primary">
-                      <input
-                        type="checkbox"
-                        checked={rulesetRequirePR}
-                        onChange={(e) => setRulesetRequirePR(e.target.checked)}
-                        className="accent-strata-teal"
-                      />
-                      Require a pull request before merging
-                    </label>
-                  </div>
-                  <Button type="submit" size="sm" variant="primary" disabled={!isRulesetDirty}>
-                    Save ruleset
-                  </Button>
-                </form>
-              </Panel>
-
-              <Panel title="Configured rulesets" actions={<Badge variant="neutral">{rulesets.length}</Badge>}>
-                {rulesets.length === 0 ? (
-                  <EmptyState
-                    title="No custom rulesets yet"
-                    description="Create a ruleset above or configure branch protection rules under Branches."
-                  />
-                ) : (
-                  <ul className="divide-y divide-border-subtle">
-                    {rulesets.map((rs) => (
-                      <li key={rs.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium text-text-primary">{rs.name}</span>
-                            <Badge variant={rs.enforcement === "active" ? "success" : "neutral"}>
-                              {rs.enforcement}
-                            </Badge>
-                          </div>
-                          <p className="font-mono text-xs text-text-muted">{rs.targetPattern}</p>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void handleDeleteRuleset(rs.id)}
-                        >
-                          Delete
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Panel>
-            </div>
+            <RulesetsManager
+              api={client}
+              scopeType="repo"
+              scopeId={repoId}
+              defaultBranch={savedDefaultBranch || "main"}
+              knownRefs={availableBranches}
+              ruleInsightsHref={`/${encodePathSegments(org)}/${encodeURIComponent(repo)}/-/insights/rules`}
+              onNavigate={onNavigate}
+            />
           )}
 
           {section === "branches" && (
             <form onSubmit={handleSaveBranchPolicy} className="space-y-4">
+              <div
+                role="note"
+                data-testid="branches-redirect-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-info/40 bg-status-info/10 px-3.5 py-2.5 text-xs text-text-primary"
+              >
+                <span>
+                  Branch protection and Merge Gate settings have moved to{" "}
+                  <strong>Rules &amp; Gate → Rulesets</strong> with organization inheritance,
+                  per-rule bypasses, and Effective rules.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSection("rulesets")}
+                  data-testid="branches-redirect-btn"
+                >
+                  Open Rulesets →
+                </Button>
+              </div>
               <Panel
                 title={`Branch Protection Rule · ${branchPolicy.branchPattern}`}
                 description="Protected refs are enforced synchronously at Stravin Core via Tier 1 wazero pre-receive hooks."

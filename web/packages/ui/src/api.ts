@@ -721,6 +721,268 @@ export interface EvaluatePRPoliciesInput {
   is_queue_land?: boolean;
 }
 
+export type BypassPolicy = "inherit" | "override" | "none";
+export type BypassActorType = "org_role" | "repo_role" | "team" | "user" | "app";
+export type BypassMode = "always" | "pull_request_only" | "exempt";
+
+export interface BypassActor {
+  actor_type: BypassActorType;
+  actor_ref: string;
+  bypass_mode: BypassMode;
+  exempt_reason?: string;
+}
+
+export interface PropertyFilter {
+  name: string;
+  values: string[];
+  negate?: boolean;
+}
+
+export interface RepoSelector {
+  match_all?: boolean;
+  repo_ids?: string[];
+  excluded_repo_ids?: string[];
+  include_paths?: string[];
+  exclude_paths?: string[];
+  properties?: PropertyFilter[];
+}
+
+export interface RefSelector {
+  include: string[];
+  exclude?: string[];
+}
+
+export interface GateRulesetRule {
+  id?: string;
+  rule_type: GateRuleType;
+  params: Record<string, unknown>;
+  bypass_policy?: BypassPolicy;
+  bypass_actors?: BypassActor[];
+  bypass_disallowed_for_author?: boolean;
+}
+
+export interface GateRuleset {
+  id: string;
+  tenant_id?: string;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  scope_path?: string;
+  name: string;
+  target_category: RulesetCategory;
+  enforcement: RulesetEnforcement;
+  policy_version: number;
+  repo_selector?: RepoSelector;
+  ref_selector?: RefSelector;
+  default_bypass_actors?: BypassActor[];
+  require_bypass_reason?: boolean;
+  rules: GateRulesetRule[];
+  created_by?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RulesetWarning {
+  code: string;
+  message: string;
+  affected_ruleset_ids?: string[];
+  affected_repo_ids?: string[];
+  conflicting_check_names?: string[];
+  unsatisfiable_groups?: string[];
+}
+
+export interface ListRulesetsResponse {
+  rulesets: GateRuleset[];
+  inherited_rulesets?: GateRuleset[];
+}
+
+export interface CreateRulesetInput {
+  name: string;
+  target_category: RulesetCategory;
+  enforcement: RulesetEnforcement;
+  scope_path?: string;
+  repo_selector?: RepoSelector;
+  ref_selector?: RefSelector;
+  default_bypass_actors?: BypassActor[];
+  require_bypass_reason?: boolean;
+  rules: GateRulesetRule[];
+}
+
+export interface UpdateRulesetInput {
+  name?: string;
+  enforcement?: RulesetEnforcement;
+  scope_path?: string;
+  repo_selector?: RepoSelector;
+  ref_selector?: RefSelector;
+  default_bypass_actors?: BypassActor[];
+  require_bypass_reason?: boolean;
+  rules?: GateRulesetRule[];
+}
+
+export interface RulesetMutationResult {
+  ruleset: GateRuleset;
+  bundle_sha256?: string;
+  warnings?: RulesetWarning[];
+}
+
+export interface RuleProvenance {
+  ruleset_id: string;
+  ruleset_name: string;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  scope_path?: string;
+  scope_depth: number;
+  enforcement: RulesetEnforcement;
+  policy_version: number;
+  rule_id: string;
+  rule_type: GateRuleType;
+}
+
+export interface EffectiveRulesetSummary {
+  ruleset_id: string;
+  name: string;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  scope_path?: string;
+  scope_depth: number;
+  target_category: RulesetCategory;
+  enforcement: RulesetEnforcement;
+  policy_version: number;
+}
+
+export interface EffectiveBooleanRule {
+  enabled: boolean;
+  sources?: RuleProvenance[];
+}
+
+export interface EffectiveApprovalRule {
+  provenance: RuleProvenance;
+  params: {
+    min_approvals: number;
+    min_role?: string;
+    allowed_team_ids?: string[];
+    eligible_principal_kinds?: string[];
+    dismiss_stale_reviews_on_push?: boolean;
+    preserve_approvals_on_identical_tree?: boolean;
+    require_last_push_approval?: boolean;
+    exclude_commit_authors?: boolean;
+    block_on_changes_requested?: boolean;
+    distinct_from_codeowners?: boolean;
+  };
+}
+
+export interface EffectiveCodeOwnersRule {
+  provenance: RuleProvenance;
+  params: {
+    min_approvals_per_owner_group?: number;
+    min_role?: string;
+    eligible_principal_kinds?: string[];
+    require_owner_for_all_paths?: boolean;
+    protect_codeowners_file?: boolean;
+    fail_on_parse_error?: boolean;
+  };
+}
+
+export interface EffectiveStatusCheck {
+  check_name: string;
+  allow_skipped: boolean;
+  allow_neutral: boolean;
+  bindings: Array<{
+    check_name: string;
+    app_id?: string;
+    workflow_path?: string;
+    workflow_source?: string;
+    runner_pool_class?: string;
+    allow_skipped?: boolean;
+    allow_neutral?: boolean;
+  }>;
+  sources: RuleProvenance[];
+}
+
+export interface EffectiveMergeQueue {
+  owner: RuleProvenance;
+  params: {
+    max_batch_size?: number;
+    default_stack_merge_mode?: StackMergeMode;
+    allow_tree_oid_reuse?: boolean;
+    timeout_seconds?: number;
+    max_infra_retries?: number;
+  };
+}
+
+export interface EffectiveMetadataPatternRule {
+  provenance: RuleProvenance;
+  params: {
+    pattern: string;
+    operator?: string;
+    negate?: boolean;
+  };
+}
+
+export interface EffectivePushRules {
+  max_file_size_bytes?: number;
+  max_file_size_sources?: RuleProvenance[];
+  max_file_path_length?: number;
+  max_file_path_length_sources?: RuleProvenance[];
+  restricted_file_paths?: string[];
+  file_path_rules?: Array<{ provenance: RuleProvenance; params: { patterns: string[]; exceptions?: string[] } }>;
+  restricted_file_extensions?: string[];
+  file_extension_rules?: Array<{ provenance: RuleProvenance; params: { extensions: string[]; exceptions?: string[] } }>;
+}
+
+export interface EffectiveRulesResult {
+  repo_id: string;
+  target_ref: string;
+  ruleset_set_version: string;
+  matched_rulesets: EffectiveRulesetSummary[];
+  approval_rules: EffectiveApprovalRule[];
+  code_owners_rules: EffectiveCodeOwnersRule[];
+  required_status_checks: EffectiveStatusCheck[];
+  require_branch_up_to_date: EffectiveBooleanRule;
+  require_conversation_resolution: EffectiveBooleanRule;
+  allowed_merge_methods: string[];
+  allowed_merge_methods_sources?: RuleProvenance[];
+  merge_method_conflict?: boolean;
+  merge_method_conflict_code?: string;
+  merge_queue?: EffectiveMergeQueue;
+  creation_blocked: EffectiveBooleanRule;
+  update_blocked: EffectiveBooleanRule;
+  deletion_blocked: EffectiveBooleanRule;
+  non_fast_forward_blocked: EffectiveBooleanRule;
+  required_linear_history: EffectiveBooleanRule;
+  required_signatures: EffectiveBooleanRule;
+  required_signoff: EffectiveBooleanRule;
+  metadata_patterns?: EffectiveMetadataPatternRule[];
+  push_rules?: EffectivePushRules;
+  warnings?: RulesetWarning[];
+}
+
+export interface ShadowImpactDecision {
+  evaluation_id: string;
+  decision_id: string;
+  repo_id: string;
+  target_ref: string;
+  event_kind: AuditEventKind;
+  pull_request_id?: string;
+  pr_number?: number;
+  head_commit_oid?: string;
+  actor_id?: string;
+  failing_rule_types?: string[];
+  occurred_at: string;
+}
+
+export interface ShadowImpactResult {
+  ruleset_id: string;
+  ruleset_name: string;
+  scope_type: RulesetScopeType;
+  scope_id: string;
+  enforcement: RulesetEnforcement;
+  window_size: number;
+  total_evaluated: number;
+  would_have_blocked: number;
+  blocked_decisions: ShadowImpactDecision[];
+}
+
 export interface ExecuteGateMergeInput {
   repo_id: string;
   pr_id: string;
@@ -2437,6 +2699,108 @@ export class StravinApiClient {
     const qs = this.buildRuleInsightsQuery(filter);
     return this.request<RuleInsightsResponse>(
       `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rule-insights${qs}`,
+      { signal },
+    );
+  }
+
+  listRulesets(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    opts?: { includeInherited?: boolean },
+    signal?: AbortSignal,
+  ): Promise<ListRulesetsResponse> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    const qs = opts?.includeInherited ? "?include_inherited=true" : "";
+    return this.request<ListRulesetsResponse>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets${qs}`,
+      { signal },
+    );
+  }
+
+  getRuleset(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    rulesetId: string,
+    signal?: AbortSignal,
+  ): Promise<GateRuleset> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    return this.request<GateRuleset>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets/${encodeURIComponent(rulesetId)}`,
+      { signal },
+    );
+  }
+
+  createRuleset(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    input: CreateRulesetInput,
+  ): Promise<RulesetMutationResult> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    return this.request<RulesetMutationResult>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets`,
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+  }
+
+  updateRuleset(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    rulesetId: string,
+    policyVersion: number,
+    input: UpdateRulesetInput,
+  ): Promise<RulesetMutationResult> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    return this.request<RulesetMutationResult>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets/${encodeURIComponent(rulesetId)}`,
+      {
+        method: "PATCH",
+        headers: { "If-Match": `"${policyVersion}"` },
+        body: input,
+      },
+    );
+  }
+
+  deleteRuleset(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    rulesetId: string,
+    policyVersion: number,
+  ): Promise<void> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    return this.request<void>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets/${encodeURIComponent(rulesetId)}`,
+      {
+        method: "DELETE",
+        headers: { "If-Match": `"${policyVersion}"` },
+      },
+    );
+  }
+
+  getEffectiveRules(
+    repoId: string,
+    ref?: string,
+    signal?: AbortSignal,
+  ): Promise<EffectiveRulesResult> {
+    const qs = ref && ref.trim() ? `?ref=${encodeURIComponent(ref.trim())}` : "";
+    return this.request<EffectiveRulesResult>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/rulesets/effective${qs}`,
+      { signal },
+    );
+  }
+
+  getRulesetShadowImpact(
+    scopeType: RulesetScopeType,
+    scopeId: string,
+    rulesetId: string,
+    last = 50,
+    signal?: AbortSignal,
+  ): Promise<ShadowImpactResult> {
+    const segment = scopeType === "org" ? "orgs" : "repos";
+    return this.request<ShadowImpactResult>(
+      `/api/v1/gate/${segment}/${encodeURIComponent(scopeId)}/rulesets/${encodeURIComponent(rulesetId)}/shadow-impact?last=${encodeURIComponent(String(last))}`,
       { signal },
     );
   }

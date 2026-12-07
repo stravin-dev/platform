@@ -22,14 +22,15 @@ func (h *Handler) registerRulesetRoutes(api *http.ServeMux) {
 	// Compatibility shim: PUT /v1/repos/{repo_id}/policies/{branch_pattern}
 	api.HandleFunc("PUT /v1/repos/{repo_id}/policies/{branch_pattern}", h.handleSetBranchPolicyByPattern)
 
-	// Org-scoped rulesets CRUD
+	// Org-scoped rulesets CRUD + shadow-impact
 	api.HandleFunc("GET /v1/orgs/{org_id}/rulesets", h.handleListOrgRulesets)
 	api.HandleFunc("POST /v1/orgs/{org_id}/rulesets", h.handleCreateOrgRuleset)
 	api.HandleFunc("GET /v1/orgs/{org_id}/rulesets/{ruleset_id}", h.handleGetOrgRuleset)
 	api.HandleFunc("PATCH /v1/orgs/{org_id}/rulesets/{ruleset_id}", h.handleUpdateOrgRuleset)
 	api.HandleFunc("DELETE /v1/orgs/{org_id}/rulesets/{ruleset_id}", h.handleDeleteOrgRuleset)
+	api.HandleFunc("GET /v1/orgs/{org_id}/rulesets/{ruleset_id}/shadow-impact", h.handleGetOrgRulesetShadowImpact)
 
-	// Repo-scoped rulesets CRUD + effective view + cutover
+	// Repo-scoped rulesets CRUD + effective view + cutover + shadow-impact
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets", h.handleListRepoRulesets)
 	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets", h.handleCreateRepoRuleset)
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/effective", h.handleGetEffectiveRules)
@@ -39,6 +40,7 @@ func (h *Handler) registerRulesetRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGetRepoRuleset)
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleUpdateRepoRuleset)
 	api.HandleFunc("DELETE /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleDeleteRepoRuleset)
+	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/{ruleset_id}/shadow-impact", h.handleGetRepoRulesetShadowImpact)
 
 	// Policy-relevant mutation impact check (ADR-0007 §1.3, §7.1)
 	api.HandleFunc("POST /v1/rulesets/impact", h.handleCheckRulesetImpact)
@@ -142,7 +144,19 @@ func (h *Handler) handleListRulesets(w http.ResponseWriter, r *http.Request, sco
 	if rulesets == nil {
 		rulesets = []*Ruleset{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rulesets": rulesets})
+	resp := map[string]any{"rulesets": rulesets}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_inherited")), "true") {
+		inherited, inhErr := h.svc.ListInheritedRulesets(r.Context(), scopeType, scopeID)
+		if inhErr != nil {
+			writeRulesetError(w, inhErr)
+			return
+		}
+		if inherited == nil {
+			inherited = []*Ruleset{}
+		}
+		resp["inherited_rulesets"] = inherited
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleCreateOrgRuleset(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +283,36 @@ func (h *Handler) handleGetEffectiveRules(w http.ResponseWriter, r *http.Request
 	}
 	ref := r.URL.Query().Get("ref")
 	res, err := h.svc.GetEffectiveRules(r.Context(), repoID, ref)
+	if err != nil {
+		writeRulesetError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleGetOrgRulesetShadowImpact(w http.ResponseWriter, r *http.Request) {
+	h.handleGetRulesetShadowImpact(w, r, RulesetScopeOrg, r.PathValue("org_id"), r.PathValue("ruleset_id"))
+}
+
+func (h *Handler) handleGetRepoRulesetShadowImpact(w http.ResponseWriter, r *http.Request) {
+	h.handleGetRulesetShadowImpact(w, r, RulesetScopeRepo, r.PathValue("repo_id"), r.PathValue("ruleset_id"))
+}
+
+func (h *Handler) handleGetRulesetShadowImpact(w http.ResponseWriter, r *http.Request, scopeType RulesetScopeType, scopeID, rulesetID string) {
+	if status, msg, ok := h.enforceScopeRBAC(r, scopeType, scopeID, rbac.RoleRead); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	last := DefaultRuleInsightsLimit
+	if rawLast := strings.TrimSpace(r.URL.Query().Get("last")); rawLast != "" {
+		parsed, err := strconv.Atoi(rawLast)
+		if err != nil || parsed < 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "last must be a positive integer"})
+			return
+		}
+		last = parsed
+	}
+	res, err := h.svc.GetRulesetShadowImpact(r.Context(), scopeType, scopeID, rulesetID, last)
 	if err != nil {
 		writeRulesetError(w, err)
 		return

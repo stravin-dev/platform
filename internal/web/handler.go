@@ -379,6 +379,26 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rule-insights/export", h.handleGateRuleInsightsProxy("repo"))
 	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rule-insights", h.handleGateRuleInsightsProxy("org"))
 	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rule-insights/export", h.handleGateRuleInsightsProxy("org"))
+
+	// Org-scoped and repo-scoped rulesets CRUD, effective rules, cutover, and shadow-impact (ADR-0007 §7.1)
+	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rulesets", h.handleGateOrgProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/gate/orgs/{org_id}/rulesets", h.handleGateOrgProxy(auth.RoleAdmin))
+	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rulesets/{ruleset_id}", h.handleGateOrgProxy(auth.RoleRead))
+	mux.HandleFunc("PATCH /api/v1/gate/orgs/{org_id}/rulesets/{ruleset_id}", h.handleGateOrgProxy(auth.RoleAdmin))
+	mux.HandleFunc("DELETE /api/v1/gate/orgs/{org_id}/rulesets/{ruleset_id}", h.handleGateOrgProxy(auth.RoleAdmin))
+	mux.HandleFunc("GET /api/v1/gate/orgs/{org_id}/rulesets/{ruleset_id}/shadow-impact", h.handleGateOrgProxy(auth.RoleRead))
+
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/effective", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/cutover", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets/cutover", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets/cutover/rollback", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleRead))
+	mux.HandleFunc("PATCH /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("DELETE /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}/shadow-impact", h.handleGateRepoProxy(auth.RoleRead))
+
 	mux.HandleFunc("/api/v1/gate/", h.handleBlockedProxyRoute)
 
 	// Explicit allowlisted stravin-webhooks browser routes with repository admin RBAC
