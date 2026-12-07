@@ -251,41 +251,72 @@ func (c *HTTPReviewClient) GetPRContent(
 	g, gCtx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
-		var resp struct {
-			Commits []struct {
-				OID                string   `json:"oid"`
-				ParentOIDs         []string `json:"parent_oids"`
-				AuthorEmail        string   `json:"author_email"`
-				CommitterEmail     string   `json:"committer_email"`
-				Subject            string   `json:"subject"`
-				Body               string   `json:"body"`
-				Verified           bool     `json:"verified"`
-				VerificationStatus string   `json:"verification_status"`
-			} `json:"commits"`
+		type commitPayload struct {
+			OID                string   `json:"oid"`
+			ParentOIDs         []string `json:"parent_oids"`
+			AuthorEmail        string   `json:"author_email"`
+			CommitterEmail     string   `json:"committer_email"`
+			Subject            string   `json:"subject"`
+			Body               string   `json:"body"`
+			Verified           bool     `json:"verified"`
+			VerificationStatus string   `json:"verification_status"`
 		}
-		commitsPath := fmt.Sprintf("/v1/repos/%s/pulls/%s/commits?limit=1000", url.PathEscape(repoID), url.PathEscape(prID))
-		if _, err := c.getJSON(gCtx, tenantID, actorID, commitsPath, &resp); err != nil {
-			return fmt.Errorf("fetch PR %s commits from stravin-review: %w", prID, err)
-		}
-		parsed := make([]PRCommitFact, 0, len(resp.Commits))
-		for _, cm := range resp.Commits {
-			msg := cm.Subject
-			if body := strings.TrimSpace(cm.Body); body != "" {
-				if msg != "" {
-					msg += "\n\n" + body
-				} else {
-					msg = body
-				}
+		seenOIDs := make(map[string]struct{})
+		seenCursors := make(map[string]struct{})
+		var parsed []PRCommitFact
+		cursor := ""
+		for {
+			commitsPath := fmt.Sprintf("/v1/repos/%s/pulls/%s/commits?limit=100", url.PathEscape(repoID), url.PathEscape(prID))
+			if cursor != "" {
+				commitsPath += "&cursor=" + url.QueryEscape(cursor)
 			}
-			parsed = append(parsed, PRCommitFact{
-				OID:               cm.OID,
-				ParentOIDs:        cm.ParentOIDs,
-				Message:           msg,
-				AuthorEmail:       cm.AuthorEmail,
-				CommitterEmail:    cm.CommitterEmail,
-				SignatureVerified: cm.Verified || strings.EqualFold(strings.TrimSpace(cm.VerificationStatus), "VERIFIED"),
-				SignatureStatus:   cm.VerificationStatus,
-			})
+			var resp struct {
+				Commits    []commitPayload `json:"commits"`
+				HasMore    bool            `json:"has_more"`
+				NextCursor string          `json:"next_cursor"`
+			}
+			if _, err := c.getJSON(gCtx, tenantID, actorID, commitsPath, &resp); err != nil {
+				return fmt.Errorf("fetch PR %s commits from stravin-review: %w", prID, err)
+			}
+			for _, cm := range resp.Commits {
+				oidKey := strings.ToLower(strings.TrimSpace(cm.OID))
+				if oidKey != "" {
+					if _, dup := seenOIDs[oidKey]; dup {
+						continue
+					}
+					seenOIDs[oidKey] = struct{}{}
+				}
+				msg := cm.Subject
+				if body := strings.TrimSpace(cm.Body); body != "" {
+					if msg != "" {
+						msg += "\n\n" + body
+					} else {
+						msg = body
+					}
+				}
+				parsed = append(parsed, PRCommitFact{
+					OID:               cm.OID,
+					ParentOIDs:        cm.ParentOIDs,
+					Message:           msg,
+					AuthorEmail:       cm.AuthorEmail,
+					CommitterEmail:    cm.CommitterEmail,
+					SignatureVerified: cm.Verified || strings.EqualFold(strings.TrimSpace(cm.VerificationStatus), "VERIFIED"),
+					SignatureStatus:   cm.VerificationStatus,
+				})
+			}
+			if !resp.HasMore {
+				break
+			}
+			next := strings.TrimSpace(resp.NextCursor)
+			if next == "" {
+				return fmt.Errorf("fetch PR %s commits from stravin-review: incomplete commit list (has_more=true without next_cursor)", prID)
+			}
+			nextKey := strings.ToLower(next)
+			if _, seen := seenCursors[nextKey]; seen {
+				return fmt.Errorf("fetch PR %s commits from stravin-review: pagination cycle detected at cursor %s", prID, next)
+			}
+			seenCursors[nextKey] = struct{}{}
+			cursor = next
 		}
 		mu.Lock()
 		commits = parsed
@@ -295,7 +326,8 @@ func (c *HTTPReviewClient) GetPRContent(
 
 	g.Go(func() error {
 		var resp struct {
-			Files []struct {
+			HeadOID string `json:"head_oid"`
+			Files   []struct {
 				Path         string `json:"path"`
 				OldPath      string `json:"old_path"`
 				ChangeKind   string `json:"change_kind"`
@@ -303,19 +335,16 @@ func (c *HTTPReviewClient) GetPRContent(
 				NewSizeBytes uint64 `json:"new_size_bytes"`
 			} `json:"files"`
 		}
-		q := url.Values{}
-		if b := strings.TrimSpace(baseOID); b != "" {
-			q.Set("base_oid", b)
-		}
-		if h := strings.TrimSpace(headOID); h != "" {
-			q.Set("head_oid", h)
-		}
+		// Always request the unscoped PR diff so stravin-review computes the three-dot diff
+		// against the PR's merge base (supplying base_oid/head_oid triggers two-dot range diff).
 		diffPath := fmt.Sprintf("/v1/repos/%s/pulls/%s/diff", url.PathEscape(repoID), url.PathEscape(prID))
-		if encoded := q.Encode(); encoded != "" {
-			diffPath += "?" + encoded
-		}
 		if _, err := c.getJSON(gCtx, tenantID, actorID, diffPath, &resp); err != nil {
 			return fmt.Errorf("fetch PR %s diff from stravin-review: %w", prID, err)
+		}
+		if expHead := strings.TrimSpace(headOID); expHead != "" {
+			if gotHead := strings.TrimSpace(resp.HeadOID); gotHead != "" && !strings.EqualFold(gotHead, expHead) {
+				return fmt.Errorf("PR %s diff head_oid mismatch: got %s, expected %s", prID, gotHead, expHead)
+			}
 		}
 		parsed := make([]PRFileFact, 0, len(resp.Files))
 		for _, f := range resp.Files {

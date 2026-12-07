@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -639,6 +640,7 @@ func TestP62_MergeExecutor_FailsClosedWhenPRContentProviderUnavailable(t *testin
 }
 
 func TestP62_HTTPReviewClient_GetPRContent(t *testing.T) {
+	var sawDiffQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -656,9 +658,12 @@ func TestP62_HTTPReviewClient_GetPRContent(t *testing.T) {
 						"verification_status": "VERIFIED",
 					},
 				},
+				"has_more": false,
 			})
 		case strings.HasSuffix(r.URL.Path, "/diff"):
+			sawDiffQuery = r.URL.RawQuery
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"head_oid": "c1",
 				"files": []map[string]any{
 					{
 						"path":           "secrets/key.pem",
@@ -679,10 +684,271 @@ func TestP62_HTTPReviewClient_GetPRContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPRContent: %v", err)
 	}
+	if sawDiffQuery != "" {
+		t.Fatalf("expected unscoped three-dot /diff request with empty query, got %q", sawDiffQuery)
+	}
 	if len(content.Commits) != 1 || !content.Commits[0].SignatureVerified || !hasSignedOffByTrailer(content.Commits[0].Message) {
 		t.Fatalf("unexpected commits: %+v", content.Commits)
 	}
 	if len(content.Files) != 1 || content.Files[0].Path != "secrets/key.pem" || content.Files[0].SizeBytes != 4096 {
 		t.Fatalf("unexpected files: %+v", content.Files)
+	}
+
+	// Head OID mismatch from unscoped /diff must fail closed.
+	if _, err := client.GetPRContent(context.Background(), "acme", "repo_1", "pr_1", "p0", "c_other", "usr_1"); err == nil {
+		t.Fatalf("expected error on diff head_oid mismatch, got nil")
+	}
+}
+
+func TestP62_FailClosed_RequiredSignaturesAndLinearHistory_NilOrErrorPRContent(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	makeService := func(provider PRContentProvider) *Service {
+		store := NewMemoryStore()
+		core := &spyCASCoreClient{LocalCoreClient: NewLocalCoreClient()}
+		core.SetBranchHead("acme", "repo_pay", "main", "base_1")
+		elig := &spyLiveEligibility{
+			byPR: map[string]*PREvaluationFacts{
+				"pr_1": {
+					RepoID:            "repo_pay",
+					PullRequestID:     "pr_1",
+					HeadCommitOID:     "head_1",
+					BaseCommitOID:     "base_1",
+					SignatureVerified: true, // Head-only claim must NOT satisfy required_signatures when content fails.
+					IsLinearHistory:   true, // Fallback flag must NOT satisfy required_linear_history when content fails.
+				},
+			},
+		}
+		opts := []ServiceOption{WithCoreClient(core), WithLiveEligibilityProvider(elig)}
+		if provider != nil {
+			opts = append(opts, WithPRContentProvider(provider))
+		}
+		return NewService(store, opts...)
+	}
+
+	t.Run("required_signatures nil provider fails closed", func(t *testing.T) {
+		svc := makeService(nil)
+		if _, err := svc.CreateRuleset(ctx, CreateRulesetInput{
+			ScopeType: RulesetScopeRepo, ScopeID: "repo_pay", Name: "sig", TargetCategory: RulesetCategoryBranch,
+			Enforcement: EnforcementActive,
+			RefSelector: RefSelector{Include: []string{SelectorDefaultBranch}},
+			Rules:       []RulesetRule{{ID: "r_sig", RuleType: RuleRequiredSignatures}},
+		}); err != nil {
+			t.Fatalf("CreateRuleset: %v", err)
+		}
+		out, err := svc.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
+			RepoID: "repo_pay", PullRequestID: "pr_1", TargetRef: "refs/heads/main", BaseOID: "base_1", HeadOID: "head_1",
+		})
+		if err != nil {
+			t.Fatalf("EvaluatePRPolicies: %v", err)
+		}
+		if out.Mergeable || !slices.Contains(out.FailingRuleIDs, "r_sig") {
+			t.Fatalf("expected fail-closed for required_signatures with nil provider, got mergeable=%v failing=%v", out.Mergeable, out.FailingRuleIDs)
+		}
+	})
+
+	t.Run("required_signatures provider error fails closed", func(t *testing.T) {
+		svc := makeService(&staticPRContentProvider{err: errors.New("review down")})
+		if _, err := svc.CreateRuleset(ctx, CreateRulesetInput{
+			ScopeType: RulesetScopeRepo, ScopeID: "repo_pay", Name: "sig", TargetCategory: RulesetCategoryBranch,
+			Enforcement: EnforcementActive,
+			RefSelector: RefSelector{Include: []string{SelectorDefaultBranch}},
+			Rules:       []RulesetRule{{ID: "r_sig", RuleType: RuleRequiredSignatures}},
+		}); err != nil {
+			t.Fatalf("CreateRuleset: %v", err)
+		}
+		out, err := svc.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
+			RepoID: "repo_pay", PullRequestID: "pr_1", TargetRef: "refs/heads/main", BaseOID: "base_1", HeadOID: "head_1",
+		})
+		if err != nil {
+			t.Fatalf("EvaluatePRPolicies: %v", err)
+		}
+		if out.Mergeable || !slices.Contains(out.FailingRuleIDs, "r_sig") {
+			t.Fatalf("expected fail-closed for required_signatures on provider error, got mergeable=%v failing=%v", out.Mergeable, out.FailingRuleIDs)
+		}
+	})
+
+	t.Run("required_linear_history nil provider fails closed for non-squash", func(t *testing.T) {
+		for _, method := range []string{"rebase", "fast_forward"} {
+			svc := makeService(nil)
+			if _, err := svc.CreateRuleset(ctx, CreateRulesetInput{
+				ScopeType: RulesetScopeRepo, ScopeID: "repo_pay", Name: "linear", TargetCategory: RulesetCategoryBranch,
+				Enforcement: EnforcementActive,
+				RefSelector: RefSelector{Include: []string{SelectorDefaultBranch}},
+				Rules:       []RulesetRule{{ID: "r_lin", RuleType: RuleRequiredLinearHistory}},
+			}); err != nil {
+				t.Fatalf("CreateRuleset: %v", err)
+			}
+			out, err := svc.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
+				RepoID: "repo_pay", PullRequestID: "pr_1", TargetRef: "refs/heads/main",
+				BaseOID: "base_1", HeadOID: "head_1", MergeMethod: method,
+			})
+			if err != nil {
+				t.Fatalf("EvaluatePRPolicies(%s): %v", method, err)
+			}
+			if out.Mergeable || !slices.Contains(out.FailingRuleIDs, "r_lin") {
+				t.Fatalf("expected fail-closed for required_linear_history (%s) with nil provider, got mergeable=%v failing=%v", method, out.Mergeable, out.FailingRuleIDs)
+			}
+		}
+		// Squash merge always produces a single linear commit.
+		svcSquash := makeService(nil)
+		if _, err := svcSquash.CreateRuleset(ctx, CreateRulesetInput{
+			ScopeType: RulesetScopeRepo, ScopeID: "repo_pay", Name: "linear", TargetCategory: RulesetCategoryBranch,
+			Enforcement: EnforcementActive,
+			RefSelector: RefSelector{Include: []string{SelectorDefaultBranch}},
+			Rules:       []RulesetRule{{ID: "r_lin", RuleType: RuleRequiredLinearHistory}},
+		}); err != nil {
+			t.Fatalf("CreateRuleset(squash): %v", err)
+		}
+		outSquash, err := svcSquash.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
+			RepoID: "repo_pay", PullRequestID: "pr_1", TargetRef: "refs/heads/main",
+			BaseOID: "base_1", HeadOID: "head_1", MergeMethod: "squash",
+		})
+		if err != nil {
+			t.Fatalf("EvaluatePRPolicies(squash): %v", err)
+		}
+		if !outSquash.Mergeable {
+			t.Fatalf("expected squash to satisfy required_linear_history even without commit list, got failing=%v", outSquash.FailingRuleIDs)
+		}
+	})
+
+	t.Run("required_linear_history provider error fails closed for non-squash", func(t *testing.T) {
+		svc := makeService(&staticPRContentProvider{err: errors.New("review down")})
+		if _, err := svc.CreateRuleset(ctx, CreateRulesetInput{
+			ScopeType: RulesetScopeRepo, ScopeID: "repo_pay", Name: "linear", TargetCategory: RulesetCategoryBranch,
+			Enforcement: EnforcementActive,
+			RefSelector: RefSelector{Include: []string{SelectorDefaultBranch}},
+			Rules:       []RulesetRule{{ID: "r_lin", RuleType: RuleRequiredLinearHistory}},
+		}); err != nil {
+			t.Fatalf("CreateRuleset: %v", err)
+		}
+		out, err := svc.EvaluatePRPolicies(ctx, EvaluatePRPoliciesInput{
+			RepoID: "repo_pay", PullRequestID: "pr_1", TargetRef: "refs/heads/main",
+			BaseOID: "base_1", HeadOID: "head_1", MergeMethod: "rebase",
+		})
+		if err != nil {
+			t.Fatalf("EvaluatePRPolicies: %v", err)
+		}
+		if out.Mergeable || !slices.Contains(out.FailingRuleIDs, "r_lin") {
+			t.Fatalf("expected fail-closed for required_linear_history on provider error, got mergeable=%v failing=%v", out.Mergeable, out.FailingRuleIDs)
+		}
+	})
+}
+
+func TestP62_HTTPReviewClient_GetPRContent_PagesBeyond100Commits(t *testing.T) {
+	const totalCommits = 125
+	allCommits := make([]map[string]any, totalCommits)
+	for i := 0; i < totalCommits; i++ {
+		oid := fmt.Sprintf("%040x", i+1)
+		parent := fmt.Sprintf("%040x", i+2)
+		verified := true
+		status := "VERIFIED"
+		subject := fmt.Sprintf("feat: commit %d", i+1)
+		if i+1 == 120 {
+			// Commit #120 (past the 100-commit page boundary) is unsigned and has a bad message.
+			verified = false
+			status = "UNSIGNED"
+			subject = "wip bad message"
+		}
+		allCommits[i] = map[string]any{
+			"oid":                 oid,
+			"parent_oids":         []string{parent},
+			"author_email":        "dev@acme.com",
+			"committer_email":     "dev@acme.com",
+			"subject":             subject,
+			"body":                "Signed-off-by: Dev <dev@acme.com>",
+			"verified":            verified,
+			"verification_status": status,
+		}
+	}
+
+	pageCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/commits"):
+			pageCalls++
+			cursor := r.URL.Query().Get("cursor")
+			start := 0
+			if cursor != "" {
+				for idx, c := range allCommits {
+					if c["oid"] == cursor {
+						start = idx
+						break
+					}
+				}
+			}
+			end := start + 100
+			hasMore := false
+			nextCursor := ""
+			if end < len(allCommits) {
+				hasMore = true
+				nextCursor = allCommits[end]["oid"].(string)
+			} else {
+				end = len(allCommits)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"commits":     allCommits[start:end],
+				"has_more":    hasMore,
+				"next_cursor": nextCursor,
+			})
+		case strings.HasSuffix(r.URL.Path, "/diff"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"head_oid": allCommits[0]["oid"],
+				"files":    []map[string]any{},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewHTTPReviewClient(srv.URL)
+	content, err := client.GetPRContent(context.Background(), "acme", "repo_1", "pr_1", "", allCommits[0]["oid"].(string), "usr_1")
+	if err != nil {
+		t.Fatalf("GetPRContent: %v", err)
+	}
+	if pageCalls != 2 {
+		t.Fatalf("expected 2 paginated commit calls, got %d", pageCalls)
+	}
+	if len(content.Commits) != totalCommits {
+		t.Fatalf("expected all %d commits, got %d", totalCommits, len(content.Commits))
+	}
+
+	// Evaluate A4 rules against the paged commits and confirm commit #120 is caught.
+	prFacts := PREvaluationFacts{
+		RepoID:        "repo_1",
+		PullRequestID: "pr_1",
+		HeadCommitOID: allCommits[0]["oid"].(string),
+		Content:       content,
+	}
+	sigRes := evaluateSignaturesRule(RulesetRule{ID: "r_sig", RuleType: RuleRequiredSignatures}, prFacts)
+	if sigRes.Result != RuleResultFail {
+		t.Fatalf("expected required_signatures to catch unsigned commit #120, got %+v", sigRes)
+	}
+	msgRes := evaluateCommitPatternRule(RulesetRule{
+		ID:       "r_msg",
+		RuleType: RuleCommitMessagePattern,
+		Params:   mustJSON(t, MetadataPatternRuleParams{Operator: "starts_with", Pattern: "feat:"}),
+	}, prFacts)
+	if msgRes.Result != RuleResultFail {
+		t.Fatalf("expected commit_message_pattern to catch bad commit #120, got %+v", msgRes)
+	}
+
+	// Fail closed if server reports has_more=true without next_cursor.
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/commits") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"commits":  allCommits[:100],
+				"has_more": true,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": []map[string]any{}})
+	}))
+	defer badSrv.Close()
+	if _, err := NewHTTPReviewClient(badSrv.URL).GetPRContent(context.Background(), "acme", "repo_1", "pr_1", "", "", "usr_1"); err == nil {
+		t.Fatalf("expected fail-closed error when has_more=true without next_cursor")
 	}
 }

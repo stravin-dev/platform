@@ -64,7 +64,7 @@ func TestSecurity117_HTTPRejectsSpoofedEligibilityAndEnforcesReviewState(t *test
 
 	// Stand up a real stravin-review HTTP server as the authoritative source of truth.
 	reviewStore := review.NewMemoryStore()
-	reviewSvc := review.NewService(reviewStore)
+	reviewSvc := review.NewService(reviewStore, review.WithGitDataClient(review.NewInMemoryGitDataClient()))
 	reviewSrv := httptest.NewServer(review.NewHandler(reviewSvc))
 	defer reviewSrv.Close()
 

@@ -451,12 +451,13 @@ func (h *Handler) handleListPRCommits(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = uint32(n)
 	}
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 	prID, err := h.resolvePRID(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	resp, err := h.svc.ListPRCommits(r.Context(), prID, limit)
+	resp, err := h.svc.ListPRCommitsWithCursor(r.Context(), prID, limit, cursor)
 	if err != nil {
 		writeError(w, err)
 		return

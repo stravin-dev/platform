@@ -516,3 +516,118 @@ func TestPRDiffCommitAndRangeScoping_HTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestListPRCommitsWithCursor_PagesBeyondMaxCommitLogLimit(t *testing.T) {
+	store := NewMemoryStore()
+	git := newSpyGitDataClient()
+	svc := NewService(store, WithGitDataClient(git))
+	h := NewHandler(svc)
+	ctx := tenant.WithTenant(context.Background(), "default")
+
+	const (
+		coreTenant   = "default"
+		coreRepo     = "repo_paged_pr"
+		coreKey      = coreTenant + "/" + coreRepo
+		totalCommits = 125
+	)
+	baseOID := fmt.Sprintf("%040x", 9999)
+	commits := make([]CommitEntry, totalCommits+1)
+	for i := 0; i < totalCommits; i++ {
+		oid := fmt.Sprintf("%040x", i+1)
+		parent := baseOID
+		if i+1 < totalCommits {
+			parent = fmt.Sprintf("%040x", i+2)
+		}
+		commits[i] = CommitEntry{
+			OID:        oid,
+			ShortOID:   oid[:7],
+			ParentOIDs: []string{parent},
+			Subject:    fmt.Sprintf("feat: commit %d", i+1),
+		}
+	}
+	commits[totalCommits] = CommitEntry{
+		OID:      baseOID,
+		ShortOID: baseOID[:7],
+		Subject:  "chore: base",
+	}
+	headOID := commits[0].OID
+	page2StartOID := commits[100].OID
+
+	if err := store.CreateRepository(ctx, &Repository{
+		ID:            coreRepo,
+		TenantID:      "default",
+		OwnerType:     RepoOwnerTypeOrg,
+		OwnerSlug:     "acme",
+		Name:          "paged",
+		FullName:      "acme/paged",
+		CoreTenantID:  coreTenant,
+		CoreRepoID:    coreRepo,
+		Visibility:    RepoVisibilityPrivate,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatalf("CreateRepository: %v", err)
+	}
+	git.refsByKey[coreKey] = []RefEntry{
+		{Name: "refs/heads/main", ShortName: "main", TargetOID: baseOID, Kind: "branch", IsDefault: true},
+		{Name: "refs/heads/feat/many", ShortName: "feat/many", TargetOID: headOID, Kind: "branch"},
+	}
+	git.logByKey[coreKey] = map[string][]CommitEntry{
+		headOID:       commits[:100],
+		page2StartOID: commits[100:],
+	}
+
+	pr, err := svc.OpenPR(ctx, OpenPRInput{
+		RepoID:       "acme/paged",
+		Title:        "125 commits PR",
+		AuthorID:     "usr_alice",
+		SourceBranch: "feat/many",
+		TargetBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+
+	doCommits := func(rawQuery string) *httptest.ResponseRecorder {
+		u := fmt.Sprintf("/v1/repos/%s/pulls/%s/commits", url.PathEscape("acme/paged"), url.PathEscape(pr.ID))
+		if rawQuery != "" {
+			u += "?" + rawQuery
+		}
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.Header.Set(tenant.HeaderName, "default")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Page 1: limit=100 -> 100 commits, has_more=true, next_cursor=commits[100].OID.
+	rec1 := doCommits("limit=100")
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("page 1 status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var p1 RepoCommitsResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &p1); err != nil {
+		t.Fatalf("unmarshal page 1: %v", err)
+	}
+	if len(p1.Commits) != 100 || !p1.HasMore || p1.NextCursor != page2StartOID {
+		t.Fatalf("page 1 = (len=%d has_more=%v next_cursor=%q), want (100, true, %q)", len(p1.Commits), p1.HasMore, p1.NextCursor, page2StartOID)
+	}
+
+	// Page 2: cursor=next_cursor -> remaining 25 commits, has_more=false, next_cursor="".
+	rec2 := doCommits("limit=100&cursor=" + p1.NextCursor)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("page 2 status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var p2 RepoCommitsResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &p2); err != nil {
+		t.Fatalf("unmarshal page 2: %v", err)
+	}
+	if len(p2.Commits) != 25 || p2.HasMore || p2.NextCursor != "" {
+		t.Fatalf("page 2 = (len=%d has_more=%v next_cursor=%q), want (25, false, \"\")", len(p2.Commits), p2.HasMore, p2.NextCursor)
+	}
+
+	// Invalid cursor OID must return 400 Bad Request.
+	recBad := doCommits("limit=100&cursor=not-a-sha")
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor status=%d, want 400", recBad.Code)
+	}
+}

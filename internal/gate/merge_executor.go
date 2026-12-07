@@ -1032,7 +1032,8 @@ func rulesetsRequireStrictPRContent(rulesets []*Ruleset) bool {
 		for _, r := range rs.Rules {
 			switch r.RuleType {
 			case RuleFilePathRestriction, RuleMaxFilePathLength, RuleFileExtensionRestriction, RuleMaxFileSize,
-				RuleRequiredSignoff, RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern:
+				RuleRequiredLinearHistory, RuleRequiredSignatures, RuleRequiredSignoff,
+				RuleCommitMessagePattern, RuleCommitAuthorEmailPattern, RuleCommitterEmailPattern:
 				return true
 			}
 		}

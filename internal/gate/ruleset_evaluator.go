@@ -1118,6 +1118,14 @@ func evaluateLinearHistoryRule(rule RulesetRule, pr PREvaluationFacts, mergeMeth
 	if method == "squash" {
 		return out
 	}
+	if pr.ContentUnavailable {
+		out.Result = RuleResultFail
+		out.UnmetRequirements = append(out.UnmetRequirements, RuleUnmetRequirement{
+			Code:   "LINEAR_HISTORY_REQUIRED",
+			Detail: contentUnavailableDetail("required_linear_history", pr.ContentUnavailableReason),
+		})
+		return out
+	}
 	if pr.Content != nil && len(pr.Content.Commits) > 0 {
 		for _, c := range pr.Content.Commits {
 			if len(c.ParentOIDs) > 1 {
