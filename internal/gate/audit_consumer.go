@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,8 +56,8 @@ func NewCoreVerdictConsumer(appender *AuditAppender, resolver RootOrgResolver, l
 // ackFn is invoked ONLY AFTER the batch Postgres transaction commits (or cold sink succeeds);
 // nakFn is invoked on parse/validation/commit errors.
 func (c *CoreVerdictConsumer) HandleMessage(ctx context.Context, subject string, raw []byte, ackFn, nakFn func()) error {
-	var v HookVerdictRecord
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, err := unmarshalHookVerdict(raw)
+	if err != nil {
 		if nakFn != nil {
 			nakFn()
 		}
@@ -148,4 +149,41 @@ func parseCoreSubjectTenant(subject string) (string, bool) {
 		return parts[2], true
 	}
 	return "", false
+}
+
+// unmarshalHookVerdict decodes either an ADR-0001 stravin-relay envelope ({"data": ...})
+// or a direct HookVerdictRecord JSON payload for backwards compatibility.
+func unmarshalHookVerdict(raw []byte) (HookVerdictRecord, error) {
+	var env struct {
+		TenantID string          `json:"tenant_id"`
+		RepoID   string          `json:"repo_id"`
+		Data     json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return HookVerdictRecord{}, err
+	}
+	trimmedData := bytes.TrimSpace(env.Data)
+	if len(trimmedData) > 0 && !bytes.Equal(trimmedData, []byte("null")) {
+		var v HookVerdictRecord
+		if err := json.Unmarshal(trimmedData, &v); err != nil {
+			return HookVerdictRecord{}, err
+		}
+		envTenant := strings.TrimSpace(env.TenantID)
+		dataTenant := strings.TrimSpace(v.TenantID)
+		if envTenant != "" && dataTenant != "" && !tenant.Match(envTenant, dataTenant) {
+			return HookVerdictRecord{}, fmt.Errorf("%w: envelope tenant %q != data tenant %q", ErrTenantMismatch, envTenant, dataTenant)
+		}
+		if dataTenant == "" {
+			v.TenantID = envTenant
+		}
+		if strings.TrimSpace(v.RepoID) == "" {
+			v.RepoID = strings.TrimSpace(env.RepoID)
+		}
+		return v, nil
+	}
+	var v HookVerdictRecord
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return HookVerdictRecord{}, err
+	}
+	return v, nil
 }

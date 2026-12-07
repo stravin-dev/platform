@@ -1,5 +1,6 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import {
+  Button,
   shortenRefName,
   type InlineComment,
   type PullRequest,
@@ -9,6 +10,13 @@ import {
 import { buildRepoActionRunPath, formatCheckDuration } from "./prChecks";
 import { resolveDisplayUsername } from "./prTimeline";
 import { PRMergeRequirementsChecklist } from "./PRMergeRequirementsChecklist";
+import {
+  PRBypassModal,
+  analyzeBypassEligibility,
+  formatDisabledBypassExplanation,
+  formatRuleAuthorityCopy,
+  type BypassSubmitPayload,
+} from "./PRBypassModal";
 
 export interface PRStatusSummaryCardProps {
   repoId: string;
@@ -23,6 +31,8 @@ export interface PRStatusSummaryCardProps {
   onDeleteSourceBranchChange?: (checked: boolean) => void;
   policyEvaluation?: RulesetEvaluationOutcome | null;
   gateUnavailable?: boolean;
+  onBypassSubmit?: (payload: BypassSubmitPayload) => Promise<void>;
+  onRefreshPolicyEvaluation?: () => Promise<void>;
 }
 
 type ExpandedSection = "checks" | "comments" | null;
@@ -441,8 +451,16 @@ export function PRStatusSummaryCard({
   onDeleteSourceBranchChange,
   policyEvaluation = null,
   gateUnavailable = false,
+  onBypassSubmit,
+  onRefreshPolicyEvaluation,
 }: PRStatusSummaryCardProps) {
   const [expandedSection, setExpandedSection] = useState<ExpandedSection>(null);
+  const [bypassModalOpen, setBypassModalOpen] = useState(false);
+
+  const bypassSummary = useMemo(
+    () => analyzeBypassEligibility(policyEvaluation),
+    [policyEvaluation],
+  );
 
   const latestRuns = useMemo(
     () => filterLatestCommitRuns(workflowRuns, pr.head_commit_oid),
@@ -587,6 +605,22 @@ export function PRStatusSummaryCard({
             >
               Merge pull request
             </button>
+            {pr.state === "OPEN" && !gateUnavailable && bypassSummary.bypassFeatureVisible && (
+              <Button
+                size="sm"
+                variant="danger"
+                data-testid="merge-box-bypass-button"
+                disabled={
+                  !bypassSummary.canOpenBypassModal ||
+                  merging ||
+                  pr.needs_rebase ||
+                  !onBypassSubmit
+                }
+                onClick={() => setBypassModalOpen(true)}
+              >
+                Bypass rules…
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -647,6 +681,49 @@ export function PRStatusSummaryCard({
           evaluation={policyEvaluation}
           gateUnavailable={gateUnavailable}
           workflowRuns={latestRuns}
+        />
+      )}
+
+      {pr.state === "OPEN" && !gateUnavailable && bypassSummary.bypassFeatureVisible && (
+        <div
+          data-testid="merge-box-bypass-footer"
+          className="border-t border-border-subtle bg-danger-subtle/15 px-4 py-2.5 text-xs"
+        >
+          {bypassSummary.canOpenBypassModal ? (
+            <div className="space-y-1">
+              <p className="font-semibold text-danger-fg">Break-glass bypass available</p>
+              <ul className="space-y-0.5 text-[11px] text-text-muted">
+                {bypassSummary.modalRules.map((entry) => (
+                  <li key={`${entry.ruleset.ruleset_id}:${entry.rule.rule_id}`}>
+                    {formatRuleAuthorityCopy(entry)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <ul
+              data-testid="merge-box-bypass-disabled-reason"
+              className="space-y-1 text-[11px] text-danger-fg"
+            >
+              {bypassSummary.blockingRules.map((entry) => (
+                <li key={`${entry.ruleset.ruleset_id}:${entry.rule.rule_id}`}>
+                  {formatDisabledBypassExplanation(entry)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {policyEvaluation && onBypassSubmit && (
+        <PRBypassModal
+          open={bypassModalOpen}
+          onClose={() => setBypassModalOpen(false)}
+          evaluation={policyEvaluation}
+          headCommitOid={pr.head_commit_oid}
+          prNumber={pr.number}
+          onSubmit={onBypassSubmit}
+          onRefreshEvaluation={onRefreshPolicyEvaluation ?? (async () => {})}
         />
       )}
 

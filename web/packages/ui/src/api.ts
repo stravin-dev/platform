@@ -3,13 +3,26 @@ export const CSRF_HEADER_NAME = "X-CSRF-Token";
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+export interface ApiErrorBody {
+  code?: string;
+  error?: string;
+  evaluated_policy_digest?: string;
+  blocking_rule_ids?: string[];
+  unmet_requirements?: UnmetRequirement[];
+  [key: string]: unknown;
+}
+
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly body?: ApiErrorBody;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string, body?: ApiErrorBody) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.body = body;
   }
 }
 
@@ -599,8 +612,8 @@ export interface PolicyEvaluationResult {
 export type RulesetScopeType = "org" | "repo";
 export type RulesetCategory = "branch" | "tag" | "push";
 export type RulesetEnforcement = "active" | "evaluate" | "disabled";
-export type RuleResult = "PASS" | "FAIL";
-export type EnforcedResult = "PASSED" | "FAILED";
+export type RuleResult = "PASS" | "FAIL" | "BYPASSED" | "EXEMPT";
+export type EnforcedResult = "PASSED" | "FAILED" | "BYPASSED" | "EXEMPT";
 export type ShadowResult = "NONE" | "EVALUATE_PASSED" | "EVALUATE_FAILED";
 
 export type GateRuleType =
@@ -705,6 +718,28 @@ export interface ExecuteGateMergeInput {
   merge_method?: string;
   commit_message?: string;
   idempotency_key?: string;
+  evaluated_policy_digest?: string;
+  bypass_rule_ids?: string[];
+  bypass_all_failing?: boolean;
+  acknowledged_rule_ids?: string[];
+  bypass_reason?: string;
+}
+
+export interface EnqueuePRInput {
+  repo_id: string;
+  target_branch: string;
+  target_ref?: string;
+  pull_request_id: string;
+  head_commit_oid: string;
+  tree_oid?: string;
+  stack_id?: string;
+  stack_merge_mode?: StackMergeMode;
+  priority?: QueuePriority;
+  enqueued_by?: string;
+  bypass_rule_ids?: string[];
+  bypass_all_failing?: boolean;
+  acknowledged_rule_ids?: string[];
+  bypass_reason?: string;
   evaluated_policy_digest?: string;
 }
 
@@ -1717,13 +1752,16 @@ export class StravinApiClient {
     const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
 
     if (!res.ok) {
+      const body =
+        payload && typeof payload === "object" ? (payload as ApiErrorBody) : undefined;
+      const errCode = body && typeof body.code === "string" ? body.code : undefined;
       const errMsg =
-        payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
-          ? payload.error
+        body && typeof body.error === "string"
+          ? body.error
           : typeof payload === "string" && payload.trim()
             ? payload.trim()
             : `Request failed with status ${res.status}`;
-      throw new ApiError(res.status, errMsg);
+      throw new ApiError(res.status, errMsg, errCode, body);
     }
 
     if (payload && typeof payload === "object" && "csrf_token" in payload && typeof payload.csrf_token === "string") {
@@ -2246,17 +2284,7 @@ export class StravinApiClient {
     };
   }
 
-  enqueuePR(input: {
-    repo_id: string;
-    target_branch: string;
-    pull_request_id: string;
-    head_commit_oid: string;
-    tree_oid?: string;
-    stack_id?: string;
-    stack_merge_mode?: StackMergeMode;
-    priority?: QueuePriority;
-    enqueued_by?: string;
-  }): Promise<MergeQueueEntry> {
+  enqueuePR(input: EnqueuePRInput): Promise<MergeQueueEntry> {
     return this.request<MergeQueueEntry>("/api/v1/gate/queues/entries", {
       method: "POST",
       body: input,
@@ -2716,13 +2744,16 @@ export class StravinApiClient {
     const isJson = contentType.includes("application/json");
     const payload = isJson ? await res.json().catch(() => null) : await res.text().catch(() => "");
     if (!res.ok) {
+      const body =
+        payload && typeof payload === "object" ? (payload as ApiErrorBody) : undefined;
+      const errCode = body && typeof body.code === "string" ? body.code : undefined;
       const errMsg =
-        payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
-          ? payload.error
+        body && typeof body.error === "string"
+          ? body.error
           : typeof payload === "string" && payload.trim()
             ? payload.trim()
             : `Request failed with status ${res.status}`;
-      throw new ApiError(res.status, errMsg);
+      throw new ApiError(res.status, errMsg, errCode, body);
     }
     return payload as T;
   }
