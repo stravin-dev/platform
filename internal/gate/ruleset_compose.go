@@ -54,6 +54,38 @@ type EffectiveBooleanRule struct {
 	Sources []RuleProvenance `json:"sources,omitempty"`
 }
 
+// EffectiveMetadataPatternRule records an AND-composed metadata or ref-name pattern rule (ADR-0007 §1.5).
+type EffectiveMetadataPatternRule struct {
+	Provenance RuleProvenance            `json:"provenance"`
+	Params     MetadataPatternRuleParams `json:"params"`
+}
+
+// EffectiveFilePathRule records a file_path_restriction rule with its ruleset-scoped exceptions.
+type EffectiveFilePathRule struct {
+	Provenance RuleProvenance            `json:"provenance"`
+	Params     FilePathRestrictionParams `json:"params"`
+}
+
+// EffectiveFileExtensionRule records a file_extension_restriction rule with its ruleset-scoped exceptions.
+type EffectiveFileExtensionRule struct {
+	Provenance RuleProvenance                 `json:"provenance"`
+	Params     FileExtensionRestrictionParams `json:"params"`
+}
+
+// EffectivePushRules holds composed Push content rules per ADR-0007 §1.5:
+//   - max_file_size / max_file_path_length: MINIMUM across active rulesets
+//   - restricted paths and extensions: UNION across active rulesets (exceptions scoped to declaring ruleset)
+type EffectivePushRules struct {
+	MaxFileSizeBytes         *int64                       `json:"max_file_size_bytes,omitempty"`
+	MaxFileSizeSources       []RuleProvenance             `json:"max_file_size_sources,omitempty"`
+	MaxFilePathLength        *int                         `json:"max_file_path_length,omitempty"`
+	MaxFilePathLengthSources []RuleProvenance             `json:"max_file_path_length_sources,omitempty"`
+	RestrictedFilePaths      []string                     `json:"restricted_file_paths,omitempty"`
+	FilePathRules            []EffectiveFilePathRule      `json:"file_path_rules,omitempty"`
+	RestrictedFileExtensions []string                     `json:"restricted_file_extensions,omitempty"`
+	FileExtensionRules       []EffectiveFileExtensionRule `json:"file_extension_rules,omitempty"`
+}
+
 // EffectiveRulesetSummary summarizes each matched ruleset contributing to the effective policy.
 type EffectiveRulesetSummary struct {
 	RulesetID      string             `json:"ruleset_id"`
@@ -69,26 +101,30 @@ type EffectiveRulesetSummary struct {
 
 // EffectiveRulesResult is returned by GET /v1/repos/{repo_id}/rulesets/effective (ADR-0007 §1.5, §7.1).
 type EffectiveRulesResult struct {
-	RepoID                        string                    `json:"repo_id"`
-	TargetRef                     string                    `json:"target_ref"`
-	RulesetSetVersion             string                    `json:"ruleset_set_version"`
-	MatchedRulesets               []EffectiveRulesetSummary `json:"matched_rulesets"`
-	ApprovalRules                 []EffectiveApprovalRule   `json:"approval_rules"`
-	CodeOwnersRules               []EffectiveCodeOwnersRule `json:"code_owners_rules"`
-	RequiredStatusChecks          []EffectiveStatusCheck    `json:"required_status_checks"`
-	RequireBranchUpToDate         EffectiveBooleanRule      `json:"require_branch_up_to_date"`
-	RequireConversationResolution EffectiveBooleanRule      `json:"require_conversation_resolution"`
-	AllowedMergeMethods           []string                  `json:"allowed_merge_methods"`
-	AllowedMergeMethodsSources    []RuleProvenance          `json:"allowed_merge_methods_sources,omitempty"`
-	MergeMethodConflict           bool                      `json:"merge_method_conflict,omitempty"`
-	MergeMethodConflictCode       string                    `json:"merge_method_conflict_code,omitempty"`
-	MergeQueue                    *EffectiveMergeQueue      `json:"merge_queue,omitempty"`
-	DeletionBlocked               EffectiveBooleanRule      `json:"deletion_blocked"`
-	NonFastForwardBlocked         EffectiveBooleanRule      `json:"non_fast_forward_blocked"`
-	RequiredLinearHistory         EffectiveBooleanRule      `json:"required_linear_history"`
-	RequiredSignatures            EffectiveBooleanRule      `json:"required_signatures"`
-	RequiredSignoff               EffectiveBooleanRule      `json:"required_signoff"`
-	Warnings                      []RulesetWarning          `json:"warnings,omitempty"`
+	RepoID                        string                         `json:"repo_id"`
+	TargetRef                     string                         `json:"target_ref"`
+	RulesetSetVersion             string                         `json:"ruleset_set_version"`
+	MatchedRulesets               []EffectiveRulesetSummary      `json:"matched_rulesets"`
+	ApprovalRules                 []EffectiveApprovalRule        `json:"approval_rules"`
+	CodeOwnersRules               []EffectiveCodeOwnersRule      `json:"code_owners_rules"`
+	RequiredStatusChecks          []EffectiveStatusCheck         `json:"required_status_checks"`
+	RequireBranchUpToDate         EffectiveBooleanRule           `json:"require_branch_up_to_date"`
+	RequireConversationResolution EffectiveBooleanRule           `json:"require_conversation_resolution"`
+	AllowedMergeMethods           []string                       `json:"allowed_merge_methods"`
+	AllowedMergeMethodsSources    []RuleProvenance               `json:"allowed_merge_methods_sources,omitempty"`
+	MergeMethodConflict           bool                           `json:"merge_method_conflict,omitempty"`
+	MergeMethodConflictCode       string                         `json:"merge_method_conflict_code,omitempty"`
+	MergeQueue                    *EffectiveMergeQueue           `json:"merge_queue,omitempty"`
+	CreationBlocked               EffectiveBooleanRule           `json:"creation_blocked"`
+	UpdateBlocked                 EffectiveBooleanRule           `json:"update_blocked"`
+	DeletionBlocked               EffectiveBooleanRule           `json:"deletion_blocked"`
+	NonFastForwardBlocked         EffectiveBooleanRule           `json:"non_fast_forward_blocked"`
+	RequiredLinearHistory         EffectiveBooleanRule           `json:"required_linear_history"`
+	RequiredSignatures            EffectiveBooleanRule           `json:"required_signatures"`
+	RequiredSignoff               EffectiveBooleanRule           `json:"required_signoff"`
+	MetadataPatterns              []EffectiveMetadataPatternRule `json:"metadata_patterns,omitempty"`
+	PushRules                     EffectivePushRules             `json:"push_rules,omitempty"`
+	Warnings                      []RulesetWarning               `json:"warnings,omitempty"`
 }
 
 // ScopedRuleset pairs a Ruleset with its resolved hierarchy depth (0 = root org, higher = deeper sub-org, repo = max).
@@ -133,6 +169,8 @@ func ComposeEffectiveRules(repoID, targetRef, rulesetSetVersion string, layered 
 		sources      []RuleProvenance
 	}
 	checksByName := make(map[string]*checkAgg)
+	restrictedPaths := make(map[string]struct{})
+	restrictedExts := make(map[string]struct{})
 
 	for _, item := range ordered {
 		rs := item.Ruleset
@@ -256,6 +294,16 @@ func ComposeEffectiveRules(repoID, targetRef, rulesetSetVersion string, layered 
 						}
 					}
 				}
+			case RuleCreation:
+				if isActive {
+					out.CreationBlocked.Enabled = true
+					out.CreationBlocked.Sources = append(out.CreationBlocked.Sources, prov)
+				}
+			case RuleUpdate:
+				if isActive {
+					out.UpdateBlocked.Enabled = true
+					out.UpdateBlocked.Sources = append(out.UpdateBlocked.Sources, prov)
+				}
 			case RuleDeletion:
 				if isActive {
 					out.DeletionBlocked.Enabled = true
@@ -275,6 +323,72 @@ func ComposeEffectiveRules(repoID, targetRef, rulesetSetVersion string, layered 
 				if isActive {
 					out.RequiredSignoff.Enabled = true
 					out.RequiredSignoff.Sources = append(out.RequiredSignoff.Sources, prov)
+				}
+			case RuleCommitMessagePattern, RuleCommitAuthorEmailPattern,
+				RuleCommitterEmailPattern, RuleBranchNamePattern, RuleTagNamePattern:
+				if !isActive {
+					continue
+				}
+				var p MetadataPatternRuleParams
+				if err := json.Unmarshal(r.Params, &p); err == nil && p.Pattern != "" {
+					out.MetadataPatterns = append(out.MetadataPatterns, EffectiveMetadataPatternRule{
+						Provenance: prov,
+						Params:     p,
+					})
+				}
+			case RuleFilePathRestriction:
+				if !isActive {
+					continue
+				}
+				var p FilePathRestrictionParams
+				if err := json.Unmarshal(r.Params, &p); err == nil && len(p.Patterns) > 0 {
+					out.PushRules.FilePathRules = append(out.PushRules.FilePathRules, EffectiveFilePathRule{
+						Provenance: prov,
+						Params:     p,
+					})
+					for _, pat := range p.Patterns {
+						restrictedPaths[pat] = struct{}{}
+					}
+				}
+			case RuleMaxFilePathLength:
+				if !isActive {
+					continue
+				}
+				var p MaxFilePathLengthParams
+				if err := json.Unmarshal(r.Params, &p); err == nil && p.MaxPathLength > 0 {
+					if out.PushRules.MaxFilePathLength == nil || p.MaxPathLength < *out.PushRules.MaxFilePathLength {
+						v := p.MaxPathLength
+						out.PushRules.MaxFilePathLength = &v
+					}
+					out.PushRules.MaxFilePathLengthSources = append(out.PushRules.MaxFilePathLengthSources, prov)
+				}
+			case RuleFileExtensionRestriction:
+				if !isActive {
+					continue
+				}
+				var p FileExtensionRestrictionParams
+				if err := json.Unmarshal(r.Params, &p); err == nil && len(p.Extensions) > 0 {
+					out.PushRules.FileExtensionRules = append(out.PushRules.FileExtensionRules, EffectiveFileExtensionRule{
+						Provenance: prov,
+						Params:     p,
+					})
+					for _, ext := range p.Extensions {
+						if norm := normalizePushFileExtension(ext); norm != "" {
+							restrictedExts[norm] = struct{}{}
+						}
+					}
+				}
+			case RuleMaxFileSize:
+				if !isActive {
+					continue
+				}
+				var p MaxFileSizeParams
+				if err := json.Unmarshal(r.Params, &p); err == nil && p.MaxFileSizeBytes > 0 {
+					if out.PushRules.MaxFileSizeBytes == nil || p.MaxFileSizeBytes < *out.PushRules.MaxFileSizeBytes {
+						v := p.MaxFileSizeBytes
+						out.PushRules.MaxFileSizeBytes = &v
+					}
+					out.PushRules.MaxFileSizeSources = append(out.PushRules.MaxFileSizeSources, prov)
 				}
 			}
 		}
@@ -319,6 +433,23 @@ func ComposeEffectiveRules(repoID, targetRef, rulesetSetVersion string, layered 
 			Message:               fmt.Sprintf("required_status_checks have multiple distinct provenance bindings for: %s", strings.Join(conflictingChecks, ", ")),
 			ConflictingCheckNames: conflictingChecks,
 		})
+	}
+
+	if len(restrictedPaths) > 0 {
+		paths := make([]string, 0, len(restrictedPaths))
+		for p := range restrictedPaths {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		out.PushRules.RestrictedFilePaths = paths
+	}
+	if len(restrictedExts) > 0 {
+		exts := make([]string, 0, len(restrictedExts))
+		for e := range restrictedExts {
+			exts = append(exts, e)
+		}
+		sort.Strings(exts)
+		out.PushRules.RestrictedFileExtensions = exts
 	}
 
 	return out

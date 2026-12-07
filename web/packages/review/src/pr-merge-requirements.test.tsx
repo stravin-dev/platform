@@ -386,6 +386,129 @@ describe("PRMergeRequirementsChecklist & PRStatusSummaryCard Gate integration", 
     expect(display.tooltip).toContain("acme / eng / core / payments");
   });
 
+  it("displays matched Push rulesets and A4 metadata/signature failures alongside Branch rulesets in Merge Box", () => {
+    const pushAndA4Eval: RulesetEvaluationOutcome = {
+      evaluated_policy_digest: "epd_1234567890abcdef1234567890abcdef",
+      base_oid: BASE_OID,
+      head_oid: HEAD_OID,
+      mergeable: false,
+      eligible: false,
+      enforced_result: "FAILED",
+      shadow_result: "NONE",
+      failing_rule_ids: ["r-push-path", "r-push-size", "r-a4-signoff", "r-a4-msg"],
+      requirements: [],
+      rulesets: [
+        {
+          ruleset_id: "rs-org-push",
+          name: "Acme Org Push Guard",
+          scope_type: "org",
+          scope_id: "org-acme",
+          scope_path: "acme",
+          category: "push",
+          enforcement: "active",
+          policy_version: 2,
+          rules: [
+            {
+              rule_id: "r-push-path",
+              rule_type: "file_path_restriction",
+              result: "FAIL",
+              unmet_requirements: [
+                {
+                  code: "FILE_PATH_RESTRICTED",
+                  detail: 'file path "secrets/prod.pem" is restricted by push ruleset',
+                },
+              ],
+              viewer_can_bypass: false,
+            },
+            {
+              rule_id: "r-push-size",
+              rule_type: "max_file_size",
+              result: "FAIL",
+              unmet_requirements: [
+                {
+                  code: "MAX_FILE_SIZE_EXCEEDED",
+                  detail: 'file "assets/huge.bin" size 20971520 bytes exceeds limit of 5242880 bytes',
+                },
+              ],
+              viewer_can_bypass: false,
+            },
+          ],
+        },
+        {
+          ruleset_id: "rs-branch-a4",
+          name: "Main Integrity",
+          scope_type: "repo",
+          scope_id: "acme/payments",
+          scope_path: "acme/payments",
+          category: "branch",
+          enforcement: "active",
+          policy_version: 4,
+          rules: [
+            {
+              rule_id: "r-a4-signoff",
+              rule_type: "required_signoff",
+              result: "FAIL",
+              unmet_requirements: [
+                {
+                  code: "COMMIT_SIGNOFF_REQUIRED",
+                  detail: "commit abc123 is missing a Signed-off-by: trailer",
+                },
+              ],
+              viewer_can_bypass: false,
+            },
+            {
+              rule_id: "r-a4-msg",
+              rule_type: "commit_message_pattern",
+              result: "FAIL",
+              unmet_requirements: [
+                {
+                  code: "COMMIT_MESSAGE_PATTERN_VIOLATION",
+                  detail: 'commit abc123 message violates pattern "^(feat|fix): "',
+                },
+              ],
+              viewer_can_bypass: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <PRStatusSummaryCard
+        repoId="acme/payments"
+        pr={samplePr}
+        workflowRuns={[]}
+        comments={[]}
+        onMerge={vi.fn()}
+        policyEvaluation={pushAndA4Eval}
+      />,
+    );
+
+    expect(screen.getByText("Requirements not met")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+
+    // Push ruleset and A4 rules render with clear labels, badges, and failure details.
+    const pushGroup = screen.getByTestId("requirement-group-push_rules");
+    expect(within(pushGroup).getByText("Restricted file paths")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Max file size")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Commit sign-off")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Commit message pattern")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Restricted path")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("File too large")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Missing sign-off")).toBeInTheDocument();
+    expect(within(pushGroup).getByText("Commit message")).toBeInTheDocument();
+    expect(within(pushGroup).getByTestId("push-ruleset-badge-r-push-path")).toHaveTextContent(
+      "Push ruleset",
+    );
+    expect(screen.queryByTestId("not-enforced-push-r-push-path")).not.toBeInTheDocument();
+
+    // Toggle to By ruleset view and confirm matched Push ruleset renders alongside Branch ruleset.
+    fireEvent.click(screen.getByRole("button", { name: "By ruleset" }));
+    expect(screen.getByTestId("ruleset-group-rs-org-push")).toBeInTheDocument();
+    expect(screen.getByTestId("ruleset-category-badge-rs-org-push")).toHaveTextContent("Push");
+    expect(screen.getByTestId("ruleset-group-rs-branch-a4")).toBeInTheDocument();
+  });
+
   it("wires PRDetailView to POST /v1/policies/evaluate and POST /v1/merges, and fails closed when Gate is unreachable", async () => {
     const evaluatePayloads: unknown[] = [];
     const gateMergeCalls: Array<{ body: unknown; headers: Record<string, string> }> = [];

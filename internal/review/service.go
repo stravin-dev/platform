@@ -1739,12 +1739,22 @@ func (s *Service) GetPRDiffWithOptions(ctx context.Context, prID string, opts PR
 
 // ListPRCommits returns the verified commit list on a pull request's head branch since its base commit.
 func (s *Service) ListPRCommits(ctx context.Context, prID string, limit uint32) (*RepoCommitsResponse, error) {
+	return s.ListPRCommitsWithCursor(ctx, prID, limit, "")
+}
+
+// ListPRCommitsWithCursor returns a page of verified commits on a pull request's head branch since its base commit.
+// When cursor is non-empty, it must be a valid commit OID returned as next_cursor from a previous page.
+func (s *Service) ListPRCommitsWithCursor(ctx context.Context, prID string, limit uint32, cursor string) (*RepoCommitsResponse, error) {
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if s.gitData == nil {
 		return nil, fmt.Errorf("core gitdata client is not configured")
+	}
+	cursor = strings.TrimSpace(cursor)
+	if cursor != "" && !isValidGitOID(cursor) {
+		return nil, fmt.Errorf("%w: invalid cursor OID", ErrInvalidArgument)
 	}
 	pr, err := s.store.GetPullRequest(ctx, tenantID, prID)
 	if err != nil {
@@ -1759,7 +1769,18 @@ func (s *Service) ListPRCommits(ctx context.Context, prID string, limit uint32) 
 
 	coreTenant, coreRepo := s.resolveCoreRepoKeys(ctx, tenantID, pr.RepoID)
 	baseOID, headOID := s.resolvePRCommitOIDs(ctx, tenantID, pr, coreTenant, coreRepo)
-	ref := headOID
+	if cursor != "" && baseOID != "" && strings.EqualFold(cursor, baseOID) {
+		return &RepoCommitsResponse{
+			Ref:          pr.SourceBranch,
+			TotalCommits: 0,
+			Commits:      []VerifiedCommit{},
+			HasMore:      false,
+		}, nil
+	}
+	ref := cursor
+	if ref == "" {
+		ref = headOID
+	}
 	if ref == "" {
 		ref = pr.SourceBranch
 	}
@@ -1776,22 +1797,42 @@ func (s *Service) ListPRCommits(ctx context.Context, prID string, limit uint32) 
 	}
 
 	commits := make([]VerifiedCommit, 0)
+	reachedBase := false
+	var lastEntry *CommitEntry
 	if logResp != nil {
 		for i := range logResp.Commits {
 			c := logResp.Commits[i]
-			if baseOID != "" && c.OID == baseOID {
+			if baseOID != "" && strings.EqualFold(c.OID, baseOID) {
+				reachedBase = true
 				break
 			}
+			lastEntry = &logResp.Commits[i]
 			if vc := s.verifyCommitEntry(ctx, tenantID, pr.RepoID, &c); vc != nil {
 				commits = append(commits, *vc)
 			}
 		}
 	}
+
+	var hasMore bool
+	var nextCursor string
+	if !reachedBase && logResp != nil && uint32(len(logResp.Commits)) >= limit && lastEntry != nil {
+		if len(lastEntry.ParentOIDs) > 0 {
+			parent := strings.TrimSpace(lastEntry.ParentOIDs[0])
+			if parent != "" && (baseOID == "" || !strings.EqualFold(parent, baseOID)) {
+				hasMore = true
+				nextCursor = parent
+			}
+		} else if logResp.TotalCommits > uint64(len(logResp.Commits)) {
+			hasMore = true
+		}
+	}
+
 	return &RepoCommitsResponse{
 		Ref:          pr.SourceBranch,
 		TotalCommits: uint64(len(commits)),
 		Commits:      commits,
-		HasMore:      false,
+		HasMore:      hasMore,
+		NextCursor:   nextCursor,
 	}, nil
 }
 

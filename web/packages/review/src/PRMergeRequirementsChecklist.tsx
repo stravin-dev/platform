@@ -55,8 +55,6 @@ const CATEGORY_ORDER: readonly { key: RequirementCategoryKey; label: string }[] 
 const PUSH_TIME_RULE_TYPES = new Set<GateRuleType>([
   "deletion",
   "non_fast_forward",
-  "required_signatures",
-  "required_signoff",
 ]);
 
 export function classifyRuleCategory(
@@ -88,11 +86,15 @@ export function isPushTimeRule(
   ruleType: GateRuleType,
   rulesetCategory: EvaluatedRulesetResult["category"],
 ): boolean {
-  return rulesetCategory === "push" || PUSH_TIME_RULE_TYPES.has(ruleType);
+  return rulesetCategory === "branch" && PUSH_TIME_RULE_TYPES.has(ruleType);
 }
 
 export function formatRuleTypeLabel(ruleType: GateRuleType): string {
   switch (ruleType) {
+    case "creation":
+      return "Restrict creation";
+    case "update":
+      return "Restrict updates";
     case "pull_request_approvals":
       return "Pull request approvals";
     case "code_owners_review":
@@ -115,6 +117,24 @@ export function formatRuleTypeLabel(ruleType: GateRuleType): string {
       return "Signed commits";
     case "required_signoff":
       return "Commit sign-off";
+    case "commit_message_pattern":
+      return "Commit message pattern";
+    case "commit_author_email_pattern":
+      return "Commit author email pattern";
+    case "committer_email_pattern":
+      return "Committer email pattern";
+    case "branch_name_pattern":
+      return "Branch name pattern";
+    case "tag_name_pattern":
+      return "Tag name pattern";
+    case "file_path_restriction":
+      return "Restricted file paths";
+    case "max_file_path_length":
+      return "Max file path length";
+    case "file_extension_restriction":
+      return "Restricted file extensions";
+    case "max_file_size":
+      return "Max file size";
     default:
       return ruleType.replace(/_/g, " ");
   }
@@ -171,6 +191,28 @@ function unmetBadgeForCode(code: string): { label: string; variant: BadgeVariant
       return { label: "Failed", variant: "danger" };
     case "BRANCH_OUT_OF_DATE":
       return { label: "Branch behind", variant: "warning" };
+    case "FILE_PATH_RESTRICTED":
+      return { label: "Restricted path", variant: "danger" };
+    case "MAX_FILE_PATH_LENGTH_EXCEEDED":
+      return { label: "Path too long", variant: "danger" };
+    case "FILE_EXTENSION_RESTRICTED":
+      return { label: "Restricted extension", variant: "danger" };
+    case "MAX_FILE_SIZE_EXCEEDED":
+      return { label: "File too large", variant: "danger" };
+    case "LINEAR_HISTORY_REQUIRED":
+      return { label: "Merge commit", variant: "danger" };
+    case "SIGNED_COMMITS_REQUIRED":
+      return { label: "Unsigned commit", variant: "danger" };
+    case "COMMIT_SIGNOFF_REQUIRED":
+      return { label: "Missing sign-off", variant: "danger" };
+    case "COMMIT_MESSAGE_PATTERN_VIOLATION":
+      return { label: "Commit message", variant: "danger" };
+    case "COMMIT_AUTHOR_EMAIL_PATTERN_VIOLATION":
+      return { label: "Author email", variant: "danger" };
+    case "COMMITTER_EMAIL_PATTERN_VIOLATION":
+      return { label: "Committer email", variant: "danger" };
+    case "CONTENT_EVALUATION_UNAVAILABLE":
+      return { label: "Eval unavailable", variant: "danger" };
     default:
       return null;
   }
@@ -280,6 +322,15 @@ function RuleEntryRow({
           <Badge variant="neutral" title={provenance.tooltip}>
             {provenance.label}
           </Badge>
+          {ruleset.category === "push" && (
+            <Badge
+              variant="neutral"
+              data-testid={`push-ruleset-badge-${rule.rule_id}`}
+              title="Push content ruleset evaluated on incoming objects"
+            >
+              Push ruleset
+            </Badge>
+          )}
           {isEvaluate && (
             <Badge
               variant="info"
@@ -590,6 +641,15 @@ export function PRMergeRequirementsChecklist({
                       <Badge variant="neutral" title={provenance.tooltip}>
                         {provenance.label}
                       </Badge>
+                      {rs.category === "push" && (
+                        <Badge
+                          variant="neutral"
+                          data-testid={`ruleset-category-badge-${rs.ruleset_id}`}
+                          title="Push content ruleset"
+                        >
+                          Push
+                        </Badge>
+                      )}
                     </div>
                     <Badge variant={rs.enforcement === "evaluate" ? "info" : "success"}>
                       {rs.enforcement === "evaluate" ? "Evaluate" : "Active"}

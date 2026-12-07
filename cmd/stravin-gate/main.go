@@ -71,6 +71,7 @@ func run() error {
 			gate.WithReviewClient(reviewClient),
 			gate.WithEligibilityProvider(reviewClient),
 			gate.WithLiveEligibilityProvider(reviewClient),
+			gate.WithPRContentProvider(reviewClient),
 		)
 		tp.Logger.Info("configured Stravin Review HTTP client", "url", reviewURL)
 	}

@@ -296,6 +296,7 @@ type RepoCommitsResponse struct {
 	TotalCommits uint64           `json:"total_commits"`
 	Commits      []VerifiedCommit `json:"commits"`
 	HasMore      bool             `json:"has_more"`
+	NextCursor   string           `json:"next_cursor,omitempty"`
 }
 
 // ValidateRepoPath strictly rejects path traversal (".."), NUL bytes, backslashes, and leading "-".
