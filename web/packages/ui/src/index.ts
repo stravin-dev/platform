@@ -20,6 +20,8 @@ export const stravinPalette = {
 
 export {
   ApiError,
+  type ApiErrorBody,
+  type EnqueuePRInput,
   CSRF_COOKIE_NAME,
   CSRF_HEADER_NAME,
   StravinApiClient,

@@ -61,6 +61,20 @@ export {
   type RequirementCategoryKey,
   type ScopeProvenanceDisplay,
 } from "./PRMergeRequirementsChecklist";
+export {
+  PRBypassModal,
+  MAX_BYPASS_REASON_CHARS,
+  analyzeBypassEligibility,
+  formatBypassAuthority,
+  formatBypassConfirmPhrase,
+  formatDisabledBypassExplanation,
+  formatRuleAuthorityCopy,
+  type BypassActionKind,
+  type BypassEligibilitySummary,
+  type BypassSubmitPayload,
+  type FailingActiveRule,
+  type PRBypassModalProps,
+} from "./PRBypassModal";
 export { StackStrip, type StackStripProps } from "./StackStrip";
 export { BinaryMetadataRenderer } from "./diff/BinaryMetadataRenderer";
 export {

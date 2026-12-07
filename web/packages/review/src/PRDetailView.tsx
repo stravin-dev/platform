@@ -47,6 +47,7 @@ import { MarkdownCommentBox, type MarkdownCommentBoxHandle } from "./MarkdownCom
 import { StandardCommentCard } from "./StandardCommentCard";
 import { StackStrip } from "./StackStrip";
 import { PRStatusSummaryCard } from "./PRStatusSummaryCard";
+import type { BypassSubmitPayload } from "./PRBypassModal";
 import { PRSidebar } from "./PRSidebar";
 import { PRWorkflowChecksPanel } from "./PRWorkflowChecksPanel";
 import {
@@ -1022,6 +1023,55 @@ export function PRDetailView({
     }
   };
 
+  const handleBypassSubmit = async (payload: BypassSubmitPayload) => {
+    if (!pr) return;
+    setError(null);
+    setNotice(null);
+    const rawTarget = (pr.target_branch || "").trim();
+    const targetRef = rawTarget.startsWith("refs/") ? rawTarget : `refs/heads/${rawTarget}`;
+
+    if (payload.action === "enqueue") {
+      const entry = await client.enqueuePR({
+        repo_id: repoId,
+        target_branch: rawTarget,
+        target_ref: targetRef,
+        pull_request_id: pr.id,
+        head_commit_oid: pr.head_commit_oid,
+        stack_merge_mode: mergeMode,
+        enqueued_by: session.user_id ?? "web-user",
+        bypass_rule_ids: payload.bypassRuleIds,
+        acknowledged_rule_ids: payload.acknowledgedRuleIds,
+        bypass_reason: payload.bypassReason,
+        evaluated_policy_digest: payload.evaluatedPolicyDigest,
+      });
+      setNotice(
+        `Bypassed ${payload.bypassRuleIds.length} rule(s) and added PR #${pr.number} to Merge Queue (#${entry.position}).`,
+      );
+      await loadAll();
+      return;
+    }
+
+    const idemKey = `web-bypass-${pr.id}-${pr.head_commit_oid.slice(0, 12)}-${payload.evaluatedPolicyDigest.slice(0, 12)}`;
+    const gateRes = await client.executeGateMerge(
+      {
+        repo_id: repoId,
+        pr_id: pr.id,
+        target_ref: targetRef,
+        head_oid: pr.head_commit_oid,
+        evaluated_policy_digest: payload.evaluatedPolicyDigest,
+        bypass_rule_ids: payload.bypassRuleIds,
+        acknowledged_rule_ids: payload.acknowledgedRuleIds,
+        bypass_reason: payload.bypassReason,
+        idempotency_key: idemKey,
+      },
+      { idempotencyKey: idemKey },
+    );
+    setNotice(
+      `Bypassed ${payload.bypassRuleIds.length} rule(s) and merged PR #${pr.number} via Stravin Gate (${gateRes.merged_commit_oid.slice(0, 7)}).`,
+    );
+    await loadAll();
+  };
+
   if (loading) {
     return <p className="text-sm text-text-muted">Loading pull request…</p>;
   }
@@ -1270,6 +1320,8 @@ export function PRDetailView({
                 togglingThread={busy}
                 policyEvaluation={policyEvaluation}
                 gateUnavailable={gateUnavailable}
+                onBypassSubmit={handleBypassSubmit}
+                onRefreshPolicyEvaluation={() => evaluateGateForPR(pr)}
               />
 
               <div data-testid="pr-description-section">

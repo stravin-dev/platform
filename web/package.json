@@ -7,10 +7,12 @@
     "dev:design-system": "pnpm --filter @stravin/design-system dev",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "build": "pnpm --filter @stravin/shell build && pnpm --filter @stravin/design-system build",
     "build:design-system": "pnpm --filter @stravin/design-system build"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@vitejs/plugin-react": "^4.7.0",
