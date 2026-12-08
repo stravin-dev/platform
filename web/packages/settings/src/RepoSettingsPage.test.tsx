@@ -2,7 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AuthProvider, StravinApiClient, type SessionUser } from "@stravin/ui";
-import { RepoSettingsPage } from "./RepoSettingsPage";
+import {
+  RepoSettingsPage,
+  normalizeBranchName,
+  resolveRepoSettingsSection,
+} from "./RepoSettingsPage";
 
 const signedInSession: SessionUser = {
   authenticated: true,
@@ -15,7 +19,41 @@ const signedInSession: SessionUser = {
   expires_at: "2026-12-31T00:00:00Z",
 };
 
-function makeClient() {
+const unauthenticatedSession: SessionUser = {
+  authenticated: false,
+};
+
+interface MockBackendOptions {
+  initialSettings?: Record<string, unknown>;
+  refs?: Array<{ name: string; kind?: string; oid: string }>;
+  orgMembers?: Array<{
+    user_id: string;
+    username: string;
+    display_name?: string;
+    role: string;
+    visibility?: string;
+  }>;
+  orgTeams?: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    description?: string;
+    privacy?: string;
+    member_count?: number;
+  }>;
+  rulesets?: Array<Record<string, unknown>>;
+  ruleInsights?: Array<Record<string, unknown>>;
+  webhookEndpoints?: Array<Record<string, unknown>>;
+  webhookDLQ?: Array<Record<string, unknown>>;
+  overviewStatus?: number;
+  patchStatus?: number;
+  patchError?: string;
+  deleteRepoStatus?: number;
+  deleteRepoError?: string;
+  webhooksStatus?: number;
+}
+
+function makeClient(opts: MockBackendOptions = {}) {
   let repoState: Record<string, unknown> = {
     id: "repo-1",
     tenant_id: "default",
@@ -30,7 +68,7 @@ function makeClient() {
     visibility: "private",
     default_branch: "main",
     languages: {},
-    settings: {},
+    settings: opts.initialSettings ? { ...opts.initialSettings } : {},
     release_count: 0,
     star_count: 0,
     watch_count: 0,
@@ -40,32 +78,59 @@ function makeClient() {
     created_at: "2026-11-01T00:00:00Z",
   };
 
+  let webhookEndpoints: Array<Record<string, unknown>> = opts.webhookEndpoints
+    ? [...opts.webhookEndpoints]
+    : [];
+  const webhookDLQ: Array<Record<string, unknown>> = opts.webhookDLQ
+    ? [...opts.webhookDLQ]
+    : [];
+
+  const jsonResp = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
-    const method = init?.method ?? "GET";
+    const method = (init?.method ?? "GET").toUpperCase();
 
     if (url.includes("/overview") && method === "GET") {
-      return new Response(
-        JSON.stringify({
-          repository: repoState,
-          ref: String(repoState.default_branch ?? "main"),
-          default_branch: String(repoState.default_branch ?? "main"),
-          branch_count: 2,
-          tag_count: 1,
-          refs: [
-            { name: "refs/heads/main", oid: "abc123" },
-            { name: "refs/heads/develop", oid: "def456" },
-          ],
-          total_commits: 10,
-          entries: [],
-          languages: [],
-          readme: { present: false },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      if (opts.overviewStatus && opts.overviewStatus >= 400) {
+        return jsonResp({ error: "Forbidden" }, opts.overviewStatus);
+      }
+      return jsonResp({
+        repository: repoState,
+        ref: String(repoState.default_branch ?? "main"),
+        default_branch: String(repoState.default_branch ?? "main"),
+        branch_count: (opts.refs ?? []).length || 2,
+        tag_count: 1,
+        refs: opts.refs ?? [
+          { name: "refs/heads/main", kind: "branch", oid: "abc123" },
+          { name: "refs/heads/develop", kind: "branch", oid: "def456" },
+        ],
+        total_commits: 10,
+        entries: [],
+        languages: [],
+        readme: { present: false },
+      });
+    }
+
+    if (url.startsWith("/api/v1/orgs/") && url.endsWith("/members") && method === "GET") {
+      return jsonResp({ members: opts.orgMembers ?? [] });
+    }
+
+    if (url.startsWith("/api/v1/orgs/") && url.endsWith("/teams") && method === "GET") {
+      return jsonResp({ teams: opts.orgTeams ?? [] });
     }
 
     if (url.startsWith("/api/v1/orgs/") && url.includes("/repos/") && method === "PATCH") {
+      if (opts.patchStatus && opts.patchStatus >= 400) {
+        return jsonResp(
+          { error: opts.patchError ?? "Forbidden: admin role required" },
+          opts.patchStatus,
+        );
+      }
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
       const nextSettings =
         body.settings && typeof body.settings === "object"
@@ -82,85 +147,154 @@ function makeClient() {
       if (typeof body.name === "string" && body.name.trim()) {
         repoState.full_name = `${String(repoState.owner_slug)}/${body.name.trim()}`;
       }
-      return new Response(JSON.stringify(repoState), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
+      return jsonResp(repoState);
+    }
+
+    if (url.startsWith("/api/v1/orgs/") && url.includes("/repos/") && method === "DELETE") {
+      if (opts.deleteRepoStatus && opts.deleteRepoStatus >= 400) {
+        return jsonResp(
+          { error: opts.deleteRepoError ?? "Forbidden: only org owners can delete" },
+          opts.deleteRepoStatus,
+        );
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.startsWith("/api/v1/gate/repos/") && url.includes("/rule-insights") && method === "GET") {
+      return jsonResp({
+        items: opts.ruleInsights ?? [],
+        next_cursor: "",
+        verification: { status: "verified", checked_events: 0 },
       });
     }
 
     if (url.startsWith("/api/v1/gate/repos/") && url.includes("/rulesets") && method === "GET") {
-      return new Response(
-        JSON.stringify({ rulesets: [], inherited_rulesets: [] }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }
-
-    if (url.startsWith("/api/v1/gate/repos/") && url.includes("/rule-insights") && method === "GET") {
-      return new Response(
-        JSON.stringify({
-          scope_type: "repo",
-          scope_id: "acme/platform",
-          evaluations: [],
-          total_count: 0,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }
-
-    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
-      return new Response(
-        JSON.stringify({ policies: [] }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return jsonResp({ rulesets: opts.rulesets ?? [] });
     }
 
     if (url.startsWith("/api/v1/webhooks/endpoints") && method === "GET") {
-      return new Response(JSON.stringify({ endpoints: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      if (opts.webhooksStatus && opts.webhooksStatus >= 400) {
+        return jsonResp({ error: "Webhook admin permission required" }, opts.webhooksStatus);
+      }
+      return jsonResp({ endpoints: webhookEndpoints });
     }
 
-    if (url.startsWith("/api/v1/webhooks/dlq") && method === "GET") {
-      return new Response(JSON.stringify({ entries: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    if (url === "/api/v1/orgs/acme/repos/platform" && method === "PATCH") {
-      const body = init?.body ? JSON.parse(String(init.body)) : {};
-      return new Response(
-        JSON.stringify({
-          id: "repo-1",
-          owner_slug: "acme",
-          name: "platform",
-          full_name: "acme/platform",
-          description: body.description ?? "Stravin core platform",
-          visibility: body.visibility ?? "private",
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
+    if (url === "/api/v1/webhooks/endpoints" && method === "POST") {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const created = {
+        endpoint_id: `wh-${webhookEndpoints.length + 1}`,
+        tenant_id: "default",
+        repo_id: String(body.repo_id ?? "acme/platform"),
+        url: String(body.url ?? ""),
+        events: Array.isArray(body.events) ? body.events : [],
+        active: true,
+        max_deliveries_per_second: 10,
+        circuit_state: "closed",
+        consecutive_failures: 0,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      };
+      webhookEndpoints = [created, ...webhookEndpoints];
+      return jsonResp(
+        {
+          endpoint: created,
+          signing_secret_once: "whsec_live_test_secret_123",
+        },
+        201,
       );
     }
 
-    if (url === "/api/v1/orgs/acme/repos/platform" && method === "DELETE") {
-      return new Response(null, { status: 204 });
+    if (url.startsWith("/api/v1/webhooks/endpoints/") && method === "DELETE") {
+      const id = decodeURIComponent(url.split("/").pop() ?? "");
+      webhookEndpoints = webhookEndpoints.filter((ep) => ep.endpoint_id !== id);
+      return jsonResp({ deleted: true });
     }
 
-    return new Response(JSON.stringify({}), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    if (url.startsWith("/api/v1/webhooks/dlq") && method === "GET") {
+      if (opts.webhooksStatus && opts.webhooksStatus >= 400) {
+        return jsonResp({ error: "DLQ admin permission required" }, opts.webhooksStatus);
+      }
+      return jsonResp({ entries: webhookDLQ });
+    }
+
+    if (url.startsWith("/api/v1/webhooks/dlq/") && url.endsWith("/replay") && method === "POST") {
+      return jsonResp({
+        delivery_id: "del-replay-1",
+        tenant_id: "default",
+        endpoint_id: "wh-1",
+        event_id: "evt-1",
+        event_type: "push",
+        status: "delivered",
+        attempt_count: 4,
+        http_status_code: 202,
+        latency_ms: 42,
+        created_at: "2026-12-01T00:00:00Z",
+      });
+    }
+
+    return jsonResp({});
   });
 
   return {
-    client: new StravinApiClient({ fetchImpl: fetchMock }),
+    client: new StravinApiClient({ baseUrl: "", fetchImpl: fetchMock }),
     fetchMock,
   };
 }
 
+function selectSidebarSection(name: string) {
+  const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+  fireEvent.click(within(nav).getByRole("button", { name }));
+}
+
+describe("normalizeBranchName", () => {
+  it("strips refs/heads/ prefix and trims whitespace", () => {
+    expect(normalizeBranchName("  refs/heads/main  ")).toBe("main");
+    expect(normalizeBranchName("refs/heads/feat/login")).toBe("feat/login");
+    expect(normalizeBranchName("develop")).toBe("develop");
+    expect(normalizeBranchName("   ")).toBe("");
+  });
+});
+
+describe("resolveRepoSettingsSection", () => {
+  it("resolves valid sections and redirects legacy branches/tags to rulesets", () => {
+    expect(resolveRepoSettingsSection("branches")).toEqual({
+      section: "rulesets",
+      redirectedFrom: "branches",
+    });
+    expect(resolveRepoSettingsSection("tags")).toEqual({
+      section: "rulesets",
+      redirectedFrom: "tags",
+    });
+    expect(resolveRepoSettingsSection(undefined, "/acme/platform/-/settings/branches")).toEqual({
+      section: "rulesets",
+      redirectedFrom: "branches",
+    });
+    expect(resolveRepoSettingsSection(undefined, undefined, "?section=rule-insights")).toEqual({
+      section: "rule-insights",
+    });
+    expect(resolveRepoSettingsSection("unknown-section")).toEqual({ section: "general" });
+  });
+});
+
 describe("RepoSettingsPage", () => {
-  it("renders repo-only grouped sidebar sections and excludes user/org-only panels", async () => {
+  it("renders unauthenticated empty state with Sign up and Sign in actions", () => {
+    const { client, fetchMock } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={unauthenticatedSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByText("Sign in to manage repository settings")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign up" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Repository settings navigation" }),
+    ).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("renders repo-only grouped sidebar sections with unified Rules and excludes legacy/user/org panels", async () => {
     const { client } = makeClient();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
@@ -173,11 +307,10 @@ describe("RepoSettingsPage", () => {
     // Group labels
     expect(within(nav).getByText("Access")).toBeInTheDocument();
     expect(within(nav).getByText("Rules")).toBeInTheDocument();
-    expect(within(nav).queryByText("Rules & Gate")).not.toBeInTheDocument();
     expect(within(nav).getByText("Code, planning, and automation")).toBeInTheDocument();
     expect(within(nav).getByText("Security and quality")).toBeInTheDocument();
 
-    // Repo-specific nav items (legacy Branches & Tags retired into Rules -> Rulesets)
+    // Repo-specific nav items
     for (const label of [
       "General",
       "Collaborators and teams",
@@ -191,8 +324,6 @@ describe("RepoSettingsPage", () => {
     ]) {
       expect(within(nav).getByRole("button", { name: label })).toBeInTheDocument();
     }
-    expect(within(nav).queryByRole("button", { name: "Branches" })).not.toBeInTheDocument();
-    expect(within(nav).queryByRole("button", { name: "Tags" })).not.toBeInTheDocument();
 
     // Active General item
     expect(within(nav).getByRole("button", { name: "General" })).toHaveAttribute(
@@ -200,8 +331,10 @@ describe("RepoSettingsPage", () => {
       "page",
     );
 
-    // No user-only or org-only settings in sidebar
+    // No legacy Branches/Tags items or user-only/org-only settings in sidebar
     for (const forbidden of [
+      "Branches",
+      "Tags",
       "Profile & Avatar",
       "SSH Keys",
       "GPG Keys",
@@ -216,9 +349,15 @@ describe("RepoSettingsPage", () => {
 
   it("keeps Rename and section Save buttons disabled until modified and resets after saving", async () => {
     const { client, fetchMock } = makeClient();
+    const onNavigate = vi.fn();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
-        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          onNavigate={onNavigate}
+        />
       </AuthProvider>,
     );
 
@@ -241,33 +380,58 @@ describe("RepoSettingsPage", () => {
     expect(saveReleasesBtn).toBeDisabled();
     expect(saveFeaturesBtn).toBeDisabled();
 
-    // Modifying repository name enables ONLY Rename
+    // Whitespace-only repository name keeps Rename disabled
     const nameInput = screen.getByLabelText("Repository name");
+    fireEvent.change(nameInput, { target: { value: "   " } });
+    expect(renameBtn).toBeDisabled();
+
+    // Modifying repository name enables ONLY Rename
     fireEvent.change(nameInput, { target: { value: "platform-v2" } });
     expect(renameBtn).toBeEnabled();
     expect(saveDetailsBtn).toBeDisabled();
 
-    // Clicking Rename saves via PATCH and resets button to disabled
+    // Clicking Rename saves via PATCH, calls onNavigate, and resets button to disabled
     fireEvent.click(renameBtn);
     await waitFor(() => {
       expect(renameBtn).toBeDisabled();
       expect(screen.getByRole("status")).toHaveTextContent('Repository renamed to "platform-v2".');
     });
+    expect(onNavigate).toHaveBeenCalledWith("/acme/platform-v2/-/settings");
 
-    // Modifying description enables Save details and persists via PATCH /api/v1/orgs/{org}/repos/{repo}
+    // Toggling template checkbox enables Save template setting and persists
+    const templateCheckbox = screen.getByLabelText(/Template repository/i);
+    fireEvent.click(templateCheckbox);
+    expect(saveTemplateBtn).toBeEnabled();
+    fireEvent.click(saveTemplateBtn);
+    await waitFor(() => {
+      expect(saveTemplateBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Repository marked as a template repository.",
+      );
+    });
+
+    // Modifying description & visibility enables Save details and persists via PATCH
     fireEvent.change(descField, { target: { value: "Updated platform description" } });
+    fireEvent.click(screen.getByRole("button", { name: "Visibility" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Public" }));
     expect(saveDetailsBtn).toBeEnabled();
     fireEvent.click(saveDetailsBtn);
     await waitFor(() => {
       expect(saveDetailsBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Saved repository description and public visibility.",
+      );
     });
     const patchCall = fetchMock.mock.calls.find(
-      ([u, init]) => String(u) === "/api/v1/orgs/acme/repos/platform-v2" && init?.method === "PATCH",
+      ([u, init]) =>
+        String(u) === "/api/v1/orgs/acme/repos/platform-v2" &&
+        init?.method === "PATCH" &&
+        String(init?.body).includes("Updated platform description"),
     );
     expect(patchCall).toBeDefined();
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
       description: "Updated platform description",
-      visibility: "private",
+      visibility: "public",
     });
 
     // Toggling release immutability enables Save release settings and resets after save
@@ -277,20 +441,24 @@ describe("RepoSettingsPage", () => {
     fireEvent.click(saveReleasesBtn);
     await waitFor(() => {
       expect(saveReleasesBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent("Release immutability enabled.");
     });
 
-    // Toggling a feature enables Save features and resets after save
-    const issuesCheckbox = screen.getByLabelText("Enable Issues");
-    fireEvent.click(issuesCheckbox);
+    // Toggling features enables Save features and resets after save
+    fireEvent.click(screen.getByLabelText("Enable Issues"));
+    fireEvent.click(screen.getByLabelText("Enable Pull Requests"));
+    fireEvent.click(screen.getByLabelText("Enable Actions"));
+    fireEvent.click(screen.getByLabelText("Enable Merge Queue feature"));
     expect(saveFeaturesBtn).toBeEnabled();
     fireEvent.click(saveFeaturesBtn);
     await waitFor(() => {
       expect(saveFeaturesBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent("Saved repository feature settings.");
     });
   });
 
-  it("persists repository description and settings via PATCH and hydrates them on reload", async () => {
-    const { client, fetchMock } = makeClient();
+  it("persists repository description, template, release, features, and archive settings across reload", async () => {
+    const { client } = makeClient();
     const { unmount } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
@@ -300,18 +468,36 @@ describe("RepoSettingsPage", () => {
     const descField = await screen.findByDisplayValue("Stravin core platform");
     fireEvent.change(descField, { target: { value: "Persisted across reloads" } });
     fireEvent.click(screen.getByRole("button", { name: "Save details" }));
-
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent(
         "Saved repository description and private visibility.",
       );
     });
-    expect(
-      fetchMock.mock.calls.some(
-        ([u, init]) =>
-          String(u) === "/api/v1/orgs/acme/repos/platform" && init?.method === "PATCH",
-      ),
-    ).toBe(true);
+
+    fireEvent.click(screen.getByLabelText(/Template repository/i));
+    fireEvent.click(screen.getByRole("button", { name: "Save template setting" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save template setting" })).toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByLabelText(/Enable release immutability/i));
+    fireEvent.click(screen.getByRole("button", { name: "Save release settings" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save release settings" })).toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByLabelText("Enable Issues"));
+    fireEvent.click(screen.getByRole("button", { name: "Save features" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save features" })).toBeDisabled();
+    });
+
+    // Archive repository
+    fireEvent.click(screen.getByRole("button", { name: "Archive repository" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Unarchive repository" })).toBeInTheDocument();
+      expect(screen.getByText("Archived")).toBeInTheDocument();
+    });
 
     // Simulate full page reload by unmounting and remounting with same stateful backend
     unmount();
@@ -322,179 +508,56 @@ describe("RepoSettingsPage", () => {
     );
 
     expect(await screen.findByDisplayValue("Persisted across reloads")).toBeInTheDocument();
-  });
+    expect(screen.getByLabelText(/Template repository/i)).toBeChecked();
+    expect(screen.getByLabelText(/Enable release immutability/i)).toBeChecked();
+    expect(screen.getByLabelText("Enable Issues")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Unarchive repository" })).toBeInTheDocument();
 
-  it("redirects legacy branches and tags deep links to unified Rulesets and supports Rule Insights", async () => {
-    const { client } = makeClient();
-    const onNavigate = vi.fn();
-
-    const { unmount } = render(
-      <AuthProvider client={client} initialSession={signedInSession}>
-        <RepoSettingsPage
-          org="acme"
-          repo="platform"
-          repoId="acme/platform"
-          initialSection="branches"
-          onNavigate={onNavigate}
-        />
-      </AuthProvider>,
-    );
-
-    expect(await screen.findByTestId("rulesets-manager")).toBeInTheDocument();
-    expect(screen.getByTestId("target-filter-bar")).toBeInTheDocument();
-    expect(screen.getByTestId("quick-start-presets")).toBeInTheDocument();
-    expect(onNavigate).toHaveBeenCalledWith("/acme/platform/-/settings/rulesets");
-
-    unmount();
-
-    const onNavigateTags = vi.fn();
-    render(
-      <AuthProvider client={client} initialSession={signedInSession}>
-        <RepoSettingsPage
-          org="acme"
-          repo="platform"
-          repoId="acme/platform"
-          initialSection="tags"
-          onNavigate={onNavigateTags}
-        />
-      </AuthProvider>,
-    );
-
-    expect(await screen.findByTestId("rulesets-manager")).toBeInTheDocument();
-    expect(onNavigateTags).toHaveBeenCalledWith("/acme/platform/-/settings/rulesets");
-
-    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Rule Insights" }));
-    expect(within(nav).getByRole("button", { name: "Rule Insights" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-  });
-
-  it("reuses WebhooksSettingsPanel and supports Danger Zone delete confirmation", async () => {
-    const { client, fetchMock } = makeClient();
-    const onNavigate = vi.fn();
-    render(
-      <AuthProvider client={client} initialSession={signedInSession}>
-        <RepoSettingsPage
-          org="acme"
-          repo="platform"
-          repoId="acme/platform"
-          onNavigate={onNavigate}
-        />
-      </AuthProvider>,
-    );
-
-    // Danger Zone delete button requires exact repo confirmation
-    const renameBtn = screen.getByRole("button", { name: "Rename" });
-    expect(renameBtn).toHaveClass("bg-btn-primary-bg", "text-btn-primary-fg");
-
-    const archiveBtn = screen.getByRole("button", { name: "Archive repository" });
-    expect(archiveBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
-
-    const deleteBtn = screen.getByRole("button", { name: "Delete this repository" });
-    expect(deleteBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
-    expect(deleteBtn).toBeDisabled();
-
-    const confirmInput = screen.getByLabelText("Confirm repository deletion");
-    fireEvent.change(confirmInput, { target: { value: "acme/platform" } });
-    expect(deleteBtn).toBeEnabled();
-
-    fireEvent.click(deleteBtn);
+    // Unarchive repository
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive repository" }));
     await waitFor(() => {
-      expect(onNavigate).toHaveBeenCalledWith("/");
+      expect(screen.getByRole("button", { name: "Archive repository" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("Unarchived acme/platform.");
     });
-    expect(
-      fetchMock.mock.calls.some(
-        ([url, init]) =>
-          String(url) === "/api/v1/orgs/acme/repos/platform" && init?.method === "DELETE",
-      ),
-    ).toBe(true);
-
-    // Switch to Webhooks section and verify existing WebhooksSettingsPanel loads
-    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Webhooks" }));
-    expect(await screen.findByText("Add Outbound Webhook")).toBeInTheDocument();
   });
 
-  it("uses full-width left-aligned layout and Pull Requests/Actions active sidebar highlight", async () => {
-    const { client } = makeClient();
-    const { container } = render(
+  it("supports text input fallback for default branch when repo has only one branch", async () => {
+    const { client } = makeClient({
+      refs: [{ name: "refs/heads/main", kind: "branch", oid: "abc123" }],
+    });
+    render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
       </AuthProvider>,
     );
 
-    const root = container.firstElementChild as HTMLElement;
-    expect(root).toHaveClass("w-full");
-    expect(root.className).not.toMatch(/mx-auto|max-w-/);
-    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+    const branchInput = (await screen.findByLabelText("Default branch")) as HTMLInputElement;
+    expect(branchInput.tagName).toBe("INPUT");
+    expect(branchInput.value).toBe("main");
 
-    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
-    const generalBtn = within(nav).getByRole("button", { name: "General" });
-    expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    const saveBtn = screen.getByRole("button", { name: "Save default branch" });
+    expect(saveBtn).toBeDisabled();
 
-    const rulesetsBtn = within(nav).getByRole("button", { name: "Rulesets" });
-    expect(rulesetsBtn).not.toHaveClass("bg-accent-fg-subtle");
-    fireEvent.click(rulesetsBtn);
-    expect(rulesetsBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
-    expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
+    fireEvent.change(branchInput, { target: { value: "refs/heads/trunk" } });
+    expect(saveBtn).toBeEnabled();
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(saveBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent('Default branch updated to "trunk".');
+    });
   });
 
   it("strips refs/heads/ and deduplicates default branch options using SelectMenu with zero native <select>", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      if (url.includes("/overview") && method === "GET") {
-        return new Response(
-          JSON.stringify({
-            repository: {
-              id: "repo-1",
-              tenant_id: "default",
-              owner_type: "org",
-              owner_slug: "acme",
-              name: "platform",
-              full_name: "acme/platform",
-              description: "Stravin core platform",
-              topics: [],
-              license_spdx: "Apache-2.0",
-              homepage_url: "",
-              visibility: "private",
-              default_branch: "refs/heads/main",
-              languages: {},
-              release_count: 0,
-              star_count: 0,
-              watch_count: 0,
-              open_pr_count: 0,
-              ci_status: "passing",
-              updated_at: "2026-12-01T00:00:00Z",
-              created_at: "2026-11-01T00:00:00Z",
-            },
-            ref: "refs/heads/main",
-            default_branch: "refs/heads/main",
-            branch_count: 3,
-            tag_count: 0,
-            refs: [
-              { name: "refs/heads/main", kind: "branch", oid: "abc123" },
-              { name: "main", kind: "branch", oid: "abc123" },
-              { name: "refs/heads/layer-1", kind: "branch", oid: "def456" },
-              { name: "refs/heads/layer2", kind: "branch", oid: "ghi789" },
-            ],
-            total_commits: 10,
-            entries: [],
-            languages: [],
-            readme: { present: false },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+    const { client } = makeClient({
+      refs: [
+        { name: "refs/heads/main", kind: "branch", oid: "abc123" },
+        { name: "main", kind: "branch", oid: "abc123" },
+        { name: "refs/heads/layer-1", kind: "branch", oid: "def456" },
+        { name: "refs/heads/layer2", kind: "branch", oid: "ghi789" },
+      ],
     });
 
-    const client = new StravinApiClient({ baseUrl: "", fetchImpl: fetchMock });
     const { container } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
@@ -529,6 +592,527 @@ describe("RepoSettingsPage", () => {
         'Default branch updated to "layer-1".',
       );
     });
+  });
+
+  it("manages Collaborators and teams: loads org members/teams, adds, removes, and hydrates on reload", async () => {
+    const { client } = makeClient({
+      orgMembers: [{ user_id: "u-2", username: "bob", role: "member" }],
+      orgTeams: [{ id: "t-1", slug: "platform-eng", name: "Platform Engineering" }],
+    });
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Collaborators and teams");
+
+    // Org members and teams loaded
+    expect(await screen.findByText("bob")).toBeInTheDocument();
+    expect(screen.getByText("Platform Engineering")).toBeInTheDocument();
+    expect(screen.getByText("org member")).toBeInTheDocument();
+    expect(screen.getByText("org team")).toBeInTheDocument();
+
+    const addBtn = screen.getByRole("button", { name: "Add access" });
+    expect(addBtn).toBeDisabled();
+
+    // Switch type to Team and role to Admin
+    fireEvent.click(screen.getByRole("button", { name: "Type" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Team" }));
+    fireEvent.click(screen.getByRole("button", { name: "Role" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Admin" }));
+
+    const handleInput = screen.getByLabelText("Username or team slug");
+    fireEvent.change(handleInput, { target: { value: "release-eng" } });
+    expect(addBtn).toBeEnabled();
+
+    fireEvent.click(addBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Added team "release-eng" with admin access.',
+      );
+    });
+    expect(screen.getByText("release-eng")).toBeInTheDocument();
+    expect(handleInput).toHaveValue("");
+
+    // Reload hydration
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+    selectSidebarSection("Collaborators and teams");
+    expect(await screen.findByText("release-eng")).toBeInTheDocument();
+
+    // Remove collaborator
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Removed collaborator access.");
+    });
+    expect(screen.queryByText("release-eng")).not.toBeInTheDocument();
+  });
+
+  it("renders Collaborators empty state when no collaborators, org members, or teams exist", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Collaborators and teams");
+    expect(await screen.findByText("No collaborators added")).toBeInTheDocument();
+  });
+
+  it("renders Rulesets and Rule Insights sections and redirects legacy branches/tags initialSection", async () => {
+    const { client, fetchMock } = makeClient({
+      rulesets: [
+        {
+          id: "rs-1",
+          tenant_id: "default",
+          scope_type: "repo",
+          scope_id: "acme/platform",
+          name: "Protect Main",
+          category: "branch",
+          enforcement: "active",
+          priority: 1,
+          targets: { include: ["~DEFAULT_BRANCH"], exclude: [] },
+          rules: [{ id: "r-1", type: "deletion", params: {} }],
+          bypass_actors: [],
+          policy_version: 1,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+        },
+      ],
+    });
+    const onNavigate = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          initialSection="branches"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/acme/platform/-/settings/rulesets");
+    });
+    expect(await screen.findByText("Protect Main")).toBeInTheDocument();
+
+    selectSidebarSection("Rule Insights");
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([u]) =>
+          String(u).includes("/api/v1/gate/repos/acme%2Fplatform/rule-insights"),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("manages Actions section: execution policy, token permissions, retention, and reload hydration", async () => {
+    const { client } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Actions");
+    const saveBtn = screen.getByRole("button", { name: "Save Actions settings" });
+    expect(saveBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("Allow local actions only"));
+    fireEvent.click(screen.getByRole("button", { name: "Default STRAVIN_TOKEN permissions" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Read and write permissions" }));
+    fireEvent.change(screen.getByLabelText("Artifact and log retention (days)"), {
+      target: { value: "30" },
+    });
+    expect(saveBtn).toBeEnabled();
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(saveBtn).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Saved Actions permissions and retention settings.",
+      );
+    });
+
+    // Reload hydration
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+    selectSidebarSection("Actions");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Allow local actions only")).toBeChecked();
+    });
+    expect(screen.getByLabelText("Artifact and log retention (days)")).toHaveValue(30);
+    expect(
+      screen.getByRole("button", { name: "Default STRAVIN_TOKEN permissions" }),
+    ).toHaveTextContent("Read and write permissions");
+  });
+
+  it("manages Webhooks section: create endpoint with one-time secret, delete endpoint, and replay DLQ", async () => {
+    const { client } = makeClient({
+      webhookDLQ: [
+        {
+          id: "dlq-1",
+          tenant_id: "default",
+          endpoint_id: "wh-1",
+          delivery_id: "del-1",
+          event_id: "evt-1",
+          event_type: "push",
+          failure_reason: "502 Bad Gateway",
+          attempt_count: 3,
+          dead_lettered_at: "2026-12-01T00:00:00Z",
+        },
+      ],
+    });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Webhooks");
+    expect(await screen.findByText("Add Outbound Webhook")).toBeInTheDocument();
+    expect(await screen.findByText("502 Bad Gateway")).toBeInTheDocument();
+
+    // Create webhook endpoint
+    fireEvent.change(screen.getByLabelText("Payload HTTPS URL"), {
+      target: { value: "https://hooks.example.com/stravin" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Webhook Endpoint" }));
+
+    expect(await screen.findByTestId("webhook-secret-banner")).toHaveTextContent(
+      "whsec_live_test_secret_123",
+    );
+    expect(screen.getByText("https://hooks.example.com/stravin")).toBeInTheDocument();
+
+    // Replay DLQ entry
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Replay again" })).toBeInTheDocument();
+    });
+
+    // Delete endpoint
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.queryByText("https://hooks.example.com/stravin")).not.toBeInTheDocument();
+    });
+  });
+
+  it("manages Environments section: create, hydrate on reload, and delete", async () => {
+    const { client } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Environments");
+    expect(screen.getByText("No deployment environments")).toBeInTheDocument();
+
+    const saveBtn = screen.getByRole("button", { name: "Save environment" });
+    expect(saveBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Environment name"), {
+      target: { value: "production" },
+    });
+    fireEvent.change(screen.getByLabelText("Wait timer (minutes)"), { target: { value: "15" } });
+    fireEvent.change(screen.getByLabelText("Required reviewers"), {
+      target: { value: "alice, platform-eng" },
+    });
+    expect(saveBtn).toBeEnabled();
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Created deployment environment "production".',
+      );
+    });
+    expect(screen.getByText("production")).toBeInTheDocument();
+    expect(screen.getByText("15m wait")).toBeInTheDocument();
+    expect(screen.getByText("Reviewers: alice, platform-eng")).toBeInTheDocument();
+
+    // Reload hydration
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+    selectSidebarSection("Environments");
+    expect(await screen.findByText("production")).toBeInTheDocument();
+
+    // Delete environment
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Deleted deployment environment.");
+    });
+    expect(screen.getByText("No deployment environments")).toBeInTheDocument();
+  });
+
+  it("manages Deploy keys section: requires title and key, supports read-only and read/write, hydrates, and deletes", async () => {
+    const { client } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Deploy keys");
+    expect(screen.getByText("No deploy keys")).toBeInTheDocument();
+
+    const addBtn = screen.getByRole("button", { name: "Add deploy key" });
+    expect(addBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "Production Deploy Runner" },
+    });
+    expect(addBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Key"), {
+      target: { value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey" },
+    });
+    fireEvent.click(screen.getByLabelText("Allow write access"));
+    expect(addBtn).toBeEnabled();
+
+    fireEvent.click(addBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Added deploy key "Production Deploy Runner".',
+      );
+    });
+    expect(screen.getByText("Production Deploy Runner")).toBeInTheDocument();
+    expect(screen.getByText("Read/Write")).toBeInTheDocument();
+
+    // Reload hydration
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+    selectSidebarSection("Deploy keys");
+    expect(await screen.findByText("Production Deploy Runner")).toBeInTheDocument();
+
+    // Delete deploy key
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Deleted deploy key.");
+    });
+    expect(screen.getByText("No deploy keys")).toBeInTheDocument();
+  });
+
+  it("manages Secrets and variables tabs: normalizes names, overwrites duplicates, hydrates, and deletes", async () => {
+    const { client } = makeClient();
+    const { unmount } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Secrets and variables");
+    expect(screen.getByText("No repository secrets")).toBeInTheDocument();
+
+    const saveSecretBtn = screen.getByRole("button", { name: "Save secret" });
+    expect(saveSecretBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "deploy-api.token" } });
+    expect(saveSecretBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Secret"), { target: { value: "s3cr3t-value" } });
+    expect(saveSecretBtn).toBeEnabled();
+
+    fireEvent.click(saveSecretBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Saved repository secret "DEPLOY_API_TOKEN".',
+      );
+    });
+    expect(screen.getByText("DEPLOY_API_TOKEN")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Secrets (1)" })).toBeInTheDocument();
+
+    // Switch to Variables tab
+    fireEvent.click(screen.getByRole("button", { name: "Variables (0)" }));
+    expect(screen.getByText("No repository variables")).toBeInTheDocument();
+
+    const saveVarBtn = screen.getByRole("button", { name: "Save variable" });
+    expect(saveVarBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "aws-region" } });
+    fireEvent.change(screen.getByLabelText("Value"), { target: { value: "us-west-2" } });
+    expect(saveVarBtn).toBeEnabled();
+
+    fireEvent.click(saveVarBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Saved repository variable "AWS_REGION".',
+      );
+    });
+    expect(screen.getByText("AWS_REGION")).toBeInTheDocument();
+    expect(screen.getByText("us-west-2")).toBeInTheDocument();
+
+    // Reload hydration
+    unmount();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+    selectSidebarSection("Secrets and variables");
+    expect(await screen.findByText("DEPLOY_API_TOKEN")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Deleted repository secret.");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Variables (1)" }));
+    expect(screen.getByText("AWS_REGION")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Deleted repository variable.");
+    });
+  });
+
+  it("supports Danger Zone delete confirmation and handles 403/API errors without navigating", async () => {
+    const { client: forbiddenClient } = makeClient({
+      deleteRepoStatus: 403,
+      deleteRepoError: "Forbidden: admin role required to delete",
+    });
+    const onNavigateFail = vi.fn();
+    const { unmount } = render(
+      <AuthProvider client={forbiddenClient} initialSession={signedInSession}>
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          onNavigate={onNavigateFail}
+        />
+      </AuthProvider>,
+    );
+
+    const deleteBtn = screen.getByRole("button", { name: "Delete this repository" });
+    expect(deleteBtn).toHaveClass("border-danger-fg/50", "bg-danger-subtle", "text-danger-fg");
+    expect(deleteBtn).toBeDisabled();
+
+    const confirmInput = screen.getByLabelText("Confirm repository deletion");
+    fireEvent.change(confirmInput, { target: { value: "wrong/repo" } });
+    expect(deleteBtn).toBeDisabled();
+
+    fireEvent.change(confirmInput, { target: { value: "acme/platform" } });
+    expect(deleteBtn).toBeEnabled();
+
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Forbidden: admin role required to delete",
+      );
+    });
+    expect(onNavigateFail).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Success delete flow
+    const { client, fetchMock } = makeClient();
+    const onNavigate = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          onNavigate={onNavigate}
+        />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Rename" })).toHaveClass(
+      "bg-btn-primary-bg",
+      "text-btn-primary-fg",
+    );
+    expect(screen.getByRole("button", { name: "Archive repository" })).toHaveClass(
+      "border-danger-fg/50",
+      "bg-danger-subtle",
+      "text-danger-fg",
+    );
+
+    fireEvent.change(screen.getByLabelText("Confirm repository deletion"), {
+      target: { value: "acme/platform" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Delete this repository" }));
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/");
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/v1/orgs/acme/repos/platform" && init?.method === "DELETE",
+      ),
+    ).toBe(true);
+  });
+
+  it("surfaces 403/500 errors on PATCH and webhooks, and clears banners on section switch", async () => {
+    const { client } = makeClient({
+      patchStatus: 403,
+      patchError: "Forbidden: read-only collaborator",
+      webhooksStatus: 403,
+    });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    // 403 on General PATCH keeps Save button enabled and displays alert
+    const descField = await screen.findByDisplayValue("Stravin core platform");
+    fireEvent.change(descField, { target: { value: "Unauthorized edit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save details" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Forbidden: read-only collaborator");
+    });
+    expect(screen.getByRole("button", { name: "Save details" })).toBeEnabled();
+
+    // Webhooks 403
+    selectSidebarSection("Webhooks");
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    // Switching back to General clears alert
+    selectSidebarSection("General");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("uses full-width left-aligned layout and active sidebar highlight", async () => {
+    const { client } = makeClient();
+    const { container } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass("w-full");
+    expect(root.className).not.toMatch(/mx-auto|max-w-/);
+    expect(container.querySelector('[class*="grid-cols-[minmax(0,1fr)_"]')).toBeNull();
+
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+    const generalBtn = within(nav).getByRole("button", { name: "General" });
+    expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+
+    const rulesetsBtn = within(nav).getByRole("button", { name: "Rulesets" });
+    expect(rulesetsBtn).not.toHaveClass("bg-accent-fg-subtle");
+    fireEvent.click(rulesetsBtn);
+    expect(rulesetsBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
   });
 
   it("constrains single-column repo settings forms to max-w-xl (#409)", async () => {
