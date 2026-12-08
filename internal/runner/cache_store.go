@@ -1,13 +1,17 @@
 package runner
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha1" //#nosec G505 -- SHA-1 required for Git object/packfile digest verification
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
@@ -30,8 +34,10 @@ const (
 var (
 	// ErrInvalidCacheKey indicates a malformed tenant_id, repo_scope, or hex digest.
 	ErrInvalidCacheKey = errors.New("invalid cache key")
-	// ErrDigestMismatch indicates streamed blob content did not match its SHA-256 digest.
+	// ErrDigestMismatch indicates streamed blob content did not match its SHA-1 or SHA-256 digest.
 	ErrDigestMismatch = errors.New("content digest mismatch")
+	// ErrInvalidGitPack indicates a corrupted, mismatched, or incomplete Git .pack/.idx pair.
+	ErrInvalidGitPack = errors.New("invalid git pack")
 	// ErrObjectTooLarge indicates a single object or pack exceeds the configured max_bytes quota.
 	ErrObjectTooLarge = errors.New("object exceeds cache quota")
 	// ErrCacheMiss indicates the requested object is not present in the local cache.
@@ -289,13 +295,17 @@ func (s *LRUObjectStore) OpenObject(key CacheKey) (*os.File, CacheObjectMeta, er
 	}, nil
 }
 
-// PutObject streams data into a temporary file, verifies SHA-256 for 64-char digests, enforces
-// maxBytes via LRU eviction, and atomically commits the file with read-only 0444 permissions.
+// PutObject streams data into a temporary file, verifies SHA-1 (40-char) or SHA-256 (64-char)
+// digest, enforces maxBytes via LRU eviction, and atomically commits the file with read-only 0444 permissions.
 func (s *LRUObjectStore) PutObject(key CacheKey, data io.Reader) (CacheObjectMeta, error) {
 	if err := key.Validate(); err != nil {
 		return CacheObjectMeta{}, err
 	}
-	tmpRel, size, gotSHA256, err := s.stageReaderToTemp(data, s.maxBytes)
+	h, err := digestHasherForHexLen(len(key.Digest))
+	if err != nil {
+		return CacheObjectMeta{}, err
+	}
+	tmpRel, size, err := s.stageReaderToTemp(data, s.maxBytes, h)
 	if err != nil {
 		return CacheObjectMeta{}, err
 	}
@@ -306,8 +316,9 @@ func (s *LRUObjectStore) PutObject(key CacheKey, data io.Reader) (CacheObjectMet
 		}
 	}()
 
-	if len(key.Digest) == 64 && gotSHA256 != key.Digest {
-		return CacheObjectMeta{}, fmt.Errorf("%w: got %s want %s", ErrDigestMismatch, gotSHA256, key.Digest)
+	gotDigest := hex.EncodeToString(h.Sum(nil))
+	if gotDigest != key.Digest {
+		return CacheObjectMeta{}, fmt.Errorf("%w: got %s want %s", ErrDigestMismatch, gotDigest, key.Digest)
 	}
 
 	destRel := s.objectRelPath(key)
@@ -382,13 +393,14 @@ func (s *LRUObjectStore) RecordCoalesced() {
 	s.mu.Unlock()
 }
 
-// PutGitPack streams a repacked .pack and .idx pair into temporary files inside os.Root, enforces
-// maxBytes via LRU eviction, and atomically commits both with read-only 0444 permissions.
+// PutGitPack streams a repacked .pack and .idx pair into temporary files inside os.Root,
+// verifies pack/idx headers, checksums, and commitOID membership, enforces maxBytes via LRU
+// eviction, and atomically commits both with read-only 0444 permissions.
 func (s *LRUObjectStore) PutGitPack(key CacheKey, packReader io.Reader, idxReader io.Reader) (GitPackMeta, error) {
 	if err := key.Validate(); err != nil {
 		return GitPackMeta{}, err
 	}
-	packTmpRel, packSize, _, err := s.stageReaderToTemp(packReader, s.maxBytes)
+	packTmpRel, packSize, err := s.stageReaderToTemp(packReader, s.maxBytes, nil)
 	if err != nil {
 		return GitPackMeta{}, fmt.Errorf("stage pack: %w", err)
 	}
@@ -399,7 +411,7 @@ func (s *LRUObjectStore) PutGitPack(key CacheKey, packReader io.Reader, idxReade
 		}
 	}()
 
-	idxTmpRel, idxSize, _, err := s.stageReaderToTemp(idxReader, s.maxBytes-packSize)
+	idxTmpRel, idxSize, err := s.stageReaderToTemp(idxReader, s.maxBytes-packSize, nil)
 	if err != nil {
 		return GitPackMeta{}, fmt.Errorf("stage idx: %w", err)
 	}
@@ -413,6 +425,10 @@ func (s *LRUObjectStore) PutGitPack(key CacheKey, packReader io.Reader, idxReade
 	totalSize := packSize + idxSize
 	if totalSize > s.maxBytes {
 		return GitPackMeta{}, ErrObjectTooLarge
+	}
+
+	if err := s.verifyGitPackAndIdx(key.Digest, packTmpRel, packSize, idxTmpRel, idxSize); err != nil {
+		return GitPackMeta{}, err
 	}
 
 	packDestRel, idxDestRel := s.packRelPaths(key)
@@ -582,6 +598,10 @@ func (s *LRUObjectStore) fetchAndStoreGitPack(
 		return GitPackMeta{}, ErrObjectTooLarge
 	}
 
+	if err := s.verifyGitPackAndIdx(key.Digest, packTmpRel, packSize, idxTmpRel, idxSize); err != nil {
+		return GitPackMeta{}, err
+	}
+
 	packDestRel, idxDestRel := s.packRelPaths(key)
 	if err := s.root.MkdirAll(path.Dir(packDestRel), cacheDirPerm); err != nil {
 		return GitPackMeta{}, fmt.Errorf("mkdir pack bucket: %w", err)
@@ -686,32 +706,230 @@ func (s *LRUObjectStore) peekGitPack(key CacheKey) (GitPackMeta, bool) {
 	}, true
 }
 
-func (s *LRUObjectStore) stageReaderToTemp(r io.Reader, limit int64) (tmpRel string, size int64, digestHex string, err error) {
+func digestHasherForHexLen(hexLen int) (hash.Hash, error) {
+	switch hexLen {
+	case 40:
+		return sha1.New(), nil //#nosec G401 -- SHA-1 required for 40-char Git/object content digest verification
+	case 64:
+		return sha256.New(), nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported digest length %d", ErrInvalidCacheKey, hexLen)
+	}
+}
+
+// verifyGitPackAndIdx validates a staged Git .pack and v2 .idx pair before committing:
+//   - .pack header ("PACK", version 2 or 3) and trailing checksum over pack body
+//   - .idx v2 header ("\xfftOc", version 2), monotonic fanout table matching pack object count,
+//     embedded pack checksum matching .pack trailer, and trailing idx checksum over idx body
+//   - commitOID membership in the .idx sorted OID table
+func (s *LRUObjectStore) verifyGitPackAndIdx(commitOID, packRel string, packSize int64, idxRel string, idxSize int64) error {
+	wantOID, err := hex.DecodeString(commitOID)
+	if err != nil {
+		return fmt.Errorf("%w: invalid commit OID hex: %w", ErrInvalidCacheKey, err)
+	}
+	hashSize := len(wantOID)
+
+	packTrailer, packObjCount, err := s.verifyStagedPack(packRel, packSize, len(commitOID), hashSize)
+	if err != nil {
+		return err
+	}
+	return s.verifyStagedIdx(idxRel, idxSize, len(commitOID), hashSize, packObjCount, packTrailer, wantOID)
+}
+
+func (s *LRUObjectStore) verifyStagedPack(packRel string, packSize int64, hexLen, hashSize int) (trailer []byte, objCount uint32, err error) {
+	const packHeaderLen = 12
+	if packSize < packHeaderLen+int64(hashSize) {
+		return nil, 0, fmt.Errorf("%w: pack file too small (%d bytes)", ErrInvalidGitPack, packSize)
+	}
+	f, err := s.root.Open(packRel)
+	if err != nil {
+		return nil, 0, fmt.Errorf("open staged pack: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	h, err := digestHasherForHexLen(hexLen)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var hdr [packHeaderLen]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return nil, 0, fmt.Errorf("%w: read pack header: %w", ErrInvalidGitPack, err)
+	}
+	if string(hdr[0:4]) != "PACK" {
+		return nil, 0, fmt.Errorf("%w: invalid pack magic", ErrInvalidGitPack)
+	}
+	version := binary.BigEndian.Uint32(hdr[4:8])
+	if version != 2 && version != 3 {
+		return nil, 0, fmt.Errorf("%w: unsupported pack version %d", ErrInvalidGitPack, version)
+	}
+	objCount = binary.BigEndian.Uint32(hdr[8:12])
+	_, _ = h.Write(hdr[:])
+
+	bodyLen := packSize - packHeaderLen - int64(hashSize)
+	if _, err := io.CopyN(h, f, bodyLen); err != nil {
+		return nil, 0, fmt.Errorf("%w: read pack body: %w", ErrInvalidGitPack, err)
+	}
+
+	trailer = make([]byte, hashSize)
+	if _, err := io.ReadFull(f, trailer); err != nil {
+		return nil, 0, fmt.Errorf("%w: read pack trailer: %w", ErrInvalidGitPack, err)
+	}
+	if !bytes.Equal(h.Sum(nil), trailer) {
+		return nil, 0, fmt.Errorf("%w: pack checksum mismatch", ErrInvalidGitPack)
+	}
+	return trailer, objCount, nil
+}
+
+func (s *LRUObjectStore) verifyStagedIdx(
+	idxRel string,
+	idxSize int64,
+	hexLen, hashSize int,
+	packObjCount uint32,
+	packTrailer, wantOID []byte,
+) error {
+	const (
+		idxHeaderLen = 8
+		fanoutCount  = 256
+		fanoutBytes  = fanoutCount * 4
+		oidTableOff  = idxHeaderLen + fanoutBytes
+	)
+	minHeaderAndTrailers := int64(oidTableOff) + 2*int64(hashSize)
+	if idxSize < minHeaderAndTrailers {
+		return fmt.Errorf("%w: idx file too small (%d bytes)", ErrInvalidGitPack, idxSize)
+	}
+	f, err := s.root.Open(idxRel)
+	if err != nil {
+		return fmt.Errorf("open staged idx: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	h, err := digestHasherForHexLen(hexLen)
+	if err != nil {
+		return err
+	}
+
+	var hdr [idxHeaderLen]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return fmt.Errorf("%w: read idx header: %w", ErrInvalidGitPack, err)
+	}
+	if hdr[0] != 0xff || hdr[1] != 't' || hdr[2] != 'O' || hdr[3] != 'c' {
+		return fmt.Errorf("%w: invalid idx magic", ErrInvalidGitPack)
+	}
+	if version := binary.BigEndian.Uint32(hdr[4:8]); version != 2 {
+		return fmt.Errorf("%w: unsupported idx version %d", ErrInvalidGitPack, version)
+	}
+	_, _ = h.Write(hdr[:])
+
+	var fanoutRaw [fanoutBytes]byte
+	if _, err := io.ReadFull(f, fanoutRaw[:]); err != nil {
+		return fmt.Errorf("%w: read idx fanout: %w", ErrInvalidGitPack, err)
+	}
+	_, _ = h.Write(fanoutRaw[:])
+
+	var fanout [fanoutCount]uint32
+	var prev uint32
+	for i := range fanoutCount {
+		v := binary.BigEndian.Uint32(fanoutRaw[i*4 : (i+1)*4])
+		if v < prev {
+			return fmt.Errorf("%w: non-monotonic idx fanout table", ErrInvalidGitPack)
+		}
+		fanout[i] = v
+		prev = v
+	}
+	totalObjects := fanout[fanoutCount-1]
+	if totalObjects != packObjCount {
+		return fmt.Errorf("%w: idx object count %d does not match pack object count %d", ErrInvalidGitPack, totalObjects, packObjCount)
+	}
+
+	// Each object occupies hashSize (OID) + 4 (CRC32) + 4 (offset) bytes, plus optional 8-byte large offsets.
+	perObjBytes := uint64(hashSize + 8)
+	if uint64(totalObjects) > uint64(idxSize-minHeaderAndTrailers)/perObjBytes {
+		return fmt.Errorf("%w: idx size %d too small for %d objects", ErrInvalidGitPack, idxSize, totalObjects)
+	}
+	minIdxSize := minHeaderAndTrailers + int64(totalObjects)*int64(perObjBytes)
+	if idxSize < minIdxSize || (idxSize-minIdxSize)%8 != 0 {
+		return fmt.Errorf("%w: invalid idx size %d for %d objects", ErrInvalidGitPack, idxSize, totalObjects)
+	}
+
+	bodyLen := idxSize - minHeaderAndTrailers
+	if _, err := io.CopyN(h, f, bodyLen); err != nil {
+		return fmt.Errorf("%w: read idx body: %w", ErrInvalidGitPack, err)
+	}
+
+	idxPackChecksum := make([]byte, hashSize)
+	if _, err := io.ReadFull(f, idxPackChecksum); err != nil {
+		return fmt.Errorf("%w: read idx pack checksum: %w", ErrInvalidGitPack, err)
+	}
+	if !bytes.Equal(idxPackChecksum, packTrailer) {
+		return fmt.Errorf("%w: idx pack checksum does not match pack trailer", ErrInvalidGitPack)
+	}
+	_, _ = h.Write(idxPackChecksum)
+
+	idxTrailer := make([]byte, hashSize)
+	if _, err := io.ReadFull(f, idxTrailer); err != nil {
+		return fmt.Errorf("%w: read idx trailer: %w", ErrInvalidGitPack, err)
+	}
+	if !bytes.Equal(h.Sum(nil), idxTrailer) {
+		return fmt.Errorf("%w: idx checksum mismatch", ErrInvalidGitPack)
+	}
+
+	// Binary search the sorted OID table for wantOID using the fanout bounds.
+	firstByte := wantOID[0]
+	var lo uint32
+	if firstByte > 0 {
+		lo = fanout[firstByte-1] //#nosec G602 -- firstByte is uint8 in [1,255], fanout has 256 entries
+	}
+	hi := fanout[firstByte]
+	entry := make([]byte, hashSize)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		off := int64(oidTableOff) + int64(mid)*int64(hashSize)
+		if _, err := f.ReadAt(entry, off); err != nil {
+			return fmt.Errorf("%w: read idx OID entry: %w", ErrInvalidGitPack, err)
+		}
+		cmp := bytes.Compare(entry, wantOID)
+		if cmp == 0 {
+			return nil
+		}
+		if cmp < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return fmt.Errorf("%w: commit OID not present in pack index", ErrInvalidGitPack)
+}
+
+func (s *LRUObjectStore) stageReaderToTemp(r io.Reader, limit int64, h hash.Hash) (tmpRel string, size int64, err error) {
 	if limit < 0 {
-		return "", 0, "", ErrObjectTooLarge
+		return "", 0, ErrObjectTooLarge
 	}
 	tmpRel = path.Join("tmp", "obj-"+randomHex(12))
 	f, err := s.root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", 0, "", fmt.Errorf("create staged temp file: %w", err)
+		return "", 0, fmt.Errorf("create staged temp file: %w", err)
 	}
-	h := sha256.New()
+	dst := io.Writer(f)
+	if h != nil {
+		dst = io.MultiWriter(f, h)
+	}
 	limited := io.LimitReader(r, limit+1)
-	n, copyErr := io.Copy(io.MultiWriter(f, h), limited)
+	n, copyErr := io.Copy(dst, limited)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = s.root.Remove(tmpRel)
-		return "", 0, "", fmt.Errorf("write staged object: %w", copyErr)
+		return "", 0, fmt.Errorf("write staged object: %w", copyErr)
 	}
 	if closeErr != nil {
 		_ = s.root.Remove(tmpRel)
-		return "", 0, "", fmt.Errorf("close staged object: %w", closeErr)
+		return "", 0, fmt.Errorf("close staged object: %w", closeErr)
 	}
 	if n > limit {
 		_ = s.root.Remove(tmpRel)
-		return "", 0, "", ErrObjectTooLarge
+		return "", 0, ErrObjectTooLarge
 	}
-	return tmpRel, n, hex.EncodeToString(h.Sum(nil)), nil
+	return tmpRel, n, nil
 }
 
 func (s *LRUObjectStore) stageFileToTemp(srcPath string, limit int64) (tmpRel string, size int64, err error) {
@@ -720,8 +938,7 @@ func (s *LRUObjectStore) stageFileToTemp(srcPath string, limit int64) (tmpRel st
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
-	tmpRel, size, _, err = s.stageReaderToTemp(f, limit)
-	return tmpRel, size, err
+	return s.stageReaderToTemp(f, limit, nil)
 }
 
 func (s *LRUObjectStore) evictForLocked(incomingSize int64, replacingKey string) error {

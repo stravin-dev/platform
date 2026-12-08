@@ -3,18 +3,26 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func sha1Hex(b []byte) string {
+	sum := sha1.Sum(b)
+	return hex.EncodeToString(sum[:])
+}
 
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -83,6 +91,22 @@ func TestLRUObjectStore_PutGetImmutabilityAndDigestCheck(t *testing.T) {
 	badKey := CacheKey{TenantID: "tenant-a", RepoScope: "acme/app", Digest: sha256Hex([]byte("other"))}
 	if _, err := store.PutObject(badKey, bytes.NewReader(payload)); !errors.Is(err, ErrDigestMismatch) {
 		t.Fatalf("PutObject mismatch err = %v, want ErrDigestMismatch", err)
+	}
+	if _, ok := store.GetObject(badKey); ok {
+		t.Fatal("mismatched SHA-256 object unexpectedly committed to cache")
+	}
+
+	// Verify 40-char SHA-1 keys are verified and reject mismatched bytes without poisoning.
+	sha1Key := CacheKey{TenantID: "tenant-a", RepoScope: "acme/app", Digest: sha1Hex(payload)}
+	if _, err := store.PutObject(sha1Key, bytes.NewReader(payload)); err != nil {
+		t.Fatalf("PutObject(valid SHA-1): %v", err)
+	}
+	badSHA1Key := CacheKey{TenantID: "tenant-a", RepoScope: "acme/app", Digest: sha1Hex([]byte("other"))}
+	if _, err := store.PutObject(badSHA1Key, bytes.NewReader(payload)); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("PutObject(bad SHA-1) err = %v, want ErrDigestMismatch", err)
+	}
+	if _, ok := store.GetObject(badSHA1Key); ok {
+		t.Fatal("mismatched SHA-1 object unexpectedly committed to cache")
 	}
 
 	// Verify OpenObject returns exact bytes and updates hits.
@@ -342,5 +366,147 @@ func TestMaterializeReadOnly_HardlinkAndCrossDeviceCopyFallback(t *testing.T) {
 	}
 	if !bytes.Equal(got, data) {
 		t.Fatalf("dstCopy content = %q, want %q", got, data)
+	}
+}
+
+func makeTestGitPack(t *testing.T, content string) (commitOID string, packBytes, idxBytes []byte) {
+	t.Helper()
+	repo := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@stravin.dev",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@stravin.dev",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write file.txt: %v", err)
+	}
+	runGit("add", "file.txt")
+	runGit("commit", "-q", "-m", "commit "+content)
+	commitOID = runGit("rev-parse", "HEAD")
+	runGit("repack", "-adq")
+
+	packPath, idxPath, err := findSinglePackPair(filepath.Join(repo, ".git", "objects", "pack"))
+	if err != nil {
+		t.Fatalf("findSinglePackPair: %v", err)
+	}
+	packBytes, err = os.ReadFile(packPath)
+	if err != nil {
+		t.Fatalf("read pack: %v", err)
+	}
+	idxBytes, err = os.ReadFile(idxPath)
+	if err != nil {
+		t.Fatalf("read idx: %v", err)
+	}
+	return commitOID, packBytes, idxBytes
+}
+
+func TestLRUObjectStore_PutGitPackVerification(t *testing.T) {
+	store, err := NewLRUObjectStore(t.TempDir(), 4<<20)
+	if err != nil {
+		t.Fatalf("NewLRUObjectStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	commitA, packA, idxA := makeTestGitPack(t, "repo-alpha")
+	commitB, _, idxB := makeTestGitPack(t, "repo-beta")
+
+	// 1. Valid pack + idx containing commitA must succeed.
+	validKey := CacheKey{TenantID: "tenant-a", RepoScope: "acme/repo", Digest: commitA}
+	meta, err := store.PutGitPack(validKey, bytes.NewReader(packA), bytes.NewReader(idxA))
+	if err != nil {
+		t.Fatalf("PutGitPack(valid): %v", err)
+	}
+	if meta.CommitOID != commitA || meta.Size != int64(len(packA)+len(idxA)) {
+		t.Fatalf("unexpected GitPackMeta: %+v", meta)
+	}
+
+	// 2. Corrupted .pack checksum (flipped byte in trailer) must be rejected without poisoning.
+	corruptPack := append([]byte(nil), packA...)
+	corruptPack[len(corruptPack)-1] ^= 0xff
+	keyCorruptPack := CacheKey{TenantID: "tenant-corrupt-pack", RepoScope: "acme/repo", Digest: commitA}
+	if _, err := store.PutGitPack(keyCorruptPack, bytes.NewReader(corruptPack), bytes.NewReader(idxA)); !errors.Is(err, ErrInvalidGitPack) {
+		t.Fatalf("PutGitPack(corrupt pack) err = %v, want ErrInvalidGitPack", err)
+	}
+	if _, ok := store.GetGitPack(keyCorruptPack); ok {
+		t.Fatal("corrupt pack unexpectedly poisoned cache")
+	}
+
+	// 3. Corrupted .idx checksum (flipped byte in idx trailer) must be rejected without poisoning.
+	corruptIdx := append([]byte(nil), idxA...)
+	corruptIdx[len(corruptIdx)-1] ^= 0xff
+	keyCorruptIdx := CacheKey{TenantID: "tenant-corrupt-idx", RepoScope: "acme/repo", Digest: commitA}
+	if _, err := store.PutGitPack(keyCorruptIdx, bytes.NewReader(packA), bytes.NewReader(corruptIdx)); !errors.Is(err, ErrInvalidGitPack) {
+		t.Fatalf("PutGitPack(corrupt idx) err = %v, want ErrInvalidGitPack", err)
+	}
+	if _, ok := store.GetGitPack(keyCorruptIdx); ok {
+		t.Fatal("corrupt idx unexpectedly poisoned cache")
+	}
+
+	// 4. Pack/idx checksum mismatch (valid packA paired with valid idxB) must be rejected.
+	keyMismatch := CacheKey{TenantID: "tenant-mismatch", RepoScope: "acme/repo", Digest: commitB}
+	if _, err := store.PutGitPack(keyMismatch, bytes.NewReader(packA), bytes.NewReader(idxB)); !errors.Is(err, ErrInvalidGitPack) {
+		t.Fatalf("PutGitPack(pack/idx mismatch) err = %v, want ErrInvalidGitPack", err)
+	}
+	if _, ok := store.GetGitPack(keyMismatch); ok {
+		t.Fatal("mismatched pack/idx unexpectedly poisoned cache")
+	}
+
+	// 5. Valid pack+idx uploaded under a commitOID absent from .idx must be rejected.
+	keyMissingOID := CacheKey{TenantID: "tenant-missing-oid", RepoScope: "acme/repo", Digest: commitB}
+	if _, err := store.PutGitPack(keyMissingOID, bytes.NewReader(packA), bytes.NewReader(idxA)); !errors.Is(err, ErrInvalidGitPack) {
+		t.Fatalf("PutGitPack(missing commitOID) err = %v, want ErrInvalidGitPack", err)
+	}
+	if _, ok := store.GetGitPack(keyMissingOID); ok {
+		t.Fatal("pack missing commitOID unexpectedly poisoned cache")
+	}
+}
+
+func TestCacheDaemon_ShutdownPreventsFlightRespawn(t *testing.T) {
+	sockDir, err := os.MkdirTemp("", "sc-")
+	if err != nil {
+		t.Fatalf("MkdirTemp socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "c.sock")
+	daemon, err := StartCacheDaemon(CacheDaemonConfig{
+		SocketPath: sock,
+		CacheDir:   t.TempDir(),
+		MaxBytes:   1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("StartCacheDaemon: %v", err)
+	}
+
+	// Start a flight, then shut down: abortAllFlights marks shuttingDown and drains flights.
+	lease, waitFlight, shuttingDown := daemon.acquireSlot("obj:test-key")
+	if lease == "" || waitFlight != nil || shuttingDown {
+		t.Fatalf("initial acquireSlot = (%q, %v, %v), want leader lease", lease, waitFlight, shuttingDown)
+	}
+	if err := daemon.Close(); err != nil {
+		t.Fatalf("daemon.Close: %v", err)
+	}
+
+	// Subsequent acquireSlot calls must observe shuttingDown and spawn zero new flights/timers.
+	lease2, wait2, shuttingDown2 := daemon.acquireSlot("obj:test-key")
+	if lease2 != "" || wait2 != nil || !shuttingDown2 {
+		t.Fatalf("post-shutdown acquireSlot = (%q, %v, %v), want (\"\", nil, true)", lease2, wait2, shuttingDown2)
+	}
+	daemon.flightMu.Lock()
+	remaining := len(daemon.flights)
+	daemon.flightMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("flights map has %d entries after shutdown, want 0", remaining)
 	}
 }

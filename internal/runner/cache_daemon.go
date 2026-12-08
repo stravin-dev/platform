@@ -55,8 +55,9 @@ type CacheDaemon struct {
 	listener   net.Listener
 	logger     *slog.Logger
 
-	flightMu sync.Mutex
-	flights  map[string]*inflightFlight
+	flightMu     sync.Mutex
+	flights      map[string]*inflightFlight
+	shuttingDown bool
 
 	closeOnce sync.Once
 	serveDone chan struct{}
@@ -223,6 +224,7 @@ func (d *CacheDaemon) Close() error {
 func (d *CacheDaemon) abortAllFlights() {
 	d.flightMu.Lock()
 	defer d.flightMu.Unlock()
+	d.shuttingDown = true
 	for mk, f := range d.flights {
 		if f.timer != nil {
 			f.timer.Stop()
@@ -232,11 +234,14 @@ func (d *CacheDaemon) abortAllFlights() {
 	}
 }
 
-func (d *CacheDaemon) acquireSlot(mk string) (leaderLease string, waitFlight *inflightFlight) {
+func (d *CacheDaemon) acquireSlot(mk string) (leaderLease string, waitFlight *inflightFlight, shuttingDown bool) {
 	d.flightMu.Lock()
 	defer d.flightMu.Unlock()
+	if d.shuttingDown {
+		return "", nil, true
+	}
 	if existing, ok := d.flights[mk]; ok {
-		return "", existing
+		return "", existing, false
 	}
 	leaseID := randomHex(12)
 	f := &inflightFlight{
@@ -247,7 +252,7 @@ func (d *CacheDaemon) acquireSlot(mk string) (leaderLease string, waitFlight *in
 		d.finishSlot(mk, leaseID, false)
 	})
 	d.flights[mk] = f
-	return leaseID, nil
+	return leaseID, nil, false
 }
 
 func (d *CacheDaemon) finishSlot(mk, leaseID string, succeeded bool) {
@@ -344,7 +349,11 @@ func (d *CacheDaemon) handleAcquireObject(w http.ResponseWriter, r *http.Request
 			writeJSON(w, acquireObjectResponse{Status: "hit", Meta: &meta})
 			return
 		}
-		leaseID, waitFlight := d.acquireSlot(mk)
+		leaseID, waitFlight, shuttingDown := d.acquireSlot(mk)
+		if shuttingDown {
+			http.Error(w, "cache daemon shutting down", http.StatusServiceUnavailable)
+			return
+		}
 		if waitFlight == nil {
 			// Re-check once after winning leader slot in case another writer just finished.
 			if meta, ok := d.store.GetObject(key); ok {
@@ -387,7 +396,7 @@ func (d *CacheDaemon) handlePutGitPack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid pack length header", http.StatusBadRequest)
 		return
 	}
-	if int64(packLen) > d.store.maxBytes {
+	if packLen > uint64(d.store.maxBytes) {
 		http.Error(w, ErrObjectTooLarge.Error(), http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -402,7 +411,7 @@ func (d *CacheDaemon) handlePutGitPack(w http.ResponseWriter, r *http.Request) {
 			if err := binary.Read(src, binary.BigEndian, &idxLen); err != nil {
 				return nil, fmt.Errorf("invalid idx length header: %w", err)
 			}
-			if int64(idxLen) > d.store.maxBytes {
+			if idxLen > uint64(d.store.maxBytes) {
 				return nil, ErrObjectTooLarge
 			}
 			return io.LimitReader(src, int64(idxLen)), nil
@@ -457,7 +466,11 @@ func (d *CacheDaemon) handleAcquireGitPack(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, acquireGitResponse{Status: "hit", Pack: &pack})
 			return
 		}
-		leaseID, waitFlight := d.acquireSlot(mk)
+		leaseID, waitFlight, shuttingDown := d.acquireSlot(mk)
+		if shuttingDown {
+			http.Error(w, "cache daemon shutting down", http.StatusServiceUnavailable)
+			return
+		}
 		if waitFlight == nil {
 			if pack, ok := d.store.GetGitPack(key); ok {
 				d.finishSlot(mk, leaseID, true)
@@ -530,7 +543,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidCacheKey), errors.Is(err, ErrDigestMismatch):
+	case errors.Is(err, ErrInvalidCacheKey), errors.Is(err, ErrDigestMismatch), errors.Is(err, ErrInvalidGitPack):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrCacheMiss):
 		http.Error(w, err.Error(), http.StatusNotFound)

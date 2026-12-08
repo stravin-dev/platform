@@ -490,4 +490,17 @@ func TestCacheDaemon_RejectsUnsafeInputs(t *testing.T) {
 	if _, err := client.PutObject(ctx, traversalKey, bytes.NewReader([]byte("x"))); err == nil {
 		t.Fatal("expected path traversal digest to be rejected")
 	}
+
+	// Reject 40-char SHA-1 object mismatch over UDS HTTP PUT without poisoning the cache.
+	badSHA1Key := runner.CacheKey{
+		TenantID:  "tenant-a",
+		RepoScope: "acme/core",
+		Digest:    "0123456789abcdef0123456789abcdef01234567",
+	}
+	if _, err := client.PutObject(ctx, badSHA1Key, bytes.NewReader([]byte("poisoned-bytes"))); err == nil {
+		t.Fatal("expected mismatched 40-char SHA-1 PutObject to be rejected")
+	}
+	if _, err := client.GetObject(ctx, badSHA1Key); err == nil {
+		t.Fatal("mismatched 40-char SHA-1 object unexpectedly cached")
+	}
 }
