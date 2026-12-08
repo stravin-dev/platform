@@ -263,6 +263,7 @@ type Service struct {
 	cutover          *CutoverOrchestrator
 	teamDir          TeamDirectory
 	codeOwnersHealth CodeOwnersHealthChecker
+	legacyTagRules   LegacyTagRuleStore
 	bypassEnabled    bool
 	now              func() time.Time
 
@@ -369,6 +370,9 @@ func (s *Service) SetBranchPolicy(ctx context.Context, in SetBranchPolicyInput) 
 		MaxBatchSize:          in.MaxBatchSize,
 		TimeoutSeconds:        in.TimeoutSeconds,
 		MaxInfraRetries:       in.MaxInfraRetries,
+		DisallowDeletion:      in.DisallowDeletion,
+		DisallowForcePush:     in.DisallowForcePush,
+		RequireCodeowners:     in.RequireCodeowners,
 		CreatedAt:             createdAt,
 		UpdatedAt:             now,
 	}

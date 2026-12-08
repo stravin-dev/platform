@@ -1220,6 +1220,46 @@ func BranchPolicyToRuleset(bp *BranchPolicy) *Ruleset {
 			UpdatedAt: bp.UpdatedAt,
 		})
 	}
+	if bp.DisallowDeletion {
+		rules = append(rules, RulesetRule{
+			ID:        "rr_bp_" + bp.ID + "_deletion",
+			TenantID:  bp.TenantID,
+			RulesetID: rsID,
+			RuleType:  RuleDeletion,
+			Params:    json.RawMessage(`{}`),
+			CreatedAt: bp.CreatedAt,
+			UpdatedAt: bp.UpdatedAt,
+		})
+	}
+	if bp.DisallowForcePush {
+		rules = append(rules, RulesetRule{
+			ID:        "rr_bp_" + bp.ID + "_non_fast_forward",
+			TenantID:  bp.TenantID,
+			RulesetID: rsID,
+			RuleType:  RuleNonFastForward,
+			Params:    json.RawMessage(`{}`),
+			CreatedAt: bp.CreatedAt,
+			UpdatedAt: bp.UpdatedAt,
+		})
+	}
+	if bp.RequireCodeowners {
+		params, _ := json.Marshal(CodeOwnersReviewParams{
+			MinApprovalsPerOwnerGroup: 1,
+			MinRole:                   "write",
+			EligiblePrincipalKinds:    []string{"human"},
+			ProtectCodeownersFile:     &boolTrue,
+			FailOnParseError:          &boolTrue,
+		})
+		rules = append(rules, RulesetRule{
+			ID:        "rr_bp_" + bp.ID + "_codeowners",
+			TenantID:  bp.TenantID,
+			RulesetID: rsID,
+			RuleType:  RuleCodeOwnersReview,
+			Params:    params,
+			CreatedAt: bp.CreatedAt,
+			UpdatedAt: bp.UpdatedAt,
+		})
+	}
 
 	return &Ruleset{
 		ID:                   rsID,

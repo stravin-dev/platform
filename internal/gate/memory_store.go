@@ -167,6 +167,13 @@ func (s *MemoryStore) ListBranchPolicies(_ context.Context, tenantID, repoID str
 	return out, nil
 }
 
+func (s *MemoryStore) DeleteBranchPolicy(_ context.Context, tenantID, repoID, branchPattern string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.policies, policyKey(tenantID, repoID, NormalizeBranchName(branchPattern)))
+	return nil
+}
+
 func (s *MemoryStore) CreateQueueEntry(_ context.Context, entry *MergeQueueEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

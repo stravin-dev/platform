@@ -9,6 +9,7 @@ type Store interface {
 	UpsertBranchPolicy(ctx context.Context, policy *BranchPolicy) error
 	GetBranchPolicy(ctx context.Context, tenantID, repoID, branchPattern string) (*BranchPolicy, error)
 	ListBranchPolicies(ctx context.Context, tenantID, repoID string) ([]*BranchPolicy, error)
+	DeleteBranchPolicy(ctx context.Context, tenantID, repoID, branchPattern string) error
 
 	// Merge queue entries
 	CreateQueueEntry(ctx context.Context, entry *MergeQueueEntry) error
