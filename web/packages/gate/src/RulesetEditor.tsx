@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import {
   AlertBanner,
   ApiError,
@@ -26,6 +26,7 @@ import { ApplyToAllRulesModal, RulesetBypassEditor } from "./RulesetBypassEditor
 import {
   catalogForCategory,
   formatRefPatternShort,
+  matchRefPatterns,
   normalizeRefPatternForSave,
   summarizeRuleBypass,
   type RuleCatalogEntry,
@@ -46,13 +47,53 @@ const MIN_ROLE_OPTIONS: readonly SelectMenuOption<string>[] = [
 
 const MERGE_METHODS = ["merge", "squash", "rebase", "fast_forward"] as const;
 
+const REF_LIFECYCLE_TYPES: readonly GateRuleType[] = [
+  "deletion",
+  "non_fast_forward",
+  "creation",
+  "update",
+];
+
+const PR_SUB_RULE_TYPES: readonly GateRuleType[] = [
+  "code_owners_review",
+  "require_conversation_resolution",
+  "allowed_merge_methods",
+  "merge_queue",
+];
+
+const STATUS_HISTORY_TYPES: readonly GateRuleType[] = [
+  "required_status_checks",
+  "required_linear_history",
+  "required_signatures",
+  "required_signoff",
+];
+
+const NAMING_PUSH_TYPES: readonly GateRuleType[] = [
+  "commit_message_pattern",
+  "branch_name_pattern",
+  "tag_name_pattern",
+  "file_path_restriction",
+  "max_file_path_length",
+  "file_extension_restriction",
+  "max_file_size",
+];
+
+const CATEGORY_LABELS: Record<RulesetCategory, string> = {
+  branch: "Branch",
+  tag: "Tag",
+  push: "Push",
+};
+
 export interface RulesetEditorProps {
   api: StravinApiClient;
   scopeType: RulesetScopeType;
   scopeId: string;
   scopePath?: string;
   initialRuleset?: GateRuleset | null;
+  initialDraft?: Partial<CreateRulesetInput> | null;
   category: RulesetCategory;
+  defaultBranch?: string;
+  knownRefs?: string[];
   readOnly?: boolean;
   ruleInsightsHref?: string;
   onSaved: (ruleset: GateRuleset, warnings?: RulesetWarning[]) => void;
@@ -67,13 +108,421 @@ function splitLinesOrCommas(raw: string): string[] {
     .filter(Boolean);
 }
 
+interface RuleRowProps {
+  entry: RuleCatalogEntry;
+  activeRule?: GateRulesetRule;
+  readOnly: boolean;
+  scopeType: RulesetScopeType;
+  onToggle: (entry: RuleCatalogEntry) => void;
+  onUpdateRule: (ruleType: GateRuleType, patch: Partial<GateRulesetRule>) => void;
+  onUpdateParams: (ruleType: GateRuleType, patch: Record<string, unknown>) => void;
+}
+
+function RuleParamsEditor({
+  entry,
+  activeRule,
+  readOnly,
+  onUpdateParams,
+}: Pick<RuleRowProps, "entry" | "activeRule" | "readOnly" | "onUpdateParams">) {
+  if (!activeRule) return null;
+
+  if (entry.ruleType === "pull_request_approvals") {
+    return (
+      <div className="grid grid-cols-1 gap-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs sm:grid-cols-3">
+        <div>
+          <label htmlFor="pr-min-approvals" className="mb-1 block text-text-secondary">
+            Required approvals
+          </label>
+          <input
+            id="pr-min-approvals"
+            type="number"
+            min={0}
+            max={20}
+            disabled={readOnly}
+            value={Number(activeRule.params.min_approvals ?? 1)}
+            onChange={(e) =>
+              onUpdateParams(entry.ruleType, {
+                min_approvals: Math.max(0, Number(e.target.value) || 0),
+              })
+            }
+            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-text-secondary">Min role</label>
+          <SelectMenu
+            ariaLabel="Minimum approver role"
+            value={String(activeRule.params.min_role ?? "write")}
+            options={MIN_ROLE_OPTIONS}
+            onChange={(v) => onUpdateParams(entry.ruleType, { min_role: v })}
+          />
+        </div>
+        <div className="flex flex-col justify-center gap-1.5">
+          <label className="inline-flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={readOnly}
+              checked={Boolean(activeRule.params.dismiss_stale_reviews_on_push)}
+              onChange={(e) =>
+                onUpdateParams(entry.ruleType, {
+                  dismiss_stale_reviews_on_push: e.target.checked,
+                })
+              }
+            />
+            Dismiss stale reviews on push
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={readOnly}
+              checked={Boolean(activeRule.params.require_last_push_approval)}
+              onChange={(e) =>
+                onUpdateParams(entry.ruleType, {
+                  require_last_push_approval: e.target.checked,
+                })
+              }
+            />
+            Require last-push approval
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={readOnly}
+              checked={Boolean(activeRule.params.distinct_from_codeowners)}
+              onChange={(e) =>
+                onUpdateParams(entry.ruleType, {
+                  distinct_from_codeowners: e.target.checked,
+                })
+              }
+            />
+            Distinct from CODEOWNERS
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "code_owners_review") {
+    return (
+      <div className="grid grid-cols-1 gap-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs sm:grid-cols-2">
+        <div>
+          <label className="mb-1 block text-text-secondary">Min approvals per owner group</label>
+          <input
+            type="number"
+            min={1}
+            max={10}
+            disabled={readOnly}
+            value={Number(activeRule.params.min_approvals_per_owner_group ?? 1)}
+            onChange={(e) =>
+              onUpdateParams(entry.ruleType, {
+                min_approvals_per_owner_group: Math.max(1, Number(e.target.value) || 1),
+              })
+            }
+            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-text-secondary">Min role</label>
+          <SelectMenu
+            ariaLabel="Minimum CODEOWNERS role"
+            value={String(activeRule.params.min_role ?? "write")}
+            options={MIN_ROLE_OPTIONS}
+            onChange={(v) => onUpdateParams(entry.ruleType, { min_role: v })}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "allowed_merge_methods") {
+    const current = Array.isArray(activeRule.params.methods)
+      ? (activeRule.params.methods as string[])
+      : [];
+    return (
+      <div className="flex flex-wrap gap-3 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        {MERGE_METHODS.map((method) => {
+          const checked = current.includes(method);
+          return (
+            <label key={method} className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                disabled={readOnly}
+                checked={checked}
+                onChange={(e) => {
+                  const next = e.target.checked
+                    ? [...current, method]
+                    : current.filter((m) => m !== method);
+                  onUpdateParams(entry.ruleType, { methods: next });
+                }}
+              />
+              <span className="font-mono">{method}</span>
+            </label>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "required_status_checks") {
+    return (
+      <div className="space-y-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="inline-flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            disabled={readOnly}
+            checked={Boolean(activeRule.params.require_branch_up_to_date)}
+            onChange={(e) =>
+              onUpdateParams(entry.ruleType, {
+                require_branch_up_to_date: e.target.checked,
+              })
+            }
+          />
+          Require branch to be up to date before merging
+        </label>
+        <div>
+          <label className="mb-1 block text-text-secondary">
+            Required check names (comma-separated)
+          </label>
+          <input
+            type="text"
+            disabled={readOnly}
+            value={
+              Array.isArray(activeRule.params.checks)
+                ? (activeRule.params.checks as Array<{ check_name: string }>)
+                    .map((c) => c.check_name)
+                    .join(", ")
+                : ""
+            }
+            onChange={(e) => {
+              const checks = splitLinesOrCommas(e.target.value).map((checkName) => ({
+                check_name: checkName,
+                allow_skipped: true,
+                allow_neutral: true,
+              }));
+              onUpdateParams(entry.ruleType, { checks });
+            }}
+            placeholder="ci/build, security-scan"
+            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    entry.ruleType === "commit_message_pattern" ||
+    entry.ruleType === "branch_name_pattern" ||
+    entry.ruleType === "tag_name_pattern"
+  ) {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="mb-1 block text-text-secondary">Regex pattern</label>
+        <input
+          type="text"
+          disabled={readOnly}
+          value={String(activeRule.params.pattern ?? "")}
+          onChange={(e) => onUpdateParams(entry.ruleType, { pattern: e.target.value })}
+          placeholder="^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
+        />
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "file_path_restriction") {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="mb-1 block text-text-secondary">
+          Restricted path patterns (comma-separated)
+        </label>
+        <input
+          type="text"
+          disabled={readOnly}
+          value={
+            Array.isArray(activeRule.params.patterns)
+              ? (activeRule.params.patterns as string[]).join(", ")
+              : ""
+          }
+          onChange={(e) =>
+            onUpdateParams(entry.ruleType, { patterns: splitLinesOrCommas(e.target.value) })
+          }
+          placeholder="secrets/**, .env*"
+          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
+        />
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "file_extension_restriction") {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="mb-1 block text-text-secondary">
+          Restricted extensions (comma-separated)
+        </label>
+        <input
+          type="text"
+          disabled={readOnly}
+          value={
+            Array.isArray(activeRule.params.extensions)
+              ? (activeRule.params.extensions as string[]).join(", ")
+              : ""
+          }
+          onChange={(e) =>
+            onUpdateParams(entry.ruleType, { extensions: splitLinesOrCommas(e.target.value) })
+          }
+          placeholder=".pem, .key, .exe"
+          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
+        />
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "max_file_path_length") {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="mb-1 block text-text-secondary">Maximum path length (chars)</label>
+        <input
+          type="number"
+          min={1}
+          disabled={readOnly}
+          value={Number(activeRule.params.max_path_length ?? 256)}
+          onChange={(e) =>
+            onUpdateParams(entry.ruleType, {
+              max_path_length: Math.max(1, Number(e.target.value) || 256),
+            })
+          }
+          className="w-40 rounded border border-border-subtle bg-surface-primary px-2 py-1"
+        />
+      </div>
+    );
+  }
+
+  if (entry.ruleType === "max_file_size") {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
+        <label className="mb-1 block text-text-secondary">Maximum file size (bytes)</label>
+        <input
+          type="number"
+          min={1}
+          disabled={readOnly}
+          value={Number(activeRule.params.max_file_size_bytes ?? 10485760)}
+          onChange={(e) =>
+            onUpdateParams(entry.ruleType, {
+              max_file_size_bytes: Math.max(1, Number(e.target.value) || 10485760),
+            })
+          }
+          className="w-48 rounded border border-border-subtle bg-surface-primary px-2 py-1"
+        />
+      </div>
+    );
+  }
+
+  return null;
+}
+
+function RuleRow({
+  entry,
+  activeRule,
+  readOnly,
+  scopeType,
+  onToggle,
+  onUpdateRule,
+  onUpdateParams,
+}: RuleRowProps) {
+  const enabled = Boolean(activeRule);
+  return (
+    <div
+      className="space-y-2.5 py-2.5 first:pt-0 last:pb-0"
+      data-testid={`rule-row-${entry.ruleType}`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <label className="flex items-start gap-2.5 text-sm">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={readOnly}
+            onChange={() => onToggle(entry)}
+            className="mt-1"
+            aria-label={entry.label}
+          />
+          <div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-text-primary">{entry.label}</span>
+              {entry.enforcedOnPush ? (
+                <Badge
+                  variant="gate"
+                  title="Stravin Core checks this rule on every push, merge, and web edit."
+                >
+                  Enforced on push
+                </Badge>
+              ) : null}
+              {entry.highRisk ? <Badge variant="danger">High risk</Badge> : null}
+            </div>
+            <p className="text-xs text-text-muted">{entry.description}</p>
+          </div>
+        </label>
+
+        {enabled && activeRule ? (
+          <div className="flex items-center gap-2">
+            <Badge variant="neutral">{summarizeRuleBypass(activeRule)}</Badge>
+            {!readOnly ? (
+              <div className="w-40">
+                <SelectMenu
+                  ariaLabel={`Bypass policy for ${entry.label}`}
+                  value={activeRule.bypass_policy ?? "inherit"}
+                  options={BYPASS_POLICY_OPTIONS}
+                  onChange={(bp) =>
+                    onUpdateRule(entry.ruleType, {
+                      bypass_policy: bp,
+                      bypass_actors: bp === "override" ? (activeRule.bypass_actors ?? []) : [],
+                    })
+                  }
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {enabled && activeRule ? (
+        <div className="ml-6 space-y-2.5">
+          <RuleParamsEditor
+            entry={entry}
+            activeRule={activeRule}
+            readOnly={readOnly}
+            onUpdateParams={onUpdateParams}
+          />
+
+          {activeRule.bypass_policy === "override" ? (
+            <div className="rounded-md border border-border-subtle bg-surface-primary/60 p-3">
+              <div className="mb-2 text-xs font-medium text-text-secondary">
+                Custom bypass actors for {entry.label} (replaces ruleset default)
+              </div>
+              <RulesetBypassEditor
+                scopeType={scopeType}
+                actors={activeRule.bypass_actors ?? []}
+                disabled={readOnly}
+                onChange={(actors) => onUpdateRule(entry.ruleType, { bypass_actors: actors })}
+                testIdPrefix={`rule-bypass-${entry.ruleType}`}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function RulesetEditor({
   api,
   scopeType,
   scopeId,
   scopePath,
   initialRuleset,
+  initialDraft,
   category,
+  defaultBranch = "main",
+  knownRefs = [],
   readOnly = false,
   ruleInsightsHref,
   onSaved,
@@ -81,55 +530,56 @@ export function RulesetEditor({
   onCancel,
 }: RulesetEditorProps) {
   const isEditing = Boolean(initialRuleset);
+  const seed = initialRuleset ?? initialDraft;
   const catalog = catalogForCategory(category);
 
-  const [name, setName] = useState(initialRuleset?.name ?? "");
+  const [name, setName] = useState(seed?.name ?? "");
   const [enforcement, setEnforcement] = useState<RulesetEnforcement>(
-    initialRuleset?.enforcement ?? "active",
+    seed?.enforcement ?? "active",
   );
   const [includeRefs, setIncludeRefs] = useState<string[]>(() => {
     if (category === "push") return [];
-    const existing = initialRuleset?.ref_selector?.include ?? [];
+    const existing = seed?.ref_selector?.include ?? [];
     if (existing.length > 0) {
       return existing.map((p) => formatRefPatternShort(category, p));
     }
     return category === "tag" ? ["v*"] : ["~DEFAULT_BRANCH"];
   });
   const [excludeRefs, setExcludeRefs] = useState<string[]>(() =>
-    (initialRuleset?.ref_selector?.exclude ?? []).map((p) => formatRefPatternShort(category, p)),
+    (seed?.ref_selector?.exclude ?? []).map((p) => formatRefPatternShort(category, p)),
   );
   const [newIncludeRef, setNewIncludeRef] = useState("");
   const [newExcludeRef, setNewExcludeRef] = useState("");
 
   // Org repository targeting
   const [repoMatchAll, setRepoMatchAll] = useState<boolean>(
-    initialRuleset?.repo_selector?.match_all ?? true,
+    seed?.repo_selector?.match_all ?? true,
   );
   const [repoIncludePaths, setRepoIncludePaths] = useState<string>(
-    (initialRuleset?.repo_selector?.include_paths ?? []).join(", "),
+    (seed?.repo_selector?.include_paths ?? []).join(", "),
   );
   const [repoExcludePaths, setRepoExcludePaths] = useState<string>(
-    (initialRuleset?.repo_selector?.exclude_paths ?? []).join(", "),
+    (seed?.repo_selector?.exclude_paths ?? []).join(", "),
   );
   const [repoExplicitIds, setRepoExplicitIds] = useState<string>(
-    (initialRuleset?.repo_selector?.repo_ids ?? []).join(", "),
+    (seed?.repo_selector?.repo_ids ?? []).join(", "),
   );
   const [repoPropertiesRaw, setRepoPropertiesRaw] = useState<string>(() =>
-    (initialRuleset?.repo_selector?.properties ?? [])
+    (seed?.repo_selector?.properties ?? [])
       .map((p) => `${p.name}=${p.values.join("|")}`)
       .join(", "),
   );
 
   // Bypass list & per-rule state
   const [defaultBypassActors, setDefaultBypassActors] = useState<BypassActor[]>(
-    initialRuleset?.default_bypass_actors ?? [],
+    seed?.default_bypass_actors ?? [],
   );
   const [requireBypassReason, setRequireBypassReason] = useState<boolean>(
-    initialRuleset?.require_bypass_reason ?? true,
+    seed?.require_bypass_reason ?? true,
   );
   const [rulesByType, setRulesByType] = useState<Record<string, GateRulesetRule>>(() => {
     const map: Record<string, GateRulesetRule> = {};
-    for (const r of initialRuleset?.rules ?? []) {
+    for (const r of seed?.rules ?? []) {
       map[r.rule_type] = {
         ...r,
         bypass_policy: r.bypass_policy ?? "inherit",
@@ -154,6 +604,37 @@ export function RulesetEditor({
   const enabledRules = catalog
     .map((c) => rulesByType[c.ruleType])
     .filter((r): r is GateRulesetRule => Boolean(r));
+
+  const matchedKnownRefs = useMemo(
+    () => matchRefPatterns(knownRefs, includeRefs, excludeRefs, defaultBranch, category),
+    [knownRefs, includeRefs, excludeRefs, defaultBranch, category],
+  );
+
+  const bypassOverrideSummary = useMemo(() => {
+    let inheritCount = 0;
+    let overrideCount = 0;
+    let noneCount = 0;
+    for (const rule of enabledRules) {
+      const policy = rule.bypass_policy ?? "inherit";
+      if (policy === "override") overrideCount += 1;
+      else if (policy === "none") noneCount += 1;
+      else inheritCount += 1;
+    }
+    return { inheritCount, overrideCount, noneCount };
+  }, [enabledRules]);
+
+  const refLifecycleEntries = catalog.filter((c) => REF_LIFECYCLE_TYPES.includes(c.ruleType));
+  const prMasterEntry = catalog.find((c) => c.ruleType === "pull_request_approvals");
+  const prSubEntries = catalog.filter((c) => PR_SUB_RULE_TYPES.includes(c.ruleType));
+  const statusHistoryEntries = catalog.filter((c) => STATUS_HISTORY_TYPES.includes(c.ruleType));
+  const namingPushEntries = catalog.filter((c) => NAMING_PUSH_TYPES.includes(c.ruleType));
+
+  const prSectionExpanded =
+    Boolean(rulesByType.pull_request_approvals) ||
+    prSubEntries.some((entry) => Boolean(rulesByType[entry.ruleType]));
+  const hasEnabledNamingPushRules = namingPushEntries.some((entry) =>
+    Boolean(rulesByType[entry.ruleType]),
+  );
 
   const toggleRule = (entry: RuleCatalogEntry) => {
     if (readOnly) return;
@@ -388,667 +869,510 @@ export function RulesetEditor({
 
       {error ? <AlertBanner variant="error">{error}</AlertBanner> : null}
 
-      <Panel
-        title={isEditing ? `Edit ${category} ruleset` : `New ${category} ruleset`}
-        description="Every ruleset change is recorded in the immutable configuration audit log."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {initialRuleset ? (
-              <Badge variant="neutral">policy_version {initialRuleset.policy_version}</Badge>
-            ) : null}
-            <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-              Back to list
-            </Button>
-          </div>
-        }
-      >
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div>
-            <label
-              htmlFor="ruleset-name-input"
-              className="mb-1 block text-xs font-medium text-text-secondary"
-            >
-              Ruleset name
-            </label>
-            <input
-              id="ruleset-name-input"
-              type="text"
-              value={name}
-              disabled={readOnly}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                category === "push"
-                  ? "Org Push Content Guard"
-                  : category === "tag"
-                    ? "Release Tag Protection"
-                    : "Main Branch Protection"
-              }
-              className="w-full rounded-md border border-border-subtle bg-surface-primary px-3 py-1.5 text-sm text-text-primary focus:border-accent-core focus:outline-none disabled:opacity-60"
-            />
-          </div>
-
-          <div>
-            <span className="mb-1 block text-xs font-medium text-text-secondary">
-              Enforcement status
-            </span>
-            <div
-              className="inline-flex rounded-md border border-border-subtle bg-surface-primary p-0.5"
-              role="group"
-              aria-label="Enforcement status"
-            >
-              {(["active", "evaluate", "disabled"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={readOnly}
-                  onClick={() => void handleEnforcementSelect(mode)}
-                  data-testid={`enforcement-btn-${mode}`}
-                  className={`rounded px-3 py-1 text-xs font-medium capitalize transition-colors ${
-                    enforcement === mode
-                      ? mode === "active"
-                        ? "bg-status-success/20 text-status-success"
-                        : mode === "evaluate"
-                          ? "bg-status-info/20 text-status-info"
-                          : "bg-surface-elevated text-text-primary"
-                      : "text-text-muted hover:text-text-primary"
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Panel>
-
-      {scopeType === "org" ? (
+      {/* Card 1: Name & Enforcement */}
+      <div data-testid="ruleset-card-name-enforcement">
         <Panel
-          title="Target repositories"
-          description="Select which repositories in this organization (and descendant sub-orgs) this ruleset governs."
+          title={isEditing ? `Edit ${category} ruleset` : `New ${category} ruleset`}
+          description="Every ruleset change is recorded in the immutable configuration audit log."
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="neutral" data-testid="ruleset-category-badge">
+                {CATEGORY_LABELS[category]}
+              </Badge>
+              {initialRuleset ? (
+                <Badge variant="neutral">policy_version {initialRuleset.policy_version}</Badge>
+              ) : null}
+              <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+                Back to list
+              </Button>
+            </div>
+          }
         >
-          <div className="space-y-3 text-xs">
-            <label className="inline-flex items-center gap-2 font-medium text-text-primary">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label
+                htmlFor="ruleset-name-input"
+                className="mb-1 block text-xs font-medium text-text-secondary"
+              >
+                Ruleset name
+              </label>
               <input
-                type="checkbox"
-                checked={repoMatchAll}
+                id="ruleset-name-input"
+                type="text"
+                value={name}
                 disabled={readOnly}
-                onChange={(e) => setRepoMatchAll(e.target.checked)}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  category === "push"
+                    ? "Org Push Content Guard"
+                    : category === "tag"
+                      ? "Release Tag Protection"
+                      : "Main Branch Protection"
+                }
+                className="w-full rounded-md border border-border-subtle bg-surface-primary px-3 py-1.5 text-sm text-text-primary focus:border-accent-core focus:outline-none disabled:opacity-60"
               />
-              Target all repositories (~ALL)
-            </label>
-
-            {!repoMatchAll ? (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-text-secondary">
-                    Include repo path globs (relative to org)
-                  </label>
-                  <input
-                    type="text"
-                    value={repoIncludePaths}
-                    disabled={readOnly}
-                    onChange={(e) => setRepoIncludePaths(e.target.value)}
-                    placeholder="eng/payments, platform/*"
-                    className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-text-secondary">
-                    Explicit repository IDs
-                  </label>
-                  <input
-                    type="text"
-                    value={repoExplicitIds}
-                    disabled={readOnly}
-                    onChange={(e) => setRepoExplicitIds(e.target.value)}
-                    placeholder="acme/payments, acme/ledger"
-                    className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="mb-1 block text-text-secondary">
-                    Governed custom properties (key=val1|val2)
-                  </label>
-                  <input
-                    type="text"
-                    value={repoPropertiesRaw}
-                    disabled={readOnly}
-                    onChange={(e) => setRepoPropertiesRaw(e.target.value)}
-                    placeholder="tier=production, compliance=soc2|hipaa"
-                    className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
-                  />
-                </div>
-              </div>
-            ) : null}
+            </div>
 
             <div>
-              <label className="mb-1 block text-text-secondary">Exclude repo path globs</label>
-              <input
-                type="text"
-                value={repoExcludePaths}
-                disabled={readOnly}
-                onChange={(e) => setRepoExcludePaths(e.target.value)}
-                placeholder="sandbox/*"
-                className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
-              />
+              <span className="mb-1 block text-xs font-medium text-text-secondary">
+                Enforcement status
+              </span>
+              <div
+                className="inline-flex rounded-md border border-border-subtle bg-surface-primary p-0.5"
+                role="group"
+                aria-label="Enforcement status"
+              >
+                {(["active", "evaluate", "disabled"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => void handleEnforcementSelect(mode)}
+                    data-testid={`enforcement-btn-${mode}`}
+                    className={`rounded px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                      enforcement === mode
+                        ? mode === "active"
+                          ? "bg-status-success/20 text-status-success"
+                          : mode === "evaluate"
+                            ? "bg-status-info/20 text-status-info"
+                            : "bg-surface-elevated text-text-primary"
+                        : "text-text-muted hover:text-text-primary"
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </Panel>
+      </div>
+
+      {/* Card 2: Bypass List */}
+      <div data-testid="ruleset-card-bypass">
+        <Panel
+          title="Bypass list"
+          description="Actors allowed to bypass rules configured to inherit default (Always or Pull request only). Individual rules can override or disallow bypasses."
+          actions={
+            !readOnly ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={enabledRules.length === 0}
+                onClick={() => setApplyAllOpen(true)}
+                data-testid="apply-to-all-rules-btn"
+              >
+                Apply to all rules…
+              </Button>
+            ) : null
+          }
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label className="inline-flex items-center gap-2 text-text-secondary">
+                <input
+                  type="checkbox"
+                  checked={requireBypassReason}
+                  disabled={readOnly}
+                  onChange={(e) => setRequireBypassReason(e.target.checked)}
+                />
+                Require written bypass justification (recorded in Rule Insights)
+              </label>
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted"
+                data-testid="bypass-override-summary"
+              >
+                <span>Per-rule bypasses:</span>
+                <Badge variant="neutral">{bypassOverrideSummary.inheritCount} inherit</Badge>
+                <Badge variant="neutral">{bypassOverrideSummary.overrideCount} override</Badge>
+                <Badge variant="neutral">{bypassOverrideSummary.noneCount} no bypass</Badge>
+              </div>
+            </div>
+
+            <RulesetBypassEditor
+              scopeType={scopeType}
+              actors={defaultBypassActors}
+              disabled={readOnly}
+              onChange={setDefaultBypassActors}
+              testIdPrefix="default-bypass-editor"
+            />
+          </div>
+        </Panel>
+      </div>
+
+      {/* Org scope: Target Repositories */}
+      {scopeType === "org" ? (
+        <div data-testid="ruleset-card-target-repos">
+          <Panel
+            title="Target repositories"
+            description="Select which repositories in this organization (and descendant sub-orgs) this ruleset governs."
+          >
+            <div className="space-y-3 text-xs">
+              <label className="inline-flex items-center gap-2 font-medium text-text-primary">
+                <input
+                  type="checkbox"
+                  checked={repoMatchAll}
+                  disabled={readOnly}
+                  onChange={(e) => setRepoMatchAll(e.target.checked)}
+                />
+                Target all repositories (~ALL)
+              </label>
+
+              {!repoMatchAll ? (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-text-secondary">
+                      Include repo path globs (relative to org)
+                    </label>
+                    <input
+                      type="text"
+                      value={repoIncludePaths}
+                      disabled={readOnly}
+                      onChange={(e) => setRepoIncludePaths(e.target.value)}
+                      placeholder="eng/payments, platform/*"
+                      className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-text-secondary">
+                      Explicit repository IDs
+                    </label>
+                    <input
+                      type="text"
+                      value={repoExplicitIds}
+                      disabled={readOnly}
+                      onChange={(e) => setRepoExplicitIds(e.target.value)}
+                      placeholder="acme/payments, acme/ledger"
+                      className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="mb-1 block text-text-secondary">
+                      Governed custom properties (key=val1|val2)
+                    </label>
+                    <input
+                      type="text"
+                      value={repoPropertiesRaw}
+                      disabled={readOnly}
+                      onChange={(e) => setRepoPropertiesRaw(e.target.value)}
+                      placeholder="tier=production, compliance=soc2|hipaa"
+                      className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <label className="mb-1 block text-text-secondary">Exclude repo path globs</label>
+                <input
+                  type="text"
+                  value={repoExcludePaths}
+                  disabled={readOnly}
+                  onChange={(e) => setRepoExcludePaths(e.target.value)}
+                  placeholder="sandbox/*"
+                  className="w-full rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1.5 font-mono text-xs text-text-primary"
+                />
+              </div>
+            </div>
+          </Panel>
+        </div>
       ) : null}
 
-      {category !== "push" ? (
-        <Panel
-          title={category === "tag" ? "Target tags" : "Target branches"}
-          description="`*` matches within one folder; `**` matches across folders. Short forms normalize to full refs on save."
-          actions={<Badge variant="neutral">wildmatch</Badge>}
-        >
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-xs">
-            <div className="space-y-2">
-              <div className="font-medium text-text-secondary">Include patterns</div>
-              <div className="flex flex-wrap gap-1.5" data-testid="include-ref-chips">
-                {includeRefs.map((pat) => (
-                  <span
-                    key={pat}
-                    className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 font-mono"
-                  >
-                    {pat}
-                    {!readOnly ? (
-                      <button
-                        type="button"
-                        onClick={() => setIncludeRefs(includeRefs.filter((x) => x !== pat))}
-                        aria-label={`Remove include pattern ${pat}`}
-                        className="text-text-muted hover:text-text-primary"
+      {/* Card 3: Target Branches / Tags */}
+      <div data-testid="ruleset-card-targets">
+        {category !== "push" ? (
+          <Panel
+            title={category === "tag" ? "Target tags" : "Target branches"}
+            description="`*` matches within one folder; `**` matches across folders. Short forms normalize to full refs on save."
+            actions={<Badge variant="neutral">wildmatch</Badge>}
+          >
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <div className="font-medium text-text-secondary">Include patterns</div>
+                  <div className="flex flex-wrap gap-1.5" data-testid="include-ref-chips">
+                    {includeRefs.map((pat) => (
+                      <span
+                        key={pat}
+                        className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 font-mono"
                       >
-                        ×
-                      </button>
-                    ) : null}
-                  </span>
-                ))}
-              </div>
-              {!readOnly ? (
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newIncludeRef}
-                    onChange={(e) => setNewIncludeRef(e.target.value)}
-                    placeholder={category === "tag" ? "v*, release/*" : "release/*, ~DEFAULT_BRANCH"}
-                    aria-label="Add include ref pattern"
-                    className="flex-1 rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1 font-mono text-xs text-text-primary"
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => addRefChip("include")}
-                  >
-                    Add
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-medium text-text-secondary">Exclude patterns</div>
-              <div className="flex flex-wrap gap-1.5">
-                {excludeRefs.map((pat) => (
-                  <span
-                    key={pat}
-                    className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 font-mono"
-                  >
-                    {pat}
-                    {!readOnly ? (
-                      <button
-                        type="button"
-                        onClick={() => setExcludeRefs(excludeRefs.filter((x) => x !== pat))}
-                        aria-label={`Remove exclude pattern ${pat}`}
-                        className="text-text-muted hover:text-text-primary"
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </span>
-                ))}
-              </div>
-              {!readOnly ? (
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newExcludeRef}
-                    onChange={(e) => setNewExcludeRef(e.target.value)}
-                    placeholder={category === "tag" ? "v*-rc*" : "experimental/*"}
-                    aria-label="Add exclude ref pattern"
-                    className="flex-1 rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1 font-mono text-xs text-text-primary"
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => addRefChip("exclude")}
-                  >
-                    Add
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </Panel>
-      ) : (
-        <AlertBanner variant="info">
-          Push rulesets apply to <strong>all refs</strong> of targeted repositories and inspect
-          every new object entering the repository.
-        </AlertBanner>
-      )}
-
-      <Panel
-        title="Default bypass list"
-        description="Used by rules configured to Inherit default. Individual rules can override or disable bypasses."
-        actions={
-          !readOnly ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={enabledRules.length === 0}
-              onClick={() => setApplyAllOpen(true)}
-              data-testid="apply-to-all-rules-btn"
-            >
-              Apply to all rules…
-            </Button>
-          ) : null
-        }
-      >
-        <div className="space-y-3">
-          <label className="inline-flex items-center gap-2 text-xs text-text-secondary">
-            <input
-              type="checkbox"
-              checked={requireBypassReason}
-              disabled={readOnly}
-              onChange={(e) => setRequireBypassReason(e.target.checked)}
-            />
-            Require written bypass justification (recorded in Rule Insights)
-          </label>
-          <RulesetBypassEditor
-            scopeType={scopeType}
-            actors={defaultBypassActors}
-            disabled={readOnly}
-            onChange={setDefaultBypassActors}
-            testIdPrefix="default-bypass-editor"
-          />
-        </div>
-      </Panel>
-
-      <Panel
-        title="Rules"
-        description="Enable rules individually. Each rule has its own bypass policy (inherit, override, or none)."
-      >
-        <div className="divide-y divide-border-subtle">
-          {catalog.map((entry) => {
-            const activeRule = rulesByType[entry.ruleType];
-            const enabled = Boolean(activeRule);
-            return (
-              <div
-                key={entry.ruleType}
-                className="space-y-3 py-3 first:pt-0 last:pb-0"
-                data-testid={`rule-row-${entry.ruleType}`}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <label className="flex items-start gap-2.5 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      disabled={readOnly}
-                      onChange={() => toggleRule(entry)}
-                      className="mt-1"
-                      aria-label={entry.label}
-                    />
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-text-primary">{entry.label}</span>
-                        {entry.enforcedOnPush ? (
-                          <Badge
-                            variant="gate"
-                            title="Stravin Core checks this rule on every push, merge, and web edit."
+                        {pat}
+                        {!readOnly ? (
+                          <button
+                            type="button"
+                            onClick={() => setIncludeRefs(includeRefs.filter((x) => x !== pat))}
+                            aria-label={`Remove include pattern ${pat}`}
+                            className="text-text-muted hover:text-text-primary"
                           >
-                            Enforced on push
-                          </Badge>
+                            ×
+                          </button>
                         ) : null}
-                        {entry.highRisk ? <Badge variant="danger">High risk</Badge> : null}
-                      </div>
-                      <p className="text-xs text-text-muted">{entry.description}</p>
-                    </div>
-                  </label>
-
-                  {enabled && activeRule ? (
-                    <div className="flex items-center gap-2">
-                      <Badge variant="neutral">{summarizeRuleBypass(activeRule)}</Badge>
-                      {!readOnly ? (
-                        <div className="w-40">
-                          <SelectMenu
-                            ariaLabel={`Bypass policy for ${entry.label}`}
-                            value={activeRule.bypass_policy ?? "inherit"}
-                            options={BYPASS_POLICY_OPTIONS}
-                            onChange={(bp) =>
-                              updateRule(entry.ruleType, {
-                                bypass_policy: bp,
-                                bypass_actors:
-                                  bp === "override" ? (activeRule.bypass_actors ?? []) : [],
-                              })
-                            }
-                          />
-                        </div>
-                      ) : null}
+                      </span>
+                    ))}
+                  </div>
+                  {!readOnly ? (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newIncludeRef}
+                        onChange={(e) => setNewIncludeRef(e.target.value)}
+                        placeholder={
+                          category === "tag" ? "v*, release/*" : "release/*, ~DEFAULT_BRANCH"
+                        }
+                        aria-label="Add include ref pattern"
+                        className="flex-1 rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1 font-mono text-xs text-text-primary"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => addRefChip("include")}
+                      >
+                        Add
+                      </Button>
                     </div>
                   ) : null}
                 </div>
 
-                {enabled && activeRule ? (
-                  <div className="ml-6 space-y-3">
-                    {entry.ruleType === "pull_request_approvals" ? (
-                      <div className="grid grid-cols-1 gap-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs sm:grid-cols-3">
-                        <div>
-                          <label className="mb-1 block text-text-secondary">Min approvals</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={20}
-                            disabled={readOnly}
-                            value={Number(activeRule.params.min_approvals ?? 1)}
-                            onChange={(e) =>
-                              updateRuleParams(entry.ruleType, {
-                                min_approvals: Math.max(0, Number(e.target.value) || 0),
-                              })
-                            }
-                            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1"
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-text-secondary">Min role</label>
-                          <SelectMenu
-                            ariaLabel="Minimum approver role"
-                            value={String(activeRule.params.min_role ?? "write")}
-                            options={MIN_ROLE_OPTIONS}
-                            onChange={(v) => updateRuleParams(entry.ruleType, { min_role: v })}
-                          />
-                        </div>
-                        <div className="flex flex-col justify-center gap-1.5">
-                          <label className="inline-flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              disabled={readOnly}
-                              checked={Boolean(activeRule.params.dismiss_stale_reviews_on_push)}
-                              onChange={(e) =>
-                                updateRuleParams(entry.ruleType, {
-                                  dismiss_stale_reviews_on_push: e.target.checked,
-                                })
-                              }
-                            />
-                            Dismiss stale on push
-                          </label>
-                          <label className="inline-flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              disabled={readOnly}
-                              checked={Boolean(activeRule.params.require_last_push_approval)}
-                              onChange={(e) =>
-                                updateRuleParams(entry.ruleType, {
-                                  require_last_push_approval: e.target.checked,
-                                })
-                              }
-                            />
-                            Require last-push approval
-                          </label>
-                          <label className="inline-flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              disabled={readOnly}
-                              checked={Boolean(activeRule.params.distinct_from_codeowners)}
-                              onChange={(e) =>
-                                updateRuleParams(entry.ruleType, {
-                                  distinct_from_codeowners: e.target.checked,
-                                })
-                              }
-                            />
-                            Distinct from CODEOWNERS
-                          </label>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "code_owners_review" ? (
-                      <div className="grid grid-cols-1 gap-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-text-secondary">
-                            Min approvals per owner group
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10}
-                            disabled={readOnly}
-                            value={Number(activeRule.params.min_approvals_per_owner_group ?? 1)}
-                            onChange={(e) =>
-                              updateRuleParams(entry.ruleType, {
-                                min_approvals_per_owner_group: Math.max(
-                                  1,
-                                  Number(e.target.value) || 1,
-                                ),
-                              })
-                            }
-                            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1"
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-text-secondary">Min role</label>
-                          <SelectMenu
-                            ariaLabel="Minimum CODEOWNERS role"
-                            value={String(activeRule.params.min_role ?? "write")}
-                            options={MIN_ROLE_OPTIONS}
-                            onChange={(v) => updateRuleParams(entry.ruleType, { min_role: v })}
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "allowed_merge_methods" ? (
-                      <div className="flex flex-wrap gap-3 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        {MERGE_METHODS.map((method) => {
-                          const current = Array.isArray(activeRule.params.methods)
-                            ? (activeRule.params.methods as string[])
-                            : [];
-                          const checked = current.includes(method);
-                          return (
-                            <label key={method} className="inline-flex items-center gap-1.5">
-                              <input
-                                type="checkbox"
-                                disabled={readOnly}
-                                checked={checked}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...current, method]
-                                    : current.filter((m) => m !== method);
-                                  updateRuleParams(entry.ruleType, { methods: next });
-                                }}
-                              />
-                              <span className="font-mono">{method}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "required_status_checks" ? (
-                      <div className="space-y-2 rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="inline-flex items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            disabled={readOnly}
-                            checked={Boolean(activeRule.params.require_branch_up_to_date)}
-                            onChange={(e) =>
-                              updateRuleParams(entry.ruleType, {
-                                require_branch_up_to_date: e.target.checked,
-                              })
-                            }
-                          />
-                          Require branch to be up to date before merging
-                        </label>
-                        <div>
-                          <label className="mb-1 block text-text-secondary">
-                            Required check names (comma-separated)
-                          </label>
-                          <input
-                            type="text"
-                            disabled={readOnly}
-                            value={
-                              Array.isArray(activeRule.params.checks)
-                                ? (activeRule.params.checks as Array<{ check_name: string }>)
-                                    .map((c) => c.check_name)
-                                    .join(", ")
-                                : ""
-                            }
-                            onChange={(e) => {
-                              const checks = splitLinesOrCommas(e.target.value).map((name) => ({
-                                check_name: name,
-                                allow_skipped: true,
-                                allow_neutral: true,
-                              }));
-                              updateRuleParams(entry.ruleType, { checks });
-                            }}
-                            placeholder="ci/build, security-scan"
-                            className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {(entry.ruleType === "commit_message_pattern" ||
-                      entry.ruleType === "branch_name_pattern" ||
-                      entry.ruleType === "tag_name_pattern") ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="mb-1 block text-text-secondary">Regex pattern</label>
-                        <input
-                          type="text"
-                          disabled={readOnly}
-                          value={String(activeRule.params.pattern ?? "")}
-                          onChange={(e) =>
-                            updateRuleParams(entry.ruleType, { pattern: e.target.value })
-                          }
-                          placeholder="^v[0-9]+\\.[0-9]+\\.[0-9]+$"
-                          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
-                        />
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "file_path_restriction" ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="mb-1 block text-text-secondary">
-                          Restricted path patterns (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          disabled={readOnly}
-                          value={
-                            Array.isArray(activeRule.params.patterns)
-                              ? (activeRule.params.patterns as string[]).join(", ")
-                              : ""
-                          }
-                          onChange={(e) =>
-                            updateRuleParams(entry.ruleType, {
-                              patterns: splitLinesOrCommas(e.target.value),
-                            })
-                          }
-                          placeholder="secrets/**, .env*"
-                          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
-                        />
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "file_extension_restriction" ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="mb-1 block text-text-secondary">
-                          Restricted extensions (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          disabled={readOnly}
-                          value={
-                            Array.isArray(activeRule.params.extensions)
-                              ? (activeRule.params.extensions as string[]).join(", ")
-                              : ""
-                          }
-                          onChange={(e) =>
-                            updateRuleParams(entry.ruleType, {
-                              extensions: splitLinesOrCommas(e.target.value),
-                            })
-                          }
-                          placeholder=".pem, .key, .exe"
-                          className="w-full rounded border border-border-subtle bg-surface-primary px-2 py-1 font-mono"
-                        />
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "max_file_path_length" ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="mb-1 block text-text-secondary">
-                          Maximum path length (chars)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          disabled={readOnly}
-                          value={Number(activeRule.params.max_path_length ?? 256)}
-                          onChange={(e) =>
-                            updateRuleParams(entry.ruleType, {
-                              max_path_length: Math.max(1, Number(e.target.value) || 256),
-                            })
-                          }
-                          className="w-40 rounded border border-border-subtle bg-surface-primary px-2 py-1"
-                        />
-                      </div>
-                    ) : null}
-
-                    {entry.ruleType === "max_file_size" ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3 text-xs">
-                        <label className="mb-1 block text-text-secondary">
-                          Maximum file size (bytes)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          disabled={readOnly}
-                          value={Number(activeRule.params.max_file_size_bytes ?? 10485760)}
-                          onChange={(e) =>
-                            updateRuleParams(entry.ruleType, {
-                              max_file_size_bytes: Math.max(1, Number(e.target.value) || 10485760),
-                            })
-                          }
-                          className="w-48 rounded border border-border-subtle bg-surface-primary px-2 py-1"
-                        />
-                      </div>
-                    ) : null}
-
-                    {activeRule.bypass_policy === "override" ? (
-                      <div className="rounded-md border border-border-subtle bg-surface-primary/60 p-3">
-                        <div className="mb-2 text-xs font-medium text-text-secondary">
-                          Custom bypass actors for {entry.label} (replaces ruleset default)
-                        </div>
-                        <RulesetBypassEditor
-                          scopeType={scopeType}
-                          actors={activeRule.bypass_actors ?? []}
-                          disabled={readOnly}
-                          onChange={(actors) =>
-                            updateRule(entry.ruleType, { bypass_actors: actors })
-                          }
-                          testIdPrefix={`rule-bypass-${entry.ruleType}`}
-                        />
-                      </div>
-                    ) : null}
+                <div className="space-y-2">
+                  <div className="font-medium text-text-secondary">Exclude patterns</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {excludeRefs.map((pat) => (
+                      <span
+                        key={pat}
+                        className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 font-mono"
+                      >
+                        {pat}
+                        {!readOnly ? (
+                          <button
+                            type="button"
+                            onClick={() => setExcludeRefs(excludeRefs.filter((x) => x !== pat))}
+                            aria-label={`Remove exclude pattern ${pat}`}
+                            className="text-text-muted hover:text-text-primary"
+                          >
+                            ×
+                          </button>
+                        ) : null}
+                      </span>
+                    ))}
                   </div>
-                ) : null}
+                  {!readOnly ? (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newExcludeRef}
+                        onChange={(e) => setNewExcludeRef(e.target.value)}
+                        placeholder={category === "tag" ? "v*-rc*" : "experimental/*"}
+                        aria-label="Add exclude ref pattern"
+                        className="flex-1 rounded-md border border-border-subtle bg-surface-primary px-2.5 py-1 font-mono text-xs text-text-primary"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => addRefChip("exclude")}
+                      >
+                        Add
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      </Panel>
+
+              {knownRefs.length > 0 ? (
+                <div
+                  className="rounded-md border border-border-subtle bg-surface-elevated/30 p-3"
+                  data-testid="matched-refs-preview"
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="font-medium text-text-secondary">
+                      Live matched {category === "tag" ? "tags" : "branches"} preview
+                    </span>
+                    <Badge variant="neutral">
+                      {matchedKnownRefs.length} matched
+                    </Badge>
+                  </div>
+                  {matchedKnownRefs.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {matchedKnownRefs.slice(0, 12).map((refName) => (
+                        <span
+                          key={refName}
+                          className="rounded border border-border-subtle bg-surface-primary px-2 py-0.5 font-mono text-[11px] text-text-primary"
+                        >
+                          {refName}
+                        </span>
+                      ))}
+                      {matchedKnownRefs.length > 12 ? (
+                        <span className="text-[11px] text-text-muted">
+                          +{matchedKnownRefs.length - 12} more
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-text-muted">
+                      No known {category === "tag" ? "tags" : "branches"} match the current
+                      include/exclude patterns.
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </Panel>
+        ) : (
+          <Panel
+            title="Target refs"
+            description="Push rulesets inspect every new object entering targeted repositories."
+            actions={<Badge variant="neutral">All refs</Badge>}
+          >
+            <AlertBanner variant="info">
+              Push rulesets apply to <strong>all refs</strong> of targeted repositories and inspect
+              every new object entering the repository.
+            </AlertBanner>
+          </Panel>
+        )}
+      </div>
+
+      {/* Card 4: Grouped Rules */}
+      <div data-testid="ruleset-card-rules">
+        <Panel
+          title="Rules"
+          description="Enable rules by category. Each rule has its own bypass policy (inherit, override, or none)."
+          actions={<Badge variant="neutral">{enabledRules.length} enabled</Badge>}
+        >
+          <div className="space-y-5">
+            {refLifecycleEntries.length > 0 ? (
+              <section className="space-y-2" data-testid="rule-group-ref-lifecycle">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  Ref Lifecycle
+                </h3>
+                <div className="divide-y divide-border-subtle rounded-md border border-border-subtle px-3.5 py-2">
+                  {refLifecycleEntries.map((entry) => (
+                    <RuleRow
+                      key={entry.ruleType}
+                      entry={entry}
+                      activeRule={rulesByType[entry.ruleType]}
+                      readOnly={readOnly}
+                      scopeType={scopeType}
+                      onToggle={toggleRule}
+                      onUpdateRule={updateRule}
+                      onUpdateParams={updateRuleParams}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {prMasterEntry ? (
+              <section className="space-y-2" data-testid="rule-group-pr-review">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  Pull Request &amp; Review
+                </h3>
+                <div className="rounded-md border border-border-subtle px-3.5 py-2.5">
+                  <RuleRow
+                    entry={prMasterEntry}
+                    activeRule={rulesByType[prMasterEntry.ruleType]}
+                    readOnly={readOnly}
+                    scopeType={scopeType}
+                    onToggle={toggleRule}
+                    onUpdateRule={updateRule}
+                    onUpdateParams={updateRuleParams}
+                  />
+                  {prSectionExpanded ? (
+                    <div
+                      className="mt-3 ml-6 divide-y divide-border-subtle border-l-2 border-border-subtle pl-4"
+                      data-testid="pr-review-nested-rules"
+                    >
+                      {prSubEntries.map((entry) => (
+                        <RuleRow
+                          key={entry.ruleType}
+                          entry={entry}
+                          activeRule={rulesByType[entry.ruleType]}
+                          readOnly={readOnly}
+                          scopeType={scopeType}
+                          onToggle={toggleRule}
+                          onUpdateRule={updateRule}
+                          onUpdateParams={updateRuleParams}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            {statusHistoryEntries.length > 0 ? (
+              <section className="space-y-2" data-testid="rule-group-status-history">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  Status Checks &amp; History
+                </h3>
+                <div className="divide-y divide-border-subtle rounded-md border border-border-subtle px-3.5 py-2">
+                  {statusHistoryEntries.map((entry) => (
+                    <RuleRow
+                      key={entry.ruleType}
+                      entry={entry}
+                      activeRule={rulesByType[entry.ruleType]}
+                      readOnly={readOnly}
+                      scopeType={scopeType}
+                      onToggle={toggleRule}
+                      onUpdateRule={updateRule}
+                      onUpdateParams={updateRuleParams}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {namingPushEntries.length > 0 ? (
+              category === "push" ? (
+                <section className="space-y-2" data-testid="rule-group-naming-push">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                    Push Content Guardrails
+                  </h3>
+                  <div className="divide-y divide-border-subtle rounded-md border border-border-subtle px-3.5 py-2">
+                    {namingPushEntries.map((entry) => (
+                      <RuleRow
+                        key={entry.ruleType}
+                        entry={entry}
+                        activeRule={rulesByType[entry.ruleType]}
+                        readOnly={readOnly}
+                        scopeType={scopeType}
+                        onToggle={toggleRule}
+                        onUpdateRule={updateRule}
+                        onUpdateParams={updateRuleParams}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ) : (
+                <details
+                  className="rounded-md border border-border-subtle"
+                  open={hasEnabledNamingPushRules}
+                  data-testid="rule-group-naming-push"
+                >
+                  <summary className="cursor-pointer select-none px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-text-muted hover:text-text-primary">
+                    Naming &amp; Metadata Patterns
+                  </summary>
+                  <div className="divide-y divide-border-subtle border-t border-border-subtle px-3.5 py-2">
+                    {namingPushEntries.map((entry) => (
+                      <RuleRow
+                        key={entry.ruleType}
+                        entry={entry}
+                        activeRule={rulesByType[entry.ruleType]}
+                        readOnly={readOnly}
+                        scopeType={scopeType}
+                        onToggle={toggleRule}
+                        onUpdateRule={updateRule}
+                        onUpdateParams={updateRuleParams}
+                      />
+                    ))}
+                  </div>
+                </details>
+              )
+            ) : null}
+          </div>
+        </Panel>
+      </div>
 
       {!readOnly ? (
         <div className="flex flex-wrap items-center justify-between gap-2">

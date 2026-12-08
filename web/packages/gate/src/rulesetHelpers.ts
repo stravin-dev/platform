@@ -2,6 +2,7 @@ import type {
   BypassActor,
   BypassActorType,
   BypassMode,
+  CreateRulesetInput,
   GateRuleType,
   GateRuleset,
   GateRulesetRule,
@@ -214,6 +215,14 @@ export const TAG_RULE_CATALOG: readonly RuleCatalogEntry[] = [
     defaultParams: {},
   },
   {
+    ruleType: "non_fast_forward",
+    label: "Block force pushes",
+    description: "Prevent force-updating matching tags.",
+    enforcedOnPush: true,
+    highRisk: true,
+    defaultParams: {},
+  },
+  {
     ruleType: "required_signatures",
     label: "Require signed tags",
     description: "Require verified GPG/SSH signatures on matching tags.",
@@ -411,4 +420,176 @@ export function summarizeRuleBypass(rule: GateRulesetRule): string {
     return `Custom: ${first.actor_ref} · ${modeLabel}${suffix}`;
   }
   return "Inherits default";
+}
+
+export interface RulesetPreset {
+  id: "protect-default-branch" | "protect-release-tags" | "push-content-guardrails";
+  label: string;
+  description: string;
+  category: RulesetCategory;
+  draft: Partial<CreateRulesetInput>;
+}
+
+export const RULESET_PRESETS: readonly RulesetPreset[] = [
+  {
+    id: "protect-default-branch",
+    label: "Protect default branch",
+    description: "Block deletion & force pushes, require PR approvals, CODEOWNERS, and status checks.",
+    category: "branch",
+    draft: {
+      name: "Protect default branch",
+      target_category: "branch",
+      enforcement: "active",
+      ref_selector: { include: ["~DEFAULT_BRANCH"], exclude: [] },
+      rules: [
+        { rule_type: "deletion", params: {}, bypass_policy: "none", bypass_actors: [] },
+        { rule_type: "non_fast_forward", params: {}, bypass_policy: "none", bypass_actors: [] },
+        {
+          rule_type: "pull_request_approvals",
+          params: {
+            min_approvals: 1,
+            min_role: "write",
+            eligible_principal_kinds: ["human"],
+            dismiss_stale_reviews_on_push: true,
+            require_last_push_approval: false,
+            block_on_changes_requested: true,
+          },
+          bypass_policy: "inherit",
+          bypass_actors: [],
+        },
+        {
+          rule_type: "code_owners_review",
+          params: {
+            min_approvals_per_owner_group: 1,
+            min_role: "write",
+            eligible_principal_kinds: ["human"],
+            protect_codeowners_file: true,
+            fail_on_parse_error: true,
+          },
+          bypass_policy: "inherit",
+          bypass_actors: [],
+        },
+        {
+          rule_type: "required_status_checks",
+          params: { require_branch_up_to_date: false, checks: [] },
+          bypass_policy: "inherit",
+          bypass_actors: [],
+        },
+      ],
+    },
+  },
+  {
+    id: "protect-release-tags",
+    label: "Protect release tags (v*)",
+    description: "Make v* release tags immutable against deletion, updates, and force pushes.",
+    category: "tag",
+    draft: {
+      name: "Protect release tags",
+      target_category: "tag",
+      enforcement: "active",
+      ref_selector: { include: ["v*"], exclude: [] },
+      rules: [
+        { rule_type: "deletion", params: {}, bypass_policy: "none", bypass_actors: [] },
+        { rule_type: "non_fast_forward", params: {}, bypass_policy: "none", bypass_actors: [] },
+        { rule_type: "update", params: {}, bypass_policy: "inherit", bypass_actors: [] },
+      ],
+    },
+  },
+  {
+    id: "push-content-guardrails",
+    label: "Push content guardrails",
+    description: "Guard all refs against forbidden extensions and oversized blobs on push.",
+    category: "push",
+    draft: {
+      name: "Push content guardrails",
+      target_category: "push",
+      enforcement: "active",
+      rules: [
+        {
+          rule_type: "file_extension_restriction",
+          params: { extensions: [".pem", ".key"], exceptions: [] },
+          bypass_policy: "inherit",
+          bypass_actors: [],
+        },
+        {
+          rule_type: "max_file_size",
+          params: { max_file_size_bytes: 10485760 },
+          bypass_policy: "inherit",
+          bypass_actors: [],
+        },
+      ],
+    },
+  },
+];
+
+function wildmatchToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        out += ".*";
+        i += 1;
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+function refMatchesPattern(
+  shortRef: string,
+  pattern: string,
+  defaultBranch: string,
+  category: RulesetCategory,
+): boolean {
+  const shortPat = formatRefPatternShort(category, pattern);
+  if (!shortPat) return false;
+  if (shortPat === "~ALL") return true;
+  if (shortPat === "~DEFAULT_BRANCH") {
+    return category === "branch" && shortRef === formatRefPatternShort("branch", defaultBranch);
+  }
+  return wildmatchToRegExp(shortPat).test(shortRef);
+}
+
+/**
+ * Computes which known refs match the include/exclude selector patterns for live UI preview.
+ */
+export function matchRefPatterns(
+  knownRefs: readonly string[],
+  includePatterns: readonly string[],
+  excludePatterns: readonly string[],
+  defaultBranch: string,
+  category: RulesetCategory,
+): string[] {
+  if (category === "push" || includePatterns.length === 0) return [];
+  const normalizedRefs = knownRefs
+    .filter((ref) => {
+      if (category === "tag") {
+        return ref.startsWith("refs/tags/") || !ref.startsWith("refs/heads/");
+      }
+      return ref.startsWith("refs/heads/") || !ref.startsWith("refs/tags/");
+    })
+    .map((ref) => formatRefPatternShort(category, ref))
+    .filter(Boolean);
+
+  const uniqueRefs = Array.from(new Set(normalizedRefs));
+  return uniqueRefs.filter((ref) => {
+    const included = includePatterns.some((pat) =>
+      refMatchesPattern(ref, pat, defaultBranch, category),
+    );
+    if (!included) return false;
+    const excluded = excludePatterns.some((pat) =>
+      refMatchesPattern(ref, pat, defaultBranch, category),
+    );
+    return !excluded;
+  });
 }

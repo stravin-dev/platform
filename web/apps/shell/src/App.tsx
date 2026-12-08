@@ -1582,6 +1582,7 @@ function ShellLayout() {
               org={effectiveRoute.org}
               repo={effectiveRoute.repo}
               repoId={`${effectiveRoute.org}/${effectiveRoute.repo}`}
+              initialSection={effectiveRoute.settingsSection}
               onNavigate={navigate}
             />
           )}

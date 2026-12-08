@@ -7,7 +7,7 @@ import type {
   StravinApiClient,
 } from "@stravin/ui";
 import { RulesetsManager } from "./RulesetsManager";
-import { normalizeRefPatternForSave } from "./rulesetHelpers";
+import { matchRefPatterns, normalizeRefPatternForSave } from "./rulesetHelpers";
 
 function makeMockApi(overrides: Partial<StravinApiClient> = {}): StravinApiClient {
   return {
@@ -321,5 +321,202 @@ describe("RulesetsManager & Editors (P7.1)", () => {
     fireEvent.click(screen.getByTestId("confirm-activate-ruleset-btn"));
     fireEvent.click(screen.getByTestId("save-ruleset-btn"));
     await waitFor(() => expect(api.updateRuleset).toHaveBeenCalledTimes(1));
+  });
+
+  it("filters own and inherited rulesets with the All | Branch | Tag | Push target filter bar", async () => {
+    const branchRs: GateRuleset = {
+      id: "rs_b",
+      scope_type: "repo",
+      scope_id: "acme/payments",
+      name: "Main Branch Guard",
+      target_category: "branch",
+      enforcement: "active",
+      policy_version: 1,
+      ref_selector: { include: ["~DEFAULT_BRANCH"] },
+      rules: [{ id: "r1", rule_type: "deletion", params: {} }],
+    };
+    const tagRs: GateRuleset = {
+      id: "rs_t",
+      scope_type: "repo",
+      scope_id: "acme/payments",
+      name: "Release Tag Lock",
+      target_category: "tag",
+      enforcement: "active",
+      policy_version: 1,
+      ref_selector: { include: ["refs/tags/v*"] },
+      rules: [{ id: "r2", rule_type: "deletion", params: {} }],
+    };
+    const inheritedPush: GateRuleset = {
+      id: "rs_p",
+      scope_type: "org",
+      scope_id: "org_acme",
+      scope_path: "acme",
+      name: "Org Push Guard",
+      target_category: "push",
+      enforcement: "active",
+      policy_version: 2,
+      rules: [{ id: "r3", rule_type: "max_file_size", params: { max_file_size_bytes: 1000 } }],
+    };
+    const api = makeMockApi({
+      listRulesets: vi.fn().mockResolvedValue({
+        rulesets: [branchRs, tagRs],
+        inherited_rulesets: [inheritedPush],
+      }),
+    });
+
+    render(
+      <RulesetsManager
+        api={api}
+        scopeType="repo"
+        scopeId="acme/payments"
+        defaultBranch="main"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Main Branch Guard")).toBeInTheDocument();
+      expect(screen.getByText("Release Tag Lock")).toBeInTheDocument();
+      expect(screen.getByText("Org Push Guard")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("target-filter-tag"));
+    expect(screen.queryByText("Main Branch Guard")).not.toBeInTheDocument();
+    expect(screen.getByText("Release Tag Lock")).toBeInTheDocument();
+    expect(screen.queryByText("Org Push Guard")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("target-filter-push"));
+    expect(screen.queryByText("Release Tag Lock")).not.toBeInTheDocument();
+    expect(screen.getByText("Org Push Guard")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("target-filter-all"));
+    expect(screen.getByText("Main Branch Guard")).toBeInTheDocument();
+    expect(screen.getByText("Release Tag Lock")).toBeInTheDocument();
+    expect(screen.getByText("Org Push Guard")).toBeInTheDocument();
+  });
+
+  it("pre-populates the 4-card editor from 1-click quick-start presets with live matched-ref preview", async () => {
+    const createRuleset = vi.fn().mockResolvedValue({
+      ruleset: {
+        id: "rs_preset",
+        scope_type: "repo",
+        scope_id: "acme/payments",
+        name: "Protect default branch",
+        target_category: "branch",
+        enforcement: "active",
+        policy_version: 1,
+        ref_selector: { include: ["~DEFAULT_BRANCH"] },
+        rules: [],
+      },
+    });
+    const api = makeMockApi({ createRuleset });
+
+    render(
+      <RulesetsManager
+        api={api}
+        scopeType="repo"
+        scopeId="acme/payments"
+        defaultBranch="main"
+        knownRefs={["main", "develop", "release/1.0", "refs/tags/v1.0.0", "refs/tags/v2.0.0-rc1"]}
+      />,
+    );
+
+    await waitFor(() => expect(api.listRulesets).toHaveBeenCalled());
+
+    // 1. Protect default branch preset
+    fireEvent.click(screen.getByTestId("preset-protect-default-branch"));
+    expect(screen.getByTestId("ruleset-card-name-enforcement")).toBeInTheDocument();
+    expect(screen.getByTestId("ruleset-card-bypass")).toBeInTheDocument();
+    expect(screen.getByTestId("ruleset-card-targets")).toBeInTheDocument();
+    expect(screen.getByTestId("ruleset-card-rules")).toBeInTheDocument();
+    expect(screen.getByTestId("ruleset-category-badge")).toHaveTextContent("Branch");
+    expect(screen.getByLabelText("Ruleset name")).toHaveValue("Protect default branch");
+    expect(screen.getByTestId("include-ref-chips")).toHaveTextContent("~DEFAULT_BRANCH");
+    expect(screen.getByTestId("matched-refs-preview")).toHaveTextContent("1 matched");
+    expect(screen.getByTestId("matched-refs-preview")).toHaveTextContent("main");
+    expect(screen.getByTestId("pr-review-nested-rules")).toBeInTheDocument();
+    expect(screen.getByLabelText("Block deletion")).toBeChecked();
+    expect(screen.getByLabelText("Block force pushes")).toBeChecked();
+    expect(screen.getByLabelText("Pull request approvals")).toBeChecked();
+    expect(screen.getByLabelText("Code owners review")).toBeChecked();
+    expect(screen.getByLabelText("Required status checks")).toBeChecked();
+    expect(screen.getByTestId("bypass-override-summary")).toHaveTextContent("3 inherit");
+    expect(screen.getByTestId("bypass-override-summary")).toHaveTextContent("2 no bypass");
+
+    // Save preset -> calls createRuleset (not updateRuleset)
+    fireEvent.click(screen.getByTestId("save-ruleset-btn"));
+    await waitFor(() => expect(createRuleset).toHaveBeenCalledTimes(1));
+
+    // 2. Protect release tags (v*) preset
+    fireEvent.click(screen.getByTestId("preset-protect-release-tags"));
+    expect(screen.getByTestId("ruleset-category-badge")).toHaveTextContent("Tag");
+    expect(screen.getByTestId("include-ref-chips")).toHaveTextContent("v*");
+    expect(screen.getByTestId("matched-refs-preview")).toHaveTextContent("v1.0.0");
+    expect(screen.getByLabelText("Block tag deletion")).toBeChecked();
+    expect(screen.getByLabelText("Block force pushes")).toBeChecked();
+    expect(screen.getByLabelText("Block tag updates")).toBeChecked();
+    fireEvent.click(screen.getByText("Cancel"));
+
+    // 3. Push content guardrails preset
+    fireEvent.click(screen.getByTestId("preset-push-content-guardrails"));
+    expect(screen.getByTestId("ruleset-category-badge")).toHaveTextContent("Push");
+    expect(screen.getByLabelText("Restrict file extensions")).toBeChecked();
+    expect(screen.getByLabelText("Max file size")).toBeChecked();
+  });
+
+  it("matches refs with wildmatch and exclude precedence", () => {
+    expect(
+      matchRefPatterns(
+        ["main", "release/1.0", "release/2.0", "experimental/wip"],
+        ["~DEFAULT_BRANCH", "release/*"],
+        ["release/2.0"],
+        "main",
+        "branch",
+      ),
+    ).toEqual(["main", "release/1.0"]);
+
+    expect(
+      matchRefPatterns(
+        ["refs/heads/main", "refs/tags/v1.0.0", "refs/tags/v1.0.0-rc1"],
+        ["v*"],
+        ["v*-rc*"],
+        "main",
+        "tag",
+      ),
+    ).toEqual(["v1.0.0"]);
+  });
+
+  it("renders legacy migration banner and calls migrateLegacyRulesets when clicked", async () => {
+    const migrateLegacyRulesets = vi.fn().mockResolvedValue({
+      repo_id: "acme/payments",
+      created: 2,
+      already_migrated: 0,
+      cleared_policies: 2,
+      cleared_tag_rules: 0,
+      rulesets: [],
+    });
+    const onLegacyMigrated = vi.fn();
+    const api = makeMockApi({ migrateLegacyRulesets });
+
+    render(
+      <RulesetsManager
+        api={api}
+        scopeType="repo"
+        scopeId="acme/payments"
+        hasLegacyRules
+        onLegacyMigrated={onLegacyMigrated}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("legacy-migration-banner")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("migrate-legacy-btn"));
+
+    await waitFor(() => {
+      expect(migrateLegacyRulesets).toHaveBeenCalledWith("acme/payments");
+      expect(onLegacyMigrated).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("legacy-migration-banner")).not.toBeInTheDocument();
+      expect(screen.getByTestId("legacy-migration-success")).toHaveTextContent(
+        "Migrated 2 legacy protection rules to Rulesets.",
+      );
+    });
   });
 });

@@ -378,13 +378,16 @@ describe("OrgSettingsPage", () => {
 
     const nav = screen.getByRole("navigation", { name: "Organization settings navigation" });
     expect(within(nav).getByText("Access")).toBeInTheDocument();
-    expect(within(nav).getByText("Rules & Gate")).toBeInTheDocument();
+    expect(within(nav).getByText("Rules")).toBeInTheDocument();
+    expect(within(nav).queryByText("Rules & Gate")).not.toBeInTheDocument();
     expect(within(nav).getByText("Code, planning, and automation")).toBeInTheDocument();
     expect(within(nav).getByText("Security and quality")).toBeInTheDocument();
 
     for (const label of [
       "General",
       "Policies",
+      "Rulesets",
+      "Rule Insights",
       "Organization roles",
       "Repository roles",
       "Member privileges",

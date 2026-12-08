@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ApiError,
   Badge,
   Button,
   EmptyState,
@@ -18,17 +17,14 @@ import {
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
-  type BranchPolicy,
   type OrgMemberView,
   type OrgTeamView,
   type RepoVisibility,
-  type RequiredCheck,
   type SelectMenuOption,
   type SettingsNavSection,
-  type StackMergeMode,
   type UpdateRepositoryInput,
 } from "@stravin/ui";
-import { RulesetsManager } from "@stravin/gate";
+import { RuleInsightsPage, RulesetsManager } from "@stravin/gate";
 import { WebhooksSettingsPanel } from "./Wave4SettingsPanels";
 
 export function normalizeBranchName(name: string): string {
@@ -56,11 +52,6 @@ const COLLAB_ROLE_OPTIONS: readonly SelectMenuOption<
   { value: "admin", label: "Admin" },
 ];
 
-const STACK_MERGE_MODE_OPTIONS: readonly SelectMenuOption<StackMergeMode>[] = [
-  { value: "FULL_STACK_ATOMIC", label: "FULL_STACK_ATOMIC" },
-  { value: "BOTTOM_UP_CASCADE", label: "BOTTOM_UP_CASCADE" },
-];
-
 const WORKFLOW_PERMISSION_OPTIONS: readonly SelectMenuOption<"read-only" | "read-write">[] = [
   { value: "read-only", label: "Read repository contents permission" },
   { value: "read-write", label: "Read and write permissions" },
@@ -70,13 +61,49 @@ export type RepoSettingsSection =
   | "general"
   | "collaborators"
   | "rulesets"
-  | "branches"
-  | "tags"
+  | "rule-insights"
   | "actions"
   | "webhooks"
   | "environments"
   | "deploy-keys"
   | "secrets";
+
+const VALID_REPO_SETTINGS_SECTIONS: ReadonlySet<string> = new Set<RepoSettingsSection>([
+  "general",
+  "collaborators",
+  "rulesets",
+  "rule-insights",
+  "actions",
+  "webhooks",
+  "environments",
+  "deploy-keys",
+  "secrets",
+]);
+
+export function resolveRepoSettingsSection(
+  rawSection?: string | null,
+  pathname?: string,
+  search?: string,
+): { section: RepoSettingsSection; redirectedFrom?: "branches" | "tags" } {
+  let candidate = rawSection?.trim().toLowerCase() ?? "";
+  if (!candidate && search) {
+    const params = new URLSearchParams(search);
+    candidate = params.get("section")?.trim().toLowerCase() ?? "";
+  }
+  if (!candidate && pathname) {
+    const match = pathname.match(/\/settings\/([^/?#]+)\/?$/i);
+    if (match?.[1]) {
+      candidate = decodeURIComponent(match[1]).trim().toLowerCase();
+    }
+  }
+  if (candidate === "branches" || candidate === "tags") {
+    return { section: "rulesets", redirectedFrom: candidate };
+  }
+  if (VALID_REPO_SETTINGS_SECTIONS.has(candidate)) {
+    return { section: candidate as RepoSettingsSection };
+  }
+  return { section: "general" };
+}
 
 interface NavItem {
   id: RepoSettingsSection;
@@ -120,22 +147,11 @@ function IconRuleset() {
   );
 }
 
-function IconBranch() {
+function IconInsights() {
   return (
     <svg className="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <circle cx="4.5" cy="3.5" r="1.5" />
-      <circle cx="4.5" cy="12.5" r="1.5" />
-      <circle cx="11.5" cy="5.5" r="1.5" />
-      <path d="M4.5 5v6M11.5 7c0 2.5-2.5 3-7 3" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function IconTag() {
-  return (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M2.5 8.2V3.5a1 1 0 0 1 1-1h4.7l5.3 5.3a1 1 0 0 1 0 1.4l-4.3 4.3a1 1 0 0 1-1.4 0L2.5 8.2Z" />
-      <circle cx="5.5" cy="5.5" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M2.5 13.5h11" strokeLinecap="round" />
+      <path d="M4.5 11V8M8 11V4.5M11.5 11V6.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -214,26 +230,20 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    id: "rules-and-gate",
-    label: "Rules & Gate",
+    id: "rules",
+    label: "Rules",
     items: [
       {
         id: "rulesets",
         label: "Rulesets",
-        description: "Composable Branch, Tag, and Push rulesets with org inheritance, per-rule bypasses, and Effective rules.",
+        description: "Unified Branch, Tag, and Push rulesets with org inheritance, presets, and Effective rules.",
         icon: <IconRuleset />,
       },
       {
-        id: "branches",
-        label: "Branches",
-        description: "Legacy branch protection compatibility view (migrated to Rules & Gate → Rulesets).",
-        icon: <IconBranch />,
-      },
-      {
-        id: "tags",
-        label: "Tags",
-        description: "Repository tags and tag protection rules.",
-        icon: <IconTag />,
+        id: "rule-insights",
+        label: "Rule Insights",
+        description: "Audit trail, shadow evaluate logs, and bypass history.",
+        icon: <IconInsights />,
       },
     ],
   },
@@ -295,29 +305,11 @@ interface RepoFeaturesState {
   mergeQueue: boolean;
 }
 
-interface BranchPolicyDraft {
-  branchPattern: string;
-  requiredApprovals: number;
-  requireSignedCommits: boolean;
-  requireLinearHistory: boolean;
-  mergeQueueEnabled: boolean;
-  allowTreeOidReuse: boolean;
-  maxBatchSize: number;
-  stackMergeMode: StackMergeMode;
-  requiredChecks: RequiredCheck[];
-}
-
 interface CollaboratorEntry {
   id: string;
   handle: string;
   kind: "user" | "team";
   role: "read" | "triage" | "write" | "maintain" | "admin";
-}
-
-interface TagRuleEntry {
-  id: string;
-  pattern: string;
-  disallowDeletion: boolean;
 }
 
 interface ActionsConfigState {
@@ -353,18 +345,6 @@ interface RepoVariableEntry {
   updatedAt: string;
 }
 
-const DEFAULT_BRANCH_POLICY: BranchPolicyDraft = {
-  branchPattern: "main",
-  requiredApprovals: 1,
-  requireSignedCommits: false,
-  requireLinearHistory: true,
-  mergeQueueEnabled: true,
-  allowTreeOidReuse: true,
-  maxBatchSize: 4,
-  stackMergeMode: "FULL_STACK_ATOMIC",
-  requiredChecks: [{ app_id: "stravin-run", check_name: "ci-test" }],
-};
-
 function parseRepoCoordinates(
   orgProp?: string,
   repoProp?: string,
@@ -391,31 +371,11 @@ function parseRepoCoordinates(
   return { org: orgProp ?? "", repo: repoProp ?? "", repoId: "" };
 }
 
-function branchPoliciesEqual(a: BranchPolicyDraft, b: BranchPolicyDraft): boolean {
-  if (
-    a.branchPattern !== b.branchPattern ||
-    a.requiredApprovals !== b.requiredApprovals ||
-    a.requireSignedCommits !== b.requireSignedCommits ||
-    a.requireLinearHistory !== b.requireLinearHistory ||
-    a.mergeQueueEnabled !== b.mergeQueueEnabled ||
-    a.allowTreeOidReuse !== b.allowTreeOidReuse ||
-    a.maxBatchSize !== b.maxBatchSize ||
-    a.stackMergeMode !== b.stackMergeMode ||
-    a.requiredChecks.length !== b.requiredChecks.length
-  ) {
-    return false;
-  }
-  return a.requiredChecks.every(
-    (chk, i) =>
-      chk.app_id === b.requiredChecks[i]?.app_id &&
-      chk.check_name === b.requiredChecks[i]?.check_name,
-  );
-}
-
 export interface RepoSettingsPageProps {
   org?: string;
   repo?: string;
   repoId?: string;
+  initialSection?: RepoSettingsSection | "branches" | "tags" | string;
   onNavigate?: (path: string) => void;
 }
 
@@ -423,6 +383,7 @@ export function RepoSettingsPage({
   org: orgProp,
   repo: repoProp,
   repoId: repoIdProp,
+  initialSection,
   onNavigate,
 }: RepoSettingsPageProps) {
   const { session, client, openAuthModal } = useAuth();
@@ -432,9 +393,30 @@ export function RepoSettingsPage({
   );
   useDocumentTitle(formatDocumentTitle(`${org}/${repo}`, "Repository Settings"));
 
-  const [section, setSection] = useState<RepoSettingsSection>("general");
+  const initialResolution = useMemo(() => {
+    const locPath = typeof window !== "undefined" ? window.location.pathname : "";
+    const locSearch = typeof window !== "undefined" ? window.location.search : "";
+    return resolveRepoSettingsSection(initialSection, locPath, locSearch);
+  }, [initialSection]);
+
+  const [section, setSection] = useState<RepoSettingsSection>(initialResolution.section);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSection(initialResolution.section);
+  }, [initialResolution.section]);
+
+  // Gracefully normalize legacy /settings/branches and /settings/tags URLs to rulesets
+  useEffect(() => {
+    if (!initialResolution.redirectedFrom || !org || !repo) return;
+    const targetPath = `/${encodePathSegments(org)}/${encodeURIComponent(repo)}/-/settings/rulesets`;
+    if (onNavigate) {
+      onNavigate(targetPath);
+    } else if (typeof window !== "undefined" && typeof window.history?.replaceState === "function") {
+      window.history.replaceState(null, "", targetPath);
+    }
+  }, [initialResolution.redirectedFrom, onNavigate, org, repo]);
 
   // General: Repository name
   const [savedRepoName, setSavedRepoName] = useState(repo);
@@ -487,18 +469,9 @@ export function RepoSettingsPage({
   const [newCollabKind, setNewCollabKind] = useState<"user" | "team">("user");
   const [newCollabRole, setNewCollabRole] = useState<CollaboratorEntry["role"]>("write");
 
-  // Branches (Branch protection & Stravin Gate)
-  const [savedBranchPolicy, setSavedBranchPolicy] = useState<BranchPolicyDraft>(DEFAULT_BRANCH_POLICY);
-  const [branchPolicy, setBranchPolicy] = useState<BranchPolicyDraft>(DEFAULT_BRANCH_POLICY);
-  const [newCheckAppId, setNewCheckAppId] = useState("stravin-run");
-  const [newCheckName, setNewCheckName] = useState("");
-  const [savingBranchPolicy, setSavingBranchPolicy] = useState(false);
-
-  // Tags
-  const [repoTags, setRepoTags] = useState<string[]>([]);
-  const [tagRules, setTagRules] = useState<TagRuleEntry[]>([]);
-  const [newTagPattern, setNewTagPattern] = useState("");
-  const [newTagDisallowDelete, setNewTagDisallowDelete] = useState(true);
+  // Known tags and legacy tag rules flag for RulesetsManager
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
+  const [hasLegacyTagRules, setHasLegacyTagRules] = useState(false);
 
   // Actions
   const [savedActionsConfig, setSavedActionsConfig] = useState<ActionsConfigState>({
@@ -569,6 +542,11 @@ export function RepoSettingsPage({
                 : [defBranch, ...branches]
               : [defBranch];
           setAvailableBranches(Array.from(new Set(orderedBranches)));
+          const tags = (overview.refs ?? [])
+            .filter((ref) => ref.kind === "tag" || ref.name.startsWith("refs/tags/"))
+            .map((ref) => ref.name.replace(/^refs\/tags\//, "").trim())
+            .filter((name) => name.length > 0);
+          setAvailableTags(Array.from(new Set(tags)));
 
           const s = (r.settings ?? {}) as Record<string, unknown>;
           if (typeof s.is_template === "boolean") {
@@ -597,7 +575,7 @@ export function RepoSettingsPage({
             setCollaborators(s.collaborators as CollaboratorEntry[]);
           }
           if (Array.isArray(s.tag_rules)) {
-            setTagRules(s.tag_rules as TagRuleEntry[]);
+            setHasLegacyTagRules(s.tag_rules.length > 0);
           }
           if (s.actions && typeof s.actions === "object") {
             const a = s.actions as Partial<ActionsConfigState>;
@@ -635,30 +613,7 @@ export function RepoSettingsPage({
   // Load section-specific backend data
   const loadSectionData = useCallback(async () => {
     if (!session.authenticated) return;
-    if (section === "branches") {
-      if (!repoId || typeof client.listBranchPolicies !== "function") return;
-      try {
-        const policies = await client.listBranchPolicies(repoId);
-        const current = policies.find((p) => p.branch_pattern === "main") ?? policies[0];
-        if (current) {
-          const next: BranchPolicyDraft = {
-            branchPattern: current.branch_pattern,
-            requiredApprovals: current.required_approvals,
-            requireSignedCommits: current.require_signed_commits,
-            requireLinearHistory: current.require_linear_history,
-            mergeQueueEnabled: current.merge_queue_enabled,
-            allowTreeOidReuse: current.allow_tree_oid_reuse,
-            maxBatchSize: current.max_batch_size || 4,
-            stackMergeMode: current.default_stack_merge_mode || "FULL_STACK_ATOMIC",
-            requiredChecks: current.required_checks ?? [],
-          };
-          setSavedBranchPolicy(next);
-          setBranchPolicy(next);
-        }
-      } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Failed to load branch protection policies");
-      }
-    } else if (section === "collaborators") {
+    if (section === "collaborators") {
       if (!org) return;
       try {
         const [members, teams] = await Promise.all([
@@ -674,18 +629,8 @@ export function RepoSettingsPage({
       } catch {
         // User-owned repositories may not have org endpoints.
       }
-    } else if (section === "tags") {
-      if (!org || !repo || typeof client.listRepoRefs !== "function") return;
-      try {
-        const res = await client.listRepoRefs(org, repo, "refs/tags/");
-        setRepoTags(
-          (res?.refs ?? []).map((r) => r.name.replace(/^refs\/tags\//, "")),
-        );
-      } catch {
-        setRepoTags([]);
-      }
     }
-  }, [client, org, repo, repoId, section, session.authenticated]);
+  }, [client, org, section, session.authenticated]);
 
   useEffect(() => {
     void loadSectionData();
@@ -706,12 +651,10 @@ export function RepoSettingsPage({
     features.pullRequests !== savedFeatures.pullRequests ||
     features.actions !== savedFeatures.actions ||
     features.mergeQueue !== savedFeatures.mergeQueue;
-  const isBranchPolicyDirty = !branchPoliciesEqual(branchPolicy, savedBranchPolicy);
   const isActionsDirty =
     actionsConfig.policy !== savedActionsConfig.policy ||
     actionsConfig.workflowPermissions !== savedActionsConfig.workflowPermissions ||
     actionsConfig.retentionDays !== savedActionsConfig.retentionDays;
-  const isTagRuleDirty = newTagPattern.trim().length > 0;
   const isEnvDirty = newEnvName.trim().length > 0;
   const isDeployKeyDirty =
     deployKeyTitle.trim().length > 0 && deployKeyMaterial.trim().length > 0;
@@ -927,122 +870,6 @@ export function RepoSettingsPage({
       setStatusMsg("Removed collaborator access.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove collaborator");
-    }
-  };
-
-  const handleAddRequiredCheck = () => {
-    const appId = newCheckAppId.trim();
-    const checkName = newCheckName.trim();
-    if (!appId || !checkName) return;
-    if (
-      branchPolicy.requiredChecks.some(
-        (c) => c.app_id === appId && c.check_name === checkName,
-      )
-    ) {
-      return;
-    }
-    setBranchPolicy((prev) => ({
-      ...prev,
-      requiredChecks: [...prev.requiredChecks, { app_id: appId, check_name: checkName }],
-    }));
-    setNewCheckName("");
-  };
-
-  const handleRemoveRequiredCheck = (appId: string, checkName: string) => {
-    setBranchPolicy((prev) => ({
-      ...prev,
-      requiredChecks: prev.requiredChecks.filter(
-        (c) => !(c.app_id === appId && c.check_name === checkName),
-      ),
-    }));
-  };
-
-  const handleSaveBranchPolicy = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!repoId || !isBranchPolicyDirty) return;
-    setError(null);
-    setStatusMsg(null);
-    setSavingBranchPolicy(true);
-    try {
-      const payload: BranchPolicy = {
-        repo_id: repoId,
-        branch_pattern: branchPolicy.branchPattern.trim() || "main",
-        required_approvals: branchPolicy.requiredApprovals,
-        require_signed_commits: branchPolicy.requireSignedCommits,
-        require_linear_history: branchPolicy.requireLinearHistory,
-        required_checks: branchPolicy.requiredChecks,
-        allow_tree_oid_reuse: branchPolicy.allowTreeOidReuse,
-        merge_queue_enabled: branchPolicy.mergeQueueEnabled,
-        default_stack_merge_mode: branchPolicy.stackMergeMode,
-        max_batch_size: branchPolicy.maxBatchSize,
-      };
-      const saved = await client.setBranchPolicy(repoId, payload);
-      const nextSaved: BranchPolicyDraft = {
-        branchPattern: saved.branch_pattern,
-        requiredApprovals: saved.required_approvals,
-        requireSignedCommits: saved.require_signed_commits,
-        requireLinearHistory: saved.require_linear_history,
-        mergeQueueEnabled: saved.merge_queue_enabled,
-        allowTreeOidReuse: saved.allow_tree_oid_reuse,
-        maxBatchSize: saved.max_batch_size || 4,
-        stackMergeMode: saved.default_stack_merge_mode || "FULL_STACK_ATOMIC",
-        requiredChecks: saved.required_checks ?? [],
-      };
-      setSavedBranchPolicy(nextSaved);
-      setBranchPolicy(nextSaved);
-      setStatusMsg(`Saved branch protection policy for "${saved.branch_pattern}".`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save branch protection policy");
-    } finally {
-      setSavingBranchPolicy(false);
-    }
-  };
-
-  const handleDeleteTag = async (tagName: string) => {
-    if (!repoId) return;
-    setError(null);
-    try {
-      if (typeof client.deleteRepoTag === "function") {
-        await client.deleteRepoTag(repoId, tagName);
-      }
-      setRepoTags((prev) => prev.filter((t) => t !== tagName));
-      setStatusMsg(`Deleted tag "${tagName}".`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete tag");
-    }
-  };
-
-  const handleSaveTagRule = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!isTagRuleDirty) return;
-    setError(null);
-    setStatusMsg(null);
-    const created: TagRuleEntry = {
-      id: `tag-rule-${Date.now()}`,
-      pattern: newTagPattern.trim(),
-      disallowDeletion: newTagDisallowDelete,
-    };
-    const nextList = [created, ...tagRules];
-    try {
-      await persistRepoPatch({ settings: { tag_rules: nextList } });
-      setTagRules(nextList);
-      setNewTagPattern("");
-      setStatusMsg(`Saved tag protection rule for "${created.pattern}".`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save tag protection rule");
-    }
-  };
-
-  const handleDeleteTagRule = async (id: string) => {
-    setError(null);
-    setStatusMsg(null);
-    const nextList = tagRules.filter((r) => r.id !== id);
-    try {
-      await persistRepoPatch({ settings: { tag_rules: nextList } });
-      setTagRules(nextList);
-      setStatusMsg("Deleted tag protection rule.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete tag protection rule");
     }
   };
 
@@ -1732,355 +1559,25 @@ export function RepoSettingsPage({
               scopeType="repo"
               scopeId={repoId}
               defaultBranch={savedDefaultBranch || "main"}
-              knownRefs={availableBranches}
+              knownRefs={[
+                ...availableBranches,
+                ...availableTags.map((t) => `refs/tags/${t}`),
+              ]}
+              hasLegacyRules={hasLegacyTagRules ? true : undefined}
+              onLegacyMigrated={() => setHasLegacyTagRules(false)}
               ruleInsightsHref={`/${encodePathSegments(org)}/${encodeURIComponent(repo)}/-/insights/rules`}
               onNavigate={onNavigate}
             />
           )}
 
-          {section === "branches" && (
-            <form onSubmit={handleSaveBranchPolicy} className="space-y-4">
-              <div
-                role="note"
-                data-testid="branches-redirect-banner"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-info/40 bg-status-info/10 px-3.5 py-2.5 text-xs text-text-primary"
-              >
-                <span>
-                  Branch protection and Merge Gate settings have moved to{" "}
-                  <strong>Rules &amp; Gate → Rulesets</strong> with organization inheritance,
-                  per-rule bypasses, and Effective rules.
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setSection("rulesets")}
-                  data-testid="branches-redirect-btn"
-                >
-                  Open Rulesets →
-                </Button>
-              </div>
-              <Panel
-                title={`Branch Protection Rule · ${branchPolicy.branchPattern}`}
-                description="Protected refs are enforced synchronously at Stravin Core via Tier 1 wazero pre-receive hooks."
-                actions={<Badge variant="success">Active · Tier 1 Wasm Hook</Badge>}
-              >
-                <div className="max-w-xl space-y-4 text-xs">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="branch-pattern" className="block font-medium text-text-muted">
-                        Branch pattern
-                      </label>
-                      <input
-                        id="branch-pattern"
-                        required
-                        value={branchPolicy.branchPattern}
-                        onChange={(e) =>
-                          setBranchPolicy((prev) => ({ ...prev, branchPattern: e.target.value }))
-                        }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-glacier-mint outline-none focus:border-glacier-mint"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="required-approvals" className="block font-medium text-text-muted">
-                        Minimum approvals
-                      </label>
-                      <input
-                        id="required-approvals"
-                        type="number"
-                        min={0}
-                        max={20}
-                        value={branchPolicy.requiredApprovals}
-                        onChange={(e) =>
-                          setBranchPolicy((prev) => ({
-                            ...prev,
-                            requiredApprovals: Number(e.target.value) || 0,
-                          }))
-                        }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 border-t border-border-subtle pt-3">
-                    <label className="flex cursor-pointer items-center justify-between gap-3">
-                      <div>
-                        <span className="font-medium text-text-primary">Require signed commits</span>
-                        <p className="text-[11px] text-text-muted">
-                          Require verified GPG or SSH signatures registered in stravin-auth.
-                        </p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        aria-label="Require signed commits"
-                        checked={branchPolicy.requireSignedCommits}
-                        onChange={(e) =>
-                          setBranchPolicy((prev) => ({
-                            ...prev,
-                            requireSignedCommits: e.target.checked,
-                          }))
-                        }
-                        className="accent-strata-teal"
-                      />
-                    </label>
-
-                    <label className="flex cursor-pointer items-center justify-between gap-3">
-                      <div>
-                        <span className="font-medium text-text-primary">Require linear history</span>
-                        <p className="text-[11px] text-text-muted">
-                          Block merge commits and enforce fast-forward or squash landings.
-                        </p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        aria-label="Require linear history"
-                        checked={branchPolicy.requireLinearHistory}
-                        onChange={(e) =>
-                          setBranchPolicy((prev) => ({
-                            ...prev,
-                            requireLinearHistory: e.target.checked,
-                          }))
-                        }
-                        className="accent-strata-teal"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-2 border-t border-border-subtle pt-3">
-                    <p className="font-medium text-text-primary">
-                      Required status checks (app_id-bound)
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {branchPolicy.requiredChecks.map((chk) => (
-                        <span
-                          key={`${chk.app_id}:${chk.check_name}`}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-[11px] text-text-primary"
-                        >
-                          <span>{chk.check_name}</span>
-                          <span className="text-text-muted">({chk.app_id})</span>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${chk.check_name}`}
-                            onClick={() => handleRemoveRequiredCheck(chk.app_id, chk.check_name)}
-                            className="cursor-pointer text-text-muted hover:text-accent-fg"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div>
-                        <label htmlFor="check-app-id" className="block text-[11px] text-text-muted">
-                          App ID
-                        </label>
-                        <input
-                          id="check-app-id"
-                          value={newCheckAppId}
-                          onChange={(e) => setNewCheckAppId(e.target.value)}
-                          placeholder="stravin-run"
-                          className="mt-1 w-36 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary"
-                        />
-                      </div>
-                      <div className="min-w-[10rem] flex-1">
-                        <label htmlFor="check-name" className="block text-[11px] text-text-muted">
-                          Check name
-                        </label>
-                        <input
-                          id="check-name"
-                          value={newCheckName}
-                          onChange={(e) => setNewCheckName(e.target.value)}
-                          placeholder="integration-floci"
-                          className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs text-text-primary"
-                        />
-                      </div>
-                      <Button size="sm" variant="ghost" onClick={handleAddRequiredCheck}>
-                        + Add check
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              </Panel>
-
-              <Panel
-                title="Stravin Gate — Merge Queue"
-                description="Serialize merges with speculative batch validation and tree_oid verdict reuse."
-                actions={<Badge variant="gate">Temporal Serialized Queue</Badge>}
-              >
-                <div className="max-w-xl space-y-3 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between gap-3">
-                    <div>
-                      <span className="font-medium text-text-primary">Enable Merge Queue</span>
-                      <p className="text-[11px] text-text-muted">
-                        Test queued PRs together on refs/stravin/gate/* and merge passing prefixes atomically.
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      aria-label="Enable Merge Queue"
-                      checked={branchPolicy.mergeQueueEnabled}
-                      onChange={(e) =>
-                        setBranchPolicy((prev) => ({
-                          ...prev,
-                          mergeQueueEnabled: e.target.checked,
-                        }))
-                      }
-                      className="accent-strata-teal"
-                    />
-                  </label>
-
-                  <label className="flex cursor-pointer items-center justify-between gap-3">
-                    <div>
-                      <span className="font-medium text-text-primary">Reuse passing tree_oid verdicts</span>
-                      <p className="text-[11px] text-text-muted">
-                        Skip redundant CI jobs when the speculative merge tree matches a verified verdict.
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      aria-label="Reuse passing tree_oid verdicts"
-                      checked={branchPolicy.allowTreeOidReuse}
-                      onChange={(e) =>
-                        setBranchPolicy((prev) => ({
-                          ...prev,
-                          allowTreeOidReuse: e.target.checked,
-                        }))
-                      }
-                      className="accent-strata-teal"
-                    />
-                  </label>
-
-                  <div className="grid gap-3 pt-1 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="max-batch-size" className="block font-medium text-text-muted">
-                        Max batch size
-                      </label>
-                      <input
-                        id="max-batch-size"
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={branchPolicy.maxBatchSize}
-                        onChange={(e) =>
-                          setBranchPolicy((prev) => ({
-                            ...prev,
-                            maxBatchSize: Number(e.target.value) || 1,
-                          }))
-                        }
-                        className="mt-1 w-full rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="default-stack-mode" className="block font-medium text-text-muted">
-                        Default stack merge mode
-                      </label>
-                      <SelectMenu
-                        id="default-stack-mode"
-                        value={branchPolicy.stackMergeMode}
-                        options={STACK_MERGE_MODE_OPTIONS}
-                        onChange={(nextValue) =>
-                          setBranchPolicy((prev) => ({
-                            ...prev,
-                            stackMergeMode: nextValue,
-                          }))
-                        }
-                        ariaLabel="Default stack merge mode"
-                        fullWidth
-                        className="mt-1 font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </Panel>
-
-              <div className="flex justify-end">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={!isBranchPolicyDirty || savingBranchPolicy}
-                >
-                  {savingBranchPolicy ? "Saving…" : "Save branch protection"}
-                </Button>
-              </div>
-            </form>
-          )}
-
-          {section === "tags" && (
-            <div className="space-y-4">
-              <Panel
-                title="Add tag protection rule"
-                description="Prevent non-maintainers from creating, updating, or deleting matching tags."
-              >
-                <form onSubmit={handleSaveTagRule} className="max-w-xl space-y-3">
-                  <div>
-                    <label htmlFor="tag-pattern" className="block text-xs font-medium text-text-muted">
-                      Tag name pattern
-                    </label>
-                    <input
-                      id="tag-pattern"
-                      value={newTagPattern}
-                      onChange={(e) => setNewTagPattern(e.target.value)}
-                      placeholder="v*"
-                      className="mt-1 w-full max-w-sm rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-glacier-mint"
-                    />
-                  </div>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-text-primary">
-                    <input
-                      type="checkbox"
-                      checked={newTagDisallowDelete}
-                      onChange={(e) => setNewTagDisallowDelete(e.target.checked)}
-                      className="accent-strata-teal"
-                    />
-                    Disallow tag deletion and force-updates
-                  </label>
-                  <Button type="submit" size="sm" variant="primary" disabled={!isTagRuleDirty}>
-                    Save tag rule
-                  </Button>
-                </form>
-              </Panel>
-
-              {tagRules.length > 0 && (
-                <Panel title="Tag protection rules" actions={<Badge variant="neutral">{tagRules.length}</Badge>}>
-                  <ul className="divide-y divide-border-subtle">
-                    {tagRules.map((rule) => (
-                      <li key={rule.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <div className="flex items-center gap-2">
-                          <code className="font-mono text-xs text-text-primary">{rule.pattern}</code>
-                          {rule.disallowDeletion && <Badge variant="success">Protected</Badge>}
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void handleDeleteTagRule(rule.id)}
-                        >
-                          Delete
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                </Panel>
-              )}
-
-              <Panel title="Repository tags" actions={<Badge variant="neutral">{repoTags.length}</Badge>}>
-                {repoTags.length === 0 ? (
-                  <EmptyState
-                    title="No tags found"
-                    description="Push a Git tag to this repository to manage it here."
-                  />
-                ) : (
-                  <ul className="divide-y divide-border-subtle">
-                    {repoTags.map((tag) => (
-                      <li key={tag} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <code className="font-mono text-xs text-text-primary">{tag}</code>
-                        <Button size="sm" variant="danger" onClick={() => handleDeleteTag(tag)}>
-                          Delete tag
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Panel>
-            </div>
+          {section === "rule-insights" && (
+            <RuleInsightsPage
+              scopeType="repo"
+              scopeId={repoId}
+              scopeLabel={repoId}
+              client={client}
+              onNavigate={onNavigate}
+            />
           )}
 
           {section === "actions" && (

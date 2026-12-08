@@ -17,5 +17,8 @@ export {
   formatRefPatternShort,
   formatScopeProvenance,
   validateBypassActorDraft,
+  matchRefPatterns,
+  RULESET_PRESETS,
   HIGH_RISK_RULE_TYPES,
 } from "./rulesetHelpers";
+export type { RulesetPreset } from "./rulesetHelpers";

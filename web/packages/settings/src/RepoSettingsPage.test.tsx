@@ -88,34 +88,30 @@ function makeClient() {
       });
     }
 
-    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
+    if (url.startsWith("/api/v1/gate/repos/") && url.includes("/rulesets") && method === "GET") {
+      return new Response(
+        JSON.stringify({ rulesets: [], inherited_rulesets: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (url.startsWith("/api/v1/gate/repos/") && url.includes("/rule-insights") && method === "GET") {
       return new Response(
         JSON.stringify({
-          policies: [
-            {
-              repo_id: "acme/platform",
-              branch_pattern: "main",
-              required_approvals: 1,
-              require_signed_commits: false,
-              require_linear_history: true,
-              required_checks: [{ app_id: "stravin-run", check_name: "ci-test" }],
-              allow_tree_oid_reuse: true,
-              merge_queue_enabled: true,
-              default_stack_merge_mode: "FULL_STACK_ATOMIC",
-              max_batch_size: 4,
-            },
-          ],
+          scope_type: "repo",
+          scope_id: "acme/platform",
+          evaluations: [],
+          total_count: 0,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
 
-    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "PUT") {
-      const body = init?.body ? JSON.parse(String(init.body)) : {};
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+    if (url.startsWith("/api/v1/gate/repos/") && url.endsWith("/policies") && method === "GET") {
+      return new Response(
+        JSON.stringify({ policies: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
     }
 
     if (url.startsWith("/api/v1/webhooks/endpoints") && method === "GET") {
@@ -176,16 +172,17 @@ describe("RepoSettingsPage", () => {
 
     // Group labels
     expect(within(nav).getByText("Access")).toBeInTheDocument();
+    expect(within(nav).getByText("Rules")).toBeInTheDocument();
+    expect(within(nav).queryByText("Rules & Gate")).not.toBeInTheDocument();
     expect(within(nav).getByText("Code, planning, and automation")).toBeInTheDocument();
     expect(within(nav).getByText("Security and quality")).toBeInTheDocument();
 
-    // Repo-specific nav items
+    // Repo-specific nav items (legacy Branches & Tags retired into Rules -> Rulesets)
     for (const label of [
       "General",
       "Collaborators and teams",
       "Rulesets",
-      "Branches",
-      "Tags",
+      "Rule Insights",
       "Actions",
       "Webhooks",
       "Environments",
@@ -194,6 +191,8 @@ describe("RepoSettingsPage", () => {
     ]) {
       expect(within(nav).getByRole("button", { name: label })).toBeInTheDocument();
     }
+    expect(within(nav).queryByRole("button", { name: "Branches" })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("button", { name: "Tags" })).not.toBeInTheDocument();
 
     // Active General item
     expect(within(nav).getByRole("button", { name: "General" })).toHaveAttribute(
@@ -325,39 +324,50 @@ describe("RepoSettingsPage", () => {
     expect(await screen.findByDisplayValue("Persisted across reloads")).toBeInTheDocument();
   });
 
-  it("tracks dirty state on Branches policy and persists via setBranchPolicy", async () => {
-    const { client, fetchMock } = makeClient();
-    render(
+  it("redirects legacy branches and tags deep links to unified Rulesets and supports Rule Insights", async () => {
+    const { client } = makeClient();
+    const onNavigate = vi.fn();
+
+    const { unmount } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
-        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          initialSection="branches"
+          onNavigate={onNavigate}
+        />
       </AuthProvider>,
     );
 
-    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
-    fireEvent.click(within(nav).getByRole("button", { name: "Branches" }));
+    expect(await screen.findByTestId("rulesets-manager")).toBeInTheDocument();
+    expect(screen.getByTestId("target-filter-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("quick-start-presets")).toBeInTheDocument();
+    expect(onNavigate).toHaveBeenCalledWith("/acme/platform/-/settings/rulesets");
 
-    const saveBtn = await screen.findByRole("button", { name: "Save branch protection" });
-    expect(saveBtn).toBeDisabled();
+    unmount();
 
-    const signedCommits = screen.getByLabelText("Require signed commits");
-    fireEvent.click(signedCommits);
-    expect(saveBtn).toBeEnabled();
-
-    fireEvent.click(saveBtn);
-
-    await waitFor(() => {
-      expect(saveBtn).toBeDisabled();
-    });
-
-    const putCall = fetchMock.mock.calls.find(
-      ([url, init]) =>
-        String(url).includes("/api/v1/gate/repos/") &&
-        String(url).endsWith("/policies") &&
-        init?.method === "PUT",
+    const onNavigateTags = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage
+          org="acme"
+          repo="platform"
+          repoId="acme/platform"
+          initialSection="tags"
+          onNavigate={onNavigateTags}
+        />
+      </AuthProvider>,
     );
-    expect(putCall).toBeDefined();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      'Saved branch protection policy for "main".',
+
+    expect(await screen.findByTestId("rulesets-manager")).toBeInTheDocument();
+    expect(onNavigateTags).toHaveBeenCalledWith("/acme/platform/-/settings/rulesets");
+
+    const nav = screen.getByRole("navigation", { name: "Repository settings navigation" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Rule Insights" }));
+    expect(within(nav).getByRole("button", { name: "Rule Insights" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
   });
 
@@ -424,10 +434,10 @@ describe("RepoSettingsPage", () => {
     const generalBtn = within(nav).getByRole("button", { name: "General" });
     expect(generalBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
 
-    const branchesBtn = within(nav).getByRole("button", { name: "Branches" });
-    expect(branchesBtn).not.toHaveClass("bg-accent-fg-subtle");
-    fireEvent.click(branchesBtn);
-    expect(branchesBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
+    const rulesetsBtn = within(nav).getByRole("button", { name: "Rulesets" });
+    expect(rulesetsBtn).not.toHaveClass("bg-accent-fg-subtle");
+    fireEvent.click(rulesetsBtn);
+    expect(rulesetsBtn).toHaveClass("border-accent-fg/40", "bg-accent-fg-subtle");
     expect(generalBtn).not.toHaveClass("bg-accent-fg-subtle");
   });
 
