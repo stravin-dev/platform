@@ -43,13 +43,69 @@ export interface AuthProviderProps {
   children: ReactNode;
 }
 
-function sanitizeReturnTo(raw?: string): string | undefined {
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SANITIZE_BASE_ORIGIN = "https://stravin.invalid";
+export const SSO_CALLBACK_PATH = "/auth/sso/callback";
+export const SSO_RETURN_TO_STORAGE_KEY = "stravin.auth.sso_return_to";
+
+export function sanitizeReturnTo(raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
+  if (!trimmed) return undefined;
   if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
     return undefined;
   }
+  if (trimmed.includes("\\") || CONTROL_CHAR_RE.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed, SANITIZE_BASE_ORIGIN);
+    if (parsed.origin !== SANITIZE_BASE_ORIGIN) {
+      return undefined;
+    }
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
+    if (
+      normalizedPath === SSO_CALLBACK_PATH ||
+      normalizedPath.startsWith(`${SSO_CALLBACK_PATH}/`)
+    ) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
   return trimmed;
+}
+
+function captureCurrentLocation(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  return sanitizeReturnTo(
+    `${window.location.pathname}${window.location.search}${window.location.hash}`,
+  );
+}
+
+export function persistSSOReturnTo(returnTo?: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const safe = sanitizeReturnTo(returnTo);
+    if (safe) {
+      window.sessionStorage.setItem(SSO_RETURN_TO_STORAGE_KEY, safe);
+    } else {
+      window.sessionStorage.removeItem(SSO_RETURN_TO_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+}
+
+export function consumeSSOReturnTo(): string {
+  if (typeof window === "undefined") return "/";
+  try {
+    const raw = window.sessionStorage.getItem(SSO_RETURN_TO_STORAGE_KEY);
+    window.sessionStorage.removeItem(SSO_RETURN_TO_STORAGE_KEY);
+    return sanitizeReturnTo(raw ?? undefined) ?? "/";
+  } catch {
+    return "/";
+  }
 }
 
 export function AuthProvider({
@@ -65,6 +121,7 @@ export function AuthProvider({
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"signin" | "signup">("signin");
+  const [pendingReturnTo, setPendingReturnTo] = useState<string | undefined>(undefined);
   const pendingReturnToRef = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
@@ -93,7 +150,12 @@ export function AuthProvider({
 
   const openAuthModal = useCallback(
     (mode: "signin" | "signup" = "signin", opts?: OpenAuthModalOptions) => {
-      pendingReturnToRef.current = sanitizeReturnTo(opts?.returnTo);
+      const resolved =
+        opts?.returnTo !== undefined
+          ? sanitizeReturnTo(opts.returnTo)
+          : captureCurrentLocation();
+      pendingReturnToRef.current = resolved;
+      setPendingReturnTo(resolved);
       setModalMode(mode);
       setModalOpen(true);
     },
@@ -117,14 +179,17 @@ export function AuthProvider({
         open={modalOpen}
         mode={modalMode}
         client={client}
+        returnTo={pendingReturnTo ?? "/"}
         onModeChange={setModalMode}
         onClose={() => {
           pendingReturnToRef.current = undefined;
+          setPendingReturnTo(undefined);
           setModalOpen(false);
         }}
         onAuthenticated={async () => {
           const returnTo = pendingReturnToRef.current;
           pendingReturnToRef.current = undefined;
+          setPendingReturnTo(undefined);
           setModalOpen(false);
           await refresh();
           onAuthSuccess?.(returnTo);
@@ -150,6 +215,7 @@ export interface AuthModalProps {
   open: boolean;
   mode: "signin" | "signup";
   client?: StravinApiClient;
+  returnTo?: string;
   onModeChange: (mode: "signin" | "signup") => void;
   onClose: () => void;
   onAuthenticated: () => Promise<void> | void;
@@ -162,6 +228,7 @@ export function AuthModal({
   open,
   mode,
   client = apiClient,
+  returnTo,
   onModeChange,
   onClose,
   onAuthenticated,
@@ -226,9 +293,12 @@ export function AuthModal({
     try {
       const res = await client.beginSSOLogin(
         provider.id,
-        typeof window !== "undefined" ? `${window.location.origin}/auth/sso/callback` : undefined,
+        typeof window !== "undefined" ? `${window.location.origin}${SSO_CALLBACK_PATH}` : undefined,
       );
       if (res.authorization_url && typeof window !== "undefined") {
+        const ssoReturnTo =
+          returnTo !== undefined ? sanitizeReturnTo(returnTo) : captureCurrentLocation();
+        persistSSOReturnTo(ssoReturnTo ?? "/");
         window.location.assign(res.authorization_url);
       }
     } catch (err) {
