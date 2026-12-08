@@ -30,6 +30,7 @@ type Service struct {
 	events                    *RunEventPublisher
 	baseURL                   string
 	cacheQuota                int64
+	casQuota                  int64
 	leaseDuration             time.Duration
 	dispatchPollInterval      time.Duration
 	dispatchHeartbeatInterval time.Duration
@@ -40,6 +41,9 @@ type Service struct {
 
 	jobNotifyMu sync.Mutex
 	jobNotify   map[string]chan struct{}
+
+	casEvictSem chan struct{}
+	casEvictWG  sync.WaitGroup
 }
 
 // ServiceOption customizes a Service instance.
@@ -99,6 +103,11 @@ func WithCacheQuotaBytes(quota int64) ServiceOption {
 	return func(s *Service) { s.cacheQuota = quota }
 }
 
+// WithCASQuotaBytes overrides the per-repo CAS blob LRU quota cap (defaults to cacheQuota).
+func WithCASQuotaBytes(quota int64) ServiceOption {
+	return func(s *Service) { s.casQuota = quota }
+}
+
 // NewService constructs a stravin-run Service.
 func NewService(store Store, opts ...ServiceOption) *Service {
 	s := &Service{
@@ -114,6 +123,7 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 		tenantPolicies:            make(map[string]TenantPlacementPolicy),
 		repoHomeRegions:           make(map[string]string),
 		jobNotify:                 make(map[string]chan struct{}),
+		casEvictSem:               make(chan struct{}, casEvictConcurrency),
 	}
 	for _, opt := range opts {
 		if opt != nil {

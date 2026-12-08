@@ -57,4 +57,17 @@ type Store interface {
 	GetCacheEntry(ctx context.Context, tenantID, cacheID string) (CacheEntry, error)
 	CommitCache(ctx context.Context, tenantID, cacheID, uploadID, archiveSHA256 string, totalBytes int64) (CacheEntry, error)
 	EvictCacheLRU(ctx context.Context, tenantID, repoID string, quotaBytes int64) ([]CacheEntry, error)
+
+	// Content-addressed (CAS) build cache (branch/scope isolated + batched lookup + async LRU)
+	FindPresentCASBlobs(ctx context.Context, tenantID, repoID string, refScopes, digests []string) ([]CASBlob, error)
+	LookupCASBlob(ctx context.Context, tenantID, repoID string, refScopes []string, digest string, excludeUntrusted bool) (CASBlob, bool, error)
+	TouchCASBlobAccessed(ctx context.Context, tenantID, blobID string, at time.Time) error
+	ReserveCASBlob(ctx context.Context, blob CASBlob) (CASBlob, bool, error)
+	CommitCASBlob(ctx context.Context, tenantID, repoID, refScope, digest string, sizeBytes int64) (CASBlob, error)
+	EvictCASBlobsLRU(ctx context.Context, tenantID, repoID string, quotaBytes int64) ([]CASBlob, error)
+
+	// Content-addressed action-result cache
+	LookupCASActionResult(ctx context.Context, tenantID, repoID string, refScopes []string, actionDigest string, excludeUntrusted bool) (CASActionResult, bool, error)
+	TouchCASActionAccessed(ctx context.Context, tenantID, actionID string, at time.Time) error
+	PutCASActionResult(ctx context.Context, result CASActionResult) (CASActionResult, error)
 }

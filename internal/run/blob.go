@@ -34,6 +34,7 @@ const (
 type BlobStorage interface {
 	Mode() string
 	MintUploadParts(ctx context.Context, objectKey, uploadID string, startPart, count int, ttl time.Duration) ([]PresignedPart, error)
+	MintUploadURL(ctx context.Context, objectKey string, ttl time.Duration) (string, time.Time, error)
 	CompleteUpload(ctx context.Context, objectKey, uploadID string, etags []PartETag) error
 	MintDownloadURL(ctx context.Context, objectKey string, ttl time.Duration) (string, time.Time, error)
 	PutObject(ctx context.Context, objectKey, contentType string, data []byte) error
@@ -203,6 +204,24 @@ func (s *LocalBlobStorage) CompleteUpload(_ context.Context, objectKey, uploadID
 	return nil
 }
 
+// MintUploadURL returns an HMAC-signed loopback PUT URL for a single content-addressed object.
+func (s *LocalBlobStorage) MintUploadURL(_ context.Context, objectKey string, ttl time.Duration) (string, time.Time, error) {
+	if _, err := s.safeObjectPath(objectKey); err != nil {
+		return "", time.Time{}, err
+	}
+	if ttl <= 0 || ttl > MaxUploadURLTTL {
+		ttl = MaxUploadURLTTL
+	}
+	exp := s.nowSource().Add(ttl)
+	expUnix := exp.Unix()
+	q := url.Values{}
+	q.Set("key", objectKey)
+	q.Set("exp", strconv.FormatInt(expUnix, 10))
+	q.Set("sig", s.signURL(http.MethodPut, uploadObjectResource(objectKey), expUnix))
+	u := fmt.Sprintf("%s/v1/blobs/object?%s", s.baseURL, q.Encode())
+	return u, exp, nil
+}
+
 // MintDownloadURL returns an HMAC-signed loopback GET URL for objectKey.
 func (s *LocalBlobStorage) MintDownloadURL(_ context.Context, objectKey string, ttl time.Duration) (string, time.Time, error) {
 	if _, err := s.safeObjectPath(objectKey); err != nil {
@@ -345,6 +364,78 @@ func (s *LocalBlobStorage) HandleUploadPart(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusOK)
 }
 
+// HandleUploadObject serves PUT /v1/blobs/object?key=<objectKey> for single-PUT loopback transfers.
+func (s *LocalBlobStorage) HandleUploadObject(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	key := q.Get("key")
+	if err := s.verifyURLSignature(http.MethodPut, uploadObjectResource(key), q); err != nil {
+		http.Error(w, "invalid or expired signature", http.StatusForbidden)
+		return
+	}
+	cleanKey, err := cleanObjectKey(key)
+	if err != nil {
+		http.Error(w, "invalid key", http.StatusBadRequest)
+		return
+	}
+	objectsRoot, err := os.OpenRoot(filepath.Join(s.rootDir, "objects"))
+	if err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = objectsRoot.Close() }()
+
+	if dir := filepath.Dir(cleanKey); dir != "." && dir != "" {
+		if err := objectsRoot.MkdirAll(dir, 0o750); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	tmpRel := cleanKey + ".tmp." + hex.EncodeToString(suffix[:])
+	f, err := objectsRoot.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = objectsRoot.Remove(tmpRel)
+		}
+	}()
+
+	r.Body = http.MaxBytesReader(w, r.Body, s.maxUploadPartSize)
+	h := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(f, h), r.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(copyErr, &maxErr) {
+			http.Error(w, "upload exceeds maximum size", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "write object failed", http.StatusInternalServerError)
+		return
+	}
+	if closeErr != nil {
+		http.Error(w, "write object failed", http.StatusInternalServerError)
+		return
+	}
+	if err := objectsRoot.Rename(tmpRel, cleanKey); err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	cleanup = false
+
+	etag := `"` + hex.EncodeToString(h.Sum(nil)) + `"`
+	w.Header().Set("ETag", etag)
+	w.WriteHeader(http.StatusOK)
+}
+
 // HandleDownload serves GET /v1/blobs/download?key=<objectKey> for loopback transfers.
 func (s *LocalBlobStorage) HandleDownload(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -381,6 +472,10 @@ func (s *LocalBlobStorage) HandleDownload(w http.ResponseWriter, r *http.Request
 
 func uploadPartResource(uploadID string, partNumber int) string {
 	return fmt.Sprintf("/v1/blobs/upload/%s/%d", uploadID, partNumber)
+}
+
+func uploadObjectResource(objectKey string) string {
+	return "/v1/blobs/object:" + objectKey
 }
 
 func downloadResource(objectKey string) string {
@@ -668,6 +763,18 @@ func (s *S3PresignedBlobStorage) MintUploadParts(_ context.Context, objectKey, u
 		})
 	}
 	return parts, nil
+}
+
+// MintUploadURL mints a single direct-to-S3 presigned PUT URL bounded to <= 900s.
+func (s *S3PresignedBlobStorage) MintUploadURL(_ context.Context, objectKey string, ttl time.Duration) (string, time.Time, error) {
+	if err := validateObjectKey(objectKey); err != nil {
+		return "", time.Time{}, err
+	}
+	if ttl <= 0 || ttl > MaxUploadURLTTL {
+		ttl = MaxUploadURLTTL
+	}
+	now := time.Now().UTC()
+	return s.presign("PUT", objectKey, nil, now, ttl), now.Add(ttl), nil
 }
 
 // CompleteUpload validates multipart ETags for cloud completion.
