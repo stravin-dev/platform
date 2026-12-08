@@ -154,6 +154,18 @@ func (s *PostgresStore) ListBranchPolicies(ctx context.Context, tenantID, repoID
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) DeleteBranchPolicy(ctx context.Context, tenantID, repoID, branchPattern string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM gate.branch_policies
+		WHERE tenant_id = $1 AND repo_id = $2 AND branch_pattern = $3`,
+		tenantID, repoID, NormalizeBranchName(branchPattern),
+	)
+	if err != nil {
+		return fmt.Errorf("delete branch policy: %w", err)
+	}
+	return nil
+}
+
 func marshalQueueEntryBypassJSON(e *MergeQueueEntry) (bypassRuleJSON, ackRuleJSON, rulesetVersJSON []byte, err error) {
 	bypassRuleIDs := e.BypassRuleIDs
 	if bypassRuleIDs == nil {

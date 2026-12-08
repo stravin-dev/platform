@@ -278,6 +278,153 @@ func (h *Handler) handleGateRepoProxy(minRole auth.Role) http.HandlerFunc {
 	}
 }
 
+// handleMigrateLegacyRulesets enforces repo admin+ RBAC, enriches the migration request with any
+// legacy settings.tag_rules stored in stravin-review, forwards to stravin-gate's idempotent
+// POST /v1/repos/{repo_id}/rulesets/migrate-legacy endpoint, and clears settings.tag_rules on success.
+func (h *Handler) handleMigrateLegacyRulesets(w http.ResponseWriter, r *http.Request) {
+	if h.gateUpstream == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, err := h.authenticateRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, repoID, auth.RoleAdmin) {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return
+	}
+	reqBody, ok := h.readBoundedBody(w, r)
+	if !ok {
+		return
+	}
+	secret := h.sessionSecretFromRequest(r)
+
+	var bodyPayload struct {
+		TagRules []json.RawMessage `json:"tag_rules,omitempty"`
+	}
+	if len(strings.TrimSpace(string(reqBody))) > 0 {
+		if err := json.Unmarshal(reqBody, &bodyPayload); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+			return
+		}
+	}
+
+	orgSlug, repoName, hasOrgRepo := splitRepoOrgAndName(repoID)
+	var reviewTagRules []json.RawMessage
+	if h.reviewUpstream != nil && hasOrgRepo {
+		reviewTagRules = h.fetchLegacyReviewTagRules(r.Context(), sess, secret, orgSlug, repoName)
+	}
+
+	forwardBody := reqBody
+	if len(reviewTagRules) > 0 {
+		combined := append(append([]json.RawMessage(nil), reviewTagRules...), bodyPayload.TagRules...)
+		if encoded, err := json.Marshal(map[string]any{"tag_rules": combined}); err == nil {
+			forwardBody = encoded
+		}
+	}
+
+	upPath := "/v1/repos/" + url.PathEscape(repoID) + "/rulesets/migrate-legacy"
+	respBody, status, err := h.callAuthenticatedUpstream(r.Context(), h.gateUpstream, http.MethodPost, upPath, sess, secret, forwardBody)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+
+	if status >= 200 && status < 300 && len(reviewTagRules) > 0 && h.reviewUpstream != nil && hasOrgRepo {
+		if h.clearLegacyReviewTagRules(r.Context(), sess, secret, orgSlug, repoName) {
+			respBody = patchClearedTagRulesCount(respBody, len(reviewTagRules))
+		}
+	}
+
+	writeUpstreamResponse(w, status, respBody)
+}
+
+func splitRepoOrgAndName(repoID string) (orgSlug, repoName string, ok bool) {
+	trimmed := strings.Trim(strings.TrimSpace(repoID), "/")
+	idx := strings.LastIndex(trimmed, "/")
+	if idx <= 0 || idx >= len(trimmed)-1 {
+		return "", "", false
+	}
+	orgSlug = trimmed[:idx]
+	repoName = trimmed[idx+1:]
+	if !isSafeOrgPath(orgSlug) || !isSafePathSegment(repoName) {
+		return "", "", false
+	}
+	return orgSlug, repoName, true
+}
+
+func (h *Handler) fetchLegacyReviewTagRules(
+	ctx context.Context,
+	sess *VerifiedSession,
+	secret, orgSlug, repoName string,
+) []json.RawMessage {
+	upPath := "/v1/orgs/" + url.PathEscape(orgSlug) + "/repos"
+	body, status, err := h.callAuthenticatedUpstream(ctx, h.reviewUpstream, http.MethodGet, upPath, sess, secret, nil)
+	if err != nil || status != http.StatusOK {
+		return nil
+	}
+	type reviewRepoItem struct {
+		Name     string                     `json:"name"`
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	var listResp struct {
+		Repositories []reviewRepoItem `json:"repositories"`
+		Repos        []reviewRepoItem `json:"repos"`
+	}
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		return nil
+	}
+	repos := listResp.Repositories
+	if len(repos) == 0 {
+		repos = listResp.Repos
+	}
+	for _, repo := range repos {
+		if !strings.EqualFold(strings.TrimSpace(repo.Name), repoName) {
+			continue
+		}
+		raw, exists := repo.Settings["tag_rules"]
+		if !exists || len(raw) == 0 {
+			return nil
+		}
+		var rules []json.RawMessage
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return nil
+		}
+		return rules
+	}
+	return nil
+}
+
+func (h *Handler) clearLegacyReviewTagRules(
+	ctx context.Context,
+	sess *VerifiedSession,
+	secret, orgSlug, repoName string,
+) bool {
+	patchBody := []byte(`{"settings":{"tag_rules":[]}}`)
+	upPath := "/v1/orgs/" + url.PathEscape(orgSlug) + "/repos/" + url.PathEscape(repoName)
+	_, status, err := h.callAuthenticatedUpstream(ctx, h.reviewUpstream, http.MethodPatch, upPath, sess, secret, patchBody)
+	return err == nil && status >= 200 && status < 300
+}
+
+func patchClearedTagRulesCount(respBody []byte, cleared int) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(respBody, &payload); err != nil {
+		return respBody
+	}
+	if existing, ok := payload["cleared_tag_rules"].(float64); ok && existing > 0 {
+		return respBody
+	}
+	payload["cleared_tag_rules"] = cleared
+	updated, err := json.Marshal(payload)
+	if err != nil {
+		return respBody
+	}
+	return updated
+}
+
 func (h *Handler) handleGateOrgProxy(minRole auth.Role) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.gateProxy == nil {

@@ -25,6 +25,9 @@ type SetBranchPolicyInput struct {
 	MaxBatchSize          int             `json:"max_batch_size,omitempty"`
 	TimeoutSeconds        int             `json:"timeout_seconds,omitempty"`
 	MaxInfraRetries       int             `json:"max_infra_retries,omitempty"`
+	DisallowDeletion      bool            `json:"disallow_deletion,omitempty"`
+	DisallowForcePush     bool            `json:"disallow_force_push,omitempty"`
+	RequireCodeowners     bool            `json:"require_codeowners,omitempty"`
 }
 
 // EvaluatePolicyInput carries the PR eligibility snapshot and optional check verdicts for evaluation.

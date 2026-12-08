@@ -226,6 +226,9 @@ export {
   type RepoCommitsResponse,
   type GetRepoCommitsOptions,
   type ResolvedRefPath,
+  type LegacyTagRuleInput,
+  type MigrateLegacyRulesetsInput,
+  type MigrateLegacyRulesetsResult,
 } from "./api";
 
 export {

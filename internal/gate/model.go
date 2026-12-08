@@ -150,6 +150,9 @@ type BranchPolicy struct {
 	MaxBatchSize          int             `json:"max_batch_size"`
 	TimeoutSeconds        int             `json:"timeout_seconds"`
 	MaxInfraRetries       int             `json:"max_infra_retries"`
+	DisallowDeletion      bool            `json:"disallow_deletion,omitempty"`
+	DisallowForcePush     bool            `json:"disallow_force_push,omitempty"`
+	RequireCodeowners     bool            `json:"require_codeowners,omitempty"`
 	CreatedAt             time.Time       `json:"created_at"`
 	UpdatedAt             time.Time       `json:"updated_at"`
 }

@@ -294,6 +294,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/readme/{ref}", h.handleRepoReadme)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/commits", h.handleRepoCommits)
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/commits/{ref}", h.handleRepoCommits)
+	mux.HandleFunc("POST /api/v1/repos/{repo_id}/rulesets/migrate-legacy", h.handleMigrateLegacyRulesets)
 
 	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
@@ -394,6 +395,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/cutover", h.handleGateRepoProxy(auth.RoleRead))
 	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets/cutover", h.handleGateRepoProxy(auth.RoleAdmin))
 	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets/cutover/rollback", h.handleGateRepoProxy(auth.RoleAdmin))
+	mux.HandleFunc("POST /api/v1/gate/repos/{repo_id}/rulesets/migrate-legacy", h.handleMigrateLegacyRulesets)
 	mux.HandleFunc("GET /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleRead))
 	mux.HandleFunc("PATCH /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleAdmin))
 	mux.HandleFunc("DELETE /api/v1/gate/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGateRepoProxy(auth.RoleAdmin))

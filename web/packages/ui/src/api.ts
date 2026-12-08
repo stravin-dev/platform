@@ -796,6 +796,26 @@ export interface ListRulesetsResponse {
   inherited_rulesets?: GateRuleset[];
 }
 
+export interface LegacyTagRuleInput {
+  id?: string;
+  pattern: string;
+  disallow_deletion?: boolean;
+  disallow_force_update?: boolean;
+}
+
+export interface MigrateLegacyRulesetsInput {
+  tag_rules?: LegacyTagRuleInput[];
+}
+
+export interface MigrateLegacyRulesetsResult {
+  repo_id: string;
+  created: number;
+  already_migrated: number;
+  cleared_policies: number;
+  cleared_tag_rules: number;
+  rulesets: GateRuleset[];
+}
+
 export interface CreateRulesetInput {
   name: string;
   target_category: RulesetCategory;
@@ -2788,6 +2808,19 @@ export class StravinApiClient {
     return this.request<EffectiveRulesResult>(
       `/api/v1/gate/repos/${encodeURIComponent(repoId)}/rulesets/effective${qs}`,
       { signal },
+    );
+  }
+
+  migrateLegacyRulesets(
+    repoId: string,
+    input?: MigrateLegacyRulesetsInput,
+  ): Promise<MigrateLegacyRulesetsResult> {
+    return this.request<MigrateLegacyRulesetsResult>(
+      `/api/v1/gate/repos/${encodeURIComponent(repoId)}/rulesets/migrate-legacy`,
+      {
+        method: "POST",
+        body: input ?? {},
+      },
     );
   }
 

@@ -3,6 +3,7 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ func (h *Handler) registerRulesetRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/cutover", h.handleGetRepoCutoverStatus)
 	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets/cutover", h.handleCutoverRepo)
 	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets/cutover/rollback", h.handleRollbackRepoCutover)
+	api.HandleFunc("POST /v1/repos/{repo_id}/rulesets/migrate-legacy", h.handleMigrateLegacyRulesets)
 	api.HandleFunc("GET /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleGetRepoRuleset)
 	api.HandleFunc("PATCH /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleUpdateRepoRuleset)
 	api.HandleFunc("DELETE /v1/repos/{repo_id}/rulesets/{ruleset_id}", h.handleDeleteRepoRuleset)
@@ -359,6 +361,28 @@ func (h *Handler) handleRollbackRepoCutover(w http.ResponseWriter, r *http.Reque
 	}
 	_ = decodeJSON(r, &body)
 	res, err := h.svc.RollbackRepoCutover(r.Context(), repoID, rbac.ActorFromRequest(r), body.Reason)
+	if err != nil {
+		writeRulesetError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleMigrateLegacyRulesets(w http.ResponseWriter, r *http.Request) {
+	repoID := r.PathValue("repo_id")
+	if status, msg, ok := h.enforceScopeRBAC(r, RulesetScopeRepo, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	var in MigrateLegacyRulesetsInput
+	if err := decodeOptionalJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
+		writeRulesetError(w, errors.Join(ErrInvalidArgument, err))
+		return
+	}
+	in.RepoID = repoID
+	in.ActorID = rbac.ActorFromRequest(r)
+
+	res, err := h.svc.MigrateLegacyRulesets(r.Context(), in)
 	if err != nil {
 		writeRulesetError(w, err)
 		return
