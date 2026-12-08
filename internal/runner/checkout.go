@@ -53,36 +53,13 @@ func checkoutCommit(ctx context.Context, workspaceDir, repoURL, authToken, refNa
 		return fmt.Errorf("git init: %w", err)
 	}
 
-	fetchBaseArgs := []string{"-c", "credential.helper=", "-c", "core.askPass=true"}
-	if authToken != "" {
-		fetchBaseArgs = append(fetchBaseArgs, "-c", "http.extraHeader=Authorization: Bearer "+authToken)
-	}
-
 	if onLog != nil {
 		onLog(fmt.Sprintf("Checking out %s (%s)", commitOID, refName))
 	}
 
-	// First attempt a shallow fetch of the exact commit SHA; fall back to fetching refName
-	// when the server does not allow direct unadvertised SHA-1 want requests.
-	fetchedDirect := false
-	var firstErr error
-	if commitOID != "" {
-		args := append(append([]string(nil), fetchBaseArgs...), "fetch", "--depth=1", "--no-tags", repoURL, commitOID)
-		if err := runGitCmd(ctx, workspaceDir, args...); err == nil {
-			fetchedDirect = true
-		} else {
-			firstErr = err
-		}
-	}
-
-	if !fetchedDirect {
-		if refName == "" {
-			return fmt.Errorf("git fetch %s: %w", commitOID, firstErr)
-		}
-		args := append(append([]string(nil), fetchBaseArgs...), "fetch", "--no-tags", repoURL, refName)
-		if err := runGitCmd(ctx, workspaceDir, args...); err != nil {
-			return fmt.Errorf("git fetch %s: %w", refName, err)
-		}
+	fetchedDirect, err := fetchCommitIntoGitDir(ctx, workspaceDir, repoURL, authToken, refName, commitOID)
+	if err != nil {
+		return err
 	}
 
 	checkoutTarget := "FETCH_HEAD"
@@ -95,8 +72,39 @@ func checkoutCommit(ctx context.Context, workspaceDir, repoURL, authToken, refNa
 	return nil
 }
 
+// fetchCommitIntoGitDir performs a shallow fetch of commitOID (or fallback refName) into an
+// already-initialized working or bare git directory using an ephemeral Authorization header.
+func fetchCommitIntoGitDir(ctx context.Context, gitDir, repoURL, authToken, refName, commitOID string) (fetchedDirect bool, err error) {
+	commitOID = strings.TrimSpace(commitOID)
+	refName = strings.TrimSpace(refName)
+
+	fetchBaseArgs := []string{"-c", "credential.helper=", "-c", "core.askPass=true"}
+	if authToken != "" {
+		fetchBaseArgs = append(fetchBaseArgs, "-c", "http.extraHeader=Authorization: Bearer "+authToken)
+	}
+
+	var firstErr error
+	if commitOID != "" {
+		args := append(append([]string(nil), fetchBaseArgs...), "fetch", "--depth=1", "--no-tags", repoURL, commitOID)
+		if err := runGitCmd(ctx, gitDir, args...); err == nil {
+			return true, nil
+		} else {
+			firstErr = err
+		}
+	}
+
+	if refName == "" {
+		return false, fmt.Errorf("git fetch %s: %w", commitOID, firstErr)
+	}
+	args := append(append([]string(nil), fetchBaseArgs...), "fetch", "--no-tags", repoURL, refName)
+	if err := runGitCmd(ctx, gitDir, args...); err != nil {
+		return false, fmt.Errorf("git fetch %s: %w", refName, err)
+	}
+	return false, nil
+}
+
 func runGitCmd(ctx context.Context, dir string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", args...) //#nosec G204 -- fixed git binary with validated arguments
+	cmd := exec.CommandContext(ctx, "git", args...) //#nosec G204,G702 -- fixed git binary with validated arguments
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var out bytes.Buffer

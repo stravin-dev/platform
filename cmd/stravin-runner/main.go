@@ -30,6 +30,33 @@ func execute(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if len(args) > 0 && args[0] == "cache-daemon" {
+		fs := flag.NewFlagSet("cache-daemon", flag.ContinueOnError)
+		socketPath := fs.String("socket", envOr("STRAVIN_CACHE_DAEMON_SOCKET", "/tmp/stravin-runner-cache.sock"), "Unix domain socket path for host-local LRU cache")
+		cacheDir := fs.String("dir", envOr("STRAVIN_CACHE_DAEMON_DIR", "/tmp/stravin-runner-cache"), "directory for cached immutable objects and Git packs")
+		maxBytes := fs.Int64("max-bytes", envInt64Or("STRAVIN_CACHE_DAEMON_MAX_BYTES", runner.DefaultCacheMaxBytes), "maximum disk quota in bytes for LRU cache")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		daemon, err := runner.StartCacheDaemon(runner.CacheDaemonConfig{
+			SocketPath: *socketPath,
+			CacheDir:   *cacheDir,
+			MaxBytes:   *maxBytes,
+		})
+		if err != nil {
+			return err
+		}
+		slog.Info("stravin-runner cache-daemon listening",
+			"socket", daemon.SocketPath(),
+			"dir", *cacheDir,
+			"max_bytes", *maxBytes,
+		)
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return daemon.Shutdown(shutdownCtx)
+	}
+
 	if len(args) > 0 && args[0] == "local" {
 		fs := flag.NewFlagSet("local", flag.ContinueOnError)
 		workflowPath := fs.String("workflow", "", "path to workflow file under .stravin/workflows/")
@@ -75,6 +102,7 @@ func execute(args []string) error {
 	jobImage := fs.String("job-image", envOr("STRAVIN_RUNNER_JOB_IMAGE", runner.DefaultJobImage), "default Docker image for jobs without container:")
 	jobMemory := fs.String("job-memory", envOr("STRAVIN_RUNNER_JOB_MEMORY", runner.DefaultJobMemory), "per-job container memory limit (e.g. 1g)")
 	jobPidsLimit := fs.Int("job-pids-limit", envIntOr("STRAVIN_RUNNER_JOB_PIDS_LIMIT", runner.DefaultJobPidsLimit), "per-job container PIDs limit")
+	cacheSocket := fs.String("cache-socket", envOr("STRAVIN_RUNNER_CACHE_SOCKET", ""), "optional host-local cache-daemon Unix socket path (disabled when empty)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -112,6 +140,7 @@ func execute(args []string) error {
 		JobImage:         *jobImage,
 		JobMemory:        *jobMemory,
 		JobPidsLimit:     *jobPidsLimit,
+		CacheSocketPath:  *cacheSocket,
 	}
 
 	if *jitToken != "" {
@@ -144,8 +173,17 @@ func execute(args []string) error {
 		return nil
 	}
 
-	fmt.Printf("stravin-runner %s (use --version, local, --jit-token, or --ephemeral=false)\n", version)
+	fmt.Printf("stravin-runner %s (use --version, local, cache-daemon, --jit-token, or --ephemeral=false)\n", version)
 	return nil
+}
+
+func envInt64Or(key string, fallback int64) int64 {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }
 
 func envOr(key, fallback string) string {
