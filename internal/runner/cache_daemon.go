@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +20,13 @@ import (
 )
 
 const (
-	cacheHeaderTenant = "X-Stravin-Tenant"
-	cacheHeaderRepo   = "X-Stravin-Repo"
-	cacheDummyHost    = "http://stravin-cache.local"
-	cacheSocketPerm   = 0o600
-	maxJSONReqBytes   = 64 << 10
+	cacheHeaderTenant  = "X-Stravin-Tenant"
+	cacheHeaderRepo    = "X-Stravin-Repo"
+	cacheHeaderLeaseID = "X-Stravin-Lease-ID"
+	cacheDummyHost     = "http://stravin-cache.local"
+	cacheSocketPerm    = 0o600
+	maxJSONReqBytes    = 64 << 10
+	inflightLeaseTTL   = 2 * time.Minute
 )
 
 // CacheDaemonConfig configures the optional host-local Unix domain socket LRU cache daemon.
@@ -32,29 +35,31 @@ type CacheDaemonConfig struct {
 	CacheDir   string
 	MaxBytes   int64
 	Logger     *slog.Logger
-	HTTPClient *http.Client
+}
+
+type inflightFlight struct {
+	leaseID   string
+	done      chan struct{}
+	succeeded bool
+	timer     *time.Timer
 }
 
 // CacheDaemon serves content-addressed object and Git pack caching over a local Unix domain socket.
+// By design, the daemon performs zero outbound network requests and spawns zero subprocesses; it
+// coordinates singleflight leader election across parallel jobs and manages immutable 0444 files
+// inside os.OpenRoot(CacheDir).
 type CacheDaemon struct {
 	socketPath string
 	store      *LRUObjectStore
 	srv        *http.Server
 	listener   net.Listener
-	httpClient *http.Client
 	logger     *slog.Logger
+
+	flightMu sync.Mutex
+	flights  map[string]*inflightFlight
 
 	closeOnce sync.Once
 	serveDone chan struct{}
-}
-
-// EnsureObjectRequest asks the cache daemon to fetch (coalesced via singleflight) and cache a blob.
-type EnsureObjectRequest struct {
-	TenantID  string `json:"tenant_id"`
-	RepoScope string `json:"repo_scope,omitempty"`
-	Digest    string `json:"digest"`
-	SourceURL string `json:"source_url"`
-	AuthToken string `json:"auth_token,omitempty"`
 }
 
 // EnsureObjectResponse reports the cached object location and whether the request hit or coalesced.
@@ -65,8 +70,7 @@ type EnsureObjectResponse struct {
 	UsedHardlink bool            `json:"used_hardlink,omitempty"`
 }
 
-// EnsureGitPackRequest asks the cache daemon to fetch (coalesced via singleflight) and cache a
-// Git commit's repacked .pack/.idx pair isolated by tenant and repository scope.
+// EnsureGitPackRequest asks CacheClient to ensure a Git commit's repacked .pack/.idx pair is cached.
 type EnsureGitPackRequest struct {
 	TenantID  string `json:"tenant_id"`
 	RepoScope string `json:"repo_scope,omitempty"`
@@ -83,6 +87,32 @@ type EnsureGitPackResponse struct {
 	Coalesced bool        `json:"coalesced"`
 }
 
+type acquireRequest struct {
+	TenantID  string `json:"tenant_id"`
+	RepoScope string `json:"repo_scope,omitempty"`
+	Digest    string `json:"digest"`
+}
+
+type acquireObjectResponse struct {
+	Status  string           `json:"status"` // "hit", "coalesced", or "miss"
+	LeaseID string           `json:"lease_id,omitempty"`
+	Meta    *CacheObjectMeta `json:"meta,omitempty"`
+}
+
+type acquireGitResponse struct {
+	Status  string       `json:"status"` // "hit", "coalesced", or "miss"
+	LeaseID string       `json:"lease_id,omitempty"`
+	Pack    *GitPackMeta `json:"pack,omitempty"`
+}
+
+type abortInflightRequest struct {
+	Kind      string `json:"kind"` // "obj" or "pack"
+	TenantID  string `json:"tenant_id"`
+	RepoScope string `json:"repo_scope,omitempty"`
+	Digest    string `json:"digest"`
+	LeaseID   string `json:"lease_id"`
+}
+
 // StartCacheDaemon starts the host-local LRU cache daemon listening on cfg.SocketPath.
 func StartCacheDaemon(cfg CacheDaemonConfig) (*CacheDaemon, error) {
 	sock := filepath.Clean(strings.TrimSpace(cfg.SocketPath))
@@ -94,10 +124,6 @@ func StartCacheDaemon(cfg CacheDaemonConfig) (*CacheDaemon, error) {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
-	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
 
 	store, err := NewLRUObjectStore(cfg.CacheDir, cfg.MaxBytes)
@@ -136,8 +162,8 @@ func StartCacheDaemon(cfg CacheDaemonConfig) (*CacheDaemon, error) {
 		socketPath: sock,
 		store:      store,
 		listener:   ln,
-		httpClient: httpClient,
 		logger:     cfg.Logger,
+		flights:    make(map[string]*inflightFlight),
 		serveDone:  make(chan struct{}),
 	}
 
@@ -145,8 +171,10 @@ func StartCacheDaemon(cfg CacheDaemonConfig) (*CacheDaemon, error) {
 	mux.HandleFunc("GET /v1/health", d.handleHealth)
 	mux.HandleFunc("PUT /v1/objects/{digest}", d.handlePutObject)
 	mux.HandleFunc("GET /v1/objects/{digest}", d.handleGetObject)
-	mux.HandleFunc("POST /v1/objects/ensure", d.handleEnsureObject)
-	mux.HandleFunc("POST /v1/git/ensure", d.handleEnsureGitPack)
+	mux.HandleFunc("POST /v1/objects/acquire", d.handleAcquireObject)
+	mux.HandleFunc("PUT /v1/git/{digest}", d.handlePutGitPack)
+	mux.HandleFunc("POST /v1/git/acquire", d.handleAcquireGitPack)
+	mux.HandleFunc("POST /v1/inflight/abort", d.handleAbortInflight)
 
 	d.srv = &http.Server{
 		Handler:           mux,
@@ -169,10 +197,12 @@ func (d *CacheDaemon) SocketPath() string { return d.socketPath }
 // Stats returns live cache store statistics.
 func (d *CacheDaemon) Stats() CacheStats { return d.store.Stats() }
 
-// Shutdown gracefully stops the HTTP server, closes the store, and removes the Unix socket file.
+// Shutdown gracefully stops the HTTP server, releases in-flight waiters, closes the store,
+// and removes the Unix socket file.
 func (d *CacheDaemon) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	d.closeOnce.Do(func() {
+		d.abortAllFlights()
 		shutdownErr = d.srv.Shutdown(ctx)
 		<-d.serveDone
 		_ = os.Remove(d.socketPath)
@@ -188,6 +218,54 @@ func (d *CacheDaemon) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return d.Shutdown(ctx)
+}
+
+func (d *CacheDaemon) abortAllFlights() {
+	d.flightMu.Lock()
+	defer d.flightMu.Unlock()
+	for mk, f := range d.flights {
+		if f.timer != nil {
+			f.timer.Stop()
+		}
+		delete(d.flights, mk)
+		close(f.done)
+	}
+}
+
+func (d *CacheDaemon) acquireSlot(mk string) (leaderLease string, waitFlight *inflightFlight) {
+	d.flightMu.Lock()
+	defer d.flightMu.Unlock()
+	if existing, ok := d.flights[mk]; ok {
+		return "", existing
+	}
+	leaseID := randomHex(12)
+	f := &inflightFlight{
+		leaseID: leaseID,
+		done:    make(chan struct{}),
+	}
+	f.timer = time.AfterFunc(inflightLeaseTTL, func() {
+		d.finishSlot(mk, leaseID, false)
+	})
+	d.flights[mk] = f
+	return leaseID, nil
+}
+
+func (d *CacheDaemon) finishSlot(mk, leaseID string, succeeded bool) {
+	d.flightMu.Lock()
+	defer d.flightMu.Unlock()
+	f, ok := d.flights[mk]
+	if !ok {
+		return
+	}
+	if leaseID != "" && f.leaseID != leaseID {
+		return
+	}
+	if f.timer != nil {
+		f.timer.Stop()
+	}
+	f.succeeded = succeeded
+	delete(d.flights, mk)
+	close(f.done)
 }
 
 func (d *CacheDaemon) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -209,6 +287,7 @@ func (d *CacheDaemon) handlePutObject(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	d.finishSlot(key.mapKey("obj"), strings.TrimSpace(r.Header.Get(cacheHeaderLeaseID)), true)
 	writeJSON(w, meta)
 }
 
@@ -243,8 +322,8 @@ func (d *CacheDaemon) handleGetObject(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, f)
 }
 
-func (d *CacheDaemon) handleEnsureObject(w http.ResponseWriter, r *http.Request) {
-	var req EnsureObjectRequest
+func (d *CacheDaemon) handleAcquireObject(w http.ResponseWriter, r *http.Request) {
+	var req acquireRequest
 	if err := decodeJSONLimited(r.Body, &req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
@@ -258,43 +337,106 @@ func (d *CacheDaemon) handleEnsureObject(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateHTTPURL(req.SourceURL); err != nil {
-		http.Error(w, "invalid source_url: "+err.Error(), http.StatusBadRequest)
+
+	mk := key.mapKey("obj")
+	for {
+		if meta, ok := d.store.GetObject(key); ok {
+			writeJSON(w, acquireObjectResponse{Status: "hit", Meta: &meta})
+			return
+		}
+		leaseID, waitFlight := d.acquireSlot(mk)
+		if waitFlight == nil {
+			// Re-check once after winning leader slot in case another writer just finished.
+			if meta, ok := d.store.GetObject(key); ok {
+				d.finishSlot(mk, leaseID, true)
+				writeJSON(w, acquireObjectResponse{Status: "hit", Meta: &meta})
+				return
+			}
+			writeJSON(w, acquireObjectResponse{Status: "miss", LeaseID: leaseID})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			http.Error(w, "request cancelled", http.StatusRequestTimeout)
+			return
+		case <-waitFlight.done:
+			if waitFlight.succeeded {
+				if meta, ok := d.store.GetObject(key); ok {
+					d.store.RecordCoalesced()
+					writeJSON(w, acquireObjectResponse{Status: "coalesced", Meta: &meta})
+					return
+				}
+			}
+		}
+	}
+}
+
+func (d *CacheDaemon) handlePutGitPack(w http.ResponseWriter, r *http.Request) {
+	key := CacheKey{
+		TenantID:  strings.TrimSpace(r.Header.Get(cacheHeaderTenant)),
+		RepoScope: strings.TrimSpace(r.Header.Get(cacheHeaderRepo)),
+		Digest:    r.PathValue("digest"),
+	}
+	if err := key.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	meta, hit, coalesced, err := d.store.EnsureObject(r.Context(), key, func(ctx context.Context) (io.ReadCloser, error) {
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.SourceURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		if req.AuthToken != "" {
-			upReq.Header.Set("Authorization", "Bearer "+req.AuthToken)
-		}
-		resp, err := d.httpClient.Do(upReq) //#nosec G704 -- source_url is validated HTTP(S) from local owner-only UDS client
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode >= 400 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf("upstream fetch returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-		}
-		return resp.Body, nil
-	})
+	var packLen uint64
+	if err := binary.Read(r.Body, binary.BigEndian, &packLen); err != nil {
+		http.Error(w, "invalid pack length header", http.StatusBadRequest)
+		return
+	}
+	if int64(packLen) > d.store.maxBytes {
+		http.Error(w, ErrObjectTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	// Read pack frame into a bounded reader, then read idx length + idx frame.
+	packFrame := io.LimitReader(r.Body, int64(packLen))
+	// Stage pack first using a helper reader so idx header is read right after pack completes.
+	var idxLen uint64
+	idxReader := &deferredFrameReader{
+		src: r.Body,
+		initFn: func(src io.Reader) (io.Reader, error) {
+			if err := binary.Read(src, binary.BigEndian, &idxLen); err != nil {
+				return nil, fmt.Errorf("invalid idx length header: %w", err)
+			}
+			if int64(idxLen) > d.store.maxBytes {
+				return nil, ErrObjectTooLarge
+			}
+			return io.LimitReader(src, int64(idxLen)), nil
+		},
+	}
+
+	pack, err := d.store.PutGitPack(key, packFrame, idxReader)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, EnsureObjectResponse{
-		Meta:      meta,
-		Hit:       hit,
-		Coalesced: coalesced,
-	})
+	d.finishSlot(key.mapKey("pack"), strings.TrimSpace(r.Header.Get(cacheHeaderLeaseID)), true)
+	writeJSON(w, pack)
 }
 
-func (d *CacheDaemon) handleEnsureGitPack(w http.ResponseWriter, r *http.Request) {
-	var req EnsureGitPackRequest
+type deferredFrameReader struct {
+	src    io.Reader
+	initFn func(io.Reader) (io.Reader, error)
+	inner  io.Reader
+}
+
+func (d *deferredFrameReader) Read(p []byte) (int, error) {
+	if d.inner == nil {
+		r, err := d.initFn(d.src)
+		if err != nil {
+			return 0, err
+		}
+		d.inner = r
+	}
+	return d.inner.Read(p)
+}
+
+func (d *CacheDaemon) handleAcquireGitPack(w http.ResponseWriter, r *http.Request) {
+	var req acquireRequest
 	if err := decodeJSONLimited(r.Body, &req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
@@ -302,35 +444,66 @@ func (d *CacheDaemon) handleEnsureGitPack(w http.ResponseWriter, r *http.Request
 	key := CacheKey{
 		TenantID:  strings.TrimSpace(req.TenantID),
 		RepoScope: strings.TrimSpace(req.RepoScope),
-		Digest:    strings.TrimSpace(req.CommitOID),
+		Digest:    strings.TrimSpace(req.Digest),
 	}
 	if err := key.Validate(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateHTTPURL(req.RepoURL); err != nil {
-		http.Error(w, "invalid repo_url: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	refName := strings.TrimSpace(req.RefName)
-	if strings.HasPrefix(refName, "-") || strings.ContainsAny(refName, "\x00\r\n") {
-		http.Error(w, "invalid ref_name", http.StatusBadRequest)
-		return
-	}
 
-	pack, hit, coalesced, err := d.store.EnsureGitPack(r.Context(), key, func(ctx context.Context, bareDir string) error {
-		_, err := fetchCommitIntoGitDir(ctx, bareDir, req.RepoURL, req.AuthToken, refName, req.CommitOID)
-		return err
-	})
-	if err != nil {
-		writeStoreError(w, err)
+	mk := key.mapKey("pack")
+	for {
+		if pack, ok := d.store.GetGitPack(key); ok {
+			writeJSON(w, acquireGitResponse{Status: "hit", Pack: &pack})
+			return
+		}
+		leaseID, waitFlight := d.acquireSlot(mk)
+		if waitFlight == nil {
+			if pack, ok := d.store.GetGitPack(key); ok {
+				d.finishSlot(mk, leaseID, true)
+				writeJSON(w, acquireGitResponse{Status: "hit", Pack: &pack})
+				return
+			}
+			writeJSON(w, acquireGitResponse{Status: "miss", LeaseID: leaseID})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			http.Error(w, "request cancelled", http.StatusRequestTimeout)
+			return
+		case <-waitFlight.done:
+			if waitFlight.succeeded {
+				if pack, ok := d.store.GetGitPack(key); ok {
+					d.store.RecordCoalesced()
+					writeJSON(w, acquireGitResponse{Status: "coalesced", Pack: &pack})
+					return
+				}
+			}
+		}
+	}
+}
+
+func (d *CacheDaemon) handleAbortInflight(w http.ResponseWriter, r *http.Request) {
+	var req abortInflightRequest
+	if err := decodeJSONLimited(r.Body, &req); err != nil {
+		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, EnsureGitPackResponse{
-		Pack:      pack,
-		Hit:       hit,
-		Coalesced: coalesced,
-	})
+	if req.Kind != "obj" && req.Kind != "pack" {
+		http.Error(w, "invalid kind", http.StatusBadRequest)
+		return
+	}
+	key := CacheKey{
+		TenantID:  strings.TrimSpace(req.TenantID),
+		RepoScope: strings.TrimSpace(req.RepoScope),
+		Digest:    strings.TrimSpace(req.Digest),
+	}
+	if err := key.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	d.finishSlot(key.mapKey(req.Kind), strings.TrimSpace(req.LeaseID), false)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func validateHTTPURL(raw string) error {
@@ -370,8 +543,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 
 // CacheClient communicates with a host-local CacheDaemon over its Unix domain socket.
 type CacheClient struct {
-	socketPath string
-	httpClient *http.Client
+	socketPath     string
+	httpClient     *http.Client
+	upstreamClient *http.Client
 }
 
 // NewCacheClient creates a client connected to the CacheDaemon listening at socketPath.
@@ -389,6 +563,9 @@ func NewCacheClient(socketPath string) *CacheClient {
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   2 * time.Minute,
+		},
+		upstreamClient: &http.Client{
+			Timeout: 2 * time.Minute,
 		},
 	}
 }
@@ -416,6 +593,10 @@ func (c *CacheClient) Health(ctx context.Context) (CacheStats, error) {
 
 // PutObject uploads a content-addressed blob into the tenant-scoped cache.
 func (c *CacheClient) PutObject(ctx context.Context, key CacheKey, r io.Reader) (CacheObjectMeta, error) {
+	return c.putObjectWithLease(ctx, key, r, "")
+}
+
+func (c *CacheClient) putObjectWithLease(ctx context.Context, key CacheKey, r io.Reader, leaseID string) (CacheObjectMeta, error) {
 	if err := key.Validate(); err != nil {
 		return CacheObjectMeta{}, err
 	}
@@ -425,6 +606,9 @@ func (c *CacheClient) PutObject(ctx context.Context, key CacheKey, r io.Reader) 
 	}
 	req.Header.Set(cacheHeaderTenant, key.TenantID)
 	req.Header.Set(cacheHeaderRepo, key.RepoScope)
+	if leaseID != "" {
+		req.Header.Set(cacheHeaderLeaseID, leaseID)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return CacheObjectMeta{}, err
@@ -499,7 +683,6 @@ func (c *CacheClient) MaterializeObject(ctx context.Context, key CacheKey, dstPa
 	if err == nil {
 		return linked, nil
 	}
-	// If cached file is unreachable on client filesystem, stream over UDS and write 0444 atomically.
 	rc, getErr := c.GetObject(ctx, key)
 	if getErr != nil {
 		return false, err
@@ -511,23 +694,39 @@ func (c *CacheClient) MaterializeObject(ctx context.Context, key CacheKey, dstPa
 	return false, nil
 }
 
-// EnsureObject ensures key is cached (coalesced via singleflight on miss) and optionally materializes
-// it read-only to dstPath when dstPath is non-empty.
+// EnsureObject coordinates singleflight leader election with the daemon: only the first caller on
+// a miss fetches sourceURL and uploads the blob; concurrent callers block until it lands and then
+// materialize read-only hardlinks into their sandboxes.
 func (c *CacheClient) EnsureObject(ctx context.Context, key CacheKey, sourceURL, authToken, dstPath string) (EnsureObjectResponse, error) {
 	if err := key.Validate(); err != nil {
 		return EnsureObjectResponse{}, err
 	}
-	var out EnsureObjectResponse
-	err := c.postJSON(ctx, "/v1/objects/ensure", EnsureObjectRequest{
-		TenantID:  key.TenantID,
-		RepoScope: key.RepoScope,
-		Digest:    key.Digest,
-		SourceURL: sourceURL,
-		AuthToken: authToken,
-	}, &out)
-	if err != nil {
+	if err := validateHTTPURL(sourceURL); err != nil {
+		return EnsureObjectResponse{}, fmt.Errorf("invalid source_url: %w", err)
+	}
+
+	var acq acquireObjectResponse
+	if err := c.postJSON(ctx, "/v1/objects/acquire", acquireRequest(key), &acq); err != nil {
 		return EnsureObjectResponse{}, err
 	}
+
+	var out EnsureObjectResponse
+	switch acq.Status {
+	case "hit":
+		out = EnsureObjectResponse{Meta: *acq.Meta, Hit: true}
+	case "coalesced":
+		out = EnsureObjectResponse{Meta: *acq.Meta, Coalesced: true}
+	case "miss":
+		meta, err := c.fetchAndUploadObject(ctx, key, sourceURL, authToken, acq.LeaseID)
+		if err != nil {
+			c.abortInflight(key, "obj", acq.LeaseID)
+			return EnsureObjectResponse{}, err
+		}
+		out = EnsureObjectResponse{Meta: meta}
+	default:
+		return EnsureObjectResponse{}, fmt.Errorf("unexpected acquire status %q", acq.Status)
+	}
+
 	if strings.TrimSpace(dstPath) != "" {
 		linked, matErr := MaterializeReadOnly(out.Meta.Path, dstPath)
 		if matErr != nil {
@@ -546,13 +745,154 @@ func (c *CacheClient) EnsureObject(ctx context.Context, key CacheKey, sourceURL,
 	return out, nil
 }
 
-// EnsureGitPack ensures a Git commit's repacked .pack/.idx pair is cached in the daemon.
+func (c *CacheClient) fetchAndUploadObject(ctx context.Context, key CacheKey, sourceURL, authToken, leaseID string) (CacheObjectMeta, error) {
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
+	if err != nil {
+		return CacheObjectMeta{}, err
+	}
+	if authToken != "" {
+		upReq.Header.Set("Authorization", "Bearer "+authToken)
+	}
+	resp, err := c.upstreamClient.Do(upReq) //#nosec G704 -- runner-side fetch from validated HTTP(S) source URL
+	if err != nil {
+		return CacheObjectMeta{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return CacheObjectMeta{}, fmt.Errorf("upstream fetch returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return c.putObjectWithLease(ctx, key, resp.Body, leaseID)
+}
+
+// EnsureGitPack coordinates singleflight leader election with the daemon for a Git commit's
+// repacked .pack/.idx pair: only the first caller on a miss fetches from repoURL and uploads the
+// packfile pair; concurrent callers coalesce on the daemon until ready.
 func (c *CacheClient) EnsureGitPack(ctx context.Context, req EnsureGitPackRequest) (EnsureGitPackResponse, error) {
-	var out EnsureGitPackResponse
-	if err := c.postJSON(ctx, "/v1/git/ensure", req, &out); err != nil {
+	key := CacheKey{
+		TenantID:  strings.TrimSpace(req.TenantID),
+		RepoScope: strings.TrimSpace(req.RepoScope),
+		Digest:    strings.TrimSpace(req.CommitOID),
+	}
+	if err := key.Validate(); err != nil {
 		return EnsureGitPackResponse{}, err
 	}
-	return out, nil
+	if err := validateHTTPURL(req.RepoURL); err != nil {
+		return EnsureGitPackResponse{}, fmt.Errorf("invalid repo_url: %w", err)
+	}
+
+	var acq acquireGitResponse
+	if err := c.postJSON(ctx, "/v1/git/acquire", acquireRequest(key), &acq); err != nil {
+		return EnsureGitPackResponse{}, err
+	}
+
+	switch acq.Status {
+	case "hit":
+		return EnsureGitPackResponse{Pack: *acq.Pack, Hit: true}, nil
+	case "coalesced":
+		return EnsureGitPackResponse{Pack: *acq.Pack, Coalesced: true}, nil
+	case "miss":
+		pack, err := c.fetchAndUploadGitPack(ctx, key, req.RepoURL, req.AuthToken, req.RefName, acq.LeaseID)
+		if err != nil {
+			c.abortInflight(key, "pack", acq.LeaseID)
+			return EnsureGitPackResponse{}, err
+		}
+		return EnsureGitPackResponse{Pack: pack}, nil
+	default:
+		return EnsureGitPackResponse{}, fmt.Errorf("unexpected acquire status %q", acq.Status)
+	}
+}
+
+func (c *CacheClient) fetchAndUploadGitPack(ctx context.Context, key CacheKey, repoURL, authToken, refName, leaseID string) (GitPackMeta, error) {
+	bareDir, err := os.MkdirTemp("", "stravin-cache-bare-*")
+	if err != nil {
+		return GitPackMeta{}, fmt.Errorf("create temp bare dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(bareDir) }()
+
+	if err := runGitCmd(ctx, bareDir, "init", "--bare", "-q"); err != nil {
+		return GitPackMeta{}, fmt.Errorf("git init --bare: %w", err)
+	}
+	if _, err := fetchCommitIntoGitDir(ctx, bareDir, repoURL, authToken, refName, key.Digest); err != nil {
+		return GitPackMeta{}, err
+	}
+	if err := runGitCmd(ctx, bareDir, "update-ref", "refs/cache/head", "FETCH_HEAD"); err != nil {
+		return GitPackMeta{}, fmt.Errorf("git update-ref: %w", err)
+	}
+	if err := runGitCmd(ctx, bareDir, "repack", "-adq"); err != nil {
+		return GitPackMeta{}, fmt.Errorf("git repack: %w", err)
+	}
+
+	packPath, idxPath, err := findSinglePackPair(filepath.Join(bareDir, "objects", "pack"))
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+
+	packFile, err := os.Open(packPath) //#nosec G304 -- packPath created inside runner-owned temp bare dir
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+	defer func() { _ = packFile.Close() }()
+	packInfo, err := packFile.Stat()
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+
+	idxFile, err := os.Open(idxPath) //#nosec G304 -- idxPath created inside runner-owned temp bare dir
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+	defer func() { _ = idxFile.Close() }()
+	idxInfo, err := idxFile.Stat()
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+
+	var packHdr, idxHdr [8]byte
+	binary.BigEndian.PutUint64(packHdr[:], uint64(packInfo.Size()))
+	binary.BigEndian.PutUint64(idxHdr[:], uint64(idxInfo.Size()))
+
+	body := io.MultiReader(
+		bytes.NewReader(packHdr[:]),
+		packFile,
+		bytes.NewReader(idxHdr[:]),
+		idxFile,
+	)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, cacheDummyHost+"/v1/git/"+key.Digest, body)
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+	req.Header.Set(cacheHeaderTenant, key.TenantID)
+	req.Header.Set(cacheHeaderRepo, key.RepoScope)
+	if leaseID != "" {
+		req.Header.Set(cacheHeaderLeaseID, leaseID)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return GitPackMeta{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return GitPackMeta{}, readHTTPError(resp)
+	}
+	var pack GitPackMeta
+	if err := json.NewDecoder(resp.Body).Decode(&pack); err != nil {
+		return GitPackMeta{}, err
+	}
+	return pack, nil
+}
+
+func (c *CacheClient) abortInflight(key CacheKey, kind, leaseID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = c.postJSON(ctx, "/v1/inflight/abort", abortInflightRequest{
+		Kind:      kind,
+		TenantID:  key.TenantID,
+		RepoScope: key.RepoScope,
+		Digest:    key.Digest,
+		LeaseID:   leaseID,
+	}, nil)
 }
 
 // CheckoutCommit initializes workspaceDir, materializes the cached immutable .pack/.idx pair via
@@ -621,10 +961,10 @@ func (c *CacheClient) postJSON(ctx context.Context, endpoint string, payload, ds
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return readHTTPError(resp)
 	}
-	if dst != nil {
+	if dst != nil && resp.StatusCode == http.StatusOK {
 		if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
 			return err
 		}

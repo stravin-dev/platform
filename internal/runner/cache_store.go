@@ -375,6 +375,83 @@ func (s *LRUObjectStore) EnsureObject(
 	return val.(CacheObjectMeta), false, shared, nil
 }
 
+// RecordCoalesced increments the coalesced request counter for UDS singleflight waiters.
+func (s *LRUObjectStore) RecordCoalesced() {
+	s.mu.Lock()
+	s.coalesced++
+	s.mu.Unlock()
+}
+
+// PutGitPack streams a repacked .pack and .idx pair into temporary files inside os.Root, enforces
+// maxBytes via LRU eviction, and atomically commits both with read-only 0444 permissions.
+func (s *LRUObjectStore) PutGitPack(key CacheKey, packReader io.Reader, idxReader io.Reader) (GitPackMeta, error) {
+	if err := key.Validate(); err != nil {
+		return GitPackMeta{}, err
+	}
+	packTmpRel, packSize, _, err := s.stageReaderToTemp(packReader, s.maxBytes)
+	if err != nil {
+		return GitPackMeta{}, fmt.Errorf("stage pack: %w", err)
+	}
+	cleanupPack := true
+	defer func() {
+		if cleanupPack {
+			_ = s.root.Remove(packTmpRel)
+		}
+	}()
+
+	idxTmpRel, idxSize, _, err := s.stageReaderToTemp(idxReader, s.maxBytes-packSize)
+	if err != nil {
+		return GitPackMeta{}, fmt.Errorf("stage idx: %w", err)
+	}
+	cleanupIdx := true
+	defer func() {
+		if cleanupIdx {
+			_ = s.root.Remove(idxTmpRel)
+		}
+	}()
+
+	totalSize := packSize + idxSize
+	if totalSize > s.maxBytes {
+		return GitPackMeta{}, ErrObjectTooLarge
+	}
+
+	packDestRel, idxDestRel := s.packRelPaths(key)
+	if err := s.root.MkdirAll(path.Dir(packDestRel), cacheDirPerm); err != nil {
+		return GitPackMeta{}, fmt.Errorf("mkdir pack bucket: %w", err)
+	}
+	if err := s.root.Chmod(packTmpRel, cacheFilePerm); err != nil {
+		return GitPackMeta{}, fmt.Errorf("chmod pack: %w", err)
+	}
+	if err := s.root.Chmod(idxTmpRel, cacheFilePerm); err != nil {
+		return GitPackMeta{}, fmt.Errorf("chmod idx: %w", err)
+	}
+
+	mk := key.mapKey("pack")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.evictForLocked(totalSize, mk); err != nil {
+		return GitPackMeta{}, err
+	}
+	if err := s.root.Rename(packTmpRel, packDestRel); err != nil {
+		return GitPackMeta{}, fmt.Errorf("commit pack: %w", err)
+	}
+	cleanupPack = false
+	if err := s.root.Rename(idxTmpRel, idxDestRel); err != nil {
+		_ = s.root.Remove(packDestRel)
+		return GitPackMeta{}, fmt.Errorf("commit idx: %w", err)
+	}
+	cleanupIdx = false
+
+	s.recordLocked(mk, []string{packDestRel, idxDestRel}, totalSize)
+	return GitPackMeta{
+		CommitOID: key.Digest,
+		PackPath:  s.absPath(packDestRel),
+		IdxPath:   s.absPath(idxDestRel),
+		Size:      totalSize,
+	}, nil
+}
+
 // GetGitPack checks whether a Git commit's .pack/.idx pair is cached and refreshes its LRU recency.
 func (s *LRUObjectStore) GetGitPack(key CacheKey) (GitPackMeta, bool) {
 	if err := key.Validate(); err != nil {
