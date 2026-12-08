@@ -18,6 +18,7 @@ import { formatRelativeTime, languageColor, primaryLanguageOf } from "./helpers"
 
 export type RepoSidebarFilter =
   | "all"
+  | "pinned"
   | "contributed"
   | "admin"
   | "public"
@@ -37,6 +38,8 @@ export interface RepositoriesListViewProps {
   canCreateRepo?: boolean;
   canAdmin?: boolean;
   showSidebar?: boolean;
+  showPinnedFilter?: boolean;
+  pinScopeLabel?: string;
   pinnedRepoIds?: readonly string[];
   canPinRepos?: boolean;
   pinningRepoId?: string | null;
@@ -92,6 +95,7 @@ interface SidebarFilterDef {
 
 const SIDEBAR_FILTERS: readonly SidebarFilterDef[] = [
   { id: "all", label: "All", heading: "All repositories" },
+  { id: "pinned", label: "Pinned only", heading: "Pinned repositories" },
   { id: "contributed", label: "Contributed by me", heading: "Contributed by me" },
   { id: "admin", label: "Admin access", heading: "Admin access" },
   { id: "public", label: "Public", heading: "Public repositories" },
@@ -153,10 +157,13 @@ function matchesRepoSidebarFilter(
   filter: RepoSidebarFilter,
   session: SessionUser,
   canAdmin: boolean,
+  pinnedSet: ReadonlySet<string>,
 ): boolean {
   switch (filter) {
     case "all":
       return true;
+    case "pinned":
+      return isRepoPinned(repo, pinnedSet);
     case "contributed":
       return isContributedBySession(repo, session);
     case "admin":
@@ -190,6 +197,8 @@ function RepoFilterIcon({ filter }: { filter: RepoSidebarFilter }) {
           />
         </svg>
       );
+    case "pinned":
+      return <PinIcon pinned={false} />;
     case "contributed":
       return (
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className={cls}>
@@ -383,6 +392,8 @@ export function RepositoriesListView({
   canCreateRepo = false,
   canAdmin = false,
   showSidebar = true,
+  showPinnedFilter = false,
+  pinScopeLabel = "organization overview",
   pinnedRepoIds,
   canPinRepos = false,
   pinningRepoId = null,
@@ -431,9 +442,18 @@ export function RepositoriesListView({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [scopedRepos]);
 
+  const visibleSidebarFilters = useMemo(
+    () =>
+      showPinnedFilter
+        ? SIDEBAR_FILTERS
+        : SIDEBAR_FILTERS.filter((f) => f.id !== "pinned"),
+    [showPinnedFilter],
+  );
+
   const sidebarCounts = useMemo<Record<RepoSidebarFilter, number>>(() => {
     const counts: Record<RepoSidebarFilter, number> = {
       all: scopedRepos.length,
+      pinned: 0,
       contributed: 0,
       admin: 0,
       public: 0,
@@ -444,22 +464,23 @@ export function RepositoriesListView({
       templates: 0,
     };
     for (const repo of scopedRepos) {
-      if (matchesRepoSidebarFilter(repo, "contributed", session, canAdmin)) counts.contributed++;
-      if (matchesRepoSidebarFilter(repo, "admin", session, canAdmin)) counts.admin++;
-      if (matchesRepoSidebarFilter(repo, "public", session, canAdmin)) counts.public++;
-      if (matchesRepoSidebarFilter(repo, "private", session, canAdmin)) counts.private++;
-      if (matchesRepoSidebarFilter(repo, "sources", session, canAdmin)) counts.sources++;
-      if (matchesRepoSidebarFilter(repo, "forks", session, canAdmin)) counts.forks++;
-      if (matchesRepoSidebarFilter(repo, "archived", session, canAdmin)) counts.archived++;
-      if (matchesRepoSidebarFilter(repo, "templates", session, canAdmin)) counts.templates++;
+      if (matchesRepoSidebarFilter(repo, "pinned", session, canAdmin, pinnedSet)) counts.pinned++;
+      if (matchesRepoSidebarFilter(repo, "contributed", session, canAdmin, pinnedSet)) counts.contributed++;
+      if (matchesRepoSidebarFilter(repo, "admin", session, canAdmin, pinnedSet)) counts.admin++;
+      if (matchesRepoSidebarFilter(repo, "public", session, canAdmin, pinnedSet)) counts.public++;
+      if (matchesRepoSidebarFilter(repo, "private", session, canAdmin, pinnedSet)) counts.private++;
+      if (matchesRepoSidebarFilter(repo, "sources", session, canAdmin, pinnedSet)) counts.sources++;
+      if (matchesRepoSidebarFilter(repo, "forks", session, canAdmin, pinnedSet)) counts.forks++;
+      if (matchesRepoSidebarFilter(repo, "archived", session, canAdmin, pinnedSet)) counts.archived++;
+      if (matchesRepoSidebarFilter(repo, "templates", session, canAdmin, pinnedSet)) counts.templates++;
     }
     return counts;
-  }, [canAdmin, scopedRepos, session]);
+  }, [canAdmin, pinnedSet, scopedRepos, session]);
 
   const filteredRepos = useMemo(() => {
     const q = repoQuery.trim().toLowerCase();
     const list = scopedRepos.filter((r) => {
-      if (showSidebar && !matchesRepoSidebarFilter(r, sidebarFilter, session, canAdmin)) {
+      if (showSidebar && !matchesRepoSidebarFilter(r, sidebarFilter, session, canAdmin, pinnedSet)) {
         return false;
       }
       if (repoLang && primaryLanguageOf(r).toLowerCase() !== repoLang.toLowerCase()) {
@@ -477,7 +498,7 @@ export function RepositoriesListView({
       if (repoSort === "stars") return b.star_count - a.star_count;
       return Date.parse(b.updated_at) - Date.parse(a.updated_at);
     });
-  }, [canAdmin, repoLang, repoQuery, repoSort, scopedRepos, session, showSidebar, sidebarFilter]);
+  }, [canAdmin, pinnedSet, repoLang, repoQuery, repoSort, scopedRepos, session, showSidebar, sidebarFilter]);
 
   const hasActiveFilters =
     (showSidebar && sidebarFilter !== "all") ||
@@ -613,8 +634,8 @@ export function RepositoriesListView({
               const pinTitle = pinLimitReached
                 ? `Up to ${maxPinnedRepos} repositories can be pinned`
                 : isPinned
-                  ? "Unpin from organization overview"
-                  : "Pin to organization overview";
+                  ? `Unpin from ${pinScopeLabel}`
+                  : `Pin to ${pinScopeLabel}`;
               return (
                 <li
                   key={repo.id}
@@ -744,7 +765,7 @@ export function RepositoriesListView({
           onSelect={(id) => setSidebarFilter(id as RepoSidebarFilter)}
           groups={[
             {
-              items: SIDEBAR_FILTERS.map((item) => ({
+              items: visibleSidebarFilters.map((item) => ({
                 id: item.id,
                 label: item.label,
                 icon: <RepoFilterIcon filter={item.id} />,

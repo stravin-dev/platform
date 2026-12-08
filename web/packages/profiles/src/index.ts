@@ -1,4 +1,10 @@
 export { UserProfilePage, type UserProfilePageProps } from "./UserProfilePage";
+export {
+  UserActivityView,
+  type ActivityEventFilter,
+  type ActivityTimeRange,
+  type UserActivityViewProps,
+} from "./UserActivityView";
 export { OrgProfilePage, type OrgProfilePageProps } from "./OrgProfilePage";
 export { OrgPullsTab, type OrgPullsTabProps } from "./OrgPullsTab";
 export {

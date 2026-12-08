@@ -262,7 +262,7 @@ describe("UserProfilePage", () => {
     const followBtn = screen.getByRole("button", { name: "Follow" });
     fireEvent.click(followBtn);
     expect(await screen.findByRole("button", { name: "Following" })).toBeInTheDocument();
-    expect(screen.getByText("143")).toBeInTheDocument();
+    expect(within(screen.getByTestId("user-profile-header")).getByText("143")).toBeInTheDocument();
 
     // No duplicate in-page user tab bar (tabs live in shell header)
     expect(screen.queryByRole("navigation", { name: "User profile sections" })).toBeNull();
@@ -415,7 +415,7 @@ describe("UserProfilePage", () => {
     expect(await screen.findByText("User @ghost not found")).toBeInTheDocument();
   });
 
-  it("renders responsive full-column-diameter avatar on desktop and compact layout on mobile for image and initials fallback", async () => {
+  it("renders compact 56px circular avatar in the top identity header with initials fallback (#485)", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/me")) {
@@ -440,52 +440,32 @@ describe("UserProfilePage", () => {
       </AuthProvider>,
     );
 
-    const avatarImg = await screen.findByRole("img", { name: "Ben Wart avatar" });
+    const header = await screen.findByTestId("user-profile-header");
+    const avatarImg = within(header).getByRole("img", { name: "Ben Wart avatar" });
     expect(avatarImg).toHaveAttribute("src", "/api/v1/avatars/users/benwart");
     expect(avatarImg).toHaveClass(
-      "h-20",
-      "w-20",
-      "sm:h-24",
-      "sm:w-24",
+      "h-14",
+      "w-14",
       "shrink-0",
       "rounded-full",
       "object-cover",
-      "lg:h-auto",
-      "lg:w-full",
-      "lg:aspect-square",
     );
 
-    const headerRow = avatarImg.parentElement;
-    expect(headerRow).toHaveClass(
-      "flex",
-      "items-center",
-      "gap-4",
-      "lg:flex-col",
-      "lg:items-stretch",
-    );
-
-    // Image load error falls back to initials with scaled typography and identical responsive sizing
+    // Image load error falls back to initials with matching compact 56px sizing
     fireEvent.error(avatarImg);
-    const fallback = screen.getByRole("img", { name: "Ben Wart avatar" });
+    const fallback = within(header).getByRole("img", { name: "Ben Wart avatar" });
     expect(fallback.tagName).toBe("SPAN");
     expect(fallback).toHaveTextContent("BW");
     expect(fallback).toHaveClass(
-      "h-20",
-      "w-20",
-      "sm:h-24",
-      "sm:w-24",
+      "h-14",
+      "w-14",
       "shrink-0",
       "rounded-full",
-      "lg:h-auto",
-      "lg:w-full",
-      "lg:aspect-square",
-      "text-2xl",
-      "sm:text-3xl",
-      "lg:text-6xl",
+      "text-base",
     );
   });
 
-  it("renders custom uploaded image avatar filling the responsive circular container without distortion", async () => {
+  it("renders custom uploaded image avatar in the compact top header without distortion (#485)", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v1/me")) {
@@ -513,19 +493,15 @@ describe("UserProfilePage", () => {
       </AuthProvider>,
     );
 
-    const avatarImg = await screen.findByRole("img", { name: "Ben Wart avatar" });
+    const header = await screen.findByTestId("user-profile-header");
+    const avatarImg = within(header).getByRole("img", { name: "Ben Wart avatar" });
     expect(avatarImg).toHaveAttribute("src", "https://avatars.stravin.dev/benwart.png");
     expect(avatarImg).toHaveClass(
-      "h-20",
-      "w-20",
-      "sm:h-24",
-      "sm:w-24",
+      "h-14",
+      "w-14",
       "shrink-0",
       "rounded-full",
       "object-cover",
-      "lg:h-auto",
-      "lg:w-full",
-      "lg:aspect-square",
     );
   });
 });
@@ -1274,10 +1250,11 @@ describe("CreateOrgPage slash blocking", () => {
     const repoSection = await screen.findByRole("region", { name: "User repositories" });
     expect(repoSection.querySelectorAll("select")).toHaveLength(0);
 
-    // All 9 sidebar filters render
+    // All 10 sidebar filters render (including Pinned only)
     const sidebar = within(repoSection).getByTestId("repos-filter-sidebar");
     const sidebarButtons = within(sidebar).getAllByRole("button");
-    expect(sidebarButtons).toHaveLength(9);
+    expect(sidebarButtons).toHaveLength(10);
+    expect(within(sidebar).getByRole("button", { name: /Pinned only/i })).toBeInTheDocument();
 
     // Top heading row has dynamic heading + New repository button for self above search bar
     const headerRow = within(repoSection).getByTestId("repos-header-row");
@@ -2604,5 +2581,286 @@ describe("CreateOrgPage slash blocking", () => {
     expect(within(nestedRow).getByText("Depth 2")).toBeInTheDocument();
     expect(within(nestedRow).getByText("Nested")).toBeInTheDocument();
     expect(within(nestedRow).queryByText(/Nested · Depth/)).toBeNull();
+  });
+});
+
+describe("UserProfilePage Org Alignment (#482, #485, #486)", () => {
+  it("renders compact top header, Org-aligned Overview right rail, and direct pinned repos management (#485)", async () => {
+    let currentUser: UserProfileView = {
+      ...SAMPLE_USER,
+      pinned_repo_ids: ["repo-core"],
+    };
+    const patchPayloads: Array<{ pinned_repo_ids?: string[] }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/users/benwart") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { pinned_repo_ids?: string[] };
+        patchPayloads.push(body);
+        currentUser = {
+          ...currentUser,
+          pinned_repo_ids: body.pinned_repo_ids ?? currentUser.pinned_repo_ids,
+        };
+        return jsonResponse(currentUser);
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(currentUser);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+    const onNavigate = vi.fn();
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" client={client} onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    // Compact top header with identity metadata and self actions
+    const header = await screen.findByTestId("user-profile-header");
+    expect(within(header).getByRole("heading", { level: 1, name: "Ben Wart" })).toBeInTheDocument();
+    expect(within(header).getByText("@benwart")).toBeInTheDocument();
+    expect(within(header).getByText("Portland, Oregon")).toBeInTheDocument();
+    expect(within(header).getByRole("link", { name: "stravin.dev" })).toHaveAttribute(
+      "href",
+      "https://stravin.dev/",
+    );
+    expect(within(header).getByRole("button", { name: "Edit profile" })).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "+ New Repository" })).toBeInTheDocument();
+
+    // Overview grid matches OrgProfilePage 2-column layout
+    const overviewGrid = screen.getByTestId("user-overview-grid");
+    expect(overviewGrid).toHaveClass(
+      "grid",
+      "grid-cols-1",
+      "gap-6",
+      "lg:grid-cols-[minmax(0,1fr)_250px]",
+      "2xl:grid-cols-[minmax(0,1fr)_300px]",
+    );
+
+    // Pinned Repositories strip uses responsive 1/2/4-col grid
+    const pinnedGrid = screen.getByTestId("pinned-repos-grid");
+    expect(pinnedGrid).toHaveClass(
+      "grid",
+      "grid-cols-1",
+      "gap-3",
+      "sm:grid-cols-2",
+      "2xl:grid-cols-4",
+    );
+    expect(within(pinnedGrid).getByRole("link", { name: "stravin-dev/core" })).toBeInTheDocument();
+    expect(within(pinnedGrid).queryByRole("link", { name: "stravin-dev/platform" })).toBeNull();
+
+    // Customize pins panel directly pins a second repository via PATCH
+    fireEvent.click(screen.getByRole("button", { name: "Customize pins" }));
+    const panel = screen.getByTestId("customize-pins-panel");
+    const platformRow = within(panel).getByText("stravin-dev/platform").closest("li")!;
+    fireEvent.click(within(platformRow).getByRole("button", { name: "Pin" }));
+
+    await waitFor(() => {
+      expect(patchPayloads).toEqual([{ pinned_repo_ids: ["repo-core", "repo-platform"] }]);
+    });
+    expect(
+      within(screen.getByTestId("pinned-repos-grid")).getByRole("link", {
+        name: "stravin-dev/platform",
+      }),
+    ).toBeInTheDocument();
+
+    // Right rail renders Organizations, Top Languages, and User Stats cards
+    const rightRail = screen.getByTestId("user-overview-right-rail");
+    expect(within(rightRail).getByRole("region", { name: "Organizations" })).toBeInTheDocument();
+    const langsCard = within(rightRail).getByRole("region", { name: "Top Languages" });
+    expect(within(langsCard).getByText("Go")).toBeInTheDocument();
+    expect(within(langsCard).getByText("TypeScript")).toBeInTheDocument();
+    const statsCard = within(rightRail).getByRole("region", { name: "User Stats" });
+    expect(within(statsCard).getByText("Repositories")).toBeInTheDocument();
+    expect(within(statsCard).getByText("Total stars")).toBeInTheDocument();
+    expect(within(statsCard).getByText("205")).toBeInTheDocument();
+    expect(within(statsCard).getByText("1428")).toBeInTheDocument();
+  });
+
+  it("supports Pinned only filter and inline Pin/Unpin controls (max 6) on Repositories tab (#486)", async () => {
+    const sevenRepos: RepositoryItem[] = Array.from({ length: 7 }, (_, idx) => ({
+      ...SAMPLE_REPOS[0]!,
+      id: `repo-${idx + 1}`,
+      owner_type: "user",
+      owner_slug: "benwart",
+      name: `service-${idx + 1}`,
+      full_name: `benwart/service-${idx + 1}`,
+      visibility: idx % 2 === 0 ? "public" : "private",
+    }));
+
+    let currentUser: UserProfileView = {
+      ...SAMPLE_USER,
+      pinned_repo_ids: ["repo-1", "repo-2", "repo-3", "repo-4", "repo-5"],
+    };
+    const patchPayloads: Array<{ pinned_repo_ids?: string[] }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: true, username: "benwart", role: "admin" });
+      }
+      if (url.endsWith("/api/v1/users/benwart") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { pinned_repo_ids?: string[] };
+        patchPayloads.push(body);
+        currentUser = {
+          ...currentUser,
+          pinned_repo_ids: body.pinned_repo_ids ?? currentUser.pinned_repo_ids,
+        };
+        return jsonResponse(currentUser);
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(currentUser);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: sevenRepos });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(SAMPLE_CONTRIBS);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" initialTab="repositories" client={client} />
+      </AuthProvider>,
+    );
+
+    // Compact header still renders, no Overview right rail
+    expect(await screen.findByTestId("user-profile-header")).toBeInTheDocument();
+    expect(screen.queryByTestId("user-overview-right-rail")).toBeNull();
+
+    // Pin 6th repo via inline Pin toggle; 7th becomes disabled at max 6
+    const pinBtn6 = screen.getByTestId("repo-pin-toggle-service-6");
+    expect(pinBtn6).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(pinBtn6);
+
+    await waitFor(() => {
+      expect(patchPayloads).toEqual([
+        { pinned_repo_ids: ["repo-1", "repo-2", "repo-3", "repo-4", "repo-5", "repo-6"] },
+      ]);
+    });
+    expect(screen.getByTestId("repo-pin-toggle-service-6")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("repo-pin-toggle-service-7")).toBeDisabled();
+
+    // Filter sidebar "Pinned only" shows only the 6 pinned repositories
+    const sidebar = screen.getByTestId("repos-filter-sidebar");
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Pinned only/i }));
+    expect(screen.getByTestId("repo-row-service-6")).toBeInTheDocument();
+    expect(screen.queryByTestId("repo-row-service-7")).toBeNull();
+
+    // Unpin service-6 removes it from pinned list
+    fireEvent.click(screen.getByTestId("repo-pin-toggle-service-6"));
+    await waitFor(() => {
+      expect(patchPayloads).toHaveLength(2);
+      expect(patchPayloads[1]).toEqual({
+        pinned_repo_ids: ["repo-1", "repo-2", "repo-3", "repo-4", "repo-5"],
+      });
+    });
+    expect(screen.queryByTestId("repo-row-service-6")).toBeNull();
+  });
+
+  it("renders Activity tab with 2-column event type and time range filter rail (#486)", async () => {
+    const activityContribs: UserContributionsView = {
+      username: "benwart",
+      from: "2025-11-28",
+      to: "2026-11-27",
+      total_contributions: 25,
+      days: [
+        {
+          day: "2026-11-26",
+          commit_count: 5,
+          pr_count: 0,
+          review_count: 0,
+          merge_count: 0,
+          total_count: 5,
+        },
+        {
+          day: "2026-11-10",
+          commit_count: 0,
+          pr_count: 2,
+          review_count: 0,
+          merge_count: 1,
+          total_count: 3,
+        },
+        {
+          day: "2026-09-15",
+          commit_count: 0,
+          pr_count: 0,
+          review_count: 4,
+          merge_count: 0,
+          total_count: 4,
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/me")) {
+        return jsonResponse({ authenticated: false });
+      }
+      if (url.endsWith("/api/v1/users/benwart")) {
+        return jsonResponse(SAMPLE_USER);
+      }
+      if (url.endsWith("/api/v1/users/benwart/repos")) {
+        return jsonResponse({ repositories: SAMPLE_REPOS });
+      }
+      if (url.endsWith("/api/v1/users/benwart/contributions")) {
+        return jsonResponse(activityContribs);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    const client = new StravinApiClient({ fetchImpl: fetchMock });
+
+    render(
+      <AuthProvider client={client}>
+        <UserProfilePage username="benwart" initialTab="activity" client={client} />
+      </AuthProvider>,
+    );
+
+    const activitySection = await screen.findByRole("region", { name: "User activity" });
+    expect(activitySection).toHaveClass("@container", "relative", "w-full", "min-w-0");
+    expect(screen.queryByTestId("user-overview-right-rail")).toBeNull();
+
+    // All 3 active days render initially
+    expect(screen.getByTestId("activity-day-2026-11-26")).toBeInTheDocument();
+    expect(screen.getByTestId("activity-day-2026-11-10")).toBeInTheDocument();
+    expect(screen.getByTestId("activity-day-2026-09-15")).toBeInTheDocument();
+
+    // Event type filter rail has All, Commits, Pull Requests, Reviews, Issues
+    const sidebar = within(activitySection).getByTestId("activity-filter-sidebar");
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Pull Requests/i }));
+    expect(screen.getByTestId("activity-day-2026-11-10")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-day-2026-11-26")).toBeNull();
+    expect(screen.queryByTestId("activity-day-2026-09-15")).toBeNull();
+
+    // Switch back to All and filter by 7d time range
+    fireEvent.click(within(sidebar).getByRole("button", { name: /^All\s*\d+$/i }));
+    const rangeGroup = within(sidebar).getByTestId("activity-time-range");
+    fireEvent.click(within(rangeGroup).getByRole("button", { name: "7d" }));
+    expect(screen.getByTestId("activity-day-2026-11-26")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-day-2026-11-10")).toBeNull();
+    expect(screen.queryByTestId("activity-day-2026-09-15")).toBeNull();
+
+    // Issues filter shows empty state with Clear filters action
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Issues/i }));
+    expect(screen.getByText("No matching activity")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
+    expect(screen.getByTestId("activity-day-2026-09-15")).toBeInTheDocument();
   });
 });
