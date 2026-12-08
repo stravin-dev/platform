@@ -23,6 +23,8 @@ import {
   ThemeToggle,
   UnderlineTabs,
   buildCodePath,
+  consumeSSOReturnTo,
+  sanitizeReturnTo,
   setPersistedRepoRef,
   useAuth,
   useDocumentTitle,
@@ -126,7 +128,7 @@ function formatRepoVisibilityLabel(visibility: string | undefined): string | nul
 }
 
 function ShellLayout() {
-  const { session, loading, client, signOut, openAuthModal } = useAuth();
+  const { session, loading, client, refresh, signOut, openAuthModal } = useAuth();
   const [locationPath, setLocationPath] = useState<string>(
     () => window.location.pathname + window.location.search,
   );
@@ -513,6 +515,20 @@ function ShellLayout() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    if (parsed.kind !== "sso-callback") return;
+    let active = true;
+    void refresh().finally(() => {
+      if (!active) return;
+      const target = consumeSSOReturnTo();
+      window.history.replaceState(null, "", target);
+      setLocationPath(window.location.pathname + window.location.search);
+    });
+    return () => {
+      active = false;
+    };
+  }, [parsed.kind, refresh]);
 
   useEffect(() => {
     if (parsed.kind !== "repo-search-redirect") return;
@@ -1377,6 +1393,10 @@ function ShellLayout() {
             </div>
           ) : effectiveRoute.kind === "home" ? (
             <DashboardPage onNavigate={navigate} />
+          ) : effectiveRoute.kind === "sso-callback" ? (
+            <div className="w-full py-12 text-center text-sm text-text-muted">
+              Completing sign-in…
+            </div>
           ) : effectiveRoute.kind === "search" ? (
             <SearchPage
               initialQuery={effectiveRoute.query ?? ""}
@@ -1598,11 +1618,9 @@ export interface AppProps {
 
 export function App({ client, initialSession }: AppProps = {}) {
   const handleAuthSuccess = useCallback((returnTo?: string) => {
-    const target =
-      returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")
-        ? returnTo
-        : "/";
-    const current = window.location.pathname + window.location.search;
+    const target = sanitizeReturnTo(returnTo) ?? "/";
+    const current =
+      window.location.pathname + window.location.search + window.location.hash;
     if (target !== current) {
       window.history.pushState(null, "", target);
       window.dispatchEvent(new PopStateEvent("popstate"));

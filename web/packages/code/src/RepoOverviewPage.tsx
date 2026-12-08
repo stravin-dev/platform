@@ -1266,7 +1266,7 @@ export function RepoOverviewPage({
   if (notFound || !overview) {
     const returnTo =
       typeof window !== "undefined"
-        ? window.location.pathname + window.location.search
+        ? window.location.pathname + window.location.search + window.location.hash
         : `/${encodePathSegments(org)}/${encodeURIComponent(repo)}`;
     return (
       <EmptyState

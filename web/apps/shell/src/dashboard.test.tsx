@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  SSO_RETURN_TO_STORAGE_KEY,
   type DashboardResponse,
   type RepoOverviewResponse,
   type SessionUser,
@@ -262,6 +263,7 @@ function createMockClient(opts?: {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -342,8 +344,8 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     });
   });
 
-  it("navigates to / Dashboard on direct Sign In without a protected returnTo redirect", async () => {
-    window.history.replaceState(null, "", "/acme/public-sdk");
+  it("preserves current repo route (including query and hash) on header Sign In (#465)", async () => {
+    window.history.replaceState(null, "", "/acme/public-sdk?view=tree#readme");
     const client = createMockClient({ authenticated: false });
 
     render(<App client={client} initialSession={{ authenticated: false }} />);
@@ -351,7 +353,7 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     // Public repo loads cleanly while logged out
     expect(await screen.findByText("README.md")).toBeInTheDocument();
 
-    // Direct Sign In from top header (no returnTo)
+    // Direct Sign In from top header (no explicit returnTo) preserves current route
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
     fireEvent.change(screen.getByLabelText("Password (Argon2id)"), {
@@ -360,7 +362,63 @@ describe("Dashboard, Public Visitor Landing Page, and Login Redirects (#71)", ()
     fireEvent.click(screen.getByRole("button", { name: "Sign in with password" }));
 
     await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/public-sdk");
+      expect(window.location.search).toBe("?view=tree");
+      expect(window.location.hash).toBe("#readme");
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+    });
+  });
+
+  it("stays on / Dashboard when signing in from / with no redirect target (#465)", async () => {
+    window.history.replaceState(null, "", "/");
+    const client = createMockClient({ authenticated: false });
+
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    expect(await screen.findByText("Explore Stravin")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Sign in" })[0]!);
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Password (Argon2id)"), {
+      target: { value: "password1234" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with password" }));
+
+    await waitFor(() => {
       expect(window.location.pathname).toBe("/");
+      expect(screen.getByText(/Good (morning|afternoon|evening), alice/)).toBeInTheDocument();
+    });
+  });
+
+  it("restores persisted returnTo on /auth/sso/callback and clears sessionStorage (#465)", async () => {
+    window.sessionStorage.setItem(
+      SSO_RETURN_TO_STORAGE_KEY,
+      "/acme/public-sdk?tab=code#top",
+    );
+    window.history.replaceState(null, "", "/auth/sso/callback?code=abc&state=xyz");
+    const client = createMockClient({ authenticated: true });
+
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/acme/public-sdk");
+      expect(window.location.search).toBe("?tab=code");
+      expect(window.location.hash).toBe("#top");
+      expect(window.sessionStorage.getItem(SSO_RETURN_TO_STORAGE_KEY)).toBeNull();
+      expect(screen.getByText("README.md")).toBeInTheDocument();
+    });
+  });
+
+  it("falls back to / Dashboard on /auth/sso/callback when stored returnTo is missing or unsafe (#465)", async () => {
+    window.sessionStorage.setItem(SSO_RETURN_TO_STORAGE_KEY, "https://evil.com/phish");
+    window.history.replaceState(null, "", "/auth/sso/callback?code=abc");
+    const client = createMockClient({ authenticated: true });
+
+    render(<App client={client} initialSession={{ authenticated: false }} />);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/");
+      expect(window.sessionStorage.getItem(SSO_RETURN_TO_STORAGE_KEY)).toBeNull();
       expect(screen.getByText(/Good (morning|afternoon|evening), alice/)).toBeInTheDocument();
     });
   });

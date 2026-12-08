@@ -301,6 +301,11 @@ export {
 export {
   AuthModal,
   AuthProvider,
+  SSO_CALLBACK_PATH,
+  SSO_RETURN_TO_STORAGE_KEY,
+  consumeSSOReturnTo,
+  persistSSOReturnTo,
+  sanitizeReturnTo,
   useAuth,
   useOptionalAuth,
   type AuthContextValue,

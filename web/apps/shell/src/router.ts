@@ -34,6 +34,7 @@ const MAX_ORG_SEGMENTS = MAX_ORG_DEPTH + 1; // depth 0..3 -> 1..4 segments
 
 export type ParsedRoute =
   | { kind: "home" }
+  | { kind: "sso-callback" }
   | { kind: "search"; query?: string; searchType?: SearchCategory }
   | { kind: "repo-search-redirect"; org: string; repo: string; query?: string }
   | { kind: "settings" }
@@ -88,6 +89,7 @@ const RESERVED_TOP_LEVEL = new Set<string>([
   "queue",
   "search",
   "settings",
+  "auth",
   "u",
   "o",
   "api",
@@ -306,6 +308,15 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
 
   if (first === "settings" && segments.length === 1) {
     return { kind: "settings" };
+  }
+
+  if (
+    first === "auth" &&
+    segments[1] === "sso" &&
+    segments[2] === "callback" &&
+    segments.length === 3
+  ) {
+    return { kind: "sso-callback" };
   }
 
   if (segments.length === 1) {
@@ -685,6 +696,8 @@ export function getRouteDocumentTitle(
   switch (route.kind) {
     case "home":
       return formatDocumentTitle("Dashboard");
+    case "sso-callback":
+      return formatDocumentTitle("Signing in");
     case "search":
       return formatDocumentTitle(route.query, "Search");
     case "repo-search-redirect":
