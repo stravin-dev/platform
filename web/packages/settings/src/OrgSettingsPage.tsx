@@ -27,7 +27,7 @@ import {
   type SettingsNavSection,
   type StravinApiClient,
 } from "@stravin/ui";
-import { RulesetsManager } from "@stravin/gate";
+import { RuleInsightsPage, RulesetsManager } from "@stravin/gate";
 import {
   EnterpriseSSOSettingsPanel,
   WebhooksSettingsPanel,
@@ -37,6 +37,7 @@ export type OrgSettingsSection =
   | "general"
   | "policies"
   | "rulesets"
+  | "rule-insights"
   | "org-roles"
   | "repo-roles"
   | "member-privileges"
@@ -95,6 +96,12 @@ const ICONS: Record<OrgSettingsSection, ReactNode> = {
     <SvgIcon>
       <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
       <path d="M5.5 6h5M5.5 8.5h3.5M5.5 11h2" />
+    </SvgIcon>
+  ),
+  "rule-insights": (
+    <SvgIcon>
+      <path d="M2.5 13.5h11" />
+      <path d="M4.5 11V8M8 11V4.5M11.5 11V6.5" />
     </SvgIcon>
   ),
   "org-roles": (
@@ -180,9 +187,10 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "Rules & Gate",
+    label: "Rules",
     items: [
       { id: "rulesets", label: "Rulesets", icon: ICONS.rulesets },
+      { id: "rule-insights", label: "Rule Insights", icon: ICONS["rule-insights"] },
     ],
   },
   {
@@ -1020,7 +1028,7 @@ export function OrgSettingsPage({
                 </div>
               )}
 
-              {/* Rules & Gate -> Rulesets */}
+              {/* Rules -> Rulesets */}
               {section === "rulesets" && (
                 <RulesetsManager
                   api={client}
@@ -1032,6 +1040,17 @@ export function OrgSettingsPage({
                       ? `/${encodePathSegments(profile?.full_path || org)}/-/org/insights/rules`
                       : `/${encodePathSegments(profile?.full_path || org)}/-/insights/rules`
                   }
+                  onNavigate={onNavigate}
+                />
+              )}
+
+              {/* Rules -> Rule Insights */}
+              {section === "rule-insights" && (
+                <RuleInsightsPage
+                  scopeType="org"
+                  scopeId={profile?.id || org}
+                  scopeLabel={profile?.full_path || org}
+                  client={client}
                   onNavigate={onNavigate}
                 />
               )}

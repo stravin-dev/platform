@@ -81,6 +81,7 @@ export type ParsedRoute =
       prCommitSha?: string;
       runId?: string;
       returnPrNumber?: string;
+      settingsSection?: string;
     };
 
 const RESERVED_TOP_LEVEL = new Set<string>([
@@ -431,6 +432,22 @@ export function parseRoute(pathname: string, search = ""): ParsedRoute {
             tab: "actions",
             runId: rest[2],
             ...(returnPrNumber ? { returnPrNumber } : {}),
+          };
+        }
+        if (action === "settings") {
+          const rawSection =
+            rest[1] ?? new URLSearchParams(rawSearch).get("section") ?? undefined;
+          const normalizedSection = rawSection?.trim().toLowerCase();
+          const settingsSection =
+            normalizedSection === "branches" || normalizedSection === "tags"
+              ? "rulesets"
+              : normalizedSection || undefined;
+          return {
+            kind: "repo-tab",
+            org,
+            repo,
+            tab: "settings",
+            ...(settingsSection ? { settingsSection } : {}),
           };
         }
         return { kind: "repo-tab", org, repo, tab: action };
