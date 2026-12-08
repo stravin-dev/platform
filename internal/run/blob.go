@@ -372,25 +372,39 @@ func (s *LocalBlobStorage) HandleUploadObject(w http.ResponseWriter, r *http.Req
 		http.Error(w, "invalid or expired signature", http.StatusForbidden)
 		return
 	}
-	objPath, err := s.safeObjectPath(key)
+	cleanKey, err := cleanObjectKey(key)
 	if err != nil {
 		http.Error(w, "invalid key", http.StatusBadRequest)
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(objPath), 0o750); err != nil { //#nosec G703 -- path validated under rootDir
-		http.Error(w, "storage error", http.StatusInternalServerError)
-		return
-	}
-	f, err := os.CreateTemp(filepath.Dir(objPath), "obj-*.tmp") //#nosec G703 -- path validated under rootDir
+	objectsRoot, err := os.OpenRoot(filepath.Join(s.rootDir, "objects"))
 	if err != nil {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}
-	tmpPath := f.Name()
+	defer func() { _ = objectsRoot.Close() }()
+
+	if dir := filepath.Dir(cleanKey); dir != "." && dir != "" {
+		if err := objectsRoot.MkdirAll(dir, 0o750); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
+	tmpRel := cleanKey + ".tmp." + hex.EncodeToString(suffix[:])
+	f, err := objectsRoot.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(tmpPath) //#nosec G703 -- path validated under rootDir
+			_ = objectsRoot.Remove(tmpRel)
 		}
 	}()
 
@@ -411,7 +425,7 @@ func (s *LocalBlobStorage) HandleUploadObject(w http.ResponseWriter, r *http.Req
 		http.Error(w, "write object failed", http.StatusInternalServerError)
 		return
 	}
-	if err := os.Rename(tmpPath, objPath); err != nil { //#nosec G703 -- paths validated under rootDir
+	if err := objectsRoot.Rename(tmpRel, cleanKey); err != nil {
 		http.Error(w, "storage error", http.StatusInternalServerError)
 		return
 	}
