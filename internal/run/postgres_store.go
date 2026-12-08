@@ -74,7 +74,49 @@ CREATE TABLE IF NOT EXISTS run.commit_check_revisions (
     PRIMARY KEY (tenant_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_commit_check_revisions_tenant_repo_commit
-    ON run.commit_check_revisions (tenant_id, repo_id, commit_oid);`
+    ON run.commit_check_revisions (tenant_id, repo_id, commit_oid);
+CREATE TABLE IF NOT EXISTS run.cas_blobs (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    ref_scope TEXT NOT NULL,
+    runner_pool TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    s3_key TEXT NOT NULL,
+    last_accessed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    committed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cas_blobs_tenant_scope_digest
+    ON run.cas_blobs (tenant_id, repo_id, ref_scope, digest);
+CREATE INDEX IF NOT EXISTS idx_cas_blobs_tenant_repo_lru
+    ON run.cas_blobs (tenant_id, repo_id, last_accessed_at);
+CREATE TABLE IF NOT EXISTS run.cas_action_results (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    ref_scope TEXT NOT NULL,
+    runner_pool TEXT NOT NULL,
+    action_digest TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    input_root_digest TEXT NOT NULL,
+    platform_hash TEXT NOT NULL DEFAULT '',
+    output_files_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    stdout_digest TEXT NOT NULL DEFAULT '',
+    stderr_digest TEXT NOT NULL DEFAULT '',
+    exit_code INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cas_action_results_tenant_scope_digest
+    ON run.cas_action_results (tenant_id, repo_id, ref_scope, action_digest);
+CREATE INDEX IF NOT EXISTS idx_cas_action_results_tenant_repo_lru
+    ON run.cas_action_results (tenant_id, repo_id, last_accessed_at);`
 	_, err := s.pool.Exec(ctx, ddl)
 	if err != nil {
 		return fmt.Errorf("ensure run schema: %w", err)
@@ -941,6 +983,280 @@ ORDER BY last_accessed_at ASC, id ASC`
 	return evicted, nil
 }
 
+func (s *PostgresStore) FindPresentCASBlobs(ctx context.Context, tenantID, repoID string, refScopes, digests []string) ([]CASBlob, error) {
+	if len(refScopes) == 0 || len(digests) == 0 {
+		return nil, nil
+	}
+	const q = `
+SELECT tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+       status, s3_key, last_accessed_at, committed_at, created_at
+FROM run.cas_blobs
+WHERE tenant_id = $1 AND repo_id = $2
+  AND ref_scope = ANY($3)
+  AND digest = ANY($4)
+  AND status = 'COMMITTED'`
+	rows, err := s.pool.Query(ctx, q, tenantID, repoID, refScopes, digests)
+	if err != nil {
+		return nil, fmt.Errorf("find present cas blobs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]CASBlob, 0, len(digests))
+	for rows.Next() {
+		b, err := scanCASBlob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) LookupCASBlob(ctx context.Context, tenantID, repoID string, refScopes []string, digest string, excludeUntrusted bool) (CASBlob, bool, error) {
+	if len(refScopes) == 0 {
+		return CASBlob{}, false, nil
+	}
+	const q = `
+SELECT tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+       status, s3_key, last_accessed_at, committed_at, created_at
+FROM run.cas_blobs
+WHERE tenant_id = $1 AND repo_id = $2
+  AND ref_scope = ANY($3)
+  AND digest = $4
+  AND status = 'COMMITTED'`
+	rows, err := s.pool.Query(ctx, q, tenantID, repoID, refScopes, digest)
+	if err != nil {
+		return CASBlob{}, false, fmt.Errorf("lookup cas blob: %w", err)
+	}
+	defer rows.Close()
+
+	scopeRank := make(map[string]int, len(refScopes))
+	for i, sc := range refScopes {
+		scopeRank[sc] = i
+	}
+	var best CASBlob
+	bestRank := len(refScopes)
+	for rows.Next() {
+		b, err := scanCASBlob(rows)
+		if err != nil {
+			return CASBlob{}, false, err
+		}
+		if excludeUntrusted && (IsUntrustedPool(b.RunnerPool) || IsPRRefScope(b.RefScope)) {
+			continue
+		}
+		if r, ok := scopeRank[b.RefScope]; ok && r < bestRank {
+			best = b
+			bestRank = r
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return CASBlob{}, false, err
+	}
+	if bestRank == len(refScopes) {
+		return CASBlob{}, false, nil
+	}
+	return best, true, nil
+}
+
+func (s *PostgresStore) TouchCASBlobAccessed(ctx context.Context, tenantID, blobID string, at time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run.cas_blobs SET last_accessed_at = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, blobID, at)
+	return err
+}
+
+func (s *PostgresStore) ReserveCASBlob(ctx context.Context, blob CASBlob) (CASBlob, bool, error) {
+	const insertQ = `
+INSERT INTO run.cas_blobs (
+	tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+	status, s3_key, last_accessed_at, created_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ON CONFLICT (tenant_id, repo_id, ref_scope, digest) DO NOTHING`
+	tag, err := s.pool.Exec(ctx, insertQ,
+		blob.TenantID, blob.ID, blob.RepoID, blob.RefScope, blob.RunnerPool, blob.Digest,
+		blob.SizeBytes, string(blob.Status), blob.S3Key, blob.LastAccessedAt, blob.CreatedAt,
+	)
+	if err != nil {
+		return CASBlob{}, false, fmt.Errorf("reserve cas blob: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return blob, false, nil
+	}
+
+	const selectQ = `
+SELECT tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+       status, s3_key, last_accessed_at, committed_at, created_at
+FROM run.cas_blobs
+WHERE tenant_id = $1 AND repo_id = $2 AND ref_scope = $3 AND digest = $4`
+	existing, err := scanCASBlob(s.pool.QueryRow(ctx, selectQ, blob.TenantID, blob.RepoID, blob.RefScope, blob.Digest))
+	if err != nil {
+		return CASBlob{}, false, fmt.Errorf("fetch existing cas blob: %w", err)
+	}
+	return existing, existing.Status == CacheStatusCommitted, nil
+}
+
+func (s *PostgresStore) CommitCASBlob(ctx context.Context, tenantID, repoID, refScope, digest string, sizeBytes int64) (CASBlob, error) {
+	now := time.Now().UTC()
+	const q = `
+UPDATE run.cas_blobs
+SET status = 'COMMITTED', size_bytes = $5, committed_at = COALESCE(committed_at, $6), last_accessed_at = $6
+WHERE tenant_id = $1 AND repo_id = $2 AND ref_scope = $3 AND digest = $4
+RETURNING tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+          status, s3_key, last_accessed_at, committed_at, created_at`
+	b, err := scanCASBlob(s.pool.QueryRow(ctx, q, tenantID, repoID, refScope, digest, sizeBytes, now))
+	if errors.Is(err, ErrNotFound) {
+		return CASBlob{}, fmt.Errorf("%w: cas blob %s", ErrNotFound, digest)
+	}
+	if err != nil {
+		return CASBlob{}, fmt.Errorf("commit cas blob: %w", err)
+	}
+	return b, nil
+}
+
+func (s *PostgresStore) EvictCASBlobsLRU(ctx context.Context, tenantID, repoID string, quotaBytes int64) ([]CASBlob, error) {
+	if quotaBytes <= 0 {
+		return nil, nil
+	}
+	const q = `
+SELECT tenant_id, id, repo_id, ref_scope, runner_pool, digest, size_bytes,
+       status, s3_key, last_accessed_at, committed_at, created_at
+FROM run.cas_blobs
+WHERE tenant_id = $1 AND repo_id = $2 AND status = 'COMMITTED'
+ORDER BY last_accessed_at ASC, id ASC`
+	rows, err := s.pool.Query(ctx, q, tenantID, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("query cas blob lru: %w", err)
+	}
+	defer rows.Close()
+
+	var entries []CASBlob
+	var total int64
+	for rows.Next() {
+		b, err := scanCASBlob(rows)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, b)
+		total += b.SizeBytes
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if total <= quotaBytes {
+		return nil, nil
+	}
+
+	target := (quotaBytes * 90) / 100
+	var evicted []CASBlob
+	evictIDs := make([]string, 0)
+	for _, b := range entries {
+		if total <= target {
+			break
+		}
+		total -= b.SizeBytes
+		evicted = append(evicted, b)
+		evictIDs = append(evictIDs, b.ID)
+	}
+	if len(evictIDs) == 0 {
+		return nil, nil
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM run.cas_blobs WHERE tenant_id = $1 AND id = ANY($2)`, tenantID, evictIDs); err != nil {
+		return nil, fmt.Errorf("evict cas blobs: %w", err)
+	}
+	return evicted, nil
+}
+
+func (s *PostgresStore) LookupCASActionResult(ctx context.Context, tenantID, repoID string, refScopes []string, actionDigest string, excludeUntrusted bool) (CASActionResult, bool, error) {
+	if len(refScopes) == 0 {
+		return CASActionResult{}, false, nil
+	}
+	const q = `
+SELECT tenant_id, id, repo_id, ref_scope, runner_pool, action_digest,
+       command_digest, input_root_digest, platform_hash, output_files_json,
+       stdout_digest, stderr_digest, exit_code, last_accessed_at, created_at, updated_at
+FROM run.cas_action_results
+WHERE tenant_id = $1 AND repo_id = $2
+  AND ref_scope = ANY($3)
+  AND action_digest = $4`
+	rows, err := s.pool.Query(ctx, q, tenantID, repoID, refScopes, actionDigest)
+	if err != nil {
+		return CASActionResult{}, false, fmt.Errorf("lookup cas action result: %w", err)
+	}
+	defer rows.Close()
+
+	scopeRank := make(map[string]int, len(refScopes))
+	for i, sc := range refScopes {
+		scopeRank[sc] = i
+	}
+	var best CASActionResult
+	bestRank := len(refScopes)
+	for rows.Next() {
+		res, err := scanCASActionResult(rows)
+		if err != nil {
+			return CASActionResult{}, false, err
+		}
+		if excludeUntrusted && (IsUntrustedPool(res.RunnerPool) || IsPRRefScope(res.RefScope)) {
+			continue
+		}
+		if r, ok := scopeRank[res.RefScope]; ok && r < bestRank {
+			best = res
+			bestRank = r
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return CASActionResult{}, false, err
+	}
+	if bestRank == len(refScopes) {
+		return CASActionResult{}, false, nil
+	}
+	return best, true, nil
+}
+
+func (s *PostgresStore) TouchCASActionAccessed(ctx context.Context, tenantID, actionID string, at time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE run.cas_action_results SET last_accessed_at = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, actionID, at)
+	return err
+}
+
+func (s *PostgresStore) PutCASActionResult(ctx context.Context, result CASActionResult) (CASActionResult, error) {
+	filesJSON, err := json.Marshal(result.OutputFiles)
+	if err != nil {
+		return CASActionResult{}, fmt.Errorf("marshal output_files: %w", err)
+	}
+	if len(result.OutputFiles) == 0 {
+		filesJSON = []byte("[]")
+	}
+	const q = `
+INSERT INTO run.cas_action_results (
+	tenant_id, id, repo_id, ref_scope, runner_pool, action_digest,
+	command_digest, input_root_digest, platform_hash, output_files_json,
+	stdout_digest, stderr_digest, exit_code, last_accessed_at, created_at, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+ON CONFLICT (tenant_id, repo_id, ref_scope, action_digest) DO UPDATE
+SET runner_pool = EXCLUDED.runner_pool,
+    command_digest = EXCLUDED.command_digest,
+    input_root_digest = EXCLUDED.input_root_digest,
+    platform_hash = EXCLUDED.platform_hash,
+    output_files_json = EXCLUDED.output_files_json,
+    stdout_digest = EXCLUDED.stdout_digest,
+    stderr_digest = EXCLUDED.stderr_digest,
+    exit_code = EXCLUDED.exit_code,
+    last_accessed_at = EXCLUDED.last_accessed_at,
+    updated_at = EXCLUDED.updated_at
+RETURNING tenant_id, id, repo_id, ref_scope, runner_pool, action_digest,
+          command_digest, input_root_digest, platform_hash, output_files_json,
+          stdout_digest, stderr_digest, exit_code, last_accessed_at, created_at, updated_at`
+	stored, err := scanCASActionResult(s.pool.QueryRow(ctx, q,
+		result.TenantID, result.ID, result.RepoID, result.RefScope, result.RunnerPool, result.ActionDigest,
+		result.CommandDigest, result.InputRootDigest, result.PlatformHash, filesJSON,
+		result.StdoutDigest, result.StderrDigest, result.ExitCode, result.LastAccessedAt, result.CreatedAt, result.UpdatedAt,
+	))
+	if err != nil {
+		return CASActionResult{}, fmt.Errorf("upsert cas action result: %w", err)
+	}
+	return stored, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -1010,4 +1326,39 @@ func scanCacheEntry(row rowScanner) (CacheEntry, error) {
 	}
 	c.Status = CacheStatus(status)
 	return c, nil
+}
+
+func scanCASBlob(row rowScanner) (CASBlob, error) {
+	var b CASBlob
+	var status string
+	err := row.Scan(
+		&b.TenantID, &b.ID, &b.RepoID, &b.RefScope, &b.RunnerPool, &b.Digest, &b.SizeBytes,
+		&status, &b.S3Key, &b.LastAccessedAt, &b.CommittedAt, &b.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CASBlob{}, ErrNotFound
+	}
+	if err != nil {
+		return CASBlob{}, fmt.Errorf("scan cas_blob: %w", err)
+	}
+	b.Status = CacheStatus(status)
+	return b, nil
+}
+
+func scanCASActionResult(row rowScanner) (CASActionResult, error) {
+	var r CASActionResult
+	var filesRaw []byte
+	err := row.Scan(
+		&r.TenantID, &r.ID, &r.RepoID, &r.RefScope, &r.RunnerPool, &r.ActionDigest,
+		&r.CommandDigest, &r.InputRootDigest, &r.PlatformHash, &filesRaw,
+		&r.StdoutDigest, &r.StderrDigest, &r.ExitCode, &r.LastAccessedAt, &r.CreatedAt, &r.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CASActionResult{}, ErrNotFound
+	}
+	if err != nil {
+		return CASActionResult{}, fmt.Errorf("scan cas_action_result: %w", err)
+	}
+	_ = json.Unmarshal(filesRaw, &r.OutputFiles)
+	return r, nil
 }

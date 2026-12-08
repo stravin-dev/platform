@@ -109,6 +109,14 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	tokenAPI.HandleFunc("POST /v1/cache/{id}/parts", h.handleMintCacheParts)
 	tokenAPI.HandleFunc("POST /v1/cache/{id}/commit", h.handleCommitCache)
 
+	// Content-addressed (CAS) build cache endpoints (stravin-dev/platform#462).
+	tokenAPI.HandleFunc("POST /v1/cache/cas/blobs/missing", h.handleFindMissingCASBlobs)
+	tokenAPI.HandleFunc("POST /v1/cache/cas/blobs/{digest}/upload", h.handlePresignCASBlobUpload)
+	tokenAPI.HandleFunc("POST /v1/cache/cas/blobs/{digest}/commit", h.handleCommitCASBlob)
+	tokenAPI.HandleFunc("GET /v1/cache/cas/blobs/{digest}", h.handleGetCASBlobDownload)
+	tokenAPI.HandleFunc("GET /v1/cache/cas/actions/{action_digest}", h.handleGetCASActionResult)
+	tokenAPI.HandleFunc("PUT /v1/cache/cas/actions/{action_digest}", h.handlePutCASActionResult)
+
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "stravin-run"})
@@ -120,6 +128,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	// Local loopback blob data plane (no bearer token, matches S3 presigned URL semantics).
 	if localBlobs, ok := svc.Blobs().(*LocalBlobStorage); ok {
 		root.HandleFunc("PUT /v1/blobs/upload/{upload_id}/{part_number}", localBlobs.HandleUploadPart)
+		root.HandleFunc("PUT /v1/blobs/object", localBlobs.HandleUploadObject)
 		root.HandleFunc("GET /v1/blobs/download", localBlobs.HandleDownload)
 	}
 
@@ -787,6 +796,120 @@ func (h *Handler) handleCommitCache(w http.ResponseWriter, r *http.Request) {
 		"status":      entry.Status,
 		"total_bytes": entry.TotalBytes,
 	})
+}
+
+func (h *Handler) handleFindMissingCASBlobs(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in FindMissingCASBlobsInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.FindMissingCASBlobs(r.Context(), claims, in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handlePresignCASBlobUpload(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in PresignCASBlobUploadInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.PresignCASBlobUpload(r.Context(), claims, r.PathValue("digest"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if res.AlreadyExists {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, res)
+}
+
+func (h *Handler) handleCommitCASBlob(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in CommitCASBlobInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	blob, err := h.svc.CommitCASBlob(r.Context(), claims, r.PathValue("digest"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"blob_id":    blob.ID,
+		"digest":     blob.Digest,
+		"ref_scope":  blob.RefScope,
+		"status":     blob.Status,
+		"size_bytes": blob.SizeBytes,
+	})
+}
+
+func (h *Handler) handleGetCASBlobDownload(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.GetCASBlobDownloadURL(r.Context(), claims, r.PathValue("digest"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleGetCASActionResult(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.GetCASActionResult(r.Context(), claims, r.PathValue("action_digest"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handlePutCASActionResult(w http.ResponseWriter, r *http.Request) {
+	claims, r, err := h.authenticateRuntimeToken(r, AudienceRunCache)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var in PutCASActionResultInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.svc.PutCASActionResult(r.Context(), claims, r.PathValue("action_digest"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func decodeJSON(r *http.Request, dst any) error {

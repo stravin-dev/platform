@@ -13,26 +13,34 @@ import (
 
 // MemoryStore is a thread-safe in-memory Store implementation for fast tests and local mode.
 type MemoryStore struct {
-	mu        sync.RWMutex
-	runs      map[string]WorkflowRun
-	jobs      map[string]WorkflowJob
-	leases    map[string]RunnerLease
-	verdicts  map[string]CheckVerdict
-	artifacts map[string]Artifact
-	caches    map[string]CacheEntry
-	checkRevs map[string]int64
+	mu           sync.RWMutex
+	runs         map[string]WorkflowRun
+	jobs         map[string]WorkflowJob
+	leases       map[string]RunnerLease
+	verdicts     map[string]CheckVerdict
+	artifacts    map[string]Artifact
+	caches       map[string]CacheEntry
+	checkRevs    map[string]int64
+	casBlobs     map[string]CASBlob
+	casBlobIdx   map[string]string
+	casActions   map[string]CASActionResult
+	casActionIdx map[string]string
 }
 
 // NewMemoryStore creates an initialized MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		runs:      make(map[string]WorkflowRun),
-		jobs:      make(map[string]WorkflowJob),
-		leases:    make(map[string]RunnerLease),
-		verdicts:  make(map[string]CheckVerdict),
-		artifacts: make(map[string]Artifact),
-		caches:    make(map[string]CacheEntry),
-		checkRevs: make(map[string]int64),
+		runs:         make(map[string]WorkflowRun),
+		jobs:         make(map[string]WorkflowJob),
+		leases:       make(map[string]RunnerLease),
+		verdicts:     make(map[string]CheckVerdict),
+		artifacts:    make(map[string]Artifact),
+		caches:       make(map[string]CacheEntry),
+		checkRevs:    make(map[string]int64),
+		casBlobs:     make(map[string]CASBlob),
+		casBlobIdx:   make(map[string]string),
+		casActions:   make(map[string]CASActionResult),
+		casActionIdx: make(map[string]string),
 	}
 }
 
@@ -697,6 +705,205 @@ func (s *MemoryStore) EvictCacheLRU(_ context.Context, tenantID, repoID string, 
 		evicted = append(evicted, e)
 	}
 	return evicted, nil
+}
+
+func casScopeKey(tenantID, repoID, refScope, digest string) string {
+	return tenantID + "\x00" + repoID + "\x00" + refScope + "\x00" + digest
+}
+
+func (s *MemoryStore) FindPresentCASBlobs(_ context.Context, tenantID, repoID string, refScopes, digests []string) ([]CASBlob, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]CASBlob, 0, len(digests))
+	for _, sc := range refScopes {
+		for _, dg := range digests {
+			mk, ok := s.casBlobIdx[casScopeKey(tenantID, repoID, sc, dg)]
+			if !ok {
+				continue
+			}
+			b, exists := s.casBlobs[mk]
+			if exists && b.Status == CacheStatusCommitted {
+				out = append(out, b)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) LookupCASBlob(_ context.Context, tenantID, repoID string, refScopes []string, digest string, excludeUntrusted bool) (CASBlob, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, sc := range refScopes {
+		mk, ok := s.casBlobIdx[casScopeKey(tenantID, repoID, sc, digest)]
+		if !ok {
+			continue
+		}
+		b, exists := s.casBlobs[mk]
+		if !exists || b.Status != CacheStatusCommitted {
+			continue
+		}
+		if excludeUntrusted && (IsUntrustedPool(b.RunnerPool) || IsPRRefScope(b.RefScope)) {
+			continue
+		}
+		return b, true, nil
+	}
+	return CASBlob{}, false, nil
+}
+
+func (s *MemoryStore) TouchCASBlobAccessed(_ context.Context, tenantID, blobID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := memKey(tenantID, blobID)
+	b, ok := s.casBlobs[k]
+	if !ok {
+		return nil
+	}
+	b.LastAccessedAt = at
+	s.casBlobs[k] = b
+	return nil
+}
+
+func (s *MemoryStore) ReserveCASBlob(_ context.Context, blob CASBlob) (CASBlob, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idxKey := casScopeKey(blob.TenantID, blob.RepoID, blob.RefScope, blob.Digest)
+	if existingKey, ok := s.casBlobIdx[idxKey]; ok {
+		if existing, exists := s.casBlobs[existingKey]; exists {
+			return existing, existing.Status == CacheStatusCommitted, nil
+		}
+	}
+	mk := memKey(blob.TenantID, blob.ID)
+	s.casBlobs[mk] = blob
+	s.casBlobIdx[idxKey] = mk
+	return blob, false, nil
+}
+
+func (s *MemoryStore) CommitCASBlob(_ context.Context, tenantID, repoID, refScope, digest string, sizeBytes int64) (CASBlob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idxKey := casScopeKey(tenantID, repoID, refScope, digest)
+	mk, ok := s.casBlobIdx[idxKey]
+	if !ok {
+		return CASBlob{}, fmt.Errorf("%w: cas blob %s", ErrNotFound, digest)
+	}
+	b, exists := s.casBlobs[mk]
+	if !exists {
+		return CASBlob{}, fmt.Errorf("%w: cas blob %s", ErrNotFound, digest)
+	}
+	now := time.Now().UTC()
+	b.Status = CacheStatusCommitted
+	b.SizeBytes = sizeBytes
+	if b.CommittedAt == nil {
+		b.CommittedAt = &now
+	}
+	b.LastAccessedAt = now
+	s.casBlobs[mk] = b
+	return b, nil
+}
+
+func (s *MemoryStore) EvictCASBlobsLRU(_ context.Context, tenantID, repoID string, quotaBytes int64) ([]CASBlob, error) {
+	if quotaBytes <= 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var entries []CASBlob
+	var total int64
+	for _, b := range s.casBlobs {
+		if b.TenantID == tenantID && b.RepoID == repoID && b.Status == CacheStatusCommitted {
+			entries = append(entries, b)
+			total += b.SizeBytes
+		}
+	}
+	if total <= quotaBytes {
+		return nil, nil
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].LastAccessedAt.Equal(entries[j].LastAccessedAt) {
+			return entries[i].LastAccessedAt.Before(entries[j].LastAccessedAt)
+		}
+		return entries[i].ID < entries[j].ID
+	})
+
+	target := (quotaBytes * 90) / 100
+	var evicted []CASBlob
+	for _, b := range entries {
+		if total <= target {
+			break
+		}
+		delete(s.casBlobs, memKey(b.TenantID, b.ID))
+		delete(s.casBlobIdx, casScopeKey(b.TenantID, b.RepoID, b.RefScope, b.Digest))
+		total -= b.SizeBytes
+		evicted = append(evicted, b)
+	}
+	return evicted, nil
+}
+
+func (s *MemoryStore) LookupCASActionResult(_ context.Context, tenantID, repoID string, refScopes []string, actionDigest string, excludeUntrusted bool) (CASActionResult, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, sc := range refScopes {
+		mk, ok := s.casActionIdx[casScopeKey(tenantID, repoID, sc, actionDigest)]
+		if !ok {
+			continue
+		}
+		res, exists := s.casActions[mk]
+		if !exists {
+			continue
+		}
+		if excludeUntrusted && (IsUntrustedPool(res.RunnerPool) || IsPRRefScope(res.RefScope)) {
+			continue
+		}
+		return cloneCASActionResult(res), true, nil
+	}
+	return CASActionResult{}, false, nil
+}
+
+func (s *MemoryStore) TouchCASActionAccessed(_ context.Context, tenantID, actionID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := memKey(tenantID, actionID)
+	res, ok := s.casActions[k]
+	if !ok {
+		return nil
+	}
+	res.LastAccessedAt = at
+	s.casActions[k] = res
+	return nil
+}
+
+func (s *MemoryStore) PutCASActionResult(_ context.Context, result CASActionResult) (CASActionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idxKey := casScopeKey(result.TenantID, result.RepoID, result.RefScope, result.ActionDigest)
+	if existingKey, ok := s.casActionIdx[idxKey]; ok {
+		if existing, exists := s.casActions[existingKey]; exists {
+			result.ID = existing.ID
+			result.CreatedAt = existing.CreatedAt
+		}
+	}
+	stored := cloneCASActionResult(result)
+	mk := memKey(stored.TenantID, stored.ID)
+	s.casActions[mk] = stored
+	s.casActionIdx[idxKey] = mk
+	return cloneCASActionResult(stored), nil
+}
+
+func cloneCASActionResult(r CASActionResult) CASActionResult {
+	out := r
+	if r.OutputFiles != nil {
+		out.OutputFiles = make([]CASActionOutputFile, len(r.OutputFiles))
+		copy(out.OutputFiles, r.OutputFiles)
+	}
+	return out
 }
 
 func cloneJob(j WorkflowJob) WorkflowJob {

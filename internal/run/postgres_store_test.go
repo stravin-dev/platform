@@ -65,6 +65,8 @@ func scanFakeValues(dest, src []any) error {
 		switch d := dest[i].(type) {
 		case *string:
 			*d = src[i].(string)
+		case *[]byte:
+			*d = append([]byte(nil), src[i].([]byte)...)
 		case *int64:
 			*d = src[i].(int64)
 		case *int:

@@ -217,8 +217,11 @@ func runServer() error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		err := srv.Shutdown(shutdownCtx)
+		svc.WaitBackground()
+		return err
 	case err := <-errCh:
+		svc.WaitBackground()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
