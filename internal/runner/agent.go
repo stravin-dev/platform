@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -47,13 +48,15 @@ type AgentConfig struct {
 	JobMemory          string
 	JobPidsLimit       int
 	SandboxFactory     JobSandboxFactory
+	CacheSocketPath    string
 }
 
 // Agent executes jobs leased from stravin-run over the Phase 1 pull-lease HTTP protocol.
 type Agent struct {
-	cfg      AgentConfig
-	client   *http.Client
-	registry *RuntimeRegistry
+	cfg         AgentConfig
+	client      *http.Client
+	registry    *RuntimeRegistry
+	cacheClient *CacheClient
 }
 
 // NewAgent constructs an Agent with default runtimes and environment-driven endpoint overrides.
@@ -104,10 +107,15 @@ func NewAgent(cfg AgentConfig) *Agent {
 			&WasmRuntime{},
 		)
 	}
+	var cacheClient *CacheClient
+	if sock := strings.TrimSpace(cfg.CacheSocketPath); sock != "" {
+		cacheClient = NewCacheClient(sock)
+	}
 	return &Agent{
-		cfg:      cfg,
-		client:   c,
-		registry: reg,
+		cfg:         cfg,
+		client:      c,
+		registry:    reg,
+		cacheClient: cacheClient,
 	}
 }
 
@@ -230,16 +238,32 @@ func (a *Agent) RunOnce(ctx context.Context) (run.Conclusion, error) {
 				appendMaskedLog("checkout", "failed to resolve clone URL: "+urlErr.Error())
 				conclusion = run.ConclusionFailure
 				checkoutFailed = true
-			} else if coErr := checkoutCommit(execCtx, workDir, repoURL, a.cfg.CoreEdgeToken, claim.RefName, claim.CommitOID, func(line string) {
-				appendMaskedLog("checkout", line)
-			}); coErr != nil {
-				appendMaskedLog("checkout", "checkout failed: "+coErr.Error())
-				if errors.Is(coErr, context.Canceled) || execCtx.Err() != nil {
-					conclusion = run.ConclusionCancelled
-				} else {
-					conclusion = run.ConclusionFailure
+			} else {
+				logCheckout := func(line string) {
+					appendMaskedLog("checkout", line)
 				}
-				checkoutFailed = true
+				var coErr error
+				if a.cacheClient != nil && IsValidHexDigest(strings.TrimSpace(claim.CommitOID)) {
+					coErr = a.cacheClient.CheckoutCommit(execCtx, workDir, a.cfg.TenantID, claim.Lease.RepoID, repoURL, a.cfg.CoreEdgeToken, claim.RefName, claim.CommitOID, logCheckout)
+					if coErr != nil && execCtx.Err() == nil {
+						a.cfg.Logger.WarnContext(execCtx, "local cache checkout failed, falling back to direct fetch",
+							"job_id", claim.Job.ID, "err", coErr)
+						// Reset workspace dir before falling back to direct fetch.
+						_ = os.RemoveAll(filepath.Join(workDir, ".git"))
+						coErr = checkoutCommit(execCtx, workDir, repoURL, a.cfg.CoreEdgeToken, claim.RefName, claim.CommitOID, logCheckout)
+					}
+				} else {
+					coErr = checkoutCommit(execCtx, workDir, repoURL, a.cfg.CoreEdgeToken, claim.RefName, claim.CommitOID, logCheckout)
+				}
+				if coErr != nil {
+					appendMaskedLog("checkout", "checkout failed: "+coErr.Error())
+					if errors.Is(coErr, context.Canceled) || execCtx.Err() != nil {
+						conclusion = run.ConclusionCancelled
+					} else {
+						conclusion = run.ConclusionFailure
+					}
+					checkoutFailed = true
+				}
 			}
 		}
 	}
