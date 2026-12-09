@@ -96,9 +96,8 @@ export function RepoSwitcherMenu({
   onNavigate,
 }: RepoSwitcherMenuProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const hasUserNavigatedRef = useRef(false);
   const [query, setQuery] = useState("");
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [userHighlightedIndex, setUserHighlightedIndex] = useState<number | null>(null);
 
   const entries = useMemo(
     () => buildRepoSwitcherEntries(ownerRepos, activeRepo),
@@ -111,32 +110,28 @@ export function RepoSwitcherMenu({
     return entries.filter((entry) => entry.name.toLowerCase().includes(trimmed));
   }, [entries, query]);
 
+  const highlightedIndex = useMemo(() => {
+    if (filteredEntries.length === 0) return 0;
+    if (userHighlightedIndex !== null) {
+      return userHighlightedIndex < filteredEntries.length ? userHighlightedIndex : 0;
+    }
+    if (query.trim().length > 0) {
+      return 0;
+    }
+    const activeIdx = filteredEntries.findIndex((entry) => entry.name === activeRepo);
+    return activeIdx >= 0 ? activeIdx : 0;
+  }, [filteredEntries, userHighlightedIndex, query, activeRepo]);
+
   useEffect(() => {
     if (!open) {
       setQuery("");
-      hasUserNavigatedRef.current = false;
+      setUserHighlightedIndex(null);
       return;
     }
 
-    hasUserNavigatedRef.current = false;
+    setUserHighlightedIndex(null);
     searchInputRef.current?.focus();
   }, [open, activeRepo]);
-
-  useEffect(() => {
-    if (!open || hasUserNavigatedRef.current || query.trim().length > 0) {
-      return;
-    }
-    const activeIdx = entries.findIndex((entry) => entry.name === activeRepo);
-    setHighlightedIndex(activeIdx >= 0 ? activeIdx : 0);
-  }, [open, activeRepo, entries, query]);
-
-  useEffect(() => {
-    if (query.trim().length > 0) {
-      setHighlightedIndex(0);
-    } else if (filteredEntries.length > 0 && highlightedIndex >= filteredEntries.length) {
-      setHighlightedIndex(0);
-    }
-  }, [query, filteredEntries.length, highlightedIndex]);
 
   const selectRepo = (repoName: string) => {
     onOpenChange(false);
@@ -154,14 +149,18 @@ export function RepoSwitcherMenu({
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      hasUserNavigatedRef.current = true;
-      setHighlightedIndex((prev) => (prev + 1) % filteredEntries.length);
+      setUserHighlightedIndex((prev) => {
+        const base =
+          prev !== null && prev < filteredEntries.length ? prev : highlightedIndex;
+        return (base + 1) % filteredEntries.length;
+      });
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      hasUserNavigatedRef.current = true;
-      setHighlightedIndex(
-        (prev) => (prev - 1 + filteredEntries.length) % filteredEntries.length,
-      );
+      setUserHighlightedIndex((prev) => {
+        const base =
+          prev !== null && prev < filteredEntries.length ? prev : highlightedIndex;
+        return (base - 1 + filteredEntries.length) % filteredEntries.length;
+      });
     } else if (event.key === "Enter") {
       const target = filteredEntries[highlightedIndex];
       if (target) {
@@ -216,7 +215,10 @@ export function RepoSwitcherMenu({
               ref={searchInputRef}
               type="search"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setUserHighlightedIndex(null);
+              }}
               placeholder="Search repositories"
               aria-label="Search repositories"
               className="w-full rounded-md border border-border-subtle bg-canvas py-1.5 pl-8 pr-2.5 text-xs text-text-primary outline-none placeholder:text-text-muted/70 focus:border-link focus:ring-1 focus:ring-link"
@@ -238,10 +240,7 @@ export function RepoSwitcherMenu({
                     type="button"
                     role="menuitemradio"
                     aria-checked={isActive}
-                    onMouseEnter={() => {
-                      hasUserNavigatedRef.current = true;
-                      setHighlightedIndex(idx);
-                    }}
+                    onMouseEnter={() => setUserHighlightedIndex(idx)}
                     onClick={() => selectRepo(entry.name)}
                     className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-l-2 px-2 py-2 text-left text-xs transition-colors hover:bg-surface-elevated ${
                       isHighlighted
