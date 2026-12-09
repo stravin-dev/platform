@@ -41,6 +41,8 @@ async function mockRepoSettingsApi(page: Page, opts: MockRepoSettingsOptions = {
   };
 
   let webhookEndpoints: Array<Record<string, unknown>> = [];
+  let deployKeysState: Array<Record<string, unknown>> = [];
+  let collaboratorsState: Array<Record<string, unknown>> = [];
   const webhookDLQ = [
     {
       id: "dlq-e2e-1",
@@ -117,6 +119,95 @@ async function mockRepoSettingsApi(page: Page, opts: MockRepoSettingsOptions = {
       return json({
         teams: [{ id: "t-1", slug: "platform-eng", name: "Platform Engineering" }],
       });
+    }
+
+    if (url.includes("/deploy-keys") && method === "GET") {
+      return json({ deploy_keys: deployKeysState });
+    }
+
+    if (url.includes("/deploy-keys") && method === "POST") {
+      const body = (req.postDataJSON() ?? {}) as Record<string, unknown>;
+      const keyMaterial = String(body.public_key_material ?? "").trim();
+      if (!keyMaterial.startsWith("ssh-ed25519 ") && !keyMaterial.startsWith("ssh-rsa ")) {
+        return json({ error: "auth: invalid input: parse ssh public key" }, 400);
+      }
+      const created = {
+        id: `dk-e2e-${deployKeysState.length + 1}`,
+        tenant_id: "acme",
+        repo_id: REPO_ID,
+        title: String(body.title ?? ""),
+        algorithm: keyMaterial.split(" ")[0],
+        fingerprint: "SHA256:E2ERealComputedSHA256Fingerprint",
+        public_key_material: keyMaterial,
+        read_only: body.read_only !== false,
+        created_at: "2026-12-06T10:00:00Z",
+      };
+      deployKeysState = [created, ...deployKeysState];
+      return json(created, 201);
+    }
+
+    if (url.includes("/deploy-keys/") && method === "DELETE") {
+      const id = decodeURIComponent(url.split("/").pop() ?? "");
+      deployKeysState = deployKeysState.filter((k) => k.id !== id);
+      return route.fulfill({ status: 204, body: "" });
+    }
+
+    if (url.includes("/collaborators") && method === "GET") {
+      return json({ collaborators: collaboratorsState });
+    }
+
+    if (url.includes("/collaborators") && method === "PUT") {
+      const body = (req.postDataJSON() ?? {}) as Record<string, unknown>;
+      const kind = String(body.kind ?? "user");
+      const handle = String(body.handle ?? "").trim();
+      const role = String(body.role ?? "read");
+      const existingIdx = collaboratorsState.findIndex(
+        (c) =>
+          c.kind === kind &&
+          String(kind === "team" ? c.team_slug : c.username).toLowerCase() === handle.toLowerCase(),
+      );
+      const existing = existingIdx >= 0 ? collaboratorsState[existingIdx] : undefined;
+      const entry =
+        kind === "team"
+          ? {
+              id: existing ? String(existing.id) : `trb-e2e-${collaboratorsState.length + 1}`,
+              kind: "team",
+              repo_id: REPO_ID,
+              role,
+              team_id: `tm-${handle}`,
+              team_slug: handle,
+              team_name: handle,
+              created_at: "2026-12-06T10:00:00Z",
+            }
+          : {
+              id: existing ? String(existing.id) : `rb-e2e-${collaboratorsState.length + 1}`,
+              kind: "user",
+              repo_id: REPO_ID,
+              role,
+              principal_id: `usr-${handle}`,
+              username: handle,
+              created_at: "2026-12-06T10:00:00Z",
+            };
+      if (existingIdx >= 0) {
+        collaboratorsState = collaboratorsState.map((c, idx) => (idx === existingIdx ? entry : c));
+      } else {
+        collaboratorsState = [entry, ...collaboratorsState];
+      }
+      return json(entry, 200);
+    }
+
+    if (url.includes("/collaborators/") && method === "DELETE") {
+      const parts = url.split("/");
+      const handle = decodeURIComponent(parts.pop() ?? "").toLowerCase();
+      const kind = decodeURIComponent(parts.pop() ?? "");
+      collaboratorsState = collaboratorsState.filter(
+        (c) =>
+          !(
+            c.kind === kind &&
+            String(kind === "team" ? c.team_slug : c.username).toLowerCase() === handle
+          ),
+      );
+      return route.fulfill({ status: 204, body: "" });
     }
 
     if (url.includes(`/api/v1/orgs/${ORG}/repos/`) && method === "PATCH") {

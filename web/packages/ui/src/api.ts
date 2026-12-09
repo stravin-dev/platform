@@ -1598,6 +1598,48 @@ export interface CreateTeamRoleBindingInput {
   role: OrgRole;
 }
 
+export interface DeployKey {
+  id: string;
+  tenant_id?: string;
+  repo_id: string;
+  title: string;
+  algorithm: string;
+  fingerprint: string;
+  public_key_material?: string;
+  read_only: boolean;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface CreateDeployKeyInput {
+  title: string;
+  public_key_material: string;
+  read_only?: boolean;
+}
+
+export type RepoCollaboratorRole = "read" | "write" | "maintainer" | "admin";
+
+export interface RepoCollaborator {
+  id: string;
+  kind: "user" | "team";
+  repo_id: string;
+  role: RepoCollaboratorRole;
+  principal_id?: string;
+  username?: string;
+  display_name?: string;
+  team_id?: string;
+  team_slug?: string;
+  team_name?: string;
+  org_id?: string;
+  created_at?: string;
+}
+
+export interface UpsertRepoCollaboratorInput {
+  kind: "user" | "team";
+  handle: string;
+  role: RepoCollaboratorRole;
+}
+
 export interface CreateOrgTeamInput {
   slug: string;
   name: string;
@@ -3543,6 +3585,64 @@ export class StravinApiClient {
   ): Promise<void> {
     return this.request<void>(
       `/api/v1/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/bindings/${encodeURIComponent(bindingId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async listRepoDeployKeys(repoId: string): Promise<DeployKey[]> {
+    const res = await this.request<{ deploy_keys: DeployKey[] | null }>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/deploy-keys`,
+    );
+    return res.deploy_keys ?? [];
+  }
+
+  createRepoDeployKey(
+    repoId: string,
+    payload: CreateDeployKeyInput,
+  ): Promise<DeployKey> {
+    return this.request<DeployKey>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/deploy-keys`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  }
+
+  deleteRepoDeployKey(repoId: string, keyId: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/deploy-keys/${encodeURIComponent(keyId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async listRepoCollaborators(repoId: string): Promise<RepoCollaborator[]> {
+    const res = await this.request<{ collaborators: RepoCollaborator[] | null }>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/collaborators`,
+    );
+    return res.collaborators ?? [];
+  }
+
+  upsertRepoCollaborator(
+    repoId: string,
+    payload: UpsertRepoCollaboratorInput,
+  ): Promise<RepoCollaborator> {
+    return this.request<RepoCollaborator>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/collaborators`,
+      {
+        method: "PUT",
+        body: payload,
+      },
+    );
+  }
+
+  deleteRepoCollaborator(
+    repoId: string,
+    kind: "user" | "team",
+    handle: string,
+  ): Promise<void> {
+    return this.request<void>(
+      `/api/v1/repos/${encodeURIComponent(repoId)}/collaborators/${encodeURIComponent(kind)}/${encodeURIComponent(handle)}`,
       { method: "DELETE" },
     );
   }

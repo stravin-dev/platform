@@ -17,8 +17,11 @@ import {
   formatDocumentTitle,
   useAuth,
   useDocumentTitle,
+  type DeployKey,
   type OrgMemberView,
   type OrgTeamView,
+  type RepoCollaborator,
+  type RepoCollaboratorRole,
   type RepoVisibility,
   type SelectMenuOption,
   type SettingsNavSection,
@@ -42,15 +45,26 @@ const COLLAB_KIND_OPTIONS: readonly SelectMenuOption<"user" | "team">[] = [
   { value: "team", label: "Team" },
 ];
 
-const COLLAB_ROLE_OPTIONS: readonly SelectMenuOption<
-  "read" | "triage" | "write" | "maintain" | "admin"
->[] = [
+const COLLAB_ROLE_OPTIONS: readonly SelectMenuOption<RepoCollaboratorRole>[] = [
   { value: "read", label: "Read" },
-  { value: "triage", label: "Triage" },
   { value: "write", label: "Write" },
-  { value: "maintain", label: "Maintain" },
+  { value: "maintainer", label: "Maintainer" },
   { value: "admin", label: "Admin" },
 ];
+
+function collaboratorHandle(entry: RepoCollaborator): string {
+  if (entry.kind === "team") {
+    return entry.team_slug || entry.team_id || entry.id;
+  }
+  return entry.username || entry.principal_id || entry.id;
+}
+
+function collaboratorLabel(entry: RepoCollaborator): string {
+  if (entry.kind === "team") {
+    return entry.team_name || entry.team_slug || entry.team_id || entry.id;
+  }
+  return entry.username || entry.principal_id || entry.id;
+}
 
 const WORKFLOW_PERMISSION_OPTIONS: readonly SelectMenuOption<"read-only" | "read-write">[] = [
   { value: "read-only", label: "Read repository contents permission" },
@@ -305,13 +319,6 @@ interface RepoFeaturesState {
   mergeQueue: boolean;
 }
 
-interface CollaboratorEntry {
-  id: string;
-  handle: string;
-  kind: "user" | "team";
-  role: "read" | "triage" | "write" | "maintain" | "admin";
-}
-
 interface ActionsConfigState {
   policy: "all" | "local_only" | "disabled";
   workflowPermissions: "read-write" | "read-only";
@@ -323,13 +330,6 @@ interface EnvironmentEntry {
   name: string;
   waitTimerMinutes: number;
   requiredReviewers: string;
-}
-
-interface DeployKeyEntry {
-  id: string;
-  title: string;
-  fingerprint: string;
-  readOnly: boolean;
 }
 
 interface RepoSecretEntry {
@@ -464,10 +464,10 @@ export function RepoSettingsPage({
   // Access: Collaborators & teams
   const [orgMembers, setOrgMembers] = useState<OrgMemberView[]>([]);
   const [orgTeams, setOrgTeams] = useState<OrgTeamView[]>([]);
-  const [collaborators, setCollaborators] = useState<CollaboratorEntry[]>([]);
+  const [collaborators, setCollaborators] = useState<RepoCollaborator[]>([]);
   const [newCollabHandle, setNewCollabHandle] = useState("");
   const [newCollabKind, setNewCollabKind] = useState<"user" | "team">("user");
-  const [newCollabRole, setNewCollabRole] = useState<CollaboratorEntry["role"]>("write");
+  const [newCollabRole, setNewCollabRole] = useState<RepoCollaboratorRole>("write");
 
   // Known tags and legacy tag rules flag for RulesetsManager
   const [availableTags, setAvailableTags] = useState<string[]>([]);
@@ -492,7 +492,7 @@ export function RepoSettingsPage({
   const [newEnvReviewers, setNewEnvReviewers] = useState("");
 
   // Deploy keys
-  const [deployKeys, setDeployKeys] = useState<DeployKeyEntry[]>([]);
+  const [deployKeys, setDeployKeys] = useState<DeployKey[]>([]);
   const [deployKeyTitle, setDeployKeyTitle] = useState("");
   const [deployKeyMaterial, setDeployKeyMaterial] = useState("");
   const [deployKeyWrite, setDeployKeyWrite] = useState(false);
@@ -571,9 +571,6 @@ export function RepoSettingsPage({
             setSavedFeatures(nextFeatures);
             setFeatures(nextFeatures);
           }
-          if (Array.isArray(s.collaborators)) {
-            setCollaborators(s.collaborators as CollaboratorEntry[]);
-          }
           if (Array.isArray(s.tag_rules)) {
             setHasLegacyTagRules(s.tag_rules.length > 0);
           }
@@ -589,9 +586,6 @@ export function RepoSettingsPage({
           }
           if (Array.isArray(s.environments)) {
             setEnvironments(s.environments as EnvironmentEntry[]);
-          }
-          if (Array.isArray(s.deploy_keys)) {
-            setDeployKeys(s.deploy_keys as DeployKeyEntry[]);
           }
           if (Array.isArray(s.secrets)) {
             setSecrets(s.secrets as RepoSecretEntry[]);
@@ -614,6 +608,14 @@ export function RepoSettingsPage({
   const loadSectionData = useCallback(async () => {
     if (!session.authenticated) return;
     if (section === "collaborators") {
+      if (repoId && typeof client.listRepoCollaborators === "function") {
+        try {
+          const bindings = await client.listRepoCollaborators(repoId);
+          setCollaborators(bindings);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Failed to load repository collaborators");
+        }
+      }
       if (!org) return;
       try {
         const [members, teams] = await Promise.all([
@@ -629,8 +631,16 @@ export function RepoSettingsPage({
       } catch {
         // User-owned repositories may not have org endpoints.
       }
+    } else if (section === "deploy-keys") {
+      if (!repoId || typeof client.listRepoDeployKeys !== "function") return;
+      try {
+        const keys = await client.listRepoDeployKeys(repoId);
+        setDeployKeys(keys);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load deploy keys");
+      }
     }
-  }, [client, org, section, session.authenticated]);
+  }, [client, org, repoId, section, session.authenticated]);
 
   useEffect(() => {
     void loadSectionData();
@@ -838,35 +848,91 @@ export function RepoSettingsPage({
   const handleAddCollaborator = async (event: FormEvent) => {
     event.preventDefault();
     const handle = newCollabHandle.trim();
-    if (!handle) return;
+    if (!handle || !repoId) return;
     setError(null);
     setStatusMsg(null);
-    const nextList: CollaboratorEntry[] = [
-      {
-        id: `${newCollabKind}-${handle}-${Date.now()}`,
-        handle,
-        kind: newCollabKind,
-        role: newCollabRole,
-      },
-      ...collaborators,
-    ];
     try {
-      await persistRepoPatch({ settings: { collaborators: nextList } });
-      setCollaborators(nextList);
+      const saved = await client.upsertRepoCollaborator(repoId, {
+        kind: newCollabKind,
+        handle,
+        role: newCollabRole,
+      });
+      const savedHandle = collaboratorHandle(saved).toLowerCase();
+      const existed = collaborators.some(
+        (item) =>
+          item.id === saved.id ||
+          (item.kind === saved.kind && collaboratorHandle(item).toLowerCase() === savedHandle),
+      );
+      setCollaborators((prev) => {
+        const idx = prev.findIndex(
+          (item) =>
+            item.id === saved.id ||
+            (item.kind === saved.kind && collaboratorHandle(item).toLowerCase() === savedHandle),
+        );
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        }
+        return [saved, ...prev];
+      });
       setNewCollabHandle("");
-      setStatusMsg(`Added ${newCollabKind} "${handle}" with ${newCollabRole} access.`);
+      setStatusMsg(
+        existed
+          ? `Updated ${newCollabKind} "${handle}" to ${newCollabRole} access.`
+          : `Added ${newCollabKind} "${handle}" with ${newCollabRole} access.`,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add collaborator");
+      setError(err instanceof Error ? err.message : "Failed to save collaborator access");
     }
   };
 
-  const handleRemoveCollaborator = async (id: string) => {
+  const handleUpdateCollaboratorRole = async (
+    entry: RepoCollaborator,
+    nextRole: RepoCollaboratorRole,
+  ) => {
+    if (!repoId || entry.role === nextRole) return;
+    const handle = collaboratorHandle(entry);
     setError(null);
     setStatusMsg(null);
-    const nextList = collaborators.filter((c) => c.id !== id);
     try {
-      await persistRepoPatch({ settings: { collaborators: nextList } });
-      setCollaborators(nextList);
+      const updated = await client.upsertRepoCollaborator(repoId, {
+        kind: entry.kind,
+        handle,
+        role: nextRole,
+      });
+      setCollaborators((prev) =>
+        prev.map((item) =>
+          item.id === entry.id ||
+          (item.kind === entry.kind &&
+            collaboratorHandle(item).toLowerCase() === handle.toLowerCase())
+            ? updated
+            : item,
+        ),
+      );
+      setStatusMsg(`Updated ${entry.kind} "${handle}" to ${nextRole} access.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update collaborator role");
+    }
+  };
+
+  const handleRemoveCollaborator = async (entry: RepoCollaborator) => {
+    if (!repoId) return;
+    const handle = collaboratorHandle(entry);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await client.deleteRepoCollaborator(repoId, entry.kind, handle);
+      setCollaborators((prev) =>
+        prev.filter(
+          (c) =>
+            c.id !== entry.id &&
+            !(
+              c.kind === entry.kind &&
+              collaboratorHandle(c).toLowerCase() === handle.toLowerCase()
+            ),
+        ),
+      );
       setStatusMsg("Removed collaborator access.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove collaborator");
@@ -927,21 +993,16 @@ export function RepoSettingsPage({
 
   const handleAddDeployKey = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isDeployKeyDirty) return;
+    if (!isDeployKeyDirty || !repoId) return;
     setError(null);
     setStatusMsg(null);
-    const trimmedKey = deployKeyMaterial.trim();
-    const preview = trimmedKey.slice(0, 24);
-    const created: DeployKeyEntry = {
-      id: `dk-${Date.now()}`,
-      title: deployKeyTitle.trim(),
-      fingerprint: `SHA256:${preview}…`,
-      readOnly: !deployKeyWrite,
-    };
-    const nextList = [created, ...deployKeys];
     try {
-      await persistRepoPatch({ settings: { deploy_keys: nextList } });
-      setDeployKeys(nextList);
+      const created = await client.createRepoDeployKey(repoId, {
+        title: deployKeyTitle.trim(),
+        public_key_material: deployKeyMaterial.trim(),
+        read_only: !deployKeyWrite,
+      });
+      setDeployKeys((prev) => [created, ...prev]);
       setDeployKeyTitle("");
       setDeployKeyMaterial("");
       setDeployKeyWrite(false);
@@ -952,12 +1013,12 @@ export function RepoSettingsPage({
   };
 
   const handleDeleteDeployKey = async (id: string) => {
+    if (!repoId) return;
     setError(null);
     setStatusMsg(null);
-    const nextList = deployKeys.filter((item) => item.id !== id);
     try {
-      await persistRepoPatch({ settings: { deploy_keys: nextList } });
-      setDeployKeys(nextList);
+      await client.deleteRepoDeployKey(repoId, id);
+      setDeployKeys((prev) => prev.filter((item) => item.id !== id));
       setStatusMsg("Deleted deploy key.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete deploy key");
@@ -1513,22 +1574,36 @@ export function RepoSettingsPage({
                   />
                 ) : (
                   <ul className="divide-y divide-border-subtle">
-                    {collaborators.map((entry) => (
-                      <li key={entry.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-text-primary">{entry.handle}</span>
-                          <Badge variant="neutral">{entry.kind}</Badge>
-                          <Badge variant="core">{entry.role}</Badge>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void handleRemoveCollaborator(entry.id)}
-                        >
-                          Remove
-                        </Button>
-                      </li>
-                    ))}
+                    {collaborators.map((entry) => {
+                      const handle = collaboratorHandle(entry);
+                      return (
+                        <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-medium text-text-primary">
+                              {collaboratorLabel(entry)}
+                            </span>
+                            <Badge variant="neutral">{entry.kind}</Badge>
+                            <Badge variant="core">{entry.role}</Badge>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <SelectMenu
+                              id={`collab-role-${entry.id}`}
+                              value={entry.role}
+                              options={COLLAB_ROLE_OPTIONS}
+                              onChange={(nextRole) => void handleUpdateCollaboratorRole(entry, nextRole)}
+                              ariaLabel={`Role for ${handle}`}
+                            />
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => void handleRemoveCollaborator(entry)}
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        </li>
+                      );
+                    })}
                     {orgTeams.map((team) => (
                       <li key={`team-${team.slug}`} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                         <div className="flex items-center gap-2">
@@ -1822,8 +1897,9 @@ export function RepoSettingsPage({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="text-sm font-medium text-text-primary">{dk.title}</span>
-                            <Badge variant={dk.readOnly ? "neutral" : "warning"}>
-                              {dk.readOnly ? "Read-only" : "Read/Write"}
+                            {dk.algorithm && <Badge variant="neutral">{dk.algorithm}</Badge>}
+                            <Badge variant={dk.read_only ? "neutral" : "warning"}>
+                              {dk.read_only ? "Read-only" : "Read/Write"}
                             </Badge>
                           </div>
                           <p className="truncate font-mono text-xs text-text-muted">
