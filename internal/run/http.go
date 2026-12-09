@@ -88,6 +88,14 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	tenanted.HandleFunc("POST /v1/repos/{repo_id}/commits/{commit_oid}/approve-trusted-checks", h.handleApproveTrustedPRChecks)
 	tenanted.HandleFunc("POST /v1/repos/{repo_id}/pulls/workflows/trigger", h.handleTriggerPRWorkflows)
 
+	// Encrypted organization and repository workflow secrets (write-only values, admin/owner RBAC).
+	tenanted.HandleFunc("GET /v1/orgs/{org_id}/secrets", h.handleListOrgSecrets)
+	tenanted.HandleFunc("PUT /v1/orgs/{org_id}/secrets/{name}", h.handleUpsertOrgSecret)
+	tenanted.HandleFunc("DELETE /v1/orgs/{org_id}/secrets/{name}", h.handleDeleteOrgSecret)
+	tenanted.HandleFunc("GET /v1/repos/{repo_id}/secrets", h.handleListRepoSecrets)
+	tenanted.HandleFunc("PUT /v1/repos/{repo_id}/secrets/{name}", h.handleUpsertRepoSecret)
+	tenanted.HandleFunc("DELETE /v1/repos/{repo_id}/secrets/{name}", h.handleDeleteRepoSecret)
+
 	// Phase 1 Pull Job-Lease API (ADR-0002 / ADR-0005).
 	tenanted.HandleFunc("POST /v1/runner/leases", h.handleClaimLease)
 	tenanted.HandleFunc("POST /v1/runner/leases/{lease_id}/heartbeat", h.handleHeartbeatLease)
@@ -910,6 +918,102 @@ func (h *Handler) handlePutCASActionResult(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleListOrgSecrets(w http.ResponseWriter, r *http.Request) {
+	orgID := strings.TrimSpace(r.PathValue("org_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, orgID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	secrets, err := h.svc.ListSecrets(r.Context(), SecretScopeOrg, orgID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": secrets})
+}
+
+func (h *Handler) handleUpsertOrgSecret(w http.ResponseWriter, r *http.Request) {
+	orgID := strings.TrimSpace(r.PathValue("org_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, orgID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	var body struct {
+		Value string `json:"value"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	meta, err := h.svc.UpsertSecret(r.Context(), SecretScopeOrg, orgID, r.PathValue("name"), body.Value)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secret": meta})
+}
+
+func (h *Handler) handleDeleteOrgSecret(w http.ResponseWriter, r *http.Request) {
+	orgID := strings.TrimSpace(r.PathValue("org_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, orgID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	if err := h.svc.DeleteSecret(r.Context(), SecretScopeOrg, orgID, r.PathValue("name")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleListRepoSecrets(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	secrets, err := h.svc.ListSecrets(r.Context(), SecretScopeRepo, repoID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": secrets})
+}
+
+func (h *Handler) handleUpsertRepoSecret(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	var body struct {
+		Value string `json:"value"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	meta, err := h.svc.UpsertSecret(r.Context(), SecretScopeRepo, repoID, r.PathValue("name"), body.Value)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secret": meta})
+}
+
+func (h *Handler) handleDeleteRepoSecret(w http.ResponseWriter, r *http.Request) {
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if status, msg, ok := rbac.EnforceRequest(r, h.rbac, repoID, rbac.RoleAdmin); !ok {
+		writeJSON(w, status, ErrorEnvelope{Code: "PERMISSION_DENIED", Message: msg})
+		return
+	}
+	if err := h.svc.DeleteSecret(r.Context(), SecretScopeRepo, repoID, r.PathValue("name")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func decodeJSON(r *http.Request, dst any) error {

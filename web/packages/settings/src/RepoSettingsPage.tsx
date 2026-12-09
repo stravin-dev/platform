@@ -598,13 +598,21 @@ export function RepoSettingsPage({
           if (Array.isArray(s.environments)) {
             setEnvironments(s.environments as EnvironmentEntry[]);
           }
-          if (Array.isArray(s.secrets)) {
-            setSecrets(s.secrets as RepoSecretEntry[]);
-          }
           if (Array.isArray(s.variables)) {
             setVariables(s.variables as RepoVariableEntry[]);
           }
         }
+      }
+      if (repoId && typeof client.listRepoSecrets === "function") {
+        const repoSecrets = await client.listRepoSecrets(repoId).catch(() => []);
+        if (overviewRequestIdRef.current !== requestId) return;
+        setSecrets(
+          repoSecrets.map((sec) => ({
+            id: sec.id,
+            name: sec.name,
+            updatedAt: sec.updated_at,
+          })),
+        );
       }
     } catch (err) {
       if (overviewRequestIdRef.current !== requestId) return;
@@ -616,7 +624,7 @@ export function RepoSettingsPage({
       setOverviewError({ status, message });
       setError(message);
     }
-  }, [client, org, repo, session.authenticated]);
+  }, [client, org, repo, repoId, session.authenticated]);
 
   useEffect(() => {
     void loadRepoMetadata();
@@ -1045,32 +1053,51 @@ export function RepoSettingsPage({
 
   const handleSaveSecret = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isSecretDirty) return;
+    const rawName = secretName.trim();
+    const hasName = rawName.length > 0;
+    const hasValue = secretValue.trim().length > 0;
+    if (!hasName || !hasValue) {
+      setStatusMsg(null);
+      setError("Both secret name and secret value are required.");
+      return;
+    }
     setError(null);
     setStatusMsg(null);
-    const normalized = secretName.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
-    const nextList: RepoSecretEntry[] = [
-      { id: `sec-${Date.now()}`, name: normalized, updatedAt: new Date().toISOString() },
-      ...secrets.filter((s) => s.name !== normalized),
-    ];
+    const normalized = rawName.toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(normalized)) {
+      setError(
+        "Secret name must start with a letter or underscore and contain only letters, digits, and underscores.",
+      );
+      return;
+    }
     try {
-      await persistRepoPatch({ settings: { secrets: nextList } });
-      setSecrets(nextList);
+      if (!repoId || typeof client.upsertRepoSecret !== "function") {
+        throw new Error("Repository secrets API is unavailable.");
+      }
+      const saved = await client.upsertRepoSecret(repoId, normalized, secretValue);
+      const nextEntry: RepoSecretEntry = {
+        id: saved.id,
+        name: saved.name,
+        updatedAt: saved.updated_at,
+      };
+      setSecrets((prev) => [nextEntry, ...prev.filter((s) => s.name !== saved.name)]);
       setSecretName("");
       setSecretValue("");
-      setStatusMsg(`Saved repository secret "${normalized}".`);
+      setStatusMsg(`Saved repository secret "${saved.name}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save repository secret");
     }
   };
 
-  const handleDeleteSecret = async (id: string) => {
+  const handleDeleteSecret = async (name: string) => {
     setError(null);
     setStatusMsg(null);
-    const nextList = secrets.filter((item) => item.id !== id);
     try {
-      await persistRepoPatch({ settings: { secrets: nextList } });
-      setSecrets(nextList);
+      if (!repoId || typeof client.deleteRepoSecret !== "function") {
+        throw new Error("Repository secrets API is unavailable.");
+      }
+      await client.deleteRepoSecret(repoId, name);
+      setSecrets((prev) => prev.filter((item) => item.name !== name));
       setStatusMsg("Deleted repository secret.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete repository secret");
@@ -2038,7 +2065,7 @@ export function RepoSettingsPage({
                             <Button
                               size="sm"
                               variant="danger"
-                              onClick={() => void handleDeleteSecret(sec.id)}
+                              onClick={() => void handleDeleteSecret(sec.name)}
                             >
                               Delete
                             </Button>

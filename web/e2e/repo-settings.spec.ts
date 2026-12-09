@@ -45,6 +45,7 @@ async function mockRepoSettingsApi(page: Page, opts: MockRepoSettingsOptions = {
   let webhookEndpoints: Array<Record<string, unknown>> = [];
   let deployKeysState: Array<Record<string, unknown>> = [];
   let collaboratorsState: Array<Record<string, unknown>> = [];
+  let repoSecrets: Array<Record<string, unknown>> = [];
   const webhookDLQ = [
     {
       id: "dlq-e2e-1",
@@ -338,6 +339,33 @@ async function mockRepoSettingsApi(page: Page, opts: MockRepoSettingsOptions = {
         latency_ms: 25,
         created_at: "2026-12-06T10:05:00Z",
       });
+    }
+
+    const repoSecretsMatch = url.match(/\/api\/v1\/run\/repos\/([^/?]+)\/secrets(?:\/([^/?]+))?$/);
+    if (repoSecretsMatch) {
+      const targetRepoId = decodeURIComponent(repoSecretsMatch[1] ?? "");
+      const secName = repoSecretsMatch[2] ? decodeURIComponent(repoSecretsMatch[2]) : undefined;
+      if (method === "GET" && !secName) {
+        return json({ secrets: repoSecrets });
+      }
+      if (method === "PUT" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        const saved = {
+          id: `sec-repo-e2e-${repoSecrets.length + 1}`,
+          scope: "repo",
+          scope_id: targetRepoId,
+          name: normalized,
+          created_at: "2026-12-08T00:00:00Z",
+          updated_at: "2026-12-08T00:00:00Z",
+        };
+        repoSecrets = [saved, ...repoSecrets.filter((s) => s.name !== normalized)];
+        return json({ secret: saved });
+      }
+      if (method === "DELETE" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        repoSecrets = repoSecrets.filter((s) => s.name !== normalized);
+        return route.fulfill({ status: 204, body: "" });
+      }
     }
 
     if (url.includes("/api/v1/notify/")) {

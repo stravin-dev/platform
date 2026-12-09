@@ -497,6 +497,16 @@ export interface LogChunk {
   timestamp: string;
 }
 
+export interface SecretMetadata {
+  id: string;
+  tenant_id?: string;
+  scope: "org" | "repo";
+  scope_id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RunArtifact {
   artifact_id: string;
   tenant_id: string;
@@ -2604,6 +2614,52 @@ export class StravinApiClient {
 
   jobLogStreamUrl(jobId: string): string {
     return `${this.baseUrl}/api/v1/run/jobs/${encodeURIComponent(jobId)}/logs/stream`;
+  }
+
+  // --- Run: Encrypted Org & Repo Secrets (write-only values, metadata-only reads) ---
+
+  async listOrgSecrets(orgId: string): Promise<SecretMetadata[]> {
+    const res = await this.request<{ secrets: SecretMetadata[] | null }>(
+      `/api/v1/run/orgs/${encodeURIComponent(orgId)}/secrets`,
+    );
+    return res.secrets ?? [];
+  }
+
+  async upsertOrgSecret(orgId: string, name: string, value: string): Promise<SecretMetadata> {
+    const res = await this.request<{ secret: SecretMetadata }>(
+      `/api/v1/run/orgs/${encodeURIComponent(orgId)}/secrets/${encodeURIComponent(name)}`,
+      { method: "PUT", body: { value } },
+    );
+    return res.secret;
+  }
+
+  deleteOrgSecret(orgId: string, name: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/run/orgs/${encodeURIComponent(orgId)}/secrets/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async listRepoSecrets(repoId: string): Promise<SecretMetadata[]> {
+    const res = await this.request<{ secrets: SecretMetadata[] | null }>(
+      `/api/v1/run/repos/${encodeURIComponent(repoId)}/secrets`,
+    );
+    return res.secrets ?? [];
+  }
+
+  async upsertRepoSecret(repoId: string, name: string, value: string): Promise<SecretMetadata> {
+    const res = await this.request<{ secret: SecretMetadata }>(
+      `/api/v1/run/repos/${encodeURIComponent(repoId)}/secrets/${encodeURIComponent(name)}`,
+      { method: "PUT", body: { value } },
+    );
+    return res.secret;
+  }
+
+  deleteRepoSecret(repoId: string, name: string): Promise<void> {
+    return this.request<void>(
+      `/api/v1/run/repos/${encodeURIComponent(repoId)}/secrets/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    );
   }
 
   // --- Gate: Merge Queue, Speculative Batches, Branch Protection ---

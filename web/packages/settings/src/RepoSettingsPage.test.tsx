@@ -88,6 +88,15 @@ function makeClient(opts: MockBackendOptions = {}) {
   let webhookEndpoints: Array<Record<string, unknown>> = opts.webhookEndpoints
     ? [...opts.webhookEndpoints]
     : [];
+  let repoSecrets: Array<{
+    id: string;
+    scope: "repo";
+    scope_id: string;
+    name: string;
+    created_at: string;
+    updated_at: string;
+  }> = [];
+  const savedRepoSecretValues: Record<string, string> = {};
   const webhookDLQ: Array<Record<string, unknown>> = opts.webhookDLQ
     ? [...opts.webhookDLQ]
     : [];
@@ -373,12 +382,48 @@ function makeClient(opts: MockBackendOptions = {}) {
       });
     }
 
+    const repoSecretsMatch = url.match(/^\/api\/v1\/run\/repos\/([^/]+)\/secrets(?:\/([^/]+))?$/);
+    if (repoSecretsMatch) {
+      const targetRepoId = decodeURIComponent(repoSecretsMatch[1] ?? "");
+      const secName = repoSecretsMatch[2] ? decodeURIComponent(repoSecretsMatch[2]) : undefined;
+      if (method === "GET" && !secName) {
+        return jsonResp({ secrets: repoSecrets });
+      }
+      if (method === "PUT" && secName) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { value?: string }) : {};
+        if (!body.value || !body.value.trim()) {
+          return jsonResp({ code: "INVALID_ARGUMENT", message: "secret value is required" }, 400);
+        }
+        const normalized = secName.trim().toUpperCase();
+        savedRepoSecretValues[normalized] = body.value;
+        const now = "2026-12-08T00:00:00Z";
+        const existing = repoSecrets.find((s) => s.name === normalized);
+        const meta = {
+          id: existing?.id ?? `sec-repo-${repoSecrets.length + 1}`,
+          scope: "repo" as const,
+          scope_id: targetRepoId,
+          name: normalized,
+          created_at: existing?.created_at ?? now,
+          updated_at: now,
+        };
+        repoSecrets = [meta, ...repoSecrets.filter((s) => s.name !== normalized)];
+        return jsonResp({ secret: meta });
+      }
+      if (method === "DELETE" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        repoSecrets = repoSecrets.filter((s) => s.name !== normalized);
+        delete savedRepoSecretValues[normalized];
+        return new Response(null, { status: 204 });
+      }
+    }
+
     return jsonResp({});
   });
 
   return {
     client: new StravinApiClient({ baseUrl: "", fetchImpl: fetchMock }),
     fetchMock,
+    savedRepoSecretValues,
   };
 }
 
@@ -1136,8 +1181,8 @@ describe("RepoSettingsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden: repo admin required");
   });
 
-  it("manages Secrets and variables tabs: normalizes names, overwrites duplicates, hydrates, and deletes", async () => {
-    const { client } = makeClient();
+  it("manages Secrets and variables tabs: normalizes names, persists secret values to secrets API, hydrates, and deletes", async () => {
+    const { client, fetchMock, savedRepoSecretValues } = makeClient();
     const { unmount } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
@@ -1163,6 +1208,18 @@ describe("RepoSettingsPage", () => {
     });
     expect(screen.getByText("DEPLOY_API_TOKEN")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Secrets (1)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+    expect(screen.getByLabelText("Secret")).toHaveValue("");
+
+    // Verify secret value went to dedicated secrets API, never repo settings JSONB (#474)
+    expect(savedRepoSecretValues["DEPLOY_API_TOKEN"]).toBe("s3cr3t-value");
+    const repoPatchSecretCalls = fetchMock.mock.calls.filter(
+      ([u, init]) =>
+        String(u).includes("/api/v1/orgs/acme/repos/platform") &&
+        init?.method === "PATCH" &&
+        String(init?.body ?? "").includes('"secrets"'),
+    );
+    expect(repoPatchSecretCalls).toHaveLength(0);
 
     // Switch to Variables tab
     fireEvent.click(screen.getByRole("button", { name: "Variables (0)" }));
@@ -1197,6 +1254,7 @@ describe("RepoSettingsPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Deleted repository secret.");
     });
+    expect(savedRepoSecretValues["DEPLOY_API_TOKEN"]).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Variables (1)" }));
     expect(screen.getByText("AWS_REGION")).toBeInTheDocument();
@@ -1204,6 +1262,25 @@ describe("RepoSettingsPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Deleted repository variable.");
     });
+  });
+
+  it("shows validation error on partial secret submit and preserves inputs on API failure (#474)", async () => {
+    const { client } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Secrets and variables");
+    const nameInput = screen.getByLabelText("Name");
+    fireEvent.change(nameInput, { target: { value: "ONLY_NAME" } });
+    fireEvent.submit(nameInput.closest("form")!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Both secret name and secret value are required.",
+    );
+    expect(nameInput).toHaveValue("ONLY_NAME");
   });
 
   it("supports Danger Zone delete confirmation and handles 403/API errors without navigating", async () => {

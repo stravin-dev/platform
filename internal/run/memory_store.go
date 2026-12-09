@@ -25,6 +25,7 @@ type MemoryStore struct {
 	casBlobIdx   map[string]string
 	casActions   map[string]CASActionResult
 	casActionIdx map[string]string
+	secrets      map[string]StoredSecret
 }
 
 // NewMemoryStore creates an initialized MemoryStore.
@@ -41,6 +42,7 @@ func NewMemoryStore() *MemoryStore {
 		casBlobIdx:   make(map[string]string),
 		casActions:   make(map[string]CASActionResult),
 		casActionIdx: make(map[string]string),
+		secrets:      make(map[string]StoredSecret),
 	}
 }
 
@@ -927,4 +929,67 @@ func cloneJob(j WorkflowJob) WorkflowJob {
 		}
 	}
 	return out
+}
+
+func secretMemKey(tenantID string, scope SecretScope, scopeID, name string) string {
+	return tenantID + "\x00" + string(scope) + "\x00" + scopeID + "\x00" + name
+}
+
+func (s *MemoryStore) UpsertSecret(_ context.Context, secret StoredSecret) (SecretMetadata, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := secretMemKey(secret.TenantID, secret.Scope, secret.ScopeID, secret.Name)
+	stored := StoredSecret{
+		SecretMetadata: secret.SecretMetadata,
+		Ciphertext:     append([]byte(nil), secret.Ciphertext...),
+	}
+	if existing, ok := s.secrets[k]; ok {
+		stored.ID = existing.ID
+		stored.CreatedAt = existing.CreatedAt
+	}
+	s.secrets[k] = stored
+	return stored.SecretMetadata, nil
+}
+
+func (s *MemoryStore) ListSecrets(_ context.Context, tenantID string, scope SecretScope, scopeID string) ([]SecretMetadata, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []SecretMetadata
+	for _, sec := range s.secrets {
+		if sec.TenantID != tenantID || sec.Scope != scope || sec.ScopeID != scopeID {
+			continue
+		}
+		out = append(out, sec.SecretMetadata)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func (s *MemoryStore) GetSecret(_ context.Context, tenantID string, scope SecretScope, scopeID, name string) (StoredSecret, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sec, ok := s.secrets[secretMemKey(tenantID, scope, scopeID, name)]
+	if !ok {
+		return StoredSecret{}, fmt.Errorf("%w: secret %s", ErrNotFound, name)
+	}
+	return StoredSecret{
+		SecretMetadata: sec.SecretMetadata,
+		Ciphertext:     append([]byte(nil), sec.Ciphertext...),
+	}, nil
+}
+
+func (s *MemoryStore) DeleteSecret(_ context.Context, tenantID string, scope SecretScope, scopeID, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := secretMemKey(tenantID, scope, scopeID, name)
+	if _, ok := s.secrets[k]; !ok {
+		return fmt.Errorf("%w: secret %s", ErrNotFound, name)
+	}
+	delete(s.secrets, k)
+	return nil
 }

@@ -275,6 +275,53 @@ func (h *Handler) handleRunByIDProxy(minRole auth.Role) http.HandlerFunc {
 	}
 }
 
+func (h *Handler) handleRunOrgProxy(minRole auth.Role) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.runProxy == nil {
+			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+			return
+		}
+		sess, err := h.authenticateRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+			return
+		}
+		orgID := strings.TrimSpace(r.PathValue("org_id"))
+		if orgID == "" || h.authClient == nil {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		allowed, checkErr := h.authClient.CheckPermission(r.Context(), sess.TenantID, sess.UserID, orgID, minRole)
+		if checkErr != nil || !allowed {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+		h.runProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+	}
+}
+
+func (h *Handler) handleRunRepoProxy(minRole auth.Role) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.runProxy == nil {
+			writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+			return
+		}
+		sess, err := h.authenticateRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+			return
+		}
+		repoID := strings.TrimSpace(r.PathValue("repo_id"))
+		if !h.canAccessRepo(r.Context(), sess.TenantID, sess, repoID, minRole) {
+			writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+		h.runProxy.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+	}
+}
+
 // --- stravin-gate explicit allowlisted repo-RBAC proxies ---
 
 func (h *Handler) handleGateRepoProxy(minRole auth.Role) http.HandlerFunc {

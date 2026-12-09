@@ -637,7 +637,6 @@ export function OrgSettingsPage({
           s.secrets && typeof s.secrets === "object"
             ? (s.secrets as {
                 accessPolicy?: SecretsPolicyFormState["accessPolicy"];
-                items?: { name: string; updatedAt: string }[];
               })
             : {};
         const nextSec: SecretsPolicyFormState = {
@@ -646,15 +645,17 @@ export function OrgSettingsPage({
         };
         setSecretsSaved(nextSec);
         setSecretsDraft(nextSec);
-        setOrgSecrets(Array.isArray(secObj.items) ? secObj.items : []);
 
         const resolvedOrgPath = orgData.full_path || orgData.slug || org;
-        const [membersResult, invitationsResult] = await Promise.allSettled([
+        const [membersResult, invitationsResult, secretsResult] = await Promise.allSettled([
           typeof client.listOrgMembers === "function"
             ? client.listOrgMembers(resolvedOrgPath)
             : Promise.resolve([]),
           typeof client.listOrgInvitations === "function"
             ? client.listOrgInvitations(resolvedOrgPath)
+            : Promise.resolve([]),
+          typeof client.listOrgSecrets === "function"
+            ? client.listOrgSecrets(resolvedOrgPath)
             : Promise.resolve([]),
         ]);
         if (!active) return;
@@ -681,6 +682,17 @@ export function OrgSettingsPage({
               ? invitationsResult.reason.message
               : "Failed to load organization invitations.",
           );
+        }
+
+        if (secretsResult.status === "fulfilled") {
+          setOrgSecrets(
+            secretsResult.value.map((sec) => ({
+              name: sec.name,
+              updatedAt: sec.updated_at,
+            })),
+          );
+        } else {
+          setOrgSecrets([]);
         }
       } catch (err) {
         if (!active) return;
@@ -2078,29 +2090,78 @@ export function OrgSettingsPage({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        const name = secretsDraft.newSecretName.trim().toUpperCase();
-                        const nextItems =
-                          name && secretsDraft.newSecretValue.trim()
-                            ? [
-                                { name, updatedAt: new Date().toISOString() },
-                                ...orgSecrets.filter((s) => s.name !== name),
-                              ]
-                            : orgSecrets;
-                        const cleared: SecretsPolicyFormState = {
-                          accessPolicy: secretsDraft.accessPolicy,
-                          newSecretName: "",
-                          newSecretValue: "",
-                        };
-                        void persistOrgSettingsSection(
-                          "secrets",
-                          { accessPolicy: cleared.accessPolicy, items: nextItems },
-                          () => {
-                            setOrgSecrets(nextItems);
+                        const rawName = secretsDraft.newSecretName.trim();
+                        const rawValue = secretsDraft.newSecretValue;
+                        const hasName = rawName.length > 0;
+                        const hasValue = rawValue.trim().length > 0;
+                        if (hasName && !hasValue) {
+                          setStatusMsg(null);
+                          setError("Secret value is required when adding a secret.");
+                          return;
+                        }
+                        if (!hasName && hasValue) {
+                          setStatusMsg(null);
+                          setError("Secret name is required when adding a secret.");
+                          return;
+                        }
+                        const normalizedName = hasName
+                          ? rawName.toUpperCase().replace(/[^A-Z0-9_]/g, "_")
+                          : "";
+                        if (hasName && !/^[A-Z_][A-Z0-9_]*$/.test(normalizedName)) {
+                          setStatusMsg(null);
+                          setError("Secret name must start with a letter or underscore and contain only letters, digits, and underscores.");
+                          return;
+                        }
+                        const policyChanged =
+                          secretsDraft.accessPolicy !== secretsSaved.accessPolicy;
+                        if (!hasName && !policyChanged) {
+                          return;
+                        }
+
+                        void (async () => {
+                          setError(null);
+                          setStatusMsg(null);
+                          try {
+                            let nextSecrets = orgSecrets;
+                            if (hasName) {
+                              if (typeof client.upsertOrgSecret !== "function") {
+                                throw new Error("Organization secrets API is unavailable.");
+                              }
+                              const saved = await client.upsertOrgSecret(
+                                orgFullPath,
+                                normalizedName,
+                                rawValue,
+                              );
+                              nextSecrets = [
+                                { name: saved.name, updatedAt: saved.updated_at },
+                                ...orgSecrets.filter((s) => s.name !== saved.name),
+                              ];
+                              setOrgSecrets(nextSecrets);
+                            }
+                            if (policyChanged) {
+                              const updated = await client.updateOrgProfile(orgFullPath, {
+                                settings: {
+                                  secrets: { accessPolicy: secretsDraft.accessPolicy },
+                                },
+                              });
+                              setProfile(updated);
+                            }
+                            const cleared: SecretsPolicyFormState = {
+                              accessPolicy: secretsDraft.accessPolicy,
+                              newSecretName: "",
+                              newSecretValue: "",
+                            };
                             setSecretsSaved(cleared);
                             setSecretsDraft(cleared);
-                          },
-                          "Saved secrets and variables settings.",
-                        );
+                            setStatusMsg("Saved secrets and variables settings.");
+                          } catch (err) {
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to save secrets and variables settings.",
+                            );
+                          }
+                        })();
                       }}
                       className="max-w-xl space-y-4"
                     >
@@ -2200,13 +2261,26 @@ export function OrgSettingsPage({
                               size="sm"
                               variant="ghost"
                               onClick={() => {
-                                const nextItems = orgSecrets.filter((item) => item.name !== s.name);
-                                void persistOrgSettingsSection(
-                                  "secrets",
-                                  { accessPolicy: secretsSaved.accessPolicy, items: nextItems },
-                                  () => setOrgSecrets(nextItems),
-                                  `Deleted secret ${s.name}.`,
-                                );
+                                void (async () => {
+                                  setError(null);
+                                  setStatusMsg(null);
+                                  try {
+                                    if (typeof client.deleteOrgSecret !== "function") {
+                                      throw new Error("Organization secrets API is unavailable.");
+                                    }
+                                    await client.deleteOrgSecret(orgFullPath, s.name);
+                                    setOrgSecrets((prev) =>
+                                      prev.filter((item) => item.name !== s.name),
+                                    );
+                                    setStatusMsg(`Deleted secret ${s.name}.`);
+                                  } catch (err) {
+                                    setError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : `Failed to delete secret ${s.name}.`,
+                                    );
+                                  }
+                                })();
                               }}
                             >
                               Delete
