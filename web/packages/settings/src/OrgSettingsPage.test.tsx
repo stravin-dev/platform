@@ -128,6 +128,15 @@ function makeClient(overrides: MockClientOptions = {}) {
     created_at: string;
     revoked_at?: string;
   }> = [];
+  let orgSecrets: Array<{
+    id: string;
+    scope: "org";
+    scope_id: string;
+    name: string;
+    created_at: string;
+    updated_at: string;
+  }> = [];
+  const savedOrgSecretValues: Record<string, string> = {};
 
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
@@ -399,12 +408,48 @@ function makeClient(overrides: MockClientOptions = {}) {
       return jsonResponse({ revoked: true });
     }
 
+    const orgSecretsMatch = url.match(/^\/api\/v1\/run\/orgs\/([^/]+)\/secrets(?:\/([^/]+))?$/);
+    if (orgSecretsMatch) {
+      const orgId = decodeURIComponent(orgSecretsMatch[1] ?? "");
+      const secName = orgSecretsMatch[2] ? decodeURIComponent(orgSecretsMatch[2]) : undefined;
+      if (method === "GET" && !secName) {
+        return jsonResponse({ secrets: orgSecrets });
+      }
+      if (method === "PUT" && secName) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { value?: string }) : {};
+        if (!body.value || !body.value.trim()) {
+          return jsonResponse({ code: "INVALID_ARGUMENT", message: "secret value is required" }, 400);
+        }
+        const normalized = secName.trim().toUpperCase();
+        savedOrgSecretValues[normalized] = body.value;
+        const now = "2026-12-08T00:00:00Z";
+        const existing = orgSecrets.find((s) => s.name === normalized);
+        const meta = {
+          id: existing?.id ?? `sec-org-${orgSecrets.length + 1}`,
+          scope: "org" as const,
+          scope_id: orgId,
+          name: normalized,
+          created_at: existing?.created_at ?? now,
+          updated_at: now,
+        };
+        orgSecrets = [meta, ...orgSecrets.filter((s) => s.name !== normalized)];
+        return jsonResponse({ secret: meta });
+      }
+      if (method === "DELETE" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        orgSecrets = orgSecrets.filter((s) => s.name !== normalized);
+        delete savedOrgSecretValues[normalized];
+        return new Response(null, { status: 204 });
+      }
+    }
+
     return jsonResponse({});
   });
 
   return {
     client: new StravinApiClient({ fetchImpl: fetchMock }),
     fetchMock,
+    savedOrgSecretValues,
   };
 }
 
@@ -1240,8 +1285,8 @@ describe("OrgSettingsPage", () => {
     expect(screen.getByLabelText("Session lifetime (hours)")).toHaveValue(48);
   });
 
-  it("persists Secrets and variables access policy, adds/deletes secrets, and hydrates on reload", async () => {
-    const { client } = makeClient();
+  it("persists Secrets and variables access policy, adds/deletes secrets via secrets API, and hydrates on reload", async () => {
+    const { client, fetchMock, savedOrgSecretValues } = makeClient();
     const { unmount } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <OrgSettingsPage org="stravin-dev" initialSection="secrets" />
@@ -1266,6 +1311,20 @@ describe("OrgSettingsPage", () => {
       "Saved secrets and variables settings.",
     );
     expect(saveBtn).toBeDisabled();
+    expect(screen.getByLabelText("Secret name")).toHaveValue("");
+    expect(screen.getByLabelText("Secret value")).toHaveValue("");
+
+    // Verify secret value was sent to the dedicated encrypted secrets API, never JSONB
+    expect(savedOrgSecretValues["DEPLOY_TOKEN"]).toBe("s3cr3t-value");
+    const patchCalls = fetchMock.mock.calls.filter(
+      ([u, init]) => String(u).includes("/api/v1/orgs/stravin-dev") && init?.method === "PATCH",
+    );
+    expect(patchCalls.length).toBeGreaterThan(0);
+    for (const [, init] of patchCalls) {
+      const bodyStr = String(init?.body ?? "");
+      expect(bodyStr).not.toContain("s3cr3t-value");
+      expect(bodyStr).not.toContain("DEPLOY_TOKEN");
+    }
 
     // Reload hydrates access policy and configured secrets
     unmount();
@@ -1286,6 +1345,51 @@ describe("OrgSettingsPage", () => {
       expect(screen.queryByText("DEPLOY_TOKEN")).toBeNull();
       expect(screen.getByRole("status")).toHaveTextContent("Deleted secret DEPLOY_TOKEN.");
     });
+    expect(savedOrgSecretValues["DEPLOY_TOKEN"]).toBeUndefined();
+  });
+
+  it("rejects partial secret input in OrgSettingsPage with validation error and keeps form dirty (#469)", async () => {
+    const { client, fetchMock } = makeClient();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" initialSection="secrets" />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Organization Secrets & Variables");
+    const saveBtn = screen.getByRole("button", { name: "Save" });
+
+    // Name without value -> validation error, form stays dirty, no PUT/PATCH sent
+    fireEvent.change(screen.getByLabelText("Secret name"), {
+      target: { value: "ONLY_NAME" },
+    });
+    fireEvent.click(saveBtn);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Secret value is required when adding a secret.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByLabelText("Secret name")).toHaveValue("ONLY_NAME");
+    expect(saveBtn).toBeEnabled();
+
+    // Value without name -> validation error, form stays dirty
+    fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Secret value"), {
+      target: { value: "orphan-secret" },
+    });
+    fireEvent.click(saveBtn);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Secret name is required when adding a secret.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByLabelText("Secret value")).toHaveValue("orphan-secret");
+    expect(saveBtn).toBeEnabled();
+
+    const secretPutCalls = fetchMock.mock.calls.filter(
+      ([u, init]) => String(u).includes("/api/v1/run/orgs/") && init?.method === "PUT",
+    );
+    expect(secretPutCalls).toHaveLength(0);
   });
 
   it("uses full-width left-aligned layout, inline profile picture, and Stravin active nav highlight", async () => {

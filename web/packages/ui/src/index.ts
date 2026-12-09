@@ -83,6 +83,7 @@ export {
   type WorkflowJob,
   type LogChunk,
   type RunArtifact,
+  type SecretMetadata,
   type QueuePriority,
   type QueueEntryState,
   type BatchState,

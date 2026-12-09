@@ -28,6 +28,7 @@ type Service struct {
 	repoResolver              RepoResolver
 	gitFetcher                GitWorkflowFetcher
 	events                    *RunEventPublisher
+	secretCipher              SecretCipher
 	baseURL                   string
 	cacheQuota                int64
 	casQuota                  int64
@@ -93,6 +94,15 @@ func WithEventPublisher(pub events.Publisher) ServiceOption {
 	return func(s *Service) { s.events = NewRunEventPublisher(pub) }
 }
 
+// WithSecretCipher configures the SecretCipher used to encrypt org/repo workflow secrets at rest.
+func WithSecretCipher(c SecretCipher) ServiceOption {
+	return func(s *Service) {
+		if c != nil {
+			s.secretCipher = c
+		}
+	}
+}
+
 // WithBaseURL sets the external base URL used to mint log_stream_url endpoints.
 func WithBaseURL(u string) ServiceOption {
 	return func(s *Service) { s.baseURL = strings.TrimRight(u, "/") }
@@ -132,6 +142,11 @@ func NewService(store Store, opts ...ServiceOption) *Service {
 	}
 	if s.blobs == nil {
 		s.blobs = NewS3PresignedBlobStorage("", "stravin-run-blobs", DefaultHomeRegion, "local-dev", []byte("dev-signing-key"))
+	}
+	if s.secretCipher == nil {
+		if c, err := NewAESGCMSecretCipher(nil); err == nil {
+			s.secretCipher = c
+		}
 	}
 	return s
 }

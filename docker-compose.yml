@@ -43,6 +43,7 @@ services:
       - ./migrations/gate/0005_ruleset_bypass.sql:/docker-entrypoint-initdb.d/45_gate_ruleset_bypass.sql:ro
       - ./migrations/run/0006_cas_build_cache.sql:/docker-entrypoint-initdb.d/46_run_cas_build_cache.sql:ro
       - ./migrations/auth/0009_deploy_keys.sql:/docker-entrypoint-initdb.d/47_auth_deploy_keys.sql:ro
+      - ./migrations/run/0007_secrets.sql:/docker-entrypoint-initdb.d/48_run_secrets.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stravin} -d ${POSTGRES_DB:-stravin}"]
       interval: 2s

@@ -116,7 +116,22 @@ CREATE TABLE IF NOT EXISTS run.cas_action_results (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cas_action_results_tenant_scope_digest
     ON run.cas_action_results (tenant_id, repo_id, ref_scope, action_digest);
 CREATE INDEX IF NOT EXISTS idx_cas_action_results_tenant_repo_lru
-    ON run.cas_action_results (tenant_id, repo_id, last_accessed_at);`
+    ON run.cas_action_results (tenant_id, repo_id, last_accessed_at);
+CREATE TABLE IF NOT EXISTS run.secrets (
+    tenant_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('org', 'repo')),
+    scope_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    ciphertext BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_secrets_tenant_scope_name
+    ON run.secrets (tenant_id, scope, scope_id, name);
+CREATE INDEX IF NOT EXISTS idx_secrets_tenant_scope_updated
+    ON run.secrets (tenant_id, scope, scope_id, updated_at DESC, name ASC);`
 	_, err := s.pool.Exec(ctx, ddl)
 	if err != nil {
 		return fmt.Errorf("ensure run schema: %w", err)
@@ -1361,4 +1376,92 @@ func scanCASActionResult(row rowScanner) (CASActionResult, error) {
 	}
 	_ = json.Unmarshal(filesRaw, &r.OutputFiles)
 	return r, nil
+}
+
+func (s *PostgresStore) UpsertSecret(ctx context.Context, secret StoredSecret) (SecretMetadata, error) {
+	row := s.pool.QueryRow(ctx, `
+		INSERT INTO run.secrets (tenant_id, id, scope, scope_id, name, ciphertext, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (tenant_id, scope, scope_id, name) DO UPDATE
+		SET ciphertext = EXCLUDED.ciphertext,
+		    updated_at = EXCLUDED.updated_at
+		RETURNING tenant_id, id, scope, scope_id, name, created_at, updated_at
+	`, secret.TenantID, secret.ID, string(secret.Scope), secret.ScopeID, secret.Name, secret.Ciphertext, secret.CreatedAt, secret.UpdatedAt)
+	return scanSecretMetadata(row)
+}
+
+func (s *PostgresStore) ListSecrets(ctx context.Context, tenantID string, scope SecretScope, scopeID string) ([]SecretMetadata, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, scope, scope_id, name, created_at, updated_at
+		FROM run.secrets
+		WHERE tenant_id = $1 AND scope = $2 AND scope_id = $3
+		ORDER BY updated_at DESC, name ASC
+	`, tenantID, string(scope), scopeID)
+	if err != nil {
+		return nil, fmt.Errorf("list secrets: %w", err)
+	}
+	defer rows.Close()
+
+	var out []SecretMetadata
+	for rows.Next() {
+		meta, scanErr := scanSecretMetadata(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, meta)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate secrets: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) GetSecret(ctx context.Context, tenantID string, scope SecretScope, scopeID, name string) (StoredSecret, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, scope, scope_id, name, ciphertext, created_at, updated_at
+		FROM run.secrets
+		WHERE tenant_id = $1 AND scope = $2 AND scope_id = $3 AND name = $4
+	`, tenantID, string(scope), scopeID, name)
+	var out StoredSecret
+	var rawScope string
+	err := row.Scan(
+		&out.TenantID, &out.ID, &rawScope, &out.ScopeID, &out.Name,
+		&out.Ciphertext, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StoredSecret{}, ErrNotFound
+	}
+	if err != nil {
+		return StoredSecret{}, fmt.Errorf("scan stored secret: %w", err)
+	}
+	out.Scope = SecretScope(rawScope)
+	return out, nil
+}
+
+func (s *PostgresStore) DeleteSecret(ctx context.Context, tenantID string, scope SecretScope, scopeID, name string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM run.secrets
+		WHERE tenant_id = $1 AND scope = $2 AND scope_id = $3 AND name = $4
+	`, tenantID, string(scope), scopeID, name)
+	if err != nil {
+		return fmt.Errorf("delete secret: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func scanSecretMetadata(row rowScanner) (SecretMetadata, error) {
+	var m SecretMetadata
+	var rawScope string
+	err := row.Scan(&m.TenantID, &m.ID, &rawScope, &m.ScopeID, &m.Name, &m.CreatedAt, &m.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SecretMetadata{}, ErrNotFound
+	}
+	if err != nil {
+		return SecretMetadata{}, fmt.Errorf("scan secret metadata: %w", err)
+	}
+	m.Scope = SecretScope(rawScope)
+	return m, nil
 }

@@ -67,6 +67,15 @@ func runServer() error {
 	var opts []run.ServiceOption
 	opts = append(opts, run.WithBaseURL(baseURL))
 
+	if masterKey := os.Getenv("STRAVIN_RUN_SECRETS_MASTER_KEY"); masterKey != "" {
+		secretCipher, cErr := run.NewAESGCMSecretCipher([]byte(masterKey))
+		if cErr != nil {
+			return cErr
+		}
+		opts = append(opts, run.WithSecretCipher(secretCipher))
+		tp.Logger.Info("configured AES-256-GCM secret cipher from STRAVIN_RUN_SECRETS_MASTER_KEY")
+	}
+
 	if blobDir := os.Getenv("STRAVIN_RUN_BLOB_DIR"); blobDir != "" {
 		var blobOpts []run.LocalBlobOption
 		if secret := os.Getenv("STRAVIN_RUN_BLOB_SIGNING_SECRET"); secret != "" {

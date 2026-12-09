@@ -89,6 +89,7 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
     created_at: string;
     revoked_at?: string;
   }> = [];
+  let orgSecrets: Array<Record<string, unknown>> = [];
 
   await page.route("**/api/v1/**", async (route) => {
     const req = route.request();
@@ -336,6 +337,33 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
         t.id === id ? { ...t, revoked_at: "2026-12-01T01:00:00Z" } : t,
       );
       return json({ revoked: true });
+    }
+
+    const orgSecretsMatch = pathname.match(/^\/api\/v1\/run\/orgs\/([^/]+)\/secrets(?:\/([^/]+))?$/);
+    if (orgSecretsMatch) {
+      const orgId = decodeURIComponent(orgSecretsMatch[1] ?? "");
+      const secName = orgSecretsMatch[2] ? decodeURIComponent(orgSecretsMatch[2]) : undefined;
+      if (method === "GET" && !secName) {
+        return json({ secrets: orgSecrets });
+      }
+      if (method === "PUT" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        const saved = {
+          id: `sec-e2e-${orgSecrets.length + 1}`,
+          scope: "org",
+          scope_id: orgId,
+          name: normalized,
+          created_at: "2026-12-08T00:00:00Z",
+          updated_at: "2026-12-08T00:00:00Z",
+        };
+        orgSecrets = [saved, ...orgSecrets.filter((s) => s.name !== normalized)];
+        return json({ secret: saved });
+      }
+      if (method === "DELETE" && secName) {
+        const normalized = secName.trim().toUpperCase();
+        orgSecrets = orgSecrets.filter((s) => s.name !== normalized);
+        return route.fulfill({ status: 204, body: "" });
+      }
     }
 
     if (pathname.startsWith("/api/v1/notify/")) {

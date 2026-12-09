@@ -70,4 +70,10 @@ type Store interface {
 	LookupCASActionResult(ctx context.Context, tenantID, repoID string, refScopes []string, actionDigest string, excludeUntrusted bool) (CASActionResult, bool, error)
 	TouchCASActionAccessed(ctx context.Context, tenantID, actionID string, at time.Time) error
 	PutCASActionResult(ctx context.Context, result CASActionResult) (CASActionResult, error)
+
+	// Encrypted organization & repository workflow secrets
+	UpsertSecret(ctx context.Context, secret StoredSecret) (SecretMetadata, error)
+	ListSecrets(ctx context.Context, tenantID string, scope SecretScope, scopeID string) ([]SecretMetadata, error)
+	GetSecret(ctx context.Context, tenantID string, scope SecretScope, scopeID, name string) (StoredSecret, error)
+	DeleteSecret(ctx context.Context, tenantID string, scope SecretScope, scopeID, name string) error
 }
