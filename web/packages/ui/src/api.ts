@@ -2906,10 +2906,19 @@ export class StravinApiClient {
     );
   }
 
-  async listWebhookDLQ(endpointId?: string): Promise<WebhookDLQEntry[]> {
-    const query = endpointId ? `?endpoint_id=${encodeURIComponent(endpointId)}` : "";
+  async listWebhookDLQ(
+    filter?: string | { repoId?: string; endpointId?: string },
+  ): Promise<WebhookDLQEntry[]> {
+    const params = new URLSearchParams();
+    if (typeof filter === "string") {
+      if (filter) params.set("endpoint_id", filter);
+    } else if (filter) {
+      if (filter.repoId) params.set("repo_id", filter.repoId);
+      if (filter.endpointId) params.set("endpoint_id", filter.endpointId);
+    }
+    const qs = params.toString();
     const res = await this.request<{ entries: WebhookDLQEntry[] | null }>(
-      `/api/v1/webhooks/dlq${query}`,
+      `/api/v1/webhooks/dlq${qs ? `?${qs}` : ""}`,
     );
     return res.entries ?? [];
   }
@@ -3092,6 +3101,13 @@ export class StravinApiClient {
         body: redirectUri ? { redirect_uri: redirectUri } : {},
       },
     );
+  }
+
+  async listSCIMTokens(): Promise<SCIMTokenInfo[]> {
+    const res = await this.request<{ tokens: SCIMTokenInfo[] | null }>(
+      "/api/v1/auth/scim/tokens",
+    );
+    return res.tokens ?? [];
   }
 
   createSCIMToken(input: {

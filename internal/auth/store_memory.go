@@ -818,6 +818,12 @@ func (s *MemoryStore) ListSCIMTokens(_ context.Context, tenantID string) ([]SCIM
 			out = append(out, t)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 

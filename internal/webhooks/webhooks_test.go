@@ -588,3 +588,80 @@ func TestSecurity_CrossRepoDLQDisclosureAndReplayRejected_Issue118(t *testing.T)
 		t.Fatalf("expected 2 legitimate replay hits for alice, got %d", victimReplayHits.Load())
 	}
 }
+
+func TestHandleListDLQ_OrgScopeIsolation(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+	svc, err := NewService(
+		NewMemoryStore(),
+		WithSSRFConfig(testSSRFConfig()),
+		WithBackoff(BackoffPolicy{MaxAttempts: 1}),
+	)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	failTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failTarget.Close()
+
+	orgEP, err := svc.CreateEndpoint(ctx, CreateEndpointInput{RepoID: "acme", URL: failTarget.URL, Events: []string{"push"}})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(acme): %v", err)
+	}
+	repoEP, err := svc.CreateEndpoint(ctx, CreateEndpointInput{RepoID: "acme/platform", URL: failTarget.URL, Events: []string{"push"}})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(acme/platform): %v", err)
+	}
+	_, _ = svc.FanOutEvent(ctx, events.Envelope{EventID: "e-org", EventType: "push", TenantID: "acme", RepoID: "acme", Payload: json.RawMessage(`{"k":"org"}`)})
+	_, _ = svc.FanOutEvent(ctx, events.Envelope{EventID: "e-repo", EventType: "push", TenantID: "acme", RepoID: "acme/platform", Payload: json.RawMessage(`{"k":"repo"}`)})
+
+	checker := mapRBACChecker{
+		allowed: map[string]map[string]bool{
+			"org-admin":  {"acme": true, "acme/platform": true},
+			"repo-admin": {"acme/platform": true},
+		},
+	}
+	h := NewHandler(svc, WithRBACChecker(checker))
+
+	doReq := func(principal, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(tenant.HeaderName, "acme")
+		req.Header.Set(rbac.ActorHeaderName, principal)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Org admin gets 200 on ?repo_id=acme with only org-level DLQ entries (no cross-repo leak).
+	rec := doReq("org-admin", "/v1/webhooks/dlq?repo_id=acme")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("org-admin GET /v1/webhooks/dlq?repo_id=acme: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var orgResp struct {
+		Entries []DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &orgResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(orgResp.Entries) != 1 || orgResp.Entries[0].EndpointID != orgEP.Endpoint.ID {
+		t.Fatalf("expected only org DLQ entry, got %+v", orgResp.Entries)
+	}
+
+	// Repo admin gets 200 on ?repo_id=acme/platform with only repo DLQ entries, and 403 on ?repo_id=acme.
+	repoRec := doReq("repo-admin", "/v1/webhooks/dlq?repo_id=acme%2Fplatform")
+	if repoRec.Code != http.StatusOK {
+		t.Fatalf("repo-admin GET /v1/webhooks/dlq?repo_id=acme/platform: got %d (%s)", repoRec.Code, repoRec.Body.String())
+	}
+	var repoResp struct {
+		Entries []DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(repoRec.Body.Bytes(), &repoResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(repoResp.Entries) != 1 || repoResp.Entries[0].EndpointID != repoEP.Endpoint.ID {
+		t.Fatalf("expected only repo DLQ entry, got %+v", repoResp.Entries)
+	}
+	if denied := doReq("repo-admin", "/v1/webhooks/dlq?repo_id=acme"); denied.Code != http.StatusForbidden {
+		t.Fatalf("repo-admin on org DLQ: got %d, want 403", denied.Code)
+	}
+}

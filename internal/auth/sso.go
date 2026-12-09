@@ -559,6 +559,26 @@ func (s *Service) CreateSCIMToken(ctx context.Context, idpID, name string) (Crea
 	}, nil
 }
 
+// ListSCIMTokens returns SCIM 2.0 bearer token metadata for the caller's tenant.
+// Secret hashes are cleared and never serialized.
+func (s *Service) ListSCIMTokens(ctx context.Context) ([]SCIMToken, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := s.store.ListSCIMTokens(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if tokens == nil {
+		return []SCIMToken{}, nil
+	}
+	for i := range tokens {
+		tokens[i].TokenHash = ""
+	}
+	return tokens, nil
+}
+
 // VerifySCIMToken validates a SCIM bearer token strictly within the caller's tenant using
 // SHA-256 lookup and constant-time hash comparison.
 func (s *Service) VerifySCIMToken(ctx context.Context, bearerToken string) (SCIMToken, error) {

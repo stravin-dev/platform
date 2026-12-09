@@ -82,7 +82,7 @@ export function WebhooksSettingsPanel({
     try {
       const [eps, dlq] = await Promise.all([
         client.listWebhookEndpoints(repoId),
-        client.listWebhookDLQ(),
+        client.listWebhookDLQ({ repoId }),
       ]);
       setEndpoints(eps);
       setDlqEntries(dlq);
@@ -667,7 +667,12 @@ export function EnterpriseSSOSettingsPanel({
   const loadProviders = useCallback(async () => {
     setLoading(true);
     try {
-      setProviders(await client.listSSOProviders());
+      const [loadedProviders, loadedTokens] = await Promise.all([
+        client.listSSOProviders(),
+        client.listSCIMTokens(),
+      ]);
+      setProviders(loadedProviders);
+      setScimTokens(loadedTokens);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to load SSO providers");
     } finally {
