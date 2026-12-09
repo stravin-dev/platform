@@ -454,6 +454,9 @@ describe("Custom Switch repository dropdown", () => {
 
     await waitFor(() => {
       expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
+      expect(
+        within(menu).getByRole("menuitemradio", { name: "secrets" }),
+      ).toHaveClass("border-l-link");
     });
 
     const searchInput = within(menu).getByRole("searchbox", {
