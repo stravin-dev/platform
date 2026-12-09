@@ -324,6 +324,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("DELETE /api/v1/auth/pats/{id}", h.handleAuthenticatedAuthProxy)
 	mux.HandleFunc("PUT /api/v1/auth/sso/providers", h.handleAdminAuthProxy)
 	mux.HandleFunc("DELETE /api/v1/auth/sso/providers/{provider_id}", h.handleAdminAuthProxy)
+	mux.HandleFunc("GET /api/v1/auth/scim/tokens", h.handleAdminAuthProxy)
 	mux.HandleFunc("POST /api/v1/auth/scim/tokens", h.handleAdminAuthProxy)
 	mux.HandleFunc("DELETE /api/v1/auth/scim/tokens/{id}", h.handleAdminAuthProxy)
 	mux.HandleFunc("/api/v1/auth/", h.handleBlockedProxyRoute)

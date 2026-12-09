@@ -194,6 +194,7 @@ func TestSecurity_UnprivilegedUserBlockedFromAdminAndIDOREndpoints(t *testing.T)
 			"id": "idp_evil", "protocol": "oidc", "issuer_url": "https://evil.example", "client_id": "x", "client_secret": "y",
 		}},
 		{"delete SSO provider", http.MethodDelete, "/v1/auth/sso/providers/idp_1", nil},
+		{"list SCIM tokens", http.MethodGet, "/v1/auth/scim/tokens", nil},
 		{"create SCIM token", http.MethodPost, "/v1/auth/scim/tokens", map[string]any{
 			"idp_id": "idp_1", "name": "evil-scim",
 		}},
@@ -217,6 +218,9 @@ func TestSecurity_UnprivilegedUserBlockedFromAdminAndIDOREndpoints(t *testing.T)
 	}
 
 	// 2. Unauthenticated caller gets 401 on protected management endpoints.
+	if rec := doJSONReq(t, handler, http.MethodGet, "/v1/auth/scim/tokens", "acme", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth list scim tokens: got %d, want 401", rec.Code)
+	}
 	if rec := doJSONReq(t, handler, http.MethodPost, "/v1/auth/jwks/rotate", "acme", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth jwks rotate: got %d, want 401", rec.Code)
 	}

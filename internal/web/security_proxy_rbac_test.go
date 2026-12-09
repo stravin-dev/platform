@@ -860,3 +860,240 @@ func TestSecurity141_BFFGateBranchPoliciesAndPRMergeEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhooksDLQ_OrgAdminAndRepoAdminScoping(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	checker := rbac.NewHTTPChecker(authSrv.URL, authSrv.Client())
+	webhooksSvc, err := webhooks.NewService(
+		webhooks.NewMemoryStore(),
+		webhooks.WithSSRFConfig(webhooks.SSRFConfig{AllowPrivateNetworks: true, RequireHTTPS: false}),
+		webhooks.WithBackoff(webhooks.BackoffPolicy{MaxAttempts: 1}),
+	)
+	if err != nil {
+		t.Fatalf("webhooks.NewService: %v", err)
+	}
+	webhooksSrv := httptest.NewServer(webhooks.NewHandler(webhooksSvc, webhooks.WithRBACChecker(checker)))
+	t.Cleanup(webhooksSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL:     authSrv.URL,
+		WebhooksUpstreamURL: webhooksSrv.URL,
+		AllowedOrigins:      []string{"http://localhost:8080"},
+		DefaultTenantID:     "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	orgAdminCookies, orgAdminCSRF, orgAdminID := env.createUserAndLogin(t, "acme", "org-owner", "owner-strong-pass")
+	otherOrgCookies, otherOrgCSRF, otherOrgID := env.createUserAndLogin(t, "acme", "other-owner", "other-strong-pass")
+	repoAdminCookies, repoAdminCSRF, repoAdminID := env.createUserAndLogin(t, "acme", "repo-admin", "repo-strong-pass")
+
+	if _, err := authSvc.CreateOrganization(ctx, orgAdminID, auth.CreateOrganizationRequest{
+		Slug:        "acme-org",
+		DisplayName: "Acme Org",
+	}); err != nil {
+		t.Fatalf("CreateOrganization(acme-org): %v", err)
+	}
+	if _, err := authSvc.CreateOrganization(ctx, otherOrgID, auth.CreateOrganizationRequest{
+		Slug:        "rival-org",
+		DisplayName: "Rival Org",
+	}); err != nil {
+		t.Fatalf("CreateOrganization(rival-org): %v", err)
+	}
+	if _, err := authSvc.SetRoleBinding(ctx, repoAdminID, "acme-org/platform", auth.RoleAdmin); err != nil {
+		t.Fatalf("SetRoleBinding(repo-admin): %v", err)
+	}
+
+	failTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(failTarget.Close)
+
+	orgEP, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "acme-org",
+		URL:    failTarget.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(org): %v", err)
+	}
+	repoEP, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "acme-org/platform",
+		URL:    failTarget.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(repo): %v", err)
+	}
+	rivalEP, err := webhooksSvc.CreateEndpoint(ctx, webhooks.CreateEndpointInput{
+		RepoID: "rival-org",
+		URL:    failTarget.URL,
+		Events: []string{"core.ref.updated"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(rival): %v", err)
+	}
+
+	for _, ev := range []events.Envelope{
+		{EventID: "evt_org", EventType: "core.ref.updated", TenantID: "acme", RepoID: "acme-org", Payload: json.RawMessage(`{"scope":"acme-org"}`)},
+		{EventID: "evt_repo", EventType: "core.ref.updated", TenantID: "acme", RepoID: "acme-org/platform", Payload: json.RawMessage(`{"scope":"acme-org/platform"}`)},
+		{EventID: "evt_rival", EventType: "core.ref.updated", TenantID: "acme", RepoID: "rival-org", Payload: json.RawMessage(`{"scope":"rival-secret"}`)},
+	} {
+		_, _ = webhooksSvc.FanOutEvent(ctx, ev)
+	}
+
+	sendAs := func(cookies []*http.Cookie, csrf, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Origin", "http://localhost:8080")
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Org owner (not tenant-wide * admin) can list org-scoped DLQ without 403 and sees only acme-org entries.
+	orgRec := sendAs(orgAdminCookies, orgAdminCSRF, "/api/v1/webhooks/dlq?repo_id=acme-org")
+	if orgRec.Code != http.StatusOK {
+		t.Fatalf("org owner list org DLQ: got %d (%s), want 200", orgRec.Code, orgRec.Body.String())
+	}
+	if strings.Contains(orgRec.Body.String(), "rival-secret") || strings.Contains(orgRec.Body.String(), "acme-org/platform") {
+		t.Fatalf("org DLQ leaked cross-org/repo entry: %s", orgRec.Body.String())
+	}
+	var orgResp struct {
+		Entries []webhooks.DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(orgRec.Body.Bytes(), &orgResp); err != nil {
+		t.Fatalf("unmarshal org DLQ: %v", err)
+	}
+	if len(orgResp.Entries) != 1 || orgResp.Entries[0].EndpointID != orgEP.Endpoint.ID {
+		t.Fatalf("expected 1 acme-org DLQ entry, got %+v", orgResp.Entries)
+	}
+
+	// Repo admin sees only acme-org/platform DLQ entries, and is denied on org-level or rival-org DLQ.
+	repoRec := sendAs(repoAdminCookies, repoAdminCSRF, "/api/v1/webhooks/dlq?repo_id="+url.QueryEscape("acme-org/platform"))
+	if repoRec.Code != http.StatusOK {
+		t.Fatalf("repo admin list repo DLQ: got %d (%s), want 200", repoRec.Code, repoRec.Body.String())
+	}
+	var repoResp struct {
+		Entries []webhooks.DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(repoRec.Body.Bytes(), &repoResp); err != nil {
+		t.Fatalf("unmarshal repo DLQ: %v", err)
+	}
+	if len(repoResp.Entries) != 1 || repoResp.Entries[0].EndpointID != repoEP.Endpoint.ID {
+		t.Fatalf("expected 1 acme-org/platform DLQ entry, got %+v", repoResp.Entries)
+	}
+	if rec := sendAs(repoAdminCookies, repoAdminCSRF, "/api/v1/webhooks/dlq?repo_id=acme-org"); rec.Code != http.StatusForbidden {
+		t.Fatalf("repo admin on org DLQ: got %d, want 403", rec.Code)
+	}
+
+	// Rival org admin is denied on acme-org and acme-org/platform, and sees only rival-org.
+	if rec := sendAs(otherOrgCookies, otherOrgCSRF, "/api/v1/webhooks/dlq?repo_id=acme-org"); rec.Code != http.StatusForbidden {
+		t.Fatalf("rival org admin on acme-org DLQ: got %d, want 403", rec.Code)
+	}
+	if rec := sendAs(otherOrgCookies, otherOrgCSRF, "/api/v1/webhooks/dlq?repo_id="+url.QueryEscape("acme-org/platform")); rec.Code != http.StatusForbidden {
+		t.Fatalf("rival org admin on acme-org/platform DLQ: got %d, want 403", rec.Code)
+	}
+	rivalRec := sendAs(otherOrgCookies, otherOrgCSRF, "/api/v1/webhooks/dlq?repo_id=rival-org")
+	if rivalRec.Code != http.StatusOK {
+		t.Fatalf("rival org admin list own DLQ: got %d (%s), want 200", rivalRec.Code, rivalRec.Body.String())
+	}
+	var rivalResp struct {
+		Entries []webhooks.DLQEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(rivalRec.Body.Bytes(), &rivalResp); err != nil {
+		t.Fatalf("unmarshal rival DLQ: %v", err)
+	}
+	if len(rivalResp.Entries) != 1 || rivalResp.Entries[0].EndpointID != rivalEP.Endpoint.ID {
+		t.Fatalf("expected 1 rival-org DLQ entry, got %+v", rivalResp.Entries)
+	}
+}
+
+func TestBFFSCIMTokensList_RBACAndMetadataOnly(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "acme")
+
+	authSvc, err := auth.NewService(auth.ServiceConfig{Store: auth.NewMemoryStore()})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	authSrv := httptest.NewServer(auth.NewHTTPHandler(authSvc, false))
+	t.Cleanup(authSrv.Close)
+
+	bff, err := web.NewHandler(web.Config{
+		AuthUpstreamURL: authSrv.URL,
+		AllowedOrigins:  []string{"http://localhost:8080"},
+		DefaultTenantID: "acme",
+	})
+	if err != nil {
+		t.Fatalf("web.NewHandler: %v", err)
+	}
+
+	env := &testEnv{bff: bff, authSvc: authSvc}
+	adminCookies, adminCSRF, adminID := env.createUserAndLogin(t, "acme", "admin-scim", "admin-strong-pass")
+	memberCookies, memberCSRF, _ := env.createUserAndLogin(t, "acme", "member-scim", "member-strong-pass")
+	if _, err := authSvc.SetRoleBinding(ctx, adminID, auth.OrgWildcardRepo, auth.RoleAdmin); err != nil {
+		t.Fatalf("SetRoleBinding(admin): %v", err)
+	}
+
+	created, err := authSvc.CreateSCIMToken(ctx, "idp_okta", "Okta Prod")
+	if err != nil {
+		t.Fatalf("CreateSCIMToken: %v", err)
+	}
+
+	sendAs := func(cookies []*http.Cookie, csrf, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Origin", "http://localhost:8080")
+		if csrf != "" {
+			req.Header.Set(web.CSRFHeaderName, csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		bff.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Unauthenticated -> 401
+	if rec := sendAs(nil, "", "/api/v1/auth/scim/tokens"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/v1/auth/scim/tokens: got %d, want 401", rec.Code)
+	}
+	// Non-admin member -> 403
+	if rec := sendAs(memberCookies, memberCSRF, "/api/v1/auth/scim/tokens"); rec.Code != http.StatusForbidden {
+		t.Fatalf("member GET /api/v1/auth/scim/tokens: got %d, want 403", rec.Code)
+	}
+	// Tenant admin -> 200 with metadata only (no plaintext secret, no hash)
+	adminRec := sendAs(adminCookies, adminCSRF, "/api/v1/auth/scim/tokens")
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin GET /api/v1/auth/scim/tokens: got %d (%s), want 200", adminRec.Code, adminRec.Body.String())
+	}
+	if strings.Contains(adminRec.Body.String(), created.PlaintextSecret) ||
+		strings.Contains(adminRec.Body.String(), "token_hash") ||
+		strings.Contains(adminRec.Body.String(), "plaintext_secret") {
+		t.Fatalf("BFF GET /api/v1/auth/scim/tokens leaked secret/hash: %s", adminRec.Body.String())
+	}
+	var resp struct {
+		Tokens []auth.SCIMToken `json:"tokens"`
+	}
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal scim tokens: %v", err)
+	}
+	if len(resp.Tokens) != 1 || resp.Tokens[0].ID != created.Token.ID || resp.Tokens[0].Name != "Okta Prod" {
+		t.Fatalf("unexpected BFF scim tokens: %+v", resp.Tokens)
+	}
+}

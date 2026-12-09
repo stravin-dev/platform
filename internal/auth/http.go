@@ -96,6 +96,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("POST /v1/auth/sso/{provider_id}/callback", h.handleCompleteSSOLogin)
 
 	// SCIM 2.0 Token Management & Directory Sync Endpoints
+	api.HandleFunc("GET /v1/auth/scim/tokens", h.handleListSCIMTokens)
 	api.HandleFunc("POST /v1/auth/scim/tokens", h.handleCreateSCIMToken)
 	api.HandleFunc("DELETE /v1/auth/scim/tokens/{id}", h.handleRevokeSCIMToken)
 	api.HandleFunc("GET /v1/auth/scim/v2/Users", h.handleSCIMListUsers)
@@ -987,6 +988,19 @@ func (h *HTTPHandler) handleCompleteSSOLogin(w http.ResponseWriter, r *http.Requ
 	}
 	h.setSessionCookie(w, res.SessionSecret, res.Session.ExpiresAt)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleListSCIMTokens(w http.ResponseWriter, r *http.Request) {
+	if err := h.requireTenantAdmin(r); err != nil {
+		writeError(w, err)
+		return
+	}
+	tokens, err := h.svc.ListSCIMTokens(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
 }
 
 func (h *HTTPHandler) handleCreateSCIMToken(w http.ResponseWriter, r *http.Request) {

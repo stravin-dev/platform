@@ -154,6 +154,23 @@ function makeWave4Client() {
       );
     }
 
+    if (url === "/api/v1/auth/scim/tokens" && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          tokens: [
+            {
+              id: "scim-existing",
+              tenant_id: "default",
+              name: "Existing Okta Sync",
+              token_prefix: "strv_scim_init",
+              created_at: "2026-11-26T00:00:00Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     if (url === "/api/v1/auth/scim/tokens" && method === "POST") {
       return new Response(
         JSON.stringify({
@@ -180,7 +197,7 @@ function makeWave4Client() {
 
 describe("SettingsPage Wave 4 tabs (Webhooks DLQ, Notifications, Enterprise SSO & SCIM)", () => {
   it("manages webhook endpoints and replays DLQ failed deliveries", async () => {
-    const { client } = makeWave4Client();
+    const { client, fetchMock } = makeWave4Client();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <SettingsPage repoId="platform" />
@@ -193,6 +210,11 @@ describe("SettingsPage Wave 4 tabs (Webhooks DLQ, Notifications, Enterprise SSO 
       expect(screen.getByText("https://hooks.acme.dev/events")).toBeInTheDocument();
       expect(screen.getByText("HTTP 502 Bad Gateway")).toBeInTheDocument();
     });
+
+    const dlqCall = fetchMock.mock.calls.find(
+      ([u, i]) => String(u).startsWith("/api/v1/webhooks/dlq") && (i?.method ?? "GET") === "GET",
+    );
+    expect(dlqCall?.[0]).toBe("/api/v1/webhooks/dlq?repo_id=platform");
 
     fireEvent.change(screen.getByLabelText("Payload HTTPS URL"), {
       target: { value: "https://hooks.acme.dev/ci" },
@@ -250,7 +272,7 @@ describe("SettingsPage Wave 4 tabs (Webhooks DLQ, Notifications, Enterprise SSO 
   });
 
   it("configures Google OIDC with Workspace hd domain and generates a SCIM 2.0 token", async () => {
-    const { client } = makeWave4Client();
+    const { client, fetchMock } = makeWave4Client();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <SettingsPage repoId="platform" />
@@ -261,7 +283,15 @@ describe("SettingsPage Wave 4 tabs (Webhooks DLQ, Notifications, Enterprise SSO 
 
     await waitFor(() => {
       expect(screen.getByLabelText("Client ID")).toBeInTheDocument();
+      expect(screen.getByText("Existing Okta Sync")).toBeInTheDocument();
+      expect(screen.getByText("strv_scim_init…")).toBeInTheDocument();
     });
+
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, i]) => String(u) === "/api/v1/auth/scim/tokens" && (i?.method ?? "GET") === "GET",
+      ),
+    ).toBe(true);
 
     fireEvent.change(screen.getByLabelText("Client ID"), {
       target: { value: "999.apps.googleusercontent.com" },

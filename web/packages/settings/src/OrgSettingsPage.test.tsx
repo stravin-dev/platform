@@ -120,6 +120,14 @@ function makeClient(overrides: MockClientOptions = {}) {
   let webhookEndpoints = overrides.webhookEndpoints ?? [];
   const webhookDLQ = overrides.webhookDLQ ?? [];
   let ssoProviders = overrides.ssoProviders ?? [];
+  let scimTokens: Array<{
+    id: string;
+    tenant_id: string;
+    name: string;
+    token_prefix: string;
+    created_at: string;
+    revoked_at?: string;
+  }> = [];
 
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
@@ -357,19 +365,26 @@ function makeClient(overrides: MockClientOptions = {}) {
       return new Response(null, { status: 204 });
     }
 
+    if (url === "/api/v1/auth/scim/tokens" && method === "GET") {
+      return jsonResponse({ tokens: scimTokens });
+    }
+
     if (url === "/api/v1/auth/scim/tokens" && method === "POST") {
       if (overrides.failSSO) {
         return jsonResponse({ error: overrides.failSSO.error }, overrides.failSSO.status);
       }
       const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const token = {
+        id: "scim-1",
+        tenant_id: "default",
+        name: body.name,
+        token_prefix: "stravin_scim_abc",
+        created_at: "2026-12-01T00:00:00Z",
+      };
+      scimTokens = [token, ...scimTokens.filter((t) => t.id !== token.id)];
       return jsonResponse(
         {
-          token: {
-            id: "scim-1",
-            name: body.name,
-            token_prefix: "stravin_scim_abc",
-            created_at: "2026-12-01T00:00:00Z",
-          },
+          token,
           plaintext_secret: "stravin_scim_abc_full_secret_token",
         },
         201,
@@ -377,6 +392,10 @@ function makeClient(overrides: MockClientOptions = {}) {
     }
 
     if (url.startsWith("/api/v1/auth/scim/tokens/") && method === "DELETE") {
+      const id = decodeURIComponent(url.split("/").pop() ?? "");
+      scimTokens = scimTokens.map((t) =>
+        t.id === id ? { ...t, revoked_at: "2026-12-01T01:00:00Z" } : t,
+      );
       return jsonResponse({ revoked: true });
     }
 
@@ -1048,7 +1067,7 @@ describe("OrgSettingsPage", () => {
   });
 
   it("manages Webhooks CRUD and DLQ replay, and surfaces DLQ 403 errors", async () => {
-    const { client } = makeClient({
+    const { client, fetchMock } = makeClient({
       webhookDLQ: [
         {
           id: "dlq-1",
@@ -1067,6 +1086,10 @@ describe("OrgSettingsPage", () => {
     );
 
     await screen.findByText("Add Outbound Webhook");
+    const dlqCall = fetchMock.mock.calls.find(
+      ([u, i]) => String(u).startsWith("/api/v1/webhooks/dlq") && (i?.method ?? "GET") === "GET",
+    );
+    expect(dlqCall?.[0]).toBe("/api/v1/webhooks/dlq?repo_id=stravin-dev");
     fireEvent.change(screen.getByLabelText("Payload HTTPS URL"), {
       target: { value: "https://hooks.example.com/org" },
     });
@@ -1195,13 +1218,16 @@ describe("OrgSettingsPage", () => {
       expect(screen.queryByText("hd: stravin.dev")).toBeNull();
     });
 
-    // Reload hydrates auth_security policy
+    // Reload hydrates auth_security policy and persisted SCIM tokens (#475)
     unmount();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <OrgSettingsPage org="stravin-dev" initialSection="auth-security" />
       </AuthProvider>,
     );
+
+    expect(await screen.findByText("stravin_scim_abc…")).toBeInTheDocument();
+    expect(screen.getByText("Revoked")).toBeInTheDocument();
 
     expect(
       await screen.findByLabelText(

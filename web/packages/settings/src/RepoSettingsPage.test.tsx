@@ -764,7 +764,7 @@ describe("RepoSettingsPage", () => {
   });
 
   it("manages Webhooks section: create endpoint with one-time secret, delete endpoint, and replay DLQ", async () => {
-    const { client } = makeClient({
+    const { client, fetchMock } = makeClient({
       webhookDLQ: [
         {
           id: "dlq-1",
@@ -788,6 +788,11 @@ describe("RepoSettingsPage", () => {
     selectSidebarSection("Webhooks");
     expect(await screen.findByText("Add Outbound Webhook")).toBeInTheDocument();
     expect(await screen.findByText("502 Bad Gateway")).toBeInTheDocument();
+
+    const dlqCall = fetchMock.mock.calls.find(
+      ([u, i]) => String(u).startsWith("/api/v1/webhooks/dlq") && (i?.method ?? "GET") === "GET",
+    );
+    expect(dlqCall?.[0]).toBe("/api/v1/webhooks/dlq?repo_id=acme%2Fplatform");
 
     // Create webhook endpoint
     fireEvent.change(screen.getByLabelText("Payload HTTPS URL"), {

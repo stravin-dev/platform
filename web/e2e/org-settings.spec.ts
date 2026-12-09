@@ -81,6 +81,14 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
     },
   ];
   let ssoProviders: Array<Record<string, unknown>> = [];
+  let scimTokens: Array<{
+    id: string;
+    tenant_id: string;
+    name: string;
+    token_prefix: string;
+    created_at: string;
+    revoked_at?: string;
+  }> = [];
 
   await page.route("**/api/v1/**", async (route) => {
     const req = route.request();
@@ -299,16 +307,23 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
       return route.fulfill({ status: 204, body: "" });
     }
 
+    if (pathname === "/api/v1/auth/scim/tokens" && method === "GET") {
+      return json({ tokens: scimTokens });
+    }
+
     if (pathname === "/api/v1/auth/scim/tokens" && method === "POST") {
       const body = (req.postDataJSON() ?? {}) as { name?: string };
+      const token = {
+        id: "scim-e2e-1",
+        tenant_id: "default",
+        name: body.name ?? "Okta SCIM 2.0",
+        token_prefix: "stravin_scim_e2e",
+        created_at: "2026-12-01T00:00:00Z",
+      };
+      scimTokens = [token, ...scimTokens.filter((t) => t.id !== token.id)];
       return json(
         {
-          token: {
-            id: "scim-e2e-1",
-            name: body.name ?? "Okta SCIM 2.0",
-            token_prefix: "stravin_scim_e2e",
-            created_at: "2026-12-01T00:00:00Z",
-          },
+          token,
           plaintext_secret: "stravin_scim_e2e_secret_token",
         },
         201,
@@ -316,6 +331,10 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
     }
 
     if (pathname.startsWith("/api/v1/auth/scim/tokens/") && method === "DELETE") {
+      const id = decodeURIComponent(pathname.split("/").pop() ?? "");
+      scimTokens = scimTokens.map((t) =>
+        t.id === id ? { ...t, revoked_at: "2026-12-01T01:00:00Z" } : t,
+      );
       return json({ revoked: true });
     }
 

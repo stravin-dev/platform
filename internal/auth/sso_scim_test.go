@@ -675,6 +675,41 @@ func TestSCIM2_UserGroupCRUDAndInstantDeprovisioningRevocation(t *testing.T) {
 		t.Fatalf("unexpected scim token prefix: %s", tokRes.PlaintextSecret)
 	}
 
+	// 1b. List SCIM tokens returns metadata for tenant "acme" without plaintext secret or hash,
+	// and isolates across tenants.
+	listTokRec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/auth/scim/tokens", "acme", adminBearer, nil)
+	if listTokRec.Code != http.StatusOK {
+		t.Fatalf("list scim tokens status = %d: %s", listTokRec.Code, listTokRec.Body.String())
+	}
+	if strings.Contains(listTokRec.Body.String(), tokRes.PlaintextSecret) ||
+		strings.Contains(listTokRec.Body.String(), "token_hash") ||
+		strings.Contains(listTokRec.Body.String(), "plaintext_secret") {
+		t.Fatalf("list scim tokens leaked secret/hash material: %s", listTokRec.Body.String())
+	}
+	var listTokResp struct {
+		Tokens []SCIMToken `json:"tokens"`
+	}
+	if err := json.Unmarshal(listTokRec.Body.Bytes(), &listTokResp); err != nil {
+		t.Fatalf("unmarshal list scim tokens: %v", err)
+	}
+	if len(listTokResp.Tokens) != 1 || listTokResp.Tokens[0].ID != tokRes.Token.ID || listTokResp.Tokens[0].Name != "okta-scim-prod" || listTokResp.Tokens[0].TokenPrefix == "" || listTokResp.Tokens[0].RevokedAt != nil {
+		t.Fatalf("unexpected listed scim tokens: %+v", listTokResp.Tokens)
+	}
+	betaAdminBearer := createTestTenantAdminToken(t, svc, "beta")
+	betaListRec := doAuthJSONReq(t, handler, http.MethodGet, "/v1/auth/scim/tokens", "beta", betaAdminBearer, nil)
+	if betaListRec.Code != http.StatusOK {
+		t.Fatalf("beta list scim tokens status = %d: %s", betaListRec.Code, betaListRec.Body.String())
+	}
+	var betaListResp struct {
+		Tokens []SCIMToken `json:"tokens"`
+	}
+	if err := json.Unmarshal(betaListRec.Body.Bytes(), &betaListResp); err != nil {
+		t.Fatalf("unmarshal beta list scim tokens: %v", err)
+	}
+	if len(betaListResp.Tokens) != 0 {
+		t.Fatalf("cross-tenant scim token leak: got %+v", betaListResp.Tokens)
+	}
+
 	// Unauthenticated & cross-tenant SCIM calls must fail with 401
 	if rec := doSCIMReq(t, handler, http.MethodGet, "/v1/auth/scim/v2/Users", "acme", "", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
