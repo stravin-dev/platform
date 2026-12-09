@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AlertBanner,
   ApiError,
   Avatar,
   AvatarUploader,
@@ -367,6 +368,60 @@ interface SecretsPolicyFormState {
   newSecretValue: string;
 }
 
+const DEFAULT_POLICIES: PoliciesFormState = {
+  defaultMemberVisibility: "private",
+  allowPublicRepos: true,
+  requireCommitSigning: false,
+};
+
+const DEFAULT_ORG_ROLES: OrgRolesFormState = {
+  defaultInviteRole: "read",
+  allowCustomOrgRoles: true,
+};
+
+const DEFAULT_REPO_ROLES: RepoRolesFormState = {
+  basePermission: "read",
+  allowCustomRepoRoles: true,
+};
+
+const DEFAULT_PRIVILEGES: MemberPrivilegesFormState = {
+  allowPublicRepoCreation: false,
+  allowPrivateRepoCreation: true,
+  allowPrivateForking: true,
+  allowRepoDeletion: false,
+};
+
+const DEFAULT_REPO_DEFAULTS: RepoDefaultsFormState = {
+  defaultBranch: "main",
+  defaultVisibility: "private",
+  autoDeleteHeadBranches: true,
+  requireLinearHistory: false,
+};
+
+const DEFAULT_ACTIONS: ActionsPolicyFormState = {
+  actionsPolicy: "all",
+  defaultTokenPermissions: "read",
+  artifactRetentionDays: 30,
+};
+
+const DEFAULT_PACKAGES: PackagesPolicyFormState = {
+  defaultVisibility: "private",
+  inheritRepoAccess: true,
+  allowPublicPublishing: false,
+};
+
+const DEFAULT_AUTH_SECURITY: AuthSecurityFormState = {
+  requireTwoFactor: true,
+  requirePasskeyOrSso: false,
+  sessionTimeoutHours: 24,
+};
+
+const DEFAULT_SECRETS: SecretsPolicyFormState = {
+  accessPolicy: "private",
+  newSecretName: "",
+  newSecretValue: "",
+};
+
 export interface OrgSettingsPageProps {
   org: string;
   initialSection?: OrgSettingsSection;
@@ -392,6 +447,8 @@ export function OrgSettingsPage({
   );
   const [members, setMembers] = useState<OrgMemberView[]>([]);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [invitationsError, setInvitationsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -405,37 +462,26 @@ export function OrgSettingsPage({
   );
   const [savingGeneral, setSavingGeneral] = useState(false);
 
+  // General: Danger Zone (delete organization)
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletingOrg, setDeletingOrg] = useState(false);
+
   // Policies form (dirty-tracked)
-  const [policiesSaved, setPoliciesSaved] = useState<PoliciesFormState>({
-    defaultMemberVisibility: "private",
-    allowPublicRepos: true,
-    requireCommitSigning: false,
-  });
-  const [policiesDraft, setPoliciesDraft] = useState<PoliciesFormState>(policiesSaved);
+  const [policiesSaved, setPoliciesSaved] = useState<PoliciesFormState>(DEFAULT_POLICIES);
+  const [policiesDraft, setPoliciesDraft] = useState<PoliciesFormState>(DEFAULT_POLICIES);
 
   // Org roles form (dirty-tracked)
-  const [orgRolesSaved, setOrgRolesSaved] = useState<OrgRolesFormState>({
-    defaultInviteRole: "read",
-    allowCustomOrgRoles: true,
-  });
-  const [orgRolesDraft, setOrgRolesDraft] = useState<OrgRolesFormState>(orgRolesSaved);
+  const [orgRolesSaved, setOrgRolesSaved] = useState<OrgRolesFormState>(DEFAULT_ORG_ROLES);
+  const [orgRolesDraft, setOrgRolesDraft] = useState<OrgRolesFormState>(DEFAULT_ORG_ROLES);
 
   // Repo roles form (dirty-tracked)
-  const [repoRolesSaved, setRepoRolesSaved] = useState<RepoRolesFormState>({
-    basePermission: "read",
-    allowCustomRepoRoles: true,
-  });
-  const [repoRolesDraft, setRepoRolesDraft] = useState<RepoRolesFormState>(repoRolesSaved);
+  const [repoRolesSaved, setRepoRolesSaved] = useState<RepoRolesFormState>(DEFAULT_REPO_ROLES);
+  const [repoRolesDraft, setRepoRolesDraft] = useState<RepoRolesFormState>(DEFAULT_REPO_ROLES);
 
   // Member privileges form (dirty-tracked)
-  const [privilegesSaved, setPrivilegesSaved] = useState<MemberPrivilegesFormState>({
-    allowPublicRepoCreation: false,
-    allowPrivateRepoCreation: true,
-    allowPrivateForking: true,
-    allowRepoDeletion: false,
-  });
+  const [privilegesSaved, setPrivilegesSaved] = useState<MemberPrivilegesFormState>(DEFAULT_PRIVILEGES);
   const [privilegesDraft, setPrivilegesDraft] =
-    useState<MemberPrivilegesFormState>(privilegesSaved);
+    useState<MemberPrivilegesFormState>(DEFAULT_PRIVILEGES);
 
   // Members & invitations actions
   const [inviteEmail, setInviteEmail] = useState("");
@@ -443,47 +489,28 @@ export function OrgSettingsPage({
   const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
 
   // Repository defaults form (dirty-tracked)
-  const [repoDefaultsSaved, setRepoDefaultsSaved] = useState<RepoDefaultsFormState>({
-    defaultBranch: "main",
-    defaultVisibility: "private",
-    autoDeleteHeadBranches: true,
-    requireLinearHistory: false,
-  });
+  const [repoDefaultsSaved, setRepoDefaultsSaved] =
+    useState<RepoDefaultsFormState>(DEFAULT_REPO_DEFAULTS);
   const [repoDefaultsDraft, setRepoDefaultsDraft] =
-    useState<RepoDefaultsFormState>(repoDefaultsSaved);
+    useState<RepoDefaultsFormState>(DEFAULT_REPO_DEFAULTS);
 
   // Actions policy form (dirty-tracked)
-  const [actionsSaved, setActionsSaved] = useState<ActionsPolicyFormState>({
-    actionsPolicy: "all",
-    defaultTokenPermissions: "read",
-    artifactRetentionDays: 30,
-  });
-  const [actionsDraft, setActionsDraft] = useState<ActionsPolicyFormState>(actionsSaved);
+  const [actionsSaved, setActionsSaved] = useState<ActionsPolicyFormState>(DEFAULT_ACTIONS);
+  const [actionsDraft, setActionsDraft] = useState<ActionsPolicyFormState>(DEFAULT_ACTIONS);
 
   // Packages policy form (dirty-tracked)
-  const [packagesSaved, setPackagesSaved] = useState<PackagesPolicyFormState>({
-    defaultVisibility: "private",
-    inheritRepoAccess: true,
-    allowPublicPublishing: false,
-  });
-  const [packagesDraft, setPackagesDraft] = useState<PackagesPolicyFormState>(packagesSaved);
+  const [packagesSaved, setPackagesSaved] = useState<PackagesPolicyFormState>(DEFAULT_PACKAGES);
+  const [packagesDraft, setPackagesDraft] = useState<PackagesPolicyFormState>(DEFAULT_PACKAGES);
 
   // Auth security form (dirty-tracked)
-  const [authSecuritySaved, setAuthSecuritySaved] = useState<AuthSecurityFormState>({
-    requireTwoFactor: true,
-    requirePasskeyOrSso: false,
-    sessionTimeoutHours: 24,
-  });
+  const [authSecuritySaved, setAuthSecuritySaved] =
+    useState<AuthSecurityFormState>(DEFAULT_AUTH_SECURITY);
   const [authSecurityDraft, setAuthSecurityDraft] =
-    useState<AuthSecurityFormState>(authSecuritySaved);
+    useState<AuthSecurityFormState>(DEFAULT_AUTH_SECURITY);
 
   // Secrets & variables form (dirty-tracked)
-  const [secretsSaved, setSecretsSaved] = useState<SecretsPolicyFormState>({
-    accessPolicy: "private",
-    newSecretName: "",
-    newSecretValue: "",
-  });
-  const [secretsDraft, setSecretsDraft] = useState<SecretsPolicyFormState>(secretsSaved);
+  const [secretsSaved, setSecretsSaved] = useState<SecretsPolicyFormState>(DEFAULT_SECRETS);
+  const [secretsDraft, setSecretsDraft] = useState<SecretsPolicyFormState>(DEFAULT_SECRETS);
   const [orgSecrets, setOrgSecrets] = useState<{ name: string; updatedAt: string }[]>([]);
 
   const orgFullPath = profile?.full_path || profile?.slug || org;
@@ -498,6 +525,38 @@ export function OrgSettingsPage({
     let active = true;
     setLoading(true);
     setError(null);
+    setStatusMsg(null);
+    setProfile(null);
+    setMembers([]);
+    setInvitations([]);
+    setMembersError(null);
+    setInvitationsError(null);
+    setDeleteConfirmText("");
+    setInviteEmail("");
+    setInviteRole("read");
+
+    const emptyGeneral = generalFromOrg(null, org);
+    setGeneralSaved(emptyGeneral);
+    setGeneralDraft(emptyGeneral);
+    setPoliciesSaved(DEFAULT_POLICIES);
+    setPoliciesDraft(DEFAULT_POLICIES);
+    setOrgRolesSaved(DEFAULT_ORG_ROLES);
+    setOrgRolesDraft(DEFAULT_ORG_ROLES);
+    setRepoRolesSaved(DEFAULT_REPO_ROLES);
+    setRepoRolesDraft(DEFAULT_REPO_ROLES);
+    setPrivilegesSaved(DEFAULT_PRIVILEGES);
+    setPrivilegesDraft(DEFAULT_PRIVILEGES);
+    setRepoDefaultsSaved(DEFAULT_REPO_DEFAULTS);
+    setRepoDefaultsDraft(DEFAULT_REPO_DEFAULTS);
+    setActionsSaved(DEFAULT_ACTIONS);
+    setActionsDraft(DEFAULT_ACTIONS);
+    setPackagesSaved(DEFAULT_PACKAGES);
+    setPackagesDraft(DEFAULT_PACKAGES);
+    setAuthSecuritySaved(DEFAULT_AUTH_SECURITY);
+    setAuthSecurityDraft(DEFAULT_AUTH_SECURITY);
+    setSecretsSaved(DEFAULT_SECRETS);
+    setSecretsDraft(DEFAULT_SECRETS);
+    setOrgSecrets([]);
 
     const loadAll = async () => {
       try {
@@ -509,76 +568,120 @@ export function OrgSettingsPage({
         setGeneralDraft(initialGeneral);
 
         const s = (orgData.settings ?? {}) as Record<string, unknown>;
-        if (s.policies && typeof s.policies === "object") {
-          const next = { ...policiesSaved, ...(s.policies as Partial<PoliciesFormState>) };
-          setPoliciesSaved(next);
-          setPoliciesDraft(next);
-        }
-        if (s.org_roles && typeof s.org_roles === "object") {
-          const next = { ...orgRolesSaved, ...(s.org_roles as Partial<OrgRolesFormState>) };
-          setOrgRolesSaved(next);
-          setOrgRolesDraft(next);
-        }
-        if (s.repo_roles && typeof s.repo_roles === "object") {
-          const next = { ...repoRolesSaved, ...(s.repo_roles as Partial<RepoRolesFormState>) };
-          setRepoRolesSaved(next);
-          setRepoRolesDraft(next);
-        }
-        if (s.member_privileges && typeof s.member_privileges === "object") {
-          const next = { ...privilegesSaved, ...(s.member_privileges as Partial<MemberPrivilegesFormState>) };
-          setPrivilegesSaved(next);
-          setPrivilegesDraft(next);
-        }
-        if (s.repo_defaults && typeof s.repo_defaults === "object") {
-          const next = { ...repoDefaultsSaved, ...(s.repo_defaults as Partial<RepoDefaultsFormState>) };
-          setRepoDefaultsSaved(next);
-          setRepoDefaultsDraft(next);
-        }
-        if (s.actions && typeof s.actions === "object") {
-          const next = { ...actionsSaved, ...(s.actions as Partial<ActionsPolicyFormState>) };
-          setActionsSaved(next);
-          setActionsDraft(next);
-        }
-        if (s.packages && typeof s.packages === "object") {
-          const next = { ...packagesSaved, ...(s.packages as Partial<PackagesPolicyFormState>) };
-          setPackagesSaved(next);
-          setPackagesDraft(next);
-        }
-        if (s.auth_security && typeof s.auth_security === "object") {
-          const next = { ...authSecuritySaved, ...(s.auth_security as Partial<AuthSecurityFormState>) };
-          setAuthSecuritySaved(next);
-          setAuthSecurityDraft(next);
-        }
-        if (s.secrets && typeof s.secrets === "object") {
-          const secObj = s.secrets as {
-            accessPolicy?: SecretsPolicyFormState["accessPolicy"];
-            items?: { name: string; updatedAt: string }[];
-          };
-          if (secObj.accessPolicy) {
-            const nextSec: SecretsPolicyFormState = {
-              accessPolicy: secObj.accessPolicy,
-              newSecretName: "",
-              newSecretValue: "",
-            };
-            setSecretsSaved(nextSec);
-            setSecretsDraft(nextSec);
-          }
-          if (Array.isArray(secObj.items)) {
-            setOrgSecrets(secObj.items);
-          }
-        }
+        const nextPolicies: PoliciesFormState =
+          s.policies && typeof s.policies === "object"
+            ? { ...DEFAULT_POLICIES, ...(s.policies as Partial<PoliciesFormState>) }
+            : DEFAULT_POLICIES;
+        setPoliciesSaved(nextPolicies);
+        setPoliciesDraft(nextPolicies);
 
-        const [memberList, invitationList] = await Promise.all([
+        const nextOrgRoles: OrgRolesFormState =
+          s.org_roles && typeof s.org_roles === "object"
+            ? { ...DEFAULT_ORG_ROLES, ...(s.org_roles as Partial<OrgRolesFormState>) }
+            : DEFAULT_ORG_ROLES;
+        setOrgRolesSaved(nextOrgRoles);
+        setOrgRolesDraft(nextOrgRoles);
+
+        const nextRepoRoles: RepoRolesFormState =
+          s.repo_roles && typeof s.repo_roles === "object"
+            ? { ...DEFAULT_REPO_ROLES, ...(s.repo_roles as Partial<RepoRolesFormState>) }
+            : DEFAULT_REPO_ROLES;
+        setRepoRolesSaved(nextRepoRoles);
+        setRepoRolesDraft(nextRepoRoles);
+
+        const nextPrivileges: MemberPrivilegesFormState =
+          s.member_privileges && typeof s.member_privileges === "object"
+            ? {
+                ...DEFAULT_PRIVILEGES,
+                ...(s.member_privileges as Partial<MemberPrivilegesFormState>),
+              }
+            : DEFAULT_PRIVILEGES;
+        setPrivilegesSaved(nextPrivileges);
+        setPrivilegesDraft(nextPrivileges);
+
+        const nextRepoDefaults: RepoDefaultsFormState =
+          s.repo_defaults && typeof s.repo_defaults === "object"
+            ? {
+                ...DEFAULT_REPO_DEFAULTS,
+                ...(s.repo_defaults as Partial<RepoDefaultsFormState>),
+              }
+            : DEFAULT_REPO_DEFAULTS;
+        setRepoDefaultsSaved(nextRepoDefaults);
+        setRepoDefaultsDraft(nextRepoDefaults);
+
+        const nextActions: ActionsPolicyFormState =
+          s.actions && typeof s.actions === "object"
+            ? { ...DEFAULT_ACTIONS, ...(s.actions as Partial<ActionsPolicyFormState>) }
+            : DEFAULT_ACTIONS;
+        setActionsSaved(nextActions);
+        setActionsDraft(nextActions);
+
+        const nextPackages: PackagesPolicyFormState =
+          s.packages && typeof s.packages === "object"
+            ? { ...DEFAULT_PACKAGES, ...(s.packages as Partial<PackagesPolicyFormState>) }
+            : DEFAULT_PACKAGES;
+        setPackagesSaved(nextPackages);
+        setPackagesDraft(nextPackages);
+
+        const nextAuthSecurity: AuthSecurityFormState =
+          s.auth_security && typeof s.auth_security === "object"
+            ? {
+                ...DEFAULT_AUTH_SECURITY,
+                ...(s.auth_security as Partial<AuthSecurityFormState>),
+              }
+            : DEFAULT_AUTH_SECURITY;
+        setAuthSecuritySaved(nextAuthSecurity);
+        setAuthSecurityDraft(nextAuthSecurity);
+
+        const secObj =
+          s.secrets && typeof s.secrets === "object"
+            ? (s.secrets as {
+                accessPolicy?: SecretsPolicyFormState["accessPolicy"];
+                items?: { name: string; updatedAt: string }[];
+              })
+            : {};
+        const nextSec: SecretsPolicyFormState = {
+          ...DEFAULT_SECRETS,
+          ...(secObj.accessPolicy ? { accessPolicy: secObj.accessPolicy } : {}),
+        };
+        setSecretsSaved(nextSec);
+        setSecretsDraft(nextSec);
+        setOrgSecrets(Array.isArray(secObj.items) ? secObj.items : []);
+
+        const resolvedOrgPath = orgData.full_path || orgData.slug || org;
+        const [membersResult, invitationsResult] = await Promise.allSettled([
           typeof client.listOrgMembers === "function"
-            ? client.listOrgMembers(orgData.full_path || orgData.slug || org).catch(() => [])
+            ? client.listOrgMembers(resolvedOrgPath)
             : Promise.resolve([]),
           typeof client.listOrgInvitations === "function"
-            ? client.listOrgInvitations(orgData.full_path || orgData.slug || org).catch(() => [])
+            ? client.listOrgInvitations(resolvedOrgPath)
             : Promise.resolve([]),
         ]);
         if (!active) return;
-        setMembers(memberList);
-        setInvitations(invitationList);
+
+        if (membersResult.status === "fulfilled") {
+          setMembers(membersResult.value);
+          setMembersError(null);
+        } else {
+          setMembers([]);
+          setMembersError(
+            membersResult.reason instanceof Error && membersResult.reason.message
+              ? membersResult.reason.message
+              : "Failed to load organization members.",
+          );
+        }
+
+        if (invitationsResult.status === "fulfilled") {
+          setInvitations(invitationsResult.value);
+          setInvitationsError(null);
+        } else {
+          setInvitations([]);
+          setInvitationsError(
+            invitationsResult.reason instanceof Error && invitationsResult.reason.message
+              ? invitationsResult.reason.message
+              : "Failed to load organization invitations.",
+          );
+        }
       } catch (err) {
         if (!active) return;
         setError(
@@ -739,6 +842,23 @@ export function OrgSettingsPage({
       setError(err instanceof Error ? err.message : "Failed to revoke invitation");
     } finally {
       setMemberBusyId(null);
+    }
+  };
+
+  const handleDeleteOrg = async (event: FormEvent) => {
+    event.preventDefault();
+    if (deleteConfirmText.trim() !== orgFullPath || deletingOrg) return;
+    setError(null);
+    setStatusMsg(null);
+    setDeletingOrg(true);
+    try {
+      await client.deleteOrg(orgFullPath, deleteConfirmText.trim());
+      setStatusMsg(`Deleted organization "${orgFullPath}".`);
+      onNavigate?.("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete organization");
+    } finally {
+      setDeletingOrg(false);
     }
   };
 
@@ -1025,6 +1145,53 @@ export function OrgSettingsPage({
                       </Button>
                     </div>
                   </form>
+
+                  {/* Danger Zone */}
+                  {!profile?.is_personal && (
+                    <section className="space-y-3 border-t border-border-subtle pt-6">
+                      <h2 className="font-display text-lg font-medium text-danger-fg">
+                        Danger Zone
+                      </h2>
+                      <div className="divide-y divide-border-subtle rounded-lg border border-danger-fg/40 bg-surface">
+                        <form
+                          onSubmit={(e) => void handleDeleteOrg(e)}
+                          className="max-w-xl space-y-3 p-4"
+                        >
+                          <div>
+                            <p className="text-sm font-medium text-text-primary">
+                              Delete this organization
+                            </p>
+                            <p className="text-xs text-text-muted">
+                              Once you delete an organization, there is no going back. All
+                              repositories and sub-organizations under it will be permanently
+                              removed. Type{" "}
+                              <code className="font-mono text-text-primary">{orgFullPath}</code>{" "}
+                              to confirm.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              aria-label="Confirm organization deletion"
+                              value={deleteConfirmText}
+                              onChange={(e) => setDeleteConfirmText(e.target.value)}
+                              placeholder={orgFullPath}
+                              className="w-full max-w-xs rounded-md border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-text-primary outline-none focus:border-danger-fg"
+                            />
+                            <Button
+                              type="submit"
+                              size="sm"
+                              variant="danger"
+                              disabled={
+                                deletingOrg || deleteConfirmText.trim() !== orgFullPath
+                              }
+                            >
+                              {deletingOrg ? "Deleting…" : "Delete this organization"}
+                            </Button>
+                          </div>
+                        </form>
+                      </div>
+                    </section>
+                  )}
                 </div>
               )}
 
@@ -1433,7 +1600,9 @@ export function OrgSettingsPage({
                   </Panel>
 
                   <Panel title={`Members (${members.length})`}>
-                    {members.length === 0 ? (
+                    {membersError ? (
+                      <AlertBanner variant="error">{membersError}</AlertBanner>
+                    ) : members.length === 0 ? (
                       <p className="text-xs text-text-muted">No organization members found.</p>
                     ) : (
                       <ul className="divide-y divide-border-subtle">
@@ -1486,7 +1655,9 @@ export function OrgSettingsPage({
                   </Panel>
 
                   <Panel title={`Pending Invitations (${invitations.length})`}>
-                    {invitations.length === 0 ? (
+                    {invitationsError ? (
+                      <AlertBanner variant="error">{invitationsError}</AlertBanner>
+                    ) : invitations.length === 0 ? (
                       <p className="text-xs text-text-muted">No pending invitations.</p>
                     ) : (
                       <ul className="divide-y divide-border-subtle">

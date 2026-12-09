@@ -7,6 +7,8 @@ const SETTINGS_URL = `/${ORG}/${REPO}/-/settings`;
 
 interface MockRepoSettingsOptions {
   authenticated?: boolean;
+  overviewStatus?: number;
+  overviewError?: string;
   patchStatus?: number;
   patchError?: string;
   deleteRepoStatus?: number;
@@ -90,6 +92,12 @@ async function mockRepoSettingsApi(page: Page, opts: MockRepoSettingsOptions = {
     }
 
     if (url.includes("/overview") && method === "GET") {
+      if (opts.overviewStatus && opts.overviewStatus >= 400) {
+        return json(
+          { error: opts.overviewError ?? "Forbidden" },
+          opts.overviewStatus,
+        );
+      }
       return json({
         repository: repoState,
         ref: String(repoState.default_branch ?? "main"),
@@ -487,5 +495,34 @@ test.describe("Repository Settings E2E", () => {
     await page.getByRole("button", { name: "Delete this repository" }).click();
     await expect(page.getByRole("alert")).toContainText("Forbidden: owner role required to delete");
     await expect(page).toHaveURL(/\/acme\/platform\/-\/settings$/);
+  });
+
+  test("surfaces getRepoOverview 403 and 500 errors instead of rendering editable defaults (#472)", async ({
+    page,
+  }) => {
+    await mockRepoSettingsApi(page, {
+      overviewStatus: 403,
+      overviewError: "Forbidden: repository admin access required",
+    });
+    await page.goto(SETTINGS_URL);
+
+    await expect(page.getByRole("alert")).toContainText(
+      "Forbidden: repository admin access required",
+    );
+    await expect(page.getByText("Access denied")).toBeVisible();
+    await expect(page.getByLabel("Repository name")).toHaveCount(0);
+
+    await page.unrouteAll();
+    await mockRepoSettingsApi(page, {
+      overviewStatus: 500,
+      overviewError: "Internal server error loading overview",
+    });
+    await page.goto(SETTINGS_URL);
+
+    await expect(page.getByRole("alert")).toContainText(
+      "Internal server error loading overview",
+    );
+    await expect(page.getByText("Unable to load repository settings")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
   });
 });
