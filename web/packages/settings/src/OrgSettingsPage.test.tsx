@@ -39,6 +39,7 @@ interface MockClientOptions {
   display_name?: string;
   description?: string;
   avatar_url?: string;
+  is_personal?: boolean;
   settings?: Record<string, unknown>;
   members?: Array<{
     org_id: string;
@@ -67,6 +68,9 @@ interface MockClientOptions {
   ssoProviders?: unknown[];
   failGetOrg?: { status: number; error: string };
   failPatchOrg?: { status: number; error: string };
+  failDeleteOrg?: { status: number; error: string };
+  failMembers?: { status: number; error: string };
+  failInvitations?: { status: number; error: string };
   failAvatarUpload?: { status: number; error: string };
   failMemberMutation?: { status: number; error: string };
   failWebhookDLQ?: { status: number; error: string };
@@ -91,6 +95,7 @@ function makeClient(overrides: MockClientOptions = {}) {
     location: "Seattle, WA",
     website_url: "https://stravin.dev",
     avatar_url: overrides.avatar_url ?? "",
+    is_personal: overrides.is_personal ?? false,
     pinned_repo_ids: [],
     member_count: 1,
     team_count: 1,
@@ -143,6 +148,16 @@ function makeClient(overrides: MockClientOptions = {}) {
       return jsonResponse(orgState);
     }
 
+    if (url === `/api/v1/orgs/${encodedOrg}` && method === "DELETE") {
+      if (overrides.failDeleteOrg) {
+        return jsonResponse(
+          { error: overrides.failDeleteOrg.error },
+          overrides.failDeleteOrg.status,
+        );
+      }
+      return new Response(null, { status: 204 });
+    }
+
     if (url === `/api/v1/orgs/${encodedOrg}/avatar` && method === "PUT") {
       if (overrides.failAvatarUpload) {
         return jsonResponse(
@@ -174,6 +189,12 @@ function makeClient(overrides: MockClientOptions = {}) {
     }
 
     if (url === `/api/v1/orgs/${encodedOrg}/members` && method === "GET") {
+      if (overrides.failMembers) {
+        return jsonResponse(
+          { error: overrides.failMembers.error },
+          overrides.failMembers.status,
+        );
+      }
       return jsonResponse({ members });
     }
 
@@ -203,6 +224,12 @@ function makeClient(overrides: MockClientOptions = {}) {
     }
 
     if (url === `/api/v1/orgs/${encodedOrg}/invitations` && method === "GET") {
+      if (overrides.failInvitations) {
+        return jsonResponse(
+          { error: overrides.failInvitations.error },
+          overrides.failInvitations.status,
+        );
+      }
       return jsonResponse({ invitations });
     }
 
@@ -1273,5 +1300,259 @@ describe("OrgSettingsPage", () => {
     const inviteInput = await screen.findByLabelText("Email address");
     expect(inviteInput.closest("form")).toHaveClass("max-w-xl");
     expect(screen.getByText("@alice").closest(".max-w-xl")).toBeNull();
+  });
+
+  it("supports Danger Zone delete organization confirmation, surfaces 403 error, and navigates on success (#470)", async () => {
+    const { client: forbiddenClient } = makeClient({
+      failDeleteOrg: { status: 403, error: "Forbidden: only organization owners can delete" },
+    });
+    const onNavigateFail = vi.fn();
+    const { unmount } = render(
+      <AuthProvider client={forbiddenClient} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" onNavigate={onNavigateFail} />
+      </AuthProvider>,
+    );
+
+    const deleteBtn = await screen.findByRole("button", { name: "Delete this organization" });
+    expect(deleteBtn).toBeDisabled();
+
+    const confirmInput = screen.getByLabelText("Confirm organization deletion");
+    fireEvent.change(confirmInput, { target: { value: "wrong-org" } });
+    expect(deleteBtn).toBeDisabled();
+
+    fireEvent.change(confirmInput, { target: { value: "stravin-dev" } });
+    expect(deleteBtn).toBeEnabled();
+
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Forbidden: only organization owners can delete",
+      );
+    });
+    expect(onNavigateFail).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Personal org hides Danger Zone delete
+    const { client: personalClient } = makeClient({ is_personal: true });
+    const { unmount: unmountPersonal } = render(
+      <AuthProvider client={personalClient} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" />
+      </AuthProvider>,
+    );
+    await screen.findByLabelText("Organization display name");
+    expect(screen.queryByRole("button", { name: "Delete this organization" })).toBeNull();
+    unmountPersonal();
+
+    // Success delete flow
+    const { client, fetchMock } = makeClient();
+    const onNavigate = vi.fn();
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" onNavigate={onNavigate} />
+      </AuthProvider>,
+    );
+
+    fireEvent.change(await screen.findByLabelText("Confirm organization deletion"), {
+      target: { value: "stravin-dev" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Delete this organization" }));
+
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/");
+    });
+    const deleteCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url) === "/api/v1/orgs/stravin-dev" && init?.method === "DELETE",
+    );
+    expect(deleteCall).toBeDefined();
+    expect(JSON.parse(String(deleteCall?.[1]?.body))).toEqual({
+      confirm_org_slug: "stravin-dev",
+    });
+  });
+
+  it("resets org-scoped settings and secrets on org switch and ignores stale async responses (#476)", async () => {
+    const deferred: { resolveSlowOrgA: ((res: Response) => void) | null } = {
+      resolveSlowOrgA: null,
+    };
+    let orgARequestCount = 0;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url === "/api/v1/orgs/org-a" && method === "GET") {
+        orgARequestCount += 1;
+        const payload = {
+          id: "org-a-id",
+          tenant_id: "default",
+          slug: "org-a",
+          full_path: "org-a",
+          display_name: "Org Alpha",
+          description: "Alpha description",
+          verified_domain: "",
+          domain_verified: false,
+          location: "",
+          website_url: "",
+          avatar_url: "",
+          pinned_repo_ids: [],
+          member_count: 1,
+          team_count: 0,
+          settings: {
+            policies: {
+              defaultMemberVisibility: "public",
+              allowPublicRepos: false,
+              requireCommitSigning: true,
+            },
+            repo_defaults: {
+              defaultBranch: "trunk",
+              defaultVisibility: "internal",
+              autoDeleteHeadBranches: false,
+              requireLinearHistory: true,
+            },
+            secrets: {
+              accessPolicy: "all",
+              items: [{ name: "TOKEN_A", updatedAt: "2026-12-01T00:00:00Z" }],
+            },
+          },
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-11-01T00:00:00Z",
+        };
+        if (orgARequestCount === 2) {
+          return new Promise<Response>((resolve) => {
+            deferred.resolveSlowOrgA = resolve;
+          });
+        }
+        return jsonResponse(payload);
+      }
+
+      if (url === "/api/v1/orgs/org-b" && method === "GET") {
+        return jsonResponse({
+          id: "org-b-id",
+          tenant_id: "default",
+          slug: "org-b",
+          full_path: "org-b",
+          display_name: "Org Beta",
+          description: "",
+          verified_domain: "",
+          domain_verified: false,
+          location: "",
+          website_url: "",
+          avatar_url: "",
+          pinned_repo_ids: [],
+          member_count: 0,
+          team_count: 0,
+          settings: {},
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-11-01T00:00:00Z",
+        });
+      }
+
+      if (url.endsWith("/members")) return jsonResponse({ members: [] });
+      if (url.endsWith("/invitations")) return jsonResponse({ invitations: [] });
+      return jsonResponse({});
+    });
+
+    const client = new StravinApiClient({ baseUrl: "", fetchImpl: fetchMock });
+    const { rerender } = render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="org-a" initialSection="policies" />
+      </AuthProvider>,
+    );
+
+    const allowPublicCheckbox = await screen.findByLabelText(
+      "Allow public repositories inside this organization",
+    );
+    await waitFor(() => {
+      expect(allowPublicCheckbox).not.toBeChecked();
+    });
+
+    // Switch to org-b whose settings is {}
+    rerender(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="org-b" initialSection="policies" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("Allow public repositories inside this organization"),
+      ).toBeChecked();
+    });
+    expect(
+      screen.getByLabelText("Require signed commits across organization repositories"),
+    ).not.toBeChecked();
+
+    // Check Secrets section has no leaked TOKEN_A
+    const nav = screen.getByRole("navigation", { name: "Organization settings navigation" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Secrets and variables" }));
+    expect(screen.queryByText("TOKEN_A")).toBeNull();
+    expect(screen.queryByText(/Configured Secrets/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Repository access policy" }),
+    ).toHaveTextContent("Private repositories only");
+
+    // Race test: switch to org-a (slow, deferred), then immediately back to org-b (fast)
+    rerender(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="org-a" initialSection="policies" />
+      </AuthProvider>,
+    );
+    rerender(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="org-b" initialSection="policies" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading organization settings…")).toBeNull();
+    });
+
+    // Now resolve the stale org-a response; it must be ignored
+    deferred.resolveSlowOrgA?.(
+      jsonResponse({
+        id: "org-a-id",
+        tenant_id: "default",
+        slug: "org-a",
+        full_path: "org-a",
+        display_name: "Org Alpha",
+        settings: {
+          secrets: {
+            accessPolicy: "all",
+            items: [{ name: "TOKEN_A", updatedAt: "2026-12-01T00:00:00Z" }],
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("TOKEN_A")).toBeNull();
+    });
+  });
+
+  it("surfaces listOrgMembers and listOrgInvitations 403/500 errors via AlertBanner (#476)", async () => {
+    const { client } = makeClient({
+      failMembers: { status: 500, error: "Internal error loading members" },
+      failInvitations: { status: 403, error: "Forbidden: admin role required for invitations" },
+    });
+
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <OrgSettingsPage org="stravin-dev" initialSection="members" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((a) => a.textContent?.includes("Internal error loading members"))).toBe(
+        true,
+      );
+      expect(
+        alerts.some((a) =>
+          a.textContent?.includes("Forbidden: admin role required for invitations"),
+        ),
+      ).toBe(true);
+    });
+    expect(screen.queryByText("No organization members found.")).toBeNull();
+    expect(screen.queryByText("No pending invitations.")).toBeNull();
   });
 });

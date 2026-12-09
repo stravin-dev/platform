@@ -6,6 +6,12 @@ interface OrgE2EOptions {
   orgId?: string;
   failPatchStatus?: number;
   failPatchError?: string;
+  failDeleteOrgStatus?: number;
+  failDeleteOrgError?: string;
+  failMembersStatus?: number;
+  failMembersError?: string;
+  failInvitationsStatus?: number;
+  failInvitationsError?: string;
   failGetOrgStatus?: number;
   failGetOrgError?: string;
   failWebhookDLQStatus?: number;
@@ -143,7 +149,23 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
       return json(orgState);
     }
 
+    if (pathname === `/api/v1/orgs/${encodedOrg}` && method === "DELETE") {
+      if (opts.failDeleteOrgStatus) {
+        return json(
+          { error: opts.failDeleteOrgError ?? "forbidden: org owner required" },
+          opts.failDeleteOrgStatus,
+        );
+      }
+      return route.fulfill({ status: 204, body: "" });
+    }
+
     if (pathname === `/api/v1/orgs/${encodedOrg}/members` && method === "GET") {
+      if (opts.failMembersStatus) {
+        return json(
+          { error: opts.failMembersError ?? "Failed to load members" },
+          opts.failMembersStatus,
+        );
+      }
       return json({ members });
     }
 
@@ -161,6 +183,12 @@ async function mockOrgSettingsApi(page: Page, opts: OrgE2EOptions = {}) {
     }
 
     if (pathname === `/api/v1/orgs/${encodedOrg}/invitations` && method === "GET") {
+      if (opts.failInvitationsStatus) {
+        return json(
+          { error: opts.failInvitationsError ?? "Forbidden: admin role required" },
+          opts.failInvitationsStatus,
+        );
+      }
       return json({ invitations });
     }
 
@@ -492,5 +520,49 @@ test.describe("OrgSettingsPage E2E", () => {
     const nav = page.getByRole("navigation", { name: "Organization settings navigation" });
     await nav.getByRole("button", { name: "Webhooks" }).click();
     await expect(page.getByRole("alert")).toContainText("forbidden");
+  });
+
+  test("enforces Danger Zone delete org confirmation and surfaces members/invitations API errors (#470, #476)", async ({
+    page,
+  }) => {
+    // 1. 403 on DELETE org + 403 on invitations + 500 on members
+    await mockOrgSettingsApi(page, {
+      failDeleteOrgStatus: 403,
+      failDeleteOrgError: "Forbidden: only org owners can delete",
+      failMembersStatus: 500,
+      failMembersError: "Upstream members error",
+      failInvitationsStatus: 403,
+      failInvitationsError: "Forbidden: invitations require org admin",
+    });
+    await page.goto("/stravin-dev/-/settings");
+
+    const deleteBtn = page.getByRole("button", { name: "Delete this organization" });
+    await expect(deleteBtn).toBeDisabled();
+
+    const confirmInput = page.getByLabel("Confirm organization deletion");
+    await confirmInput.fill("wrong-org");
+    await expect(deleteBtn).toBeDisabled();
+
+    await confirmInput.fill("stravin-dev");
+    await expect(deleteBtn).toBeEnabled();
+    await deleteBtn.click();
+
+    await expect(page.getByRole("alert")).toContainText("Forbidden: only org owners can delete");
+    await expect(page).toHaveURL(/\/stravin-dev\/-\/settings$/);
+
+    // Members & invitations errors surfaced via AlertBanner
+    const nav = page.getByRole("navigation", { name: "Organization settings navigation" });
+    await nav.getByRole("button", { name: "Members & invitations" }).click();
+    await expect(page.getByText("Upstream members error")).toBeVisible();
+    await expect(page.getByText("Forbidden: invitations require org admin")).toBeVisible();
+
+    // 2. Successful DELETE navigates to /
+    await page.unrouteAll();
+    await mockOrgSettingsApi(page);
+    await page.goto("/stravin-dev/-/settings");
+
+    await page.getByLabel("Confirm organization deletion").fill("stravin-dev");
+    await page.getByRole("button", { name: "Delete this organization" }).click();
+    await expect(page).toHaveURL(/\/$/);
   });
 });

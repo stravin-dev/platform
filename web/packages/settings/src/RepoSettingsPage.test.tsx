@@ -46,6 +46,7 @@ interface MockBackendOptions {
   webhookEndpoints?: Array<Record<string, unknown>>;
   webhookDLQ?: Array<Record<string, unknown>>;
   overviewStatus?: number;
+  overviewError?: string;
   patchStatus?: number;
   patchError?: string;
   deleteRepoStatus?: number;
@@ -97,7 +98,10 @@ function makeClient(opts: MockBackendOptions = {}) {
 
     if (url.includes("/overview") && method === "GET") {
       if (opts.overviewStatus && opts.overviewStatus >= 400) {
-        return jsonResp({ error: "Forbidden" }, opts.overviewStatus);
+        return jsonResp(
+          { error: opts.overviewError ?? "Forbidden" },
+          opts.overviewStatus,
+        );
       }
       return jsonResp({
         repository: repoState,
@@ -1126,5 +1130,94 @@ describe("RepoSettingsPage", () => {
     const repoNameInput = await screen.findByLabelText("Repository name");
     expect(repoNameInput.closest("form")).toHaveClass("max-w-xl");
     expect(screen.getByLabelText("Description").closest("form")).toHaveClass("max-w-xl");
+  });
+
+  it("surfaces getRepoOverview 403/404/500 errors instead of silently rendering defaults (#472)", async () => {
+    // 1. 403 Forbidden
+    const { client: forbiddenClient } = makeClient({
+      overviewStatus: 403,
+      overviewError: "Forbidden: repository admin access required",
+    });
+    const { unmount: unmount403 } = render(
+      <AuthProvider client={forbiddenClient} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Forbidden: repository admin access required",
+      );
+    });
+    expect(screen.getByText("Access denied")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository name")).toBeNull();
+    unmount403();
+
+    // 2. 404 Not Found
+    const { client: notFoundClient } = makeClient({
+      overviewStatus: 404,
+      overviewError: "Repository not found",
+    });
+    const { unmount: unmount404 } = render(
+      <AuthProvider client={notFoundClient} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="missing" repoId="acme/missing" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Repository not found");
+    });
+    expect(screen.queryByLabelText("Repository name")).toBeNull();
+    unmount404();
+
+    // 3. 500 Internal Server Error with Retry recovery
+    let attempts = 0;
+    const retryFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes("/overview")) {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(JSON.stringify({ error: "Upstream storage unavailable" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            repository: {
+              id: "repo-1",
+              name: "platform",
+              description: "Recovered description",
+              visibility: "public",
+              default_branch: "main",
+              settings: {},
+            },
+            default_branch: "main",
+            refs: [{ name: "refs/heads/main", kind: "branch", oid: "abc" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const retryClient = new StravinApiClient({ baseUrl: "", fetchImpl: retryFetch });
+    render(
+      <AuthProvider client={retryClient} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Upstream storage unavailable");
+    });
+    expect(screen.getByText("Unable to load repository settings")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository name")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByDisplayValue("Recovered description")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

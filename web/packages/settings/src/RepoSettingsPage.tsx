@@ -2,11 +2,13 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from "react";
 import {
+  ApiError,
   Badge,
   Button,
   EmptyState,
@@ -401,7 +403,12 @@ export function RepoSettingsPage({
 
   const [section, setSection] = useState<RepoSettingsSection>(initialResolution.section);
   const [error, setError] = useState<string | null>(null);
+  const [overviewError, setOverviewError] = useState<{
+    status?: number;
+    message: string;
+  } | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const overviewRequestIdRef = useRef(0);
 
   useEffect(() => {
     setSection(initialResolution.section);
@@ -516,9 +523,13 @@ export function RepoSettingsPage({
   // Load repository metadata (overview + refs)
   const loadRepoMetadata = useCallback(async () => {
     if (!session.authenticated || !org || !repo) return;
+    const requestId = ++overviewRequestIdRef.current;
+    setOverviewError(null);
+    setError(null);
     try {
       if (typeof client.getRepoOverview === "function") {
         const overview = await client.getRepoOverview(org, repo);
+        if (overviewRequestIdRef.current !== requestId) return;
         if (overview?.repository) {
           const r = overview.repository;
           setSavedRepoName(r.name || repo);
@@ -601,8 +612,15 @@ export function RepoSettingsPage({
           }
         }
       }
-    } catch {
-      // Keep defaults when overview endpoint is unavailable or repo is empty.
+    } catch (err) {
+      if (overviewRequestIdRef.current !== requestId) return;
+      const status = err instanceof ApiError ? err.status : undefined;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to load repository settings.";
+      setOverviewError({ status, message });
+      setError(message);
     }
   }, [client, org, repo, session.authenticated]);
 
@@ -1070,7 +1088,9 @@ export function RepoSettingsPage({
       activeSection={section}
       onSelectSection={(id) => {
         setSection(id as RepoSettingsSection);
-        setError(null);
+        if (!overviewError) {
+          setError(null);
+        }
         setStatusMsg(null);
       }}
       mobileBadge={repoId ? <Badge variant="neutral">{repoId}</Badge> : undefined}
@@ -1084,6 +1104,30 @@ export function RepoSettingsPage({
       statusMessage={statusMsg}
     >
 
+          {overviewError ? (
+            <EmptyState
+              title={
+                overviewError.status === 403
+                  ? "Access denied"
+                  : overviewError.status === 404
+                    ? "Repository not found"
+                    : "Unable to load repository settings"
+              }
+              description={overviewError.message}
+              action={
+                overviewError.status !== 403 && overviewError.status !== 404 ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void loadRepoMetadata()}
+                  >
+                    Retry
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+          <>
           {section === "general" && (
             <div className="space-y-8">
               {/* Repository Name & Template */}
@@ -1996,6 +2040,8 @@ export function RepoSettingsPage({
                 </>
               )}
             </div>
+          )}
+          </>
           )}
     </SettingsShellLayout>
   );
