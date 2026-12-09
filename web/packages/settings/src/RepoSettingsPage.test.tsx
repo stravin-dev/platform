@@ -45,6 +45,8 @@ interface MockBackendOptions {
   ruleInsights?: Array<Record<string, unknown>>;
   webhookEndpoints?: Array<Record<string, unknown>>;
   webhookDLQ?: Array<Record<string, unknown>>;
+  deployKeys?: Array<Record<string, unknown>>;
+  collaborators?: Array<Record<string, unknown>>;
   overviewStatus?: number;
   overviewError?: string;
   patchStatus?: number;
@@ -52,6 +54,10 @@ interface MockBackendOptions {
   deleteRepoStatus?: number;
   deleteRepoError?: string;
   webhooksStatus?: number;
+  deployKeysStatus?: number;
+  deployKeysError?: string;
+  collaboratorsStatus?: number;
+  collaboratorsError?: string;
 }
 
 function makeClient(opts: MockBackendOptions = {}) {
@@ -84,6 +90,12 @@ function makeClient(opts: MockBackendOptions = {}) {
     : [];
   const webhookDLQ: Array<Record<string, unknown>> = opts.webhookDLQ
     ? [...opts.webhookDLQ]
+    : [];
+  let deployKeysState: Array<Record<string, unknown>> = opts.deployKeys
+    ? [...opts.deployKeys]
+    : [];
+  let collaboratorsState: Array<Record<string, unknown>> = opts.collaborators
+    ? [...opts.collaborators]
     : [];
 
   const jsonResp = (body: unknown, status = 200) =>
@@ -126,6 +138,131 @@ function makeClient(opts: MockBackendOptions = {}) {
 
     if (url.startsWith("/api/v1/orgs/") && url.endsWith("/teams") && method === "GET") {
       return jsonResp({ teams: opts.orgTeams ?? [] });
+    }
+
+    if (url.includes("/deploy-keys") && method === "GET") {
+      if (opts.deployKeysStatus && opts.deployKeysStatus >= 400) {
+        return jsonResp(
+          { error: opts.deployKeysError ?? "Forbidden: repo admin required" },
+          opts.deployKeysStatus,
+        );
+      }
+      return jsonResp({ deploy_keys: deployKeysState });
+    }
+
+    if (url.includes("/deploy-keys") && method === "POST") {
+      if (opts.deployKeysStatus && opts.deployKeysStatus >= 400) {
+        return jsonResp(
+          { error: opts.deployKeysError ?? "Forbidden: repo admin required" },
+          opts.deployKeysStatus,
+        );
+      }
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const keyMaterial = String(body.public_key_material ?? "").trim();
+      if (!keyMaterial.startsWith("ssh-ed25519 ") && !keyMaterial.startsWith("ssh-rsa ")) {
+        return jsonResp({ error: "auth: invalid input: parse ssh public key: ssh: no key found" }, 400);
+      }
+      const created = {
+        id: `dk_${deployKeysState.length + 1}`,
+        tenant_id: "default",
+        repo_id: "acme/platform",
+        title: String(body.title ?? ""),
+        algorithm: keyMaterial.split(" ")[0],
+        fingerprint: "SHA256:RealComputedDigestBase64Example1234567890",
+        public_key_material: keyMaterial,
+        read_only: body.read_only !== false,
+        created_at: "2026-12-01T00:00:00Z",
+      };
+      deployKeysState = [created, ...deployKeysState];
+      return jsonResp(created, 201);
+    }
+
+    if (url.includes("/deploy-keys/") && method === "DELETE") {
+      if (opts.deployKeysStatus && opts.deployKeysStatus >= 400) {
+        return jsonResp(
+          { error: opts.deployKeysError ?? "Forbidden: repo admin required" },
+          opts.deployKeysStatus,
+        );
+      }
+      const id = decodeURIComponent(url.split("/").pop() ?? "");
+      deployKeysState = deployKeysState.filter((k) => k.id !== id);
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.includes("/collaborators") && method === "GET") {
+      if (opts.collaboratorsStatus && opts.collaboratorsStatus >= 400) {
+        return jsonResp(
+          { error: opts.collaboratorsError ?? "Forbidden: repo admin required" },
+          opts.collaboratorsStatus,
+        );
+      }
+      return jsonResp({ collaborators: collaboratorsState });
+    }
+
+    if (url.includes("/collaborators") && method === "PUT") {
+      if (opts.collaboratorsStatus && opts.collaboratorsStatus >= 400) {
+        return jsonResp(
+          { error: opts.collaboratorsError ?? "Forbidden: repo admin required" },
+          opts.collaboratorsStatus,
+        );
+      }
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const kind = String(body.kind ?? "user");
+      const handle = String(body.handle ?? "").trim();
+      const role = String(body.role ?? "read");
+      const existingIdx = collaboratorsState.findIndex(
+        (c) =>
+          c.kind === kind &&
+          String(kind === "team" ? c.team_slug : c.username).toLowerCase() === handle.toLowerCase(),
+      );
+      const existing = existingIdx >= 0 ? collaboratorsState[existingIdx] : undefined;
+      const entry =
+        kind === "team"
+          ? {
+              id: existing ? String(existing.id) : `trb_${collaboratorsState.length + 1}`,
+              kind: "team",
+              repo_id: "acme/platform",
+              role,
+              team_id: `tm_${handle}`,
+              team_slug: handle,
+              team_name: handle,
+              created_at: "2026-12-01T00:00:00Z",
+            }
+          : {
+              id: existing ? String(existing.id) : `rb_${collaboratorsState.length + 1}`,
+              kind: "user",
+              repo_id: "acme/platform",
+              role,
+              principal_id: `usr_${handle}`,
+              username: handle,
+              created_at: "2026-12-01T00:00:00Z",
+            };
+      if (existingIdx >= 0) {
+        collaboratorsState = collaboratorsState.map((c, idx) => (idx === existingIdx ? entry : c));
+      } else {
+        collaboratorsState = [entry, ...collaboratorsState];
+      }
+      return jsonResp(entry, 200);
+    }
+
+    if (url.includes("/collaborators/") && method === "DELETE") {
+      if (opts.collaboratorsStatus && opts.collaboratorsStatus >= 400) {
+        return jsonResp(
+          { error: opts.collaboratorsError ?? "Forbidden: repo admin required" },
+          opts.collaboratorsStatus,
+        );
+      }
+      const parts = url.split("/");
+      const handle = decodeURIComponent(parts.pop() ?? "").toLowerCase();
+      const kind = decodeURIComponent(parts.pop() ?? "");
+      collaboratorsState = collaboratorsState.filter(
+        (c) =>
+          !(
+            c.kind === kind &&
+            String(kind === "team" ? c.team_slug : c.username).toLowerCase() === handle
+          ),
+      );
+      return new Response(null, { status: 204 });
     }
 
     if (url.startsWith("/api/v1/orgs/") && url.includes("/repos/") && method === "PATCH") {
@@ -598,8 +735,8 @@ describe("RepoSettingsPage", () => {
     });
   });
 
-  it("manages Collaborators and teams: loads org members/teams, adds, removes, and hydrates on reload", async () => {
-    const { client } = makeClient({
+  it("manages Collaborators and teams via stravin-auth RBAC: add, deduplicate, edit role, remove, and hydrate", async () => {
+    const { client, fetchMock } = makeClient({
       orgMembers: [{ user_id: "u-2", username: "bob", role: "member" }],
       orgTeams: [{ id: "t-1", slug: "platform-eng", name: "Platform Engineering" }],
     });
@@ -639,7 +776,37 @@ describe("RepoSettingsPage", () => {
     expect(screen.getByText("release-eng")).toBeInTheDocument();
     expect(handleInput).toHaveValue("");
 
-    // Reload hydration
+    // Re-adding same team with different role deduplicates instead of creating duplicate entries
+    fireEvent.click(screen.getByRole("button", { name: "Role" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Maintainer" }));
+    fireEvent.change(handleInput, { target: { value: "release-eng" } });
+    fireEvent.click(addBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Updated team "release-eng" to maintainer access.',
+      );
+    });
+    expect(screen.getAllByText("release-eng")).toHaveLength(1);
+
+    // Inline role edit via row SelectMenu
+    fireEvent.click(screen.getByRole("button", { name: "Role for release-eng" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Write" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        'Updated team "release-eng" to write access.',
+      );
+    });
+
+    // Must never write inert settings JSONB via PATCH /api/v1/orgs/.../repos/...
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, init]) =>
+          String(u).includes("/api/v1/orgs/acme/repos/") &&
+          (init?.method ?? "GET").toUpperCase() === "PATCH",
+      ),
+    ).toBe(false);
+
+    // Reload hydration via GET /api/v1/repos/acme%2Fplatform/collaborators
     unmount();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
@@ -649,12 +816,27 @@ describe("RepoSettingsPage", () => {
     selectSidebarSection("Collaborators and teams");
     expect(await screen.findByText("release-eng")).toBeInTheDocument();
 
-    // Remove collaborator
+    // Remove collaborator via DELETE
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Removed collaborator access.");
     });
     expect(screen.queryByText("release-eng")).not.toBeInTheDocument();
+  });
+
+  it("surfaces 403 error when loading or mutating collaborators without repo admin access", async () => {
+    const { client } = makeClient({
+      collaboratorsStatus: 403,
+      collaboratorsError: "Forbidden: repo admin required",
+    });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Collaborators and teams");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden: repo admin required");
   });
 
   it("renders Collaborators empty state when no collaborators, org members, or teams exist", async () => {
@@ -869,8 +1051,8 @@ describe("RepoSettingsPage", () => {
     expect(screen.getByText("No deployment environments")).toBeInTheDocument();
   });
 
-  it("manages Deploy keys section: requires title and key, supports read-only and read/write, hydrates, and deletes", async () => {
-    const { client } = makeClient();
+  it("manages Deploy keys via stravin-auth: rejects invalid keys, displays real SHA-256 fingerprint, hydrates, and deletes", async () => {
+    const { client, fetchMock } = makeClient();
     const { unmount } = render(
       <AuthProvider client={client} initialSession={signedInSession}>
         <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
@@ -878,7 +1060,7 @@ describe("RepoSettingsPage", () => {
     );
 
     selectSidebarSection("Deploy keys");
-    expect(screen.getByText("No deploy keys")).toBeInTheDocument();
+    expect(await screen.findByText("No deploy keys")).toBeInTheDocument();
 
     const addBtn = screen.getByRole("button", { name: "Add deploy key" });
     expect(addBtn).toBeDisabled();
@@ -888,12 +1070,20 @@ describe("RepoSettingsPage", () => {
     });
     expect(addBtn).toBeDisabled();
 
+    // Invalid key material is rejected by backend and never added with a fake fingerprint
+    fireEvent.change(screen.getByLabelText("Key"), {
+      target: { value: "not-a-key" },
+    });
+    expect(addBtn).toBeEnabled();
+    fireEvent.click(addBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent("parse ssh public key");
+    expect(screen.queryByText("SHA256:not-a-key…")).not.toBeInTheDocument();
+
+    // Valid OpenSSH key succeeds and displays server-computed SHA-256 fingerprint
     fireEvent.change(screen.getByLabelText("Key"), {
       target: { value: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey" },
     });
     fireEvent.click(screen.getByLabelText("Allow write access"));
-    expect(addBtn).toBeEnabled();
-
     fireEvent.click(addBtn);
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent(
@@ -902,8 +1092,18 @@ describe("RepoSettingsPage", () => {
     });
     expect(screen.getByText("Production Deploy Runner")).toBeInTheDocument();
     expect(screen.getByText("Read/Write")).toBeInTheDocument();
+    expect(screen.getByText("SHA256:RealComputedDigestBase64Example1234567890")).toBeInTheDocument();
 
-    // Reload hydration
+    // Must never write settings.deploy_keys JSONB via PATCH
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, init]) =>
+          String(u).includes("/api/v1/orgs/acme/repos/") &&
+          (init?.method ?? "GET").toUpperCase() === "PATCH",
+      ),
+    ).toBe(false);
+
+    // Reload hydration via GET /api/v1/repos/acme%2Fplatform/deploy-keys
     unmount();
     render(
       <AuthProvider client={client} initialSession={signedInSession}>
@@ -919,6 +1119,21 @@ describe("RepoSettingsPage", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Deleted deploy key.");
     });
     expect(screen.getByText("No deploy keys")).toBeInTheDocument();
+  });
+
+  it("surfaces 403 error when loading deploy keys without repo admin access", async () => {
+    const { client } = makeClient({
+      deployKeysStatus: 403,
+      deployKeysError: "Forbidden: repo admin required",
+    });
+    render(
+      <AuthProvider client={client} initialSession={signedInSession}>
+        <RepoSettingsPage org="acme" repo="platform" repoId="acme/platform" />
+      </AuthProvider>,
+    );
+
+    selectSidebarSection("Deploy keys");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden: repo admin required");
   });
 
   it("manages Secrets and variables tabs: normalizes names, overwrites duplicates, hydrates, and deletes", async () => {

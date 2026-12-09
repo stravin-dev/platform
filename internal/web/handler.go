@@ -296,6 +296,14 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/repos/{org}/{repo}/commits/{ref}", h.handleRepoCommits)
 	mux.HandleFunc("POST /api/v1/repos/{repo_id}/rulesets/migrate-legacy", h.handleMigrateLegacyRulesets)
 
+	// Repository Deploy Keys & Direct Collaborator/Team RBAC Bindings (stravin-auth, repo admin+ RBAC)
+	mux.HandleFunc("GET /api/v1/repos/{repo_id}/deploy-keys", h.handleRepoAdminAuthProxy)
+	mux.HandleFunc("POST /api/v1/repos/{repo_id}/deploy-keys", h.handleRepoAdminAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/repos/{repo_id}/deploy-keys/{id}", h.handleRepoAdminAuthProxy)
+	mux.HandleFunc("GET /api/v1/repos/{repo_id}/collaborators", h.handleRepoAdminAuthProxy)
+	mux.HandleFunc("PUT /api/v1/repos/{repo_id}/collaborators", h.handleRepoAdminAuthProxy)
+	mux.HandleFunc("DELETE /api/v1/repos/{repo_id}/collaborators/{kind}/{handle}", h.handleRepoAdminAuthProxy)
+
 	// Authenticated SSE streaming proxies (registered before prefix proxies)
 	mux.HandleFunc("GET /api/v1/run/jobs/{job_id}/logs/stream", h.handleRunLogStream)
 	mux.HandleFunc("GET /api/v1/notify/stream", h.handleNotifyStream)

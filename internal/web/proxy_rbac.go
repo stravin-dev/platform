@@ -119,6 +119,26 @@ func (h *Handler) handleAdminAuthProxy(w http.ResponseWriter, r *http.Request) {
 	h.authProxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
+func (h *Handler) handleRepoAdminAuthProxy(w http.ResponseWriter, r *http.Request) {
+	if h.authProxy == nil {
+		writeJSONError(w, http.StatusBadGateway, ErrUpstreamUnavailable.Error())
+		return
+	}
+	sess, secret, err := h.authenticateRequestWithSecret(r)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+		return
+	}
+	repoID := strings.TrimSpace(r.PathValue("repo_id"))
+	if !h.canAccessRepo(r.Context(), sess.TenantID, sess, repoID, auth.RoleAdmin) {
+		writeJSONError(w, http.StatusForbidden, ErrForbidden.Error())
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, h.cfg.MaxProxyBodyBytes)
+	ctx := withSessionSecret(WithSession(r.Context(), sess), secret)
+	h.authProxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
 // --- stravin-review explicit allowlisted repo-RBAC proxy ---
 
 func (h *Handler) handleReviewRepoProxy(minRole auth.Role) http.HandlerFunc {

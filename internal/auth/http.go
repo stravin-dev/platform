@@ -64,6 +64,14 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	api.HandleFunc("DELETE /v1/auth/gpg-keys/{id}", h.handleDeleteGPGKey)
 	api.HandleFunc("POST /v1/auth/signing-keys/resolve", h.handleResolveSigningKeys)
 
+	// Repository Deploy Keys & Direct Collaborator/Team RBAC Bindings (platform#477, #478)
+	api.HandleFunc("GET /v1/repos/{repo_id}/deploy-keys", h.handleListDeployKeys)
+	api.HandleFunc("POST /v1/repos/{repo_id}/deploy-keys", h.handleCreateDeployKey)
+	api.HandleFunc("DELETE /v1/repos/{repo_id}/deploy-keys/{id}", h.handleDeleteDeployKey)
+	api.HandleFunc("GET /v1/repos/{repo_id}/collaborators", h.handleListRepoCollaborators)
+	api.HandleFunc("PUT /v1/repos/{repo_id}/collaborators", h.handleUpsertRepoCollaborator)
+	api.HandleFunc("DELETE /v1/repos/{repo_id}/collaborators/{kind}/{handle}", h.handleDeleteRepoCollaborator)
+
 	// Personal Access Tokens (PATs)
 	api.HandleFunc("POST /v1/auth/pats", h.handleCreatePAT)
 	api.HandleFunc("GET /v1/auth/pats", h.handleListPATs)
@@ -166,6 +174,7 @@ func NewHTTPHandler(svc *Service, secureCookies bool) http.Handler {
 	root.Handle("/v1/users/", tenantAPI)
 	root.Handle("/v1/orgs/", tenantAPI)
 	root.Handle("/v1/orgs", tenantAPI)
+	root.Handle("/v1/repos/", tenantAPI)
 	root.Handle("/v1/invitations/", tenantAPI)
 	return traceMiddleware(root)
 }
@@ -449,6 +458,110 @@ func (h *HTTPHandler) handleResolveSSHKey(w http.ResponseWriter, r *http.Request
 		"key":       k,
 		"principal": p,
 	})
+}
+
+func (h *HTTPHandler) handleListDeployKeys(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	keys, err := h.svc.ListDeployKeys(r.Context(), caller.ID, r.PathValue("repo_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deploy_keys": keys})
+}
+
+func (h *HTTPHandler) handleCreateDeployKey(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req struct {
+		Title             string `json:"title"`
+		PublicKeyMaterial string `json:"public_key_material"`
+		ReadOnly          *bool  `json:"read_only"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	readOnly := true
+	if req.ReadOnly != nil {
+		readOnly = *req.ReadOnly
+	}
+	key, err := h.svc.RegisterDeployKey(r.Context(), caller.ID, r.PathValue("repo_id"), req.Title, req.PublicKeyMaterial, readOnly)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, key)
+}
+
+func (h *HTTPHandler) handleDeleteDeployKey(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.DeleteDeployKey(r.Context(), caller.ID, r.PathValue("repo_id"), r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) handleListRepoCollaborators(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	collabs, err := h.svc.ListRepoCollaborators(r.Context(), caller.ID, r.PathValue("repo_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collaborators": collabs})
+}
+
+func (h *HTTPHandler) handleUpsertRepoCollaborator(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req struct {
+		Kind   string `json:"kind"`
+		Handle string `json:"handle"`
+		Role   Role   `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	entry, err := h.svc.UpsertRepoCollaborator(r.Context(), caller.ID, r.PathValue("repo_id"), req.Kind, req.Handle, req.Role)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
+}
+
+func (h *HTTPHandler) handleDeleteRepoCollaborator(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.requireCaller(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.svc.DeleteRepoCollaborator(r.Context(), caller.ID, r.PathValue("repo_id"), r.PathValue("kind"), r.PathValue("handle")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *HTTPHandler) handleRegisterGPGKey(w http.ResponseWriter, r *http.Request) {

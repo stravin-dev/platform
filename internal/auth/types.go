@@ -133,6 +133,36 @@ type SSHPublicKey struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
+// DeployKey represents a validated OpenSSH public key scoped to a single repository.
+type DeployKey struct {
+	ID                string    `json:"id"`
+	TenantID          string    `json:"tenant_id"`
+	RepoID            string    `json:"repo_id"`
+	Title             string    `json:"title"`
+	Algorithm         string    `json:"algorithm"`
+	Fingerprint       string    `json:"fingerprint"`
+	PublicKeyMaterial string    `json:"public_key_material"`
+	ReadOnly          bool      `json:"read_only"`
+	CreatedBy         string    `json:"created_by,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// RepoCollaboratorBinding represents a direct user or team RBAC binding on a repository.
+type RepoCollaboratorBinding struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"` // "user" | "team"
+	RepoID      string    `json:"repo_id"`
+	Role        Role      `json:"role"`
+	PrincipalID string    `json:"principal_id,omitempty"`
+	Username    string    `json:"username,omitempty"`
+	DisplayName string    `json:"display_name,omitempty"`
+	TeamID      string    `json:"team_id,omitempty"`
+	TeamSlug    string    `json:"team_slug,omitempty"`
+	TeamName    string    `json:"team_name,omitempty"`
+	OrgID       string    `json:"org_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 // GPGPublicKey represents a parsed OpenPGP armored public key for commit verification.
 type GPGPublicKey struct {
 	ID          string    `json:"id"`

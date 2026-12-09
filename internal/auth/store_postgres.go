@@ -451,6 +451,69 @@ func (s *PostgresStore) DeleteSSHKey(ctx context.Context, tenantID, keyID string
 	return nil
 }
 
+func (s *PostgresStore) CreateDeployKey(ctx context.Context, k DeployKey) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO auth.deploy_keys
+			(tenant_id, id, repo_id, title, algorithm, fingerprint, public_key_material, read_only, created_by, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		k.TenantID, k.ID, k.RepoID, k.Title, k.Algorithm, k.Fingerprint, k.PublicKeyMaterial, k.ReadOnly, k.CreatedBy, k.CreatedAt,
+	)
+	return mapPGError(err)
+}
+
+func (s *PostgresStore) ListDeployKeys(ctx context.Context, tenantID, repoID string) ([]DeployKey, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, repo_id, title, algorithm, fingerprint, public_key_material, read_only, created_by, created_at
+		FROM auth.deploy_keys
+		WHERE tenant_id = $1 AND LOWER(repo_id) = LOWER($2)
+		ORDER BY created_at DESC`,
+		tenantID, repoID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]DeployKey, 0)
+	for rows.Next() {
+		var k DeployKey
+		if err := rows.Scan(&k.TenantID, &k.ID, &k.RepoID, &k.Title, &k.Algorithm, &k.Fingerprint, &k.PublicKeyMaterial, &k.ReadOnly, &k.CreatedBy, &k.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetDeployKeyByID(ctx context.Context, tenantID, repoID, keyID string) (DeployKey, error) {
+	var k DeployKey
+	err := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, id, repo_id, title, algorithm, fingerprint, public_key_material, read_only, created_by, created_at
+		FROM auth.deploy_keys
+		WHERE tenant_id = $1 AND LOWER(repo_id) = LOWER($2) AND id = $3`,
+		tenantID, repoID, keyID,
+	).Scan(&k.TenantID, &k.ID, &k.RepoID, &k.Title, &k.Algorithm, &k.Fingerprint, &k.PublicKeyMaterial, &k.ReadOnly, &k.CreatedBy, &k.CreatedAt)
+	if err != nil {
+		return DeployKey{}, mapPGError(err)
+	}
+	return k, nil
+}
+
+func (s *PostgresStore) DeleteDeployKey(ctx context.Context, tenantID, repoID, keyID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM auth.deploy_keys
+		WHERE tenant_id = $1 AND LOWER(repo_id) = LOWER($2) AND id = $3`,
+		tenantID, repoID, keyID,
+	)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *PostgresStore) CreateGPGKey(ctx context.Context, k GPGPublicKey) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO auth.gpg_keys
@@ -648,6 +711,32 @@ func (s *PostgresStore) DeleteRoleBinding(ctx context.Context, tenantID, princip
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) ListRoleBindingsByRepo(ctx context.Context, tenantID, repoID string) ([]RoleBinding, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, principal_id, repo_id, role, created_at
+		FROM auth.role_bindings
+		WHERE tenant_id = $1 AND LOWER(repo_id) = LOWER($2)
+		ORDER BY created_at ASC`,
+		tenantID, repoID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]RoleBinding, 0)
+	for rows.Next() {
+		var b RoleBinding
+		var roleStr string
+		if err := rows.Scan(&b.TenantID, &b.ID, &b.PrincipalID, &b.RepoID, &roleStr, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.Role = Role(roleStr)
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 func (s *PostgresStore) GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error) {
@@ -2460,6 +2549,33 @@ func (s *PostgresStore) ListTeamRoleBindings(ctx context.Context, tenantID, team
 	defer rows.Close()
 
 	var out []TeamRoleBinding
+	for rows.Next() {
+		var b TeamRoleBinding
+		var targetType, roleStr string
+		if err := rows.Scan(&b.TenantID, &b.ID, &b.TeamID, &targetType, &b.TargetID, &roleStr, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.TargetType = TeamTargetType(targetType)
+		b.Role = Role(roleStr)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListTeamRoleBindingsByRepo(ctx context.Context, tenantID, repoID string) ([]TeamRoleBinding, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tenant_id, id, team_id, target_type, target_id, role, created_at
+		FROM auth.team_role_bindings
+		WHERE tenant_id = $1 AND target_type = 'repo' AND LOWER(target_id) = LOWER($2)
+		ORDER BY created_at ASC`,
+		tenantID, repoID,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]TeamRoleBinding, 0)
 	for rows.Next() {
 		var b TeamRoleBinding
 		var targetType, roleStr string

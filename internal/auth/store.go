@@ -38,6 +38,12 @@ type Store interface {
 	GetSSHKeyByFingerprint(ctx context.Context, tenantID, fingerprint string) (SSHPublicKey, error)
 	DeleteSSHKey(ctx context.Context, tenantID, keyID string) error
 
+	// Repository Deploy Keys
+	CreateDeployKey(ctx context.Context, k DeployKey) error
+	ListDeployKeys(ctx context.Context, tenantID, repoID string) ([]DeployKey, error)
+	GetDeployKeyByID(ctx context.Context, tenantID, repoID, keyID string) (DeployKey, error)
+	DeleteDeployKey(ctx context.Context, tenantID, repoID, keyID string) error
+
 	// GPG Public Keys
 	CreateGPGKey(ctx context.Context, k GPGPublicKey) error
 	ListGPGKeys(ctx context.Context, tenantID, principalID string) ([]GPGPublicKey, error)
@@ -55,6 +61,7 @@ type Store interface {
 	// Coarse RBAC Role Bindings & Ruleset Principal Context (ADR-0007)
 	UpsertRoleBinding(ctx context.Context, b RoleBinding) error
 	DeleteRoleBinding(ctx context.Context, tenantID, principalID, repoID string) error
+	ListRoleBindingsByRepo(ctx context.Context, tenantID, repoID string) ([]RoleBinding, error)
 	GetEffectiveRole(ctx context.Context, tenantID, principalID, repoID string) (Role, error)
 	GetEffectiveRolesBatch(ctx context.Context, tenantID string, principalIDs []string, repoID string) (map[string]Role, error)
 	GetPermissionProvenance(ctx context.Context, tenantID, principalID, target string) (PermissionProvenance, error)
@@ -128,6 +135,7 @@ type Store interface {
 	ListOrgTeamMembers(ctx context.Context, tenantID, teamID string) ([]OrgTeamMember, error)
 	UpsertTeamRoleBinding(ctx context.Context, b TeamRoleBinding) error
 	ListTeamRoleBindings(ctx context.Context, tenantID, teamID string) ([]TeamRoleBinding, error)
+	ListTeamRoleBindingsByRepo(ctx context.Context, tenantID, repoID string) ([]TeamRoleBinding, error)
 	DeleteTeamRoleBinding(ctx context.Context, tenantID, teamID, bindingID string) error
 	CreateOrgInvitation(ctx context.Context, inv OrgInvitation) error
 	GetOrgInvitationByID(ctx context.Context, tenantID, inviteID string) (OrgInvitation, error)

@@ -26,6 +26,7 @@ type MemoryStore struct {
 	challenges         map[tenantKey]PasskeyChallenge
 	passkeys           map[tenantKey]PasskeyCredential
 	sshKeys            map[tenantKey]SSHPublicKey
+	deployKeys         map[tenantKey]DeployKey
 	gpgKeys            map[tenantKey]GPGPublicKey
 	pats               map[tenantKey]PersonalAccessToken
 	roleBindings       map[tenantKey]RoleBinding // key = principalID + ":" + repoID
@@ -56,6 +57,7 @@ func NewMemoryStore() *MemoryStore {
 		challenges:         make(map[tenantKey]PasskeyChallenge),
 		passkeys:           make(map[tenantKey]PasskeyCredential),
 		sshKeys:            make(map[tenantKey]SSHPublicKey),
+		deployKeys:         make(map[tenantKey]DeployKey),
 		gpgKeys:            make(map[tenantKey]GPGPublicKey),
 		pats:               make(map[tenantKey]PersonalAccessToken),
 		roleBindings:       make(map[tenantKey]RoleBinding),
@@ -330,6 +332,53 @@ func (s *MemoryStore) GetSSHKeyByID(_ context.Context, tenantID, keyID string) (
 	return k, nil
 }
 
+func (s *MemoryStore) CreateDeployKey(_ context.Context, k DeployKey) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tk, existing := range s.deployKeys {
+		if tk.tenantID == k.TenantID && strings.EqualFold(existing.RepoID, k.RepoID) && existing.Fingerprint == k.Fingerprint {
+			return ErrConflict
+		}
+	}
+	s.deployKeys[tenantKey{k.TenantID, k.ID}] = k
+	return nil
+}
+
+func (s *MemoryStore) ListDeployKeys(_ context.Context, tenantID, repoID string) ([]DeployKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]DeployKey, 0)
+	for tk, k := range s.deployKeys {
+		if tk.tenantID == tenantID && strings.EqualFold(k.RepoID, repoID) {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *MemoryStore) GetDeployKeyByID(_ context.Context, tenantID, repoID, keyID string) (DeployKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	k, ok := s.deployKeys[tenantKey{tenantID, keyID}]
+	if !ok || !strings.EqualFold(k.RepoID, repoID) {
+		return DeployKey{}, ErrNotFound
+	}
+	return k, nil
+}
+
+func (s *MemoryStore) DeleteDeployKey(_ context.Context, tenantID, repoID, keyID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk := tenantKey{tenantID, keyID}
+	k, ok := s.deployKeys[tk]
+	if !ok || !strings.EqualFold(k.RepoID, repoID) {
+		return ErrNotFound
+	}
+	delete(s.deployKeys, tk)
+	return nil
+}
+
 func (s *MemoryStore) GetSSHKeyByFingerprint(_ context.Context, tenantID, fingerprint string) (SSHPublicKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -492,6 +541,19 @@ func (s *MemoryStore) DeleteRoleBinding(_ context.Context, tenantID, principalID
 	}
 	delete(s.roleBindings, tk)
 	return nil
+}
+
+func (s *MemoryStore) ListRoleBindingsByRepo(_ context.Context, tenantID, repoID string) ([]RoleBinding, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]RoleBinding, 0)
+	for tk, b := range s.roleBindings {
+		if tk.tenantID == tenantID && strings.EqualFold(b.RepoID, repoID) {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (s *MemoryStore) GetEffectiveRole(_ context.Context, tenantID, principalID, repoID string) (Role, error) {
@@ -1870,6 +1932,19 @@ func (s *MemoryStore) ListTeamRoleBindings(_ context.Context, tenantID, teamID s
 	var out []TeamRoleBinding
 	for tk, b := range s.teamRoleBindings {
 		if tk.tenantID == tenantID && b.TeamID == teamID {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *MemoryStore) ListTeamRoleBindingsByRepo(_ context.Context, tenantID, repoID string) ([]TeamRoleBinding, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]TeamRoleBinding, 0)
+	for tk, b := range s.teamRoleBindings {
+		if tk.tenantID == tenantID && b.TargetType == TeamTargetTypeRepo && strings.EqualFold(b.TargetID, repoID) {
 			out = append(out, b)
 		}
 	}
